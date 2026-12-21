@@ -1,0 +1,99 @@
+{
+  "id": "revcraft-engineering",
+  "version": "0.1.0",
+  "name": "RevCraft Engineering",
+  "description": "Pure-Rust 3D Direct-Stiffness FEA, ISO 13790/52016 BEM & BRE Split-Flux Daylight, and 4D/5D CPM/EVM scheduling powered by RevCraft.",
+  "abi": 2,
+  "module": "revcraft_engineering.wasm",
+  "author": "RevCraft Studio",
+  "license": "Proprietary",
+  "permissions": [],
+  "functions": [
+    {
+      "id": "fea_check",
+      "label": "3D FEA Check",
+      "description": "Run RevCraft 3D Direct-Stiffness FEA, P-Delta second-order check, modal frequency, and ASCE 7/EC8 story drift analysis on the active BIM model.",
+      "tab": "RevCraft",
+      "panel": "Structural",
+      "order": 1,
+      "ui": "both",
+      "params": {
+        "type": "object",
+        "properties": {
+          "beam_udl_kn_m": {
+            "type": "number",
+            "description": "Factored gravity UDL on beams in kN/m (default 25.0)."
+          },
+          "lateral_x_kn": {
+            "type": "number",
+            "description": "Lateral base shear in +X in kN (default 25.0)."
+          },
+          "p_delta": {
+            "type": "boolean",
+            "description": "Enable iterative P-Delta second-order analysis (default true)."
+          }
+        }
+      }
+    },
+    {
+      "id": "bem_daylight",
+      "label": "BEM & Daylight",
+      "description": "Run ISO 13790 / ISO 52016-1 monthly heat balance, NYCECC 2020 / ASHRAE 90.1 Zone 4A envelope compliance, and BRE Split-Flux Daylight Factor.",
+      "tab": "RevCraft",
+      "panel": "Energy & Daylight",
+      "order": 2,
+      "ui": "both",
+      "params": {
+        "type": "object",
+        "properties": {
+          "preset": {
+            "type": "string",
+            "enum": ["nycecc2020", "ashrae901"],
+            "description": "Prescriptive envelope compliance code preset (default nycecc2020)."
+          }
+        }
+      }
+    },
+    {
+      "id": "schedule_4d5d",
+      "label": "4D/5D CPM & EVM",
+      "description": "Synthesize a 4D/5D Precedence Diagram Method (CPM) construction schedule, critical path, S-curve cashflow, and Earned Value baseline from the active model.",
+      "tab": "RevCraft",
+      "panel": "4D/5D Schedule",
+      "order": 3,
+      "ui": "both",
+      "params": {
+        "type": "object",
+        "properties": {
+          "cci": {
+            "type": "number",
+            "description": "RSMeans / ENR Construction Cost Index multiplier (default 1.0)."
+          }
+        }
+      }
+    },
+    {
+      "id": "engineering_audit",
+      "label": "Full Engineering Audit",
+      "description": "Run all 3 RevCraft analytical solvers (3D FEA + ISO 13790 BEM & Daylight + 4D/5D CPM/EVM) in one pass and generate an executive Markdown report.",
+      "tab": "RevCraft",
+      "panel": "Executive",
+      "order": 4,
+      "ui": "both",
+      "params": {
+        "type": "object",
+        "properties": {
+          "preset": {
+            "type": "string",
+            "enum": ["nycecc2020", "ashrae901"],
+            "description": "Envelope compliance code preset (default nycecc2020)."
+          },
+          "cci": {
+            "type": "number",
+            "description": "Construction Cost Index multiplier (default 1.0)."
+          }
+        }
+      }
+    }
+  ]
+}

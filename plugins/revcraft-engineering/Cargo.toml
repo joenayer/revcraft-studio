@@ -1,0 +1,26 @@
+[workspace]
+
+[package]
+name = "revcraft-engineering"
+version = "0.1.0"
+edition = "2024"
+license = "LicenseRef-Proprietary"
+description = "RevCraft Studio WASM plugin wiring RevCraft 3D FEA, ISO 13790/52016 BEM + BRE Daylight, and 4D/5D CPM/EVM solvers via bimcraft-plugin-sdk."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bimcraft-plugin-sdk = { path = "../../crates/plugin-sdk" }
+revcraft-geom = { path = "../../../revcraft/crates/revcraft-geom" }
+revcraft-bim = { path = "../../../revcraft/crates/revcraft-bim" }
+revcraft-formats = { path = "../../../revcraft/crates/revcraft-formats" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
