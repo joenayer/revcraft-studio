@@ -1,0 +1,1082 @@
+//! Private, self-hostable team cloud worksharing engine for RevCraft Studio.
+//!
+//! Provides Revit Cloud / BIM Collaborate parity without any third-party cloud lock-in:
+//! - Central model hosting with SHA-256 content integrity & atomic on-disk persistence
+//! - Discipline worksets with exclusive borrow/release locking, lease TTLs, and admin force-relinquish
+//! - Incremental delta sync with optimistic concurrency, automatic non-overlapping merge, and explicit conflict resolution
+//! - Immutable revision history & named Publish Snapshots with diffing
+//! - Project-level RBAC (`Admin`, `Editor`, `Reviewer`, `Viewer`)
+
+#![forbid(unsafe_code)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use ring::digest::{Context, SHA256};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Role-based access control levels for a hosted project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Viewer,
+    Reviewer,
+    Editor,
+    Admin,
+}
+
+impl Role {
+    pub const fn can_read_live(self) -> bool {
+        matches!(self, Self::Reviewer | Self::Editor | Self::Admin)
+    }
+
+    pub const fn can_edit(self) -> bool {
+        matches!(self, Self::Editor | Self::Admin)
+    }
+
+    pub const fn can_publish(self) -> bool {
+        matches!(self, Self::Admin)
+    }
+
+    pub const fn can_admin(self) -> bool {
+        matches!(self, Self::Admin)
+    }
+}
+
+/// Canonical BIM element stored in the central model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ElementRecord {
+    pub id: String,
+    pub category: String,
+    pub workset: String,
+    pub properties: BTreeMap<String, Value>,
+    pub updated_at_rev: u64,
+    pub updated_by: String,
+}
+
+/// Active exclusive lease on a workset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorksetLease {
+    pub owner: String,
+    pub acquired_at_s: u64,
+    pub expires_at_s: u64,
+}
+
+/// Discipline workset partitioning elements for concurrent editing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Workset {
+    pub name: String,
+    pub lease: Option<WorksetLease>,
+}
+
+/// Atomic change operation submitted inside a `SyncDelta`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum DeltaOp {
+    Upsert { id: String, category: String, workset: String, properties: BTreeMap<String, Value> },
+    Delete { id: String },
+}
+
+impl DeltaOp {
+    pub fn element_id(&self) -> &str {
+        match self {
+            Self::Upsert { id, .. } | Self::Delete { id } => id,
+        }
+    }
+}
+
+/// Explicit resolution strategy when a `SyncDelta` collides with a newer central revision.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "strategy", rename_all = "snake_case")]
+pub enum ConflictResolution {
+    KeepTheirs,
+    ForceMine,
+    MergeProperties { merged_properties: BTreeMap<String, Value> },
+}
+
+/// Structured conflict returned when two users edit the same element concurrently.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncConflict {
+    pub element_id: String,
+    pub workset: String,
+    pub central_revision: u64,
+    pub central_author: String,
+    pub central_record: Option<ElementRecord>,
+    pub incoming_op: DeltaOp,
+}
+
+/// Immutable history record appended on every successful sync.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RevisionEntry {
+    pub revision: u64,
+    pub parent_revision: u64,
+    pub author: String,
+    pub timestamp_s: u64,
+    pub summary: String,
+    pub ops: Vec<DeltaOp>,
+    pub sha256: String,
+}
+
+/// Named, immutable published milestone snapshot (e.g. `DD-50%`, `IFC-Issue-01`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PublishSnapshot {
+    pub tag: String,
+    pub revision: u64,
+    pub published_by: String,
+    pub published_at_s: u64,
+    pub notes: String,
+    pub sha256: String,
+    pub elements: BTreeMap<String, ElementRecord>,
+}
+
+/// Diff summary between two revisions or snapshots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotDiff {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub modified: Vec<String>,
+}
+
+/// Result of `sync_delta`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncOutcome {
+    pub new_revision: u64,
+    pub sha256: String,
+    pub applied_ops: usize,
+    pub auto_merged_from_rev: Option<u64>,
+}
+
+/// Domain errors for cloud worksharing operations.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WorkshareError {
+    ProjectNotFound(String),
+    ProjectAlreadyExists(String),
+    Unauthorized { user: String, action: &'static str },
+    WorksetNotFound(String),
+    WorksetAlreadyExists(String),
+    WorksetLocked { workset: String, owner: String, expires_at_s: u64 },
+    InvalidBaseRevision { base: u64, current: u64 },
+    Conflicts(Vec<SyncConflict>),
+    SnapshotAlreadyExists(String),
+    SnapshotNotFound(String),
+    InvalidInput(String),
+    Persistence(String),
+}
+
+impl fmt::Display for WorkshareError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ProjectNotFound(id) => write!(f, "project `{id}` not found"),
+            Self::ProjectAlreadyExists(id) => write!(f, "project `{id}` already exists"),
+            Self::Unauthorized { user, action } => write!(f, "user `{user}` is not authorized to {action}"),
+            Self::WorksetNotFound(w) => write!(f, "workset `{w}` not found"),
+            Self::WorksetAlreadyExists(w) => write!(f, "workset `{w}` already exists"),
+            Self::WorksetLocked { workset, owner, expires_at_s } => {
+                write!(f, "workset `{workset}` is borrowed by `{owner}` until epoch {expires_at_s}")
+            }
+            Self::InvalidBaseRevision { base, current } => {
+                write!(f, "base_revision {base} exceeds central revision {current}")
+            }
+            Self::Conflicts(cs) => write!(f, "{} sync conflict(s) require explicit resolution", cs.len()),
+            Self::SnapshotAlreadyExists(t) => write!(f, "publish snapshot `{t}` already exists"),
+            Self::SnapshotNotFound(t) => write!(f, "publish snapshot `{t}` not found"),
+            Self::InvalidInput(msg) => write!(f, "invalid input: {msg}"),
+            Self::Persistence(msg) => write!(f, "persistence error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for WorkshareError {}
+
+/// Hosted central model state for a single project.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostedProject {
+    pub id: String,
+    pub name: String,
+    pub revision: u64,
+    pub members: BTreeMap<String, Role>,
+    pub worksets: BTreeMap<String, Workset>,
+    pub elements: BTreeMap<String, ElementRecord>,
+    pub history: Vec<RevisionEntry>,
+    pub snapshots: BTreeMap<String, PublishSnapshot>,
+}
+
+impl HostedProject {
+    pub fn sha256(&self) -> Result<String, WorkshareError> {
+        compute_elements_sha256(&self.elements)
+    }
+
+    fn require_role(&self, user: &str, check: impl Fn(Role) -> bool, action: &'static str) -> Result<Role, WorkshareError> {
+        match self.members.get(user).copied() {
+            Some(role) if check(role) => Ok(role),
+            _ => Err(WorkshareError::Unauthorized { user: user.to_string(), action }),
+        }
+    }
+
+    fn active_lease(&self, workset: &str, now_s: u64) -> Option<&WorksetLease> {
+        self.worksets.get(workset)?.lease.as_ref().filter(|l| l.expires_at_s > now_s)
+    }
+}
+
+/// Self-hostable central worksharing hub with optional atomic JSON persistence.
+///
+/// **Phase 1 Trust Boundary:** `actor` and `now_s` are caller-supplied; Phase 2's
+/// self-hosted HTTP/WebSocket server will derive both from verified auth tokens and
+/// server wall-clock time before calling into `CentralHub`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CentralHub {
+    pub projects: BTreeMap<String, HostedProject>,
+    #[serde(skip)]
+    storage_path: Option<PathBuf>,
+}
+
+static PERSIST_TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl CentralHub {
+    /// Create an in-memory central hub.
+    pub fn new_in_memory() -> Self {
+        Self::default()
+    }
+
+    /// Open or initialize a file-backed central hub on disk.
+    pub fn open_file(path: impl AsRef<Path>) -> Result<Self, WorkshareError> {
+        let path = path.as_ref().to_path_buf();
+        if path.exists() {
+            let raw = std::fs::read_to_string(&path).map_err(|e| WorkshareError::Persistence(e.to_string()))?;
+            let mut hub: Self = serde_json::from_str(&raw).map_err(|e| WorkshareError::Persistence(e.to_string()))?;
+            hub.storage_path = Some(path);
+            Ok(hub)
+        } else {
+            let hub = Self { projects: BTreeMap::new(), storage_path: Some(path) };
+            hub.persist()?;
+            Ok(hub)
+        }
+    }
+
+    /// Atomically flush hub state to disk (unique temp file + `sync_all` + `rename`) if file-backed.
+    pub fn persist(&self) -> Result<(), WorkshareError> {
+        let Some(ref path) = self.storage_path else {
+            return Ok(());
+        };
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| WorkshareError::Persistence(e.to_string()))?;
+        }
+        let seq = PERSIST_TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("hub");
+        let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
+        let tmp = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
+            _ => PathBuf::from(tmp_name),
+        };
+        let payload = serde_json::to_string_pretty(self).map_err(|e| WorkshareError::Persistence(e.to_string()))?;
+        let write_res = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(payload.as_bytes())?;
+            f.sync_all()?;
+            Ok(())
+        })();
+        if let Err(e) = write_res {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(WorkshareError::Persistence(e.to_string()));
+        }
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(WorkshareError::Persistence(e.to_string()));
+        }
+        Ok(())
+    }
+
+    fn persist_or_rollback_project(&mut self, project_id: &str, prev: Option<HostedProject>) -> Result<(), WorkshareError> {
+        if let Err(err) = self.persist() {
+            match prev {
+                Some(old) => {
+                    self.projects.insert(project_id.to_string(), old);
+                }
+                None => {
+                    self.projects.remove(project_id);
+                }
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    /// Create a new hosted central project with default discipline worksets.
+    pub fn create_project(
+        &mut self,
+        project_id: impl Into<String>,
+        name: impl Into<String>,
+        admin_user: impl Into<String>,
+        now_s: u64,
+    ) -> Result<&HostedProject, WorkshareError> {
+        let id = project_id.into();
+        let name = name.into();
+        let admin = admin_user.into();
+        if id.trim().is_empty() || name.trim().is_empty() || admin.trim().is_empty() {
+            return Err(WorkshareError::InvalidInput("project id, name, and admin user must be non-empty".to_string()));
+        }
+        if self.projects.contains_key(&id) {
+            return Err(WorkshareError::ProjectAlreadyExists(id));
+        }
+
+        let mut members = BTreeMap::new();
+        members.insert(admin.clone(), Role::Admin);
+
+        let mut worksets = BTreeMap::new();
+        for ws in ["Shared Levels & Grids", "Architecture", "Structure", "MEP"] {
+            worksets.insert(ws.to_string(), Workset { name: ws.to_string(), lease: None });
+        }
+
+        let elements = BTreeMap::new();
+        let sha256 = compute_elements_sha256(&elements)?;
+        let project = HostedProject {
+            id: id.clone(),
+            name,
+            revision: 0,
+            members,
+            worksets,
+            elements,
+            history: vec![RevisionEntry {
+                revision: 0,
+                parent_revision: 0,
+                author: admin,
+                timestamp_s: now_s,
+                summary: "Initialized central model".to_string(),
+                ops: Vec::new(),
+                sha256,
+            }],
+            snapshots: BTreeMap::new(),
+        };
+        self.projects.insert(id.clone(), project);
+        self.persist_or_rollback_project(&id, None)?;
+        self.projects.get(&id).ok_or(WorkshareError::ProjectNotFound(id))
+    }
+
+    /// Grant or update a user's RBAC role (requires `Admin`).
+    pub fn set_member_role(
+        &mut self,
+        project_id: &str,
+        actor: &str,
+        target_user: impl Into<String>,
+        role: Role,
+    ) -> Result<(), WorkshareError> {
+        let target = target_user.into();
+        if target.trim().is_empty() {
+            return Err(WorkshareError::InvalidInput("target user must not be empty".to_string()));
+        }
+        let prev = self.projects.get(project_id).cloned();
+        let proj = self.projects.get_mut(project_id).ok_or_else(|| WorkshareError::ProjectNotFound(project_id.to_string()))?;
+        proj.require_role(actor, Role::can_admin, "manage project members")?;
+        // Prevent demoting the sole remaining Admin so the project can never become orphaned.
+        if role != Role::Admin && proj.members.get(&target) == Some(&Role::Admin) {
+            let admin_count = proj.members.values().filter(|&&r| r == Role::Admin).count();
+            if admin_count <= 1 {
+                return Err(WorkshareError::InvalidInput("cannot demote the sole remaining Admin".to_string()));
+            }
+        }
+        proj.members.insert(target, role);
+        self.persist_or_rollback_project(project_id, prev)?;
+        Ok(())
+    }
+
+    /// Add a custom discipline workset (requires `Admin`).
+    pub fn create_workset(&mut self, project_id: &str, actor: &str, workset_name: impl Into<String>) -> Result<(), WorkshareError> {
+        let ws = workset_name.into();
+        if ws.trim().is_empty() {
+            return Err(WorkshareError::InvalidInput("workset name must not be empty".to_string()));
+        }
+        let prev = self.projects.get(project_id).cloned();
+        let proj = self.projects.get_mut(project_id).ok_or_else(|| WorkshareError::ProjectNotFound(project_id.to_string()))?;
+        proj.require_role(actor, Role::can_admin, "create workset")?;
+        if proj.worksets.contains_key(&ws) {
+            return Err(WorkshareError::WorksetAlreadyExists(ws));
+        }
+        proj.worksets.insert(ws.clone(), Workset { name: ws, lease: None });
+        self.persist_or_rollback_project(project_id, prev)?;
+        Ok(())
+    }
+
+    /// Borrow (exclusively lock) a workset for `ttl_s` seconds (requires `Editor` or `Admin`).
+    pub fn borrow_workset(
+        &mut self,
+        project_id: &str,
+        actor: &str,
+        workset: &str,
+        now_s: u64,
+        ttl_s: u64,
+    ) -> Result<WorksetLease, WorkshareError> {
+        if ttl_s == 0 {
+            return Err(WorkshareError::InvalidInput("lease ttl_s must be > 0".to_string()));
+        }
+        let prev = self.projects.get(project_id).cloned();
+        let proj = self.projects.get_mut(project_id).ok_or_else(|| WorkshareError::ProjectNotFound(project_id.to_string()))?;
+        proj.require_role(actor, Role::can_edit, "borrow workset")?;
+        if let Some(active) = proj.active_lease(workset, now_s)
+            && active.owner != actor
+        {
+            return Err(WorkshareError::WorksetLocked {
+                workset: workset.to_string(),
+                owner: active.owner.clone(),
+                expires_at_s: active.expires_at_s,
+            });
+        }
+        let ws = proj.worksets.get_mut(workset).ok_or_else(|| WorkshareError::WorksetNotFound(workset.to_string()))?;
+        let lease = WorksetLease { owner: actor.to_string(), acquired_at_s: now_s, expires_at_s: now_s.saturating_add(ttl_s) };
+        ws.lease = Some(lease.clone());
+        self.persist_or_rollback_project(project_id, prev)?;
+        Ok(lease)
+    }
+
+    /// Relinquish a borrowed workset (owner or `Admin` force-relinquish).
+    pub fn release_workset(&mut self, project_id: &str, actor: &str, workset: &str, force: bool) -> Result<(), WorkshareError> {
+        let prev = self.projects.get(project_id).cloned();
+        let proj = self.projects.get_mut(project_id).ok_or_else(|| WorkshareError::ProjectNotFound(project_id.to_string()))?;
+        let role = proj.require_role(actor, Role::can_edit, "release workset")?;
+        let ws = proj.worksets.get_mut(workset).ok_or_else(|| WorkshareError::WorksetNotFound(workset.to_string()))?;
+        if let Some(ref lease) = ws.lease
+            && lease.owner != actor
+            && !(force && role.can_admin())
+        {
+            return Err(WorkshareError::Unauthorized { user: actor.to_string(), action: "force-relinquish another user's workset" });
+        }
+        ws.lease = None;
+        self.persist_or_rollback_project(project_id, prev)?;
+        Ok(())
+    }
+
+    /// Synchronize an incremental `DeltaOp` batch against `base_revision`.
+    ///
+    /// - Enforces RBAC (`Editor` or `Admin`) and active workset leases.
+    /// - Automatically merges non-overlapping edits made since `base_revision`.
+    /// - Returns `WorkshareError::Conflicts` on same-element concurrent edits unless an explicit
+    ///   `ConflictResolution` is provided for that element ID.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_delta(
+        &mut self,
+        project_id: &str,
+        actor: &str,
+        base_revision: u64,
+        summary: impl Into<String>,
+        ops: Vec<DeltaOp>,
+        resolutions: &BTreeMap<String, ConflictResolution>,
+        now_s: u64,
+    ) -> Result<SyncOutcome, WorkshareError> {
+        if ops.is_empty() {
+            return Err(WorkshareError::InvalidInput("sync delta must contain at least one operation".to_string()));
+        }
+        let prev = self.projects.get(project_id).cloned();
+        let proj = self.projects.get_mut(project_id).ok_or_else(|| WorkshareError::ProjectNotFound(project_id.to_string()))?;
+        proj.require_role(actor, Role::can_edit, "sync changes to central model")?;
+        if base_revision > proj.revision {
+            return Err(WorkshareError::InvalidBaseRevision { base: base_revision, current: proj.revision });
+        }
+
+        // Validate workset existence & active borrow locks for every touched element
+        // (including BOTH the existing element's current workset and the target workset on Upsert).
+        let mut seen_ids = BTreeSet::new();
+        for op in &ops {
+            let eid = op.element_id();
+            if eid.trim().is_empty() {
+                return Err(WorkshareError::InvalidInput("element id must not be empty".to_string()));
+            }
+            if !seen_ids.insert(eid.to_string()) {
+                return Err(WorkshareError::InvalidInput(format!("duplicate element id `{eid}` in single sync batch")));
+            }
+            let mut worksets_to_check: Vec<&str> = Vec::with_capacity(2);
+            match op {
+                DeltaOp::Upsert { id, workset, .. } => {
+                    if !proj.worksets.contains_key(workset) {
+                        return Err(WorkshareError::WorksetNotFound(workset.clone()));
+                    }
+                    worksets_to_check.push(workset.as_str());
+                    if let Some(existing) = proj.elements.get(id)
+                        && existing.workset != *workset
+                    {
+                        worksets_to_check.push(existing.workset.as_str());
+                    }
+                }
+                DeltaOp::Delete { id } => {
+                    if let Some(existing) = proj.elements.get(id) {
+                        worksets_to_check.push(existing.workset.as_str());
+                    }
+                }
+            }
+            for ws_name in worksets_to_check {
+                if let Some(active) = proj.active_lease(ws_name, now_s)
+                    && active.owner != actor
+                {
+                    return Err(WorkshareError::WorksetLocked {
+                        workset: ws_name.to_string(),
+                        owner: active.owner.clone(),
+                        expires_at_s: active.expires_at_s,
+                    });
+                }
+            }
+        }
+
+        // Collect all element IDs mutated in central since `base_revision`.
+        let mut mutated_since_base: BTreeMap<String, (u64, String)> = BTreeMap::new();
+        for entry in proj.history.iter().filter(|h| h.revision > base_revision) {
+            for hop in &entry.ops {
+                mutated_since_base.insert(hop.element_id().to_string(), (entry.revision, entry.author.clone()));
+            }
+        }
+
+        // Detect conflicts and stage resolved ops atomically.
+        let mut conflicts = Vec::new();
+        let mut staged_ops = Vec::new();
+        for op in ops {
+            let eid = op.element_id().to_string();
+            if let Some((central_rev, central_author)) = mutated_since_base.get(&eid) {
+                match resolutions.get(&eid) {
+                    None => {
+                        let existing = proj.elements.get(&eid).cloned();
+                        let ws = existing
+                            .as_ref()
+                            .map(|e| e.workset.clone())
+                            .or_else(|| match &op {
+                                DeltaOp::Upsert { workset, .. } => Some(workset.clone()),
+                                DeltaOp::Delete { .. } => None,
+                            })
+                            .unwrap_or_default();
+                        conflicts.push(SyncConflict {
+                            element_id: eid,
+                            workset: ws,
+                            central_revision: *central_rev,
+                            central_author: central_author.clone(),
+                            central_record: existing,
+                            incoming_op: op,
+                        });
+                    }
+                    Some(ConflictResolution::KeepTheirs) => {
+                        // Drop incoming op for this element.
+                    }
+                    Some(ConflictResolution::ForceMine) => {
+                        staged_ops.push(op);
+                    }
+                    Some(ConflictResolution::MergeProperties { merged_properties }) => match op {
+                        DeltaOp::Upsert { id, category, workset, .. } => {
+                            staged_ops.push(DeltaOp::Upsert { id, category, workset, properties: merged_properties.clone() });
+                        }
+                        DeltaOp::Delete { .. } => {
+                            return Err(WorkshareError::InvalidInput(format!(
+                                "cannot use MergeProperties resolution on Delete for `{eid}`"
+                            )));
+                        }
+                    },
+                }
+            } else {
+                staged_ops.push(op);
+            }
+        }
+
+        if !conflicts.is_empty() {
+            return Err(WorkshareError::Conflicts(conflicts));
+        }
+
+        let parent_revision = proj.revision;
+        if staged_ops.is_empty() {
+            let sha256 = proj.sha256()?;
+            return Ok(SyncOutcome {
+                new_revision: parent_revision,
+                sha256,
+                applied_ops: 0,
+                auto_merged_from_rev: (base_revision < parent_revision).then_some(base_revision),
+            });
+        }
+        let new_revision =
+            parent_revision.checked_add(1).ok_or_else(|| WorkshareError::InvalidInput("central revision counter overflow".to_string()))?;
+        for op in &staged_ops {
+            match op {
+                DeltaOp::Upsert { id, category, workset, properties } => {
+                    proj.elements.insert(
+                        id.clone(),
+                        ElementRecord {
+                            id: id.clone(),
+                            category: category.clone(),
+                            workset: workset.clone(),
+                            properties: properties.clone(),
+                            updated_at_rev: new_revision,
+                            updated_by: actor.to_string(),
+                        },
+                    );
+                }
+                DeltaOp::Delete { id } => {
+                    proj.elements.remove(id);
+                }
+            }
+        }
+
+        let sha256 = proj.sha256()?;
+        let applied_ops = staged_ops.len();
+        proj.revision = new_revision;
+        proj.history.push(RevisionEntry {
+            revision: new_revision,
+            parent_revision,
+            author: actor.to_string(),
+            timestamp_s: now_s,
+            summary: summary.into(),
+            ops: staged_ops,
+            sha256: sha256.clone(),
+        });
+        self.persist_or_rollback_project(project_id, prev)?;
+
+        Ok(SyncOutcome {
+            new_revision,
+            sha256,
+            applied_ops,
+            auto_merged_from_rev: (base_revision < parent_revision).then_some(base_revision),
+        })
+    }
+
+    /// Freeze an immutable named Publish Snapshot at the current central revision (`Admin` only).
+    pub fn publish_snapshot(
+        &mut self,
+        project_id: &str,
+        actor: &str,
+        tag: impl Into<String>,
+        notes: impl Into<String>,
+        now_s: u64,
+    ) -> Result<PublishSnapshot, WorkshareError> {
+        let tag = tag.into();
+        if tag.trim().is_empty() {
+            return Err(WorkshareError::InvalidInput("snapshot tag must not be empty".to_string()));
+        }
+        let prev = self.projects.get(project_id).cloned();
+        let proj = self.projects.get_mut(project_id).ok_or_else(|| WorkshareError::ProjectNotFound(project_id.to_string()))?;
+        proj.require_role(actor, Role::can_publish, "publish snapshot")?;
+        if proj.snapshots.contains_key(&tag) {
+            return Err(WorkshareError::SnapshotAlreadyExists(tag));
+        }
+        let snap = PublishSnapshot {
+            tag: tag.clone(),
+            revision: proj.revision,
+            published_by: actor.to_string(),
+            published_at_s: now_s,
+            notes: notes.into(),
+            sha256: proj.sha256()?,
+            elements: proj.elements.clone(),
+        };
+        proj.snapshots.insert(tag, snap.clone());
+        self.persist_or_rollback_project(project_id, prev)?;
+        Ok(snap)
+    }
+
+    /// Read live central elements (requires `Reviewer`, `Editor`, or `Admin`; `Viewer` is denied live state).
+    pub fn read_live_model(&self, project_id: &str, actor: &str) -> Result<(u64, &BTreeMap<String, ElementRecord>), WorkshareError> {
+        let proj = self.projects.get(project_id).ok_or_else(|| WorkshareError::ProjectNotFound(project_id.to_string()))?;
+        proj.require_role(actor, Role::can_read_live, "read live work-in-progress model")?;
+        Ok((proj.revision, &proj.elements))
+    }
+
+    /// Read a published milestone snapshot (allowed for all project members including `Viewer`).
+    pub fn read_snapshot(&self, project_id: &str, actor: &str, tag: &str) -> Result<&PublishSnapshot, WorkshareError> {
+        let proj = self.projects.get(project_id).ok_or_else(|| WorkshareError::ProjectNotFound(project_id.to_string()))?;
+        proj.require_role(actor, |_| true, "read published snapshot")?;
+        proj.snapshots.get(tag).ok_or_else(|| WorkshareError::SnapshotNotFound(tag.to_string()))
+    }
+
+    /// Compute added, removed, and modified element IDs between two published snapshots.
+    pub fn diff_snapshots(&self, project_id: &str, actor: &str, from_tag: &str, to_tag: &str) -> Result<SnapshotDiff, WorkshareError> {
+        let a = self.read_snapshot(project_id, actor, from_tag)?;
+        let b = self.read_snapshot(project_id, actor, to_tag)?;
+        let mut added = Vec::new();
+        let mut removed = Vec::new();
+        let mut modified = Vec::new();
+        for (id, rec_b) in &b.elements {
+            match a.elements.get(id) {
+                None => added.push(id.clone()),
+                Some(rec_a)
+                    if rec_a.category != rec_b.category || rec_a.properties != rec_b.properties || rec_a.workset != rec_b.workset =>
+                {
+                    modified.push(id.clone());
+                }
+                Some(_) => {}
+            }
+        }
+        for id in a.elements.keys() {
+            if !b.elements.contains_key(id) {
+                removed.push(id.clone());
+            }
+        }
+        Ok(SnapshotDiff { added, removed, modified })
+    }
+}
+
+fn compute_elements_sha256(elements: &BTreeMap<String, ElementRecord>) -> Result<String, WorkshareError> {
+    let bytes = serde_json::to_vec(elements).map_err(|e| WorkshareError::Persistence(format!("sha256 serialization failed: {e}")))?;
+    let mut ctx = Context::new(&SHA256);
+    ctx.update(&bytes);
+    let digest = ctx.finish();
+    let mut hex = String::with_capacity(64);
+    for b in digest.as_ref() {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok(hex)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn props(pairs: &[(&str, Value)]) -> BTreeMap<String, Value> {
+        pairs.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect()
+    }
+
+    #[test]
+    fn multi_user_workset_borrowing_auto_merge_and_conflict_resolution() {
+        let mut hub = CentralHub::new_in_memory();
+        hub.create_project("p1", "Brooklyn Tower", "alice", 1000).unwrap();
+        hub.set_member_role("p1", "alice", "bob", Role::Editor).unwrap();
+        hub.set_member_role("p1", "alice", "carol", Role::Editor).unwrap();
+
+        // Bob borrows Architecture, Carol borrows Structure -> both succeed
+        hub.borrow_workset("p1", "bob", "Architecture", 1001, 600).unwrap();
+        hub.borrow_workset("p1", "carol", "Structure", 1002, 600).unwrap();
+
+        // Carol cannot borrow Architecture while Bob's lease is active
+        let err = hub.borrow_workset("p1", "carol", "Architecture", 1050, 600).unwrap_err();
+        assert!(matches!(err, WorkshareError::WorksetLocked { ref owner, .. } if owner == "bob"));
+
+        // Bob syncs Wall-1 at base_revision 0 -> rev 1
+        let r1 = hub
+            .sync_delta(
+                "p1",
+                "bob",
+                0,
+                "Add exterior wall",
+                vec![DeltaOp::Upsert {
+                    id: "wall-1".into(),
+                    category: "Wall".into(),
+                    workset: "Architecture".into(),
+                    properties: props(&[("length_m", json!(10.0)), ("thickness_mm", json!(200))]),
+                }],
+                &BTreeMap::new(),
+                1060,
+            )
+            .unwrap();
+        assert_eq!(r1.new_revision, 1);
+
+        // Carol syncs Column-1 anchored to stale base_revision 0 -> non-overlapping auto-merge succeeds at rev 2!
+        let r2 = hub
+            .sync_delta(
+                "p1",
+                "carol",
+                0,
+                "Add corner column",
+                vec![DeltaOp::Upsert {
+                    id: "col-1".into(),
+                    category: "Column".into(),
+                    workset: "Structure".into(),
+                    properties: props(&[("section", json!("W14x90"))]),
+                }],
+                &BTreeMap::new(),
+                1070,
+            )
+            .unwrap();
+        assert_eq!(r2.new_revision, 2);
+        assert_eq!(r2.auto_merged_from_rev, Some(0));
+
+        // Bob relinquishes Architecture so Carol can attempt an edit on Wall-1 from stale rev 1
+        hub.release_workset("p1", "bob", "Architecture", false).unwrap();
+
+        // Alice updates Wall-1 at rev 2 -> rev 3
+        let r3 = hub
+            .sync_delta(
+                "p1",
+                "alice",
+                2,
+                "Increase wall thickness to 250mm",
+                vec![DeltaOp::Upsert {
+                    id: "wall-1".into(),
+                    category: "Wall".into(),
+                    workset: "Architecture".into(),
+                    properties: props(&[("length_m", json!(10.0)), ("thickness_mm", json!(250))]),
+                }],
+                &BTreeMap::new(),
+                1080,
+            )
+            .unwrap();
+        assert_eq!(r3.new_revision, 3);
+
+        // Carol tries to update Wall-1 from stale rev 1 -> structured SyncConflict (never silent overwrite!)
+        let conflict_err = hub
+            .sync_delta(
+                "p1",
+                "carol",
+                1,
+                "Set fire rating",
+                vec![DeltaOp::Upsert {
+                    id: "wall-1".into(),
+                    category: "Wall".into(),
+                    workset: "Architecture".into(),
+                    properties: props(&[("length_m", json!(10.0)), ("fire_rating_hr", json!(2))]),
+                }],
+                &BTreeMap::new(),
+                1090,
+            )
+            .unwrap_err();
+        assert!(matches!(conflict_err, WorkshareError::Conflicts(ref cs) if cs.len() == 1 && cs[0].element_id == "wall-1"));
+
+        // Carol resolves explicitly via MergeProperties -> rev 4 preserves both thickness_mm=250 & fire_rating_hr=2
+        let mut resolutions = BTreeMap::new();
+        resolutions.insert(
+            "wall-1".to_string(),
+            ConflictResolution::MergeProperties {
+                merged_properties: props(&[("length_m", json!(10.0)), ("thickness_mm", json!(250)), ("fire_rating_hr", json!(2))]),
+            },
+        );
+        let r4 = hub
+            .sync_delta(
+                "p1",
+                "carol",
+                1,
+                "Merge wall thickness and fire rating",
+                vec![DeltaOp::Upsert {
+                    id: "wall-1".into(),
+                    category: "Wall".into(),
+                    workset: "Architecture".into(),
+                    properties: props(&[]),
+                }],
+                &resolutions,
+                1095,
+            )
+            .unwrap();
+        assert_eq!(r4.new_revision, 4);
+        let (_, live) = hub.read_live_model("p1", "alice").unwrap();
+        assert_eq!(live["wall-1"].properties["thickness_mm"], json!(250));
+        assert_eq!(live["wall-1"].properties["fire_rating_hr"], json!(2));
+    }
+
+    #[test]
+    fn rbac_publish_snapshots_diff_and_atomic_disk_persistence() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_path = dir.path().join("central_hub.json");
+
+        {
+            let mut hub = CentralHub::open_file(&store_path).unwrap();
+            hub.create_project("p2", "Civic Hall", "admin", 2000).unwrap();
+            hub.set_member_role("p2", "admin", "viewer", Role::Viewer).unwrap();
+            hub.set_member_role("p2", "admin", "reviewer", Role::Reviewer).unwrap();
+
+            // Viewer cannot read live WIP model or sync
+            assert!(matches!(hub.read_live_model("p2", "viewer"), Err(WorkshareError::Unauthorized { .. })));
+            // Reviewer can read live WIP model, cannot edit
+            assert!(hub.read_live_model("p2", "reviewer").is_ok());
+            assert!(matches!(hub.borrow_workset("p2", "reviewer", "Architecture", 2001, 300), Err(WorkshareError::Unauthorized { .. })));
+
+            hub.sync_delta(
+                "p2",
+                "admin",
+                0,
+                "Add initial slab",
+                vec![DeltaOp::Upsert {
+                    id: "floor-1".into(),
+                    category: "Floor".into(),
+                    workset: "Architecture".into(),
+                    properties: props(&[("area_m2", json!(120.0))]),
+                }],
+                &BTreeMap::new(),
+                2010,
+            )
+            .unwrap();
+            hub.publish_snapshot("p2", "admin", "SD-100", "Schematic Design issue", 2020).unwrap();
+
+            hub.sync_delta(
+                "p2",
+                "admin",
+                1,
+                "Update slab & add beam",
+                vec![
+                    DeltaOp::Upsert {
+                        id: "floor-1".into(),
+                        category: "Floor".into(),
+                        workset: "Architecture".into(),
+                        properties: props(&[("area_m2", json!(135.0))]),
+                    },
+                    DeltaOp::Upsert {
+                        id: "beam-1".into(),
+                        category: "Beam".into(),
+                        workset: "Structure".into(),
+                        properties: props(&[("span_m", json!(8.5))]),
+                    },
+                ],
+                &BTreeMap::new(),
+                2030,
+            )
+            .unwrap();
+            hub.publish_snapshot("p2", "admin", "DD-50", "Design Development 50%", 2040).unwrap();
+        }
+
+        // Reload from disk and verify Viewer can read snapshots & diff them
+        let reloaded = CentralHub::open_file(&store_path).unwrap();
+        let snap1 = reloaded.read_snapshot("p2", "viewer", "SD-100").unwrap();
+        assert_eq!(snap1.revision, 1);
+        assert_eq!(snap1.elements.len(), 1);
+
+        let diff = reloaded.diff_snapshots("p2", "viewer", "SD-100", "DD-50").unwrap();
+        assert_eq!(diff.added, vec!["beam-1"]);
+        assert_eq!(diff.modified, vec!["floor-1"]);
+        assert!(diff.removed.is_empty());
+    }
+
+    #[test]
+    fn expired_lease_reclaims_and_admin_can_force_relinquish() {
+        let mut hub = CentralHub::new_in_memory();
+        hub.create_project("p3", "Lab", "admin", 100).unwrap();
+        hub.set_member_role("p3", "admin", "eng1", Role::Editor).unwrap();
+        hub.set_member_role("p3", "admin", "eng2", Role::Editor).unwrap();
+
+        hub.borrow_workset("p3", "eng1", "MEP", 100, 60).unwrap();
+        // After expiry (t=161), eng2 cleanly reclaims the workset
+        let lease = hub.borrow_workset("p3", "eng2", "MEP", 161, 600).unwrap();
+        assert_eq!(lease.owner, "eng2");
+
+        // eng1 cannot force-release eng2's lock, but admin can
+        assert!(matches!(hub.release_workset("p3", "eng1", "MEP", true), Err(WorkshareError::Unauthorized { .. })));
+        hub.release_workset("p3", "admin", "MEP", true).unwrap();
+        assert!(hub.projects["p3"].worksets["MEP"].lease.is_none());
+    }
+
+    #[test]
+    fn prevents_cross_workset_lock_bypass_and_covers_conflicts_rbac_and_sha256() {
+        let mut hub = CentralHub::new_in_memory();
+        hub.create_project("p4", "Security Tower", "admin", 500).unwrap();
+        hub.set_member_role("p4", "admin", "bob", Role::Editor).unwrap();
+        hub.set_member_role("p4", "admin", "carol", Role::Editor).unwrap();
+
+        // Sole admin cannot demote themselves
+        assert!(matches!(hub.set_member_role("p4", "admin", "admin", Role::Editor), Err(WorkshareError::InvalidInput(_))));
+        // Editor cannot publish snapshot (Admin-only per spec)
+        assert!(matches!(hub.publish_snapshot("p4", "bob", "V1", "nope", 501), Err(WorkshareError::Unauthorized { .. })));
+        // Input validation edge cases
+        assert!(matches!(hub.borrow_workset("p4", "bob", "Architecture", 501, 0), Err(WorkshareError::InvalidInput(_))));
+        assert!(matches!(hub.create_workset("p4", "admin", "Architecture"), Err(WorkshareError::WorksetAlreadyExists(_))));
+        assert!(matches!(hub.sync_delta("p4", "bob", 0, "empty", vec![], &BTreeMap::new(), 502), Err(WorkshareError::InvalidInput(_))));
+        assert!(matches!(
+            hub.sync_delta("p4", "bob", 99, "future base", vec![DeltaOp::Delete { id: "x".into() }], &BTreeMap::new(), 502),
+            Err(WorkshareError::InvalidBaseRevision { base: 99, current: 0 })
+        ));
+        assert!(matches!(
+            hub.sync_delta(
+                "p4",
+                "bob",
+                0,
+                "dup id",
+                vec![DeltaOp::Delete { id: "x".into() }, DeltaOp::Delete { id: "x".into() }],
+                &BTreeMap::new(),
+                502
+            ),
+            Err(WorkshareError::InvalidInput(_))
+        ));
+
+        // Bob borrows Architecture and creates wall-9
+        hub.borrow_workset("p4", "bob", "Architecture", 505, 600).unwrap();
+        let r1 = hub
+            .sync_delta(
+                "p4",
+                "bob",
+                0,
+                "Add wall-9",
+                vec![DeltaOp::Upsert {
+                    id: "wall-9".into(),
+                    category: "Wall".into(),
+                    workset: "Architecture".into(),
+                    properties: props(&[("height_m", json!(3.0))]),
+                }],
+                &BTreeMap::new(),
+                510,
+            )
+            .unwrap();
+        assert_eq!(r1.sha256.len(), 64);
+
+        // P0 REGRESSION: Carol MUST NOT steal wall-9 by upserting it into unlocked Structure workset!
+        let steal = hub.sync_delta(
+            "p4",
+            "carol",
+            1,
+            "Attempt lock bypass via workset move",
+            vec![DeltaOp::Upsert {
+                id: "wall-9".into(),
+                category: "Wall".into(),
+                workset: "Structure".into(),
+                properties: props(&[("height_m", json!(99.0))]),
+            }],
+            &BTreeMap::new(),
+            520,
+        );
+        assert!(
+            matches!(steal, Err(WorkshareError::WorksetLocked { ref workset, ref owner, .. }) if workset == "Architecture" && owner == "bob")
+        );
+
+        // Bob releases Architecture; test KeepTheirs (no empty revision bump), MergeProperties on Delete error, ForceMine Delete
+        hub.release_workset("p4", "bob", "Architecture", false).unwrap();
+        let mut keep = BTreeMap::new();
+        keep.insert("wall-9".to_string(), ConflictResolution::KeepTheirs);
+        let noop = hub
+            .sync_delta(
+                "p4",
+                "carol",
+                0,
+                "Keep theirs",
+                vec![DeltaOp::Upsert {
+                    id: "wall-9".into(),
+                    category: "Wall".into(),
+                    workset: "Architecture".into(),
+                    properties: props(&[("height_m", json!(4.0))]),
+                }],
+                &keep,
+                530,
+            )
+            .unwrap();
+        assert_eq!(noop.new_revision, 1);
+        assert_eq!(noop.applied_ops, 0);
+        assert_eq!(noop.sha256, r1.sha256);
+
+        let mut bad_merge = BTreeMap::new();
+        bad_merge.insert("wall-9".to_string(), ConflictResolution::MergeProperties { merged_properties: BTreeMap::new() });
+        assert!(matches!(
+            hub.sync_delta("p4", "carol", 0, "bad merge on delete", vec![DeltaOp::Delete { id: "wall-9".into() }], &bad_merge, 531),
+            Err(WorkshareError::InvalidInput(_))
+        ));
+
+        // Publish S1, change category of wall-9 & add col-1, publish S2 (duplicate tag rejected), then delete wall-9 & publish S3
+        hub.publish_snapshot("p4", "admin", "S1", "first", 540).unwrap();
+        assert!(matches!(hub.publish_snapshot("p4", "admin", "S1", "dup", 541), Err(WorkshareError::SnapshotAlreadyExists(_))));
+
+        let r2 = hub
+            .sync_delta(
+                "p4",
+                "bob",
+                1,
+                "Change category",
+                vec![DeltaOp::Upsert {
+                    id: "wall-9".into(),
+                    category: "CurtainWall".into(),
+                    workset: "Architecture".into(),
+                    properties: props(&[("height_m", json!(3.0))]),
+                }],
+                &BTreeMap::new(),
+                545,
+            )
+            .unwrap();
+        assert_ne!(r2.sha256, r1.sha256);
+        hub.publish_snapshot("p4", "admin", "S2", "category changed", 550).unwrap();
+        let d12 = hub.diff_snapshots("p4", "admin", "S1", "S2").unwrap();
+        assert_eq!(d12.modified, vec!["wall-9"]);
+
+        let mut force = BTreeMap::new();
+        force.insert("wall-9".to_string(), ConflictResolution::ForceMine);
+        hub.sync_delta("p4", "carol", 0, "Force delete wall-9", vec![DeltaOp::Delete { id: "wall-9".into() }], &force, 555).unwrap();
+        hub.publish_snapshot("p4", "admin", "S3", "deleted", 560).unwrap();
+        let d23 = hub.diff_snapshots("p4", "admin", "S2", "S3").unwrap();
+        assert_eq!(d23.removed, vec!["wall-9"]);
+    }
+}

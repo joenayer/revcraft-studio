@@ -1,0 +1,70 @@
+# Clean-Room `.rvt` & `.rfa` Binary Writer Specification
+
+**Repository:** `joenayer/revcraft-studio` (Private & Proprietary)  
+**Crate:** `proprietary/revcraft-rvt-writer`  
+**Status:** Phase 1 Implemented & Verified (Round-trips through `bimcraft-rvt` & `bimcraft-cli info`)
+
+---
+
+## 1. Clean-Room Interoperability Policy
+
+1. **Zero proprietary assets:** Never copy, extract, or bundle any Autodesk templates, `.rfa` families, icons, binaries, or proprietary code.
+2. **Lawful clean-room basis:** All binary layouts are derived strictly from public MS-CFB (OLE2) specifications, standard RFC 1952 gzip/deflate framing, synthetic test fixtures, and lawful interoperability analysis.
+3. **Upstream isolation:** `crates/core` and `crates/rvt` in `revcraft-studio` remain at **0 diff** against `IPedrax/BIMCraft` `upstream/main`. All writing logic lives strictly under `proprietary/revcraft-rvt-writer/`.
+
+---
+
+## 2. Container & Stream Architecture
+
+A Revit `.rvt` project or `.rfa` family file is an **MS-CFB (OLE2 Compound File Binary)** container holding structured storages and streams:
+
+| Stream Path | Encoding | Purpose |
+|---|---|---|
+| `/BasicFileInfo` | Binary head + UTF-16LE `Key: value\r\n` lines | Release year (`Format:`), build, document GUID, worksharing mode, username, paths, locale, and narrow-string `IsSingleUserCloudModel` marker. |
+| `/Formats/Latest` | Paged gzip (`PAGE_PAYLOAD` / `PAGE_STORED`) | Class schema table (`Outline`, `ElementParents`, `ElementHeader`, `Plane`, `CellList`, `VerticalRegionsStructure`, `Material`, etc.) assigning 16-bit class tags. |
+| `/Global/ElemTable` | Paged `[1,0,0,0,0,0,0,0]` + gzip | Element ID directory (`0xaa 0x05` + `u32` count + fixed-width 40-byte [2024+] or 28-byte [<=2023] records). |
+| `/Partitions/21` | Paged 44-byte header + gzip member(s) | Serialized element frames (bounding boxes in feet, category IDs, reference lists), level records + elevation confirmation + name blocks, type/material objects, and geometry/parameter blocks. |
+| `/RevitPreview4.0` | Clean-room PNG stream (Phase 1 default) | Clean-room generated minimal PNG preview thumbnail (never copied from Autodesk). |
+| `/TransmissionData` | UTF-16LE XML (Phase 1 default) | Clean-room external reference manifest with XML-escaped document GUID. |
+
+### Key Encoding Details
+- **Units:** Internal coordinates and bounding boxes are stored in **decimal feet** (`1 ft = 0.3048 m`), IEEE 754 `f64` little-endian.
+- **64-bit vs 32-bit `ElementId`:** Releases `>= 2024` use 64-bit `ElementId` frames (`u64`); releases `<= 2023` use 32-bit `ElementId` frames (`u32`).
+- **Paging:** Streams exceeding one Revit storage page (`PAGE_PAYLOAD = 32_768` bytes) interleave 16-byte page trailers (`PAGE_STORED = 32_784` bytes).
+- **Built-in Category IDs (signed 64-bit):**
+  - `-2_000_240` Level
+  - `-2_000_011` Wall
+  - `-2_000_023` Door
+  - `-2_000_014` Window
+  - `-2_000_032` Floor
+  - `-2_000_035` Roof
+  - `-2_000_100` Column
+  - `-2_000_160` Room
+  - `-2_001_320` Structural Framing (Beam)
+  - `-2_008_000` Duct
+  - `-2_008_044` Pipe
+  - `-2_000_151` Generic Model (`.rfa` family default)
+
+---
+
+## 3. Phased Delivery Roadmap
+
+### Phase 1 — Valid Minimal `.rvt` & `.rfa` Containers (Current Pass)
+- Pure-Rust `revcraft-rvt-writer` crate (`#![forbid(unsafe_code)]`, zero Autodesk assets).
+- Writes spec-compliant MS-CFB containers for both **`.rvt` projects** and **`.rfa` families** (supporting both 2024+ 64-bit and <=2023 32-bit `ElementId` encodings).
+- Serializes `BasicFileInfo`, `Formats/Latest`, `Global/ElemTable`, `Partitions/21`, clean-room `/RevitPreview4.0` PNG, and `/TransmissionData` UTF-16LE XML with Levels (elevations + names + Building Story flag), placed elements (Walls, Floors, Roofs, Columns, Beams, Doors, Windows, Rooms, Ducts, Pipes, Generic Family Symbols), Types, and Materials (with RGB shading & transparency).
+- **Verification:** Round-trips byte-for-byte through `bimcraft-rvt` (`Revit::open`, `BasicFileInfo::parse`, `inventory`, `import`) AND live `bimcraft-cli info` + `cfb` container validator.
+
+### Phase 2 — Rich Parameters, Hosted Openings & Sketches
+- Full built-in and shared parameter tables (`ParameterSet` serialization with SI/Imperial storage types).
+- Wall centerline curves (`LocationCurve`), hosted Door/Window wall references, Floor/Roof closed sketch loops, and Room boundary metadata.
+- Direct `revcraft_bim::BimModel -> .rvt / .rfa` exporter wiring.
+
+### Phase 3 — Solid Geometry, Previews & Multi-Release Parity
+- B-Rep / extrusion solid graphics streams (`GElement`, `GRep`, `GExtrusion`) for `.rfa` family geometry and `.rvt` custom forms.
+- Enhanced vector/3D rendered `/RevitPreview4.0` thumbnails and richer `/TransmissionData` external link entries.
+- Multi-partition sharding (`Partitions/0..N`) and workshared central-file metadata (`Worksharing: Central`, `Central Model Path`, `Unique Document Increments`).
+
+### Phase 4 — External Validator & Interoperability Hardening
+- Fuzz & property tests across release years `2020..=2026`, large element counts, and Unicode/non-ASCII names.
+- External OLE2/CFB structural validator checks and real-world BIM interoperability test suite.

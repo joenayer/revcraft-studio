@@ -1,0 +1,14 @@
+[package]
+name = "revcraft-rvt-writer"
+version = "0.1.0"
+edition = "2024"
+license = "LicenseRef-Proprietary"
+description = "Clean-room pure-Rust .rvt project and .rfa family binary container writer for RevCraft Studio."
+
+[dependencies]
+cfb = "0.17"
+flate2 = "1"
+
+[dev-dependencies]
+bimcraft-rvt = { path = "../../crates/rvt" }
+tempfile = "3"
