@@ -495,12 +495,64 @@
       }
     },
     {
+      "id": "clash_lint_audit",
+      "label": "3D Clash & BIM Lint Audit",
+      "description": "Run deterministic analytical 3D OBB-SAT clash detection (hard clashes + 50 mm MEP-to-structure clearance) and BIM invariant lint across architectural, structural, and MEP elements.",
+      "tab": "RevCraft",
+      "panel": "Coordination",
+      "order": 15,
+      "ui": "both",
+      "params": {
+        "type": "object",
+        "properties": {
+          "include_mep": {
+            "type": "boolean",
+            "description": "Include ducts and pipes in clash & lint checks (default true)."
+          },
+          "min_overlap_m3": {
+            "type": "number",
+            "minimum": 0.0,
+            "maximum": 10.0,
+            "description": "Minimum 3D overlap volume in m^3 to report as a clash (0..10, default 0.0001)."
+          }
+        }
+      }
+    },
+    {
+      "id": "pdf_sheet_export",
+      "label": "Vector PDF Sheet Export",
+      "description": "Export a crisp compressed vector PDF architectural floor plan sheet (walls, openings, columns, rooms) with title block and schedule table.",
+      "tab": "RevCraft",
+      "panel": "Drawings",
+      "order": 16,
+      "ui": "both",
+      "params": {
+        "type": "object",
+        "properties": {
+          "sheet_size": {
+            "type": "string",
+            "enum": ["arch-d", "ansi-d", "a1", "a3"],
+            "description": "Landscape architectural/ISO sheet size: arch-d, ansi-d, a1, or a3 (default arch-d)."
+          },
+          "level": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional level name filter (e.g., Level 1)."
+          },
+          "include_base64": {
+            "type": "boolean",
+            "description": "Include base64-encoded PDF bytes in JSON output (default true)."
+          }
+        }
+      }
+    },
+    {
       "id": "engineering_audit",
       "label": "Full Engineering Audit",
       "description": "Run the 8 core RevCraft solvers (FEA, Rebar, EC2, MEP, IBC Code, CSI QTO, BEM/Daylight, 4D/5D CPM) in one executive Markdown report.",
       "tab": "RevCraft",
       "panel": "Executive",
-      "order": 15,
+      "order": 17,
       "ui": "both",
       "params": {
         "type": "object",

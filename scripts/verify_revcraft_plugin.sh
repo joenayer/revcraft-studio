@@ -80,7 +80,7 @@ assert conv.get("triangles", 0) >= 500, f"Too few 3D GLB triangles: {conv}"
 print(f"OK: bimcraft-cli convert produced GLB ({conv['elements']} elements, {conv['triangles']} triangles).")
 EOF
 
-echo ">> [5/6] Running 30/30 live bimcraft-cli plugin command matrix..."
+echo ">> [5/6] Running 34/34 live bimcraft-cli plugin command matrix..."
 export BIMCRAFT_PLUGINS="$STUDIO_ROOT/plugins"
 for MODEL_LABEL in "sample:--sample" "ifc:$IFC_OUT"; do
   LABEL="${MODEL_LABEL%%:*}"
@@ -100,6 +100,8 @@ for MODEL_LABEL in "sample:--sample" "ifc:$IFC_OUT"; do
     'plugin:revcraft-engineering:parametric_formula_solver {"variables":{"span_m":6.0},"formulas":{"depth_mm":"round(span_m * 1000 / 12)","openings":"window_count + door_count"}}' \
     'plugin:revcraft-engineering:dxf_plan_export {}' \
     'plugin:revcraft-engineering:mep_segment_sizer {"medium":"air","shape":"round","diameter_mm":400,"flow_l_s":500}' \
+    'plugin:revcraft-engineering:clash_lint_audit {"include_mep":true}' \
+    'plugin:revcraft-engineering:pdf_sheet_export {"sheet_size":"a3","include_base64":true}' \
     'plugin:revcraft-engineering:engineering_audit {"preset":"nycecc2020","cci":1.0}'; do
     CNAME=$(echo "$CMD" | awk '{print $1}')
     OUT="$("$CLI" run $ARG --cmd "$CMD" 2>&1)"
@@ -109,7 +111,7 @@ for MODEL_LABEL in "sample:--sample" "ifc:$IFC_OUT"; do
     fi
   done
 done
-echo "OK: 30/30 live bimcraft-cli plugin commands PASS."
+echo "OK: 34/34 live bimcraft-cli plugin commands PASS."
 
 echo ">> [6/6] Running live bimcraft-cli MCP stdio discovery & execution smoke..."
 python3 - "$CLI" "$IFC_OUT" "$BIMCRAFT_PLUGINS" << 'EOF'
@@ -133,7 +135,7 @@ proc.stdin.flush()
 
 lc = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_commands", "arguments": {"query": "revcraft-engineering"}}})
 lc_text = lc["result"]["content"][0]["text"]
-for cid in ["fea_check", "bem_daylight", "schedule_4d5d", "rebar_schedule", "structural_code_check", "mep_network_analysis", "code_compliance", "quantity_takeoff", "saf_analytical_export", "thermal_envelope_check", "plan_svg_export", "parametric_formula_solver", "dxf_plan_export", "mep_segment_sizer", "engineering_audit"]:
+for cid in ["fea_check", "bem_daylight", "schedule_4d5d", "rebar_schedule", "structural_code_check", "mep_network_analysis", "code_compliance", "quantity_takeoff", "saf_analytical_export", "thermal_envelope_check", "plan_svg_export", "parametric_formula_solver", "dxf_plan_export", "mep_segment_sizer", "clash_lint_audit", "pdf_sheet_export", "engineering_audit"]:
     assert f"plugin:revcraft-engineering:{cid}" in lc_text, f"Missing {cid} in MCP list_commands"
 
 ex = rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "execute", "arguments": {"command": "plugin:revcraft-engineering:engineering_audit", "params": {"preset": "nycecc2020", "cci": 1.0}}}})
@@ -146,7 +148,7 @@ assert "code_compliance" in ex["result"]["content"][0]["text"]
 assert "quantity_takeoff" in ex["result"]["content"][0]["text"]
 proc.terminate()
 proc.wait(timeout=5)
-print("OK: live bimcraft-cli MCP discovered all 15 commands & executed engineering_audit.")
+print("OK: live bimcraft-cli MCP discovered all 17 commands & executed engineering_audit.")
 EOF
 
 echo "ALL 6/6 REVCRAFT-STUDIO PLUGIN & IFC ROUND-TRIP GUARDRAILS PASSED."

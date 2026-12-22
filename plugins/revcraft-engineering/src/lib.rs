@@ -32,9 +32,12 @@ use revcraft_bim::structural_code::{
 use revcraft_bim::{BimModel, Category, CompoundAssembly, CompoundLayer, LayerFunction};
 use revcraft_formats::dxf::export_dxf;
 use revcraft_formats::fea::{FeaLoadOptions, fea_report_to_markdown, solve_saf_fea};
+use revcraft_formats::pdf::{SheetSize, export_sheet_pdf};
 use revcraft_formats::saf::{extract_saf_model, saf_to_csv_bundle, saf_to_markdown};
 use revcraft_formats::svg::{draw_floor_plan_svg, draw_hlr_section_svg};
 use revcraft_geom::hlr::ViewPreset;
+use revcraft_geom::{Aabb3, Obb3, Vec3, obb_sat_distance};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -1845,6 +1848,477 @@ fn mep_segment_sizer(params: &Value) -> Result<Value, String> {
     }))
 }
 
+const MAX_PDF_BYTES: usize = 2 * 1024 * 1024;
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+struct ClashLintParams {
+    include_mep: bool,
+    min_overlap_m3: f64,
+}
+
+fn validate_clash_lint_params(params: &Value) -> Result<ClashLintParams, String> {
+    let include_mep = match params.get("include_mep") {
+        None | Some(Value::Null) => true,
+        Some(v) => v.as_bool().ok_or_else(|| format!("Invalid `include_mep`: expected boolean, got {v}"))?,
+    };
+    let min_overlap_m3 = parse_bounded_param(params, "min_overlap_m3", 0.0001, 0.0, 10.0, " m³")?;
+    Ok(ClashLintParams { include_mep, min_overlap_m3 })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum LintSeverity {
+    Error,
+    Warning,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct LintFinding {
+    code: String,
+    severity: LintSeverity,
+    element: String,
+    message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ClashFinding {
+    elem_a: String,
+    cat_a: String,
+    elem_b: String,
+    cat_b: String,
+    overlap_volume_m3: f64,
+    penetration_mm: f64,
+}
+
+/// Analytical, fuel-safe BIM invariant lint + 15-axis 3D OBB-SAT clash detection.
+/// Avoids CSG triangle meshing so it stays well within `wasmi`'s 20M instruction fuel cap.
+fn run_clash_and_lint(model: &BimModel, min_overlap_m3: f64) -> (Vec<LintFinding>, Vec<ClashFinding>) {
+    let mut issues = Vec::new();
+    let mut clashes = Vec::new();
+
+    if model.total_elements() == 0 {
+        issues.push(LintFinding {
+            code: "EMPTY_MODEL".to_string(),
+            severity: LintSeverity::Error,
+            element: "Model".to_string(),
+            message: "BIM model contains no elements".to_string(),
+        });
+        return (issues, clashes);
+    }
+
+    // 1. Wall level & dimension checks
+    for w in model.walls.values() {
+        if !model.levels.contains_key(&w.level) {
+            issues.push(LintFinding {
+                code: "MISSING_LEVEL".to_string(),
+                severity: LintSeverity::Error,
+                element: w.name.clone(),
+                message: format!("references unknown level '{}'", w.level),
+            });
+        }
+        if w.length_m() < 1e-4 || w.height_m <= 0.0 || w.thickness_m <= 0.0 {
+            issues.push(LintFinding {
+                code: "NEGATIVE_DIMENSION".to_string(),
+                severity: LintSeverity::Error,
+                element: w.name.clone(),
+                message: "wall has zero or negative length/height/thickness".to_string(),
+            });
+        }
+    }
+
+    // 2. Hosted door/window bounds & overlap checks
+    let mut wall_openings: BTreeMap<String, Vec<(String, f64, f64)>> = BTreeMap::new();
+    for d in model.doors.values() {
+        match model.walls.get(&d.host_wall) {
+            None => issues.push(LintFinding {
+                code: "ORPHAN_HOSTED_ELEMENT".to_string(),
+                severity: LintSeverity::Error,
+                element: d.name.clone(),
+                message: format!("door host wall '{}' does not exist", d.host_wall),
+            }),
+            Some(w) => {
+                if d.offset_along_wall_m < -1e-6
+                    || d.offset_along_wall_m + d.width_m > w.length_m() + 1e-6
+                    || d.sill_m + d.height_m > w.height_m + 1e-6
+                {
+                    issues.push(LintFinding {
+                        code: "HOST_OUT_OF_BOUNDS".to_string(),
+                        severity: LintSeverity::Error,
+                        element: d.name.clone(),
+                        message: format!("door extends outside host wall '{}' (len={:.2}m, h={:.2}m)", w.name, w.length_m(), w.height_m),
+                    });
+                }
+                wall_openings.entry(w.name.clone()).or_default().push((
+                    d.name.clone(),
+                    d.offset_along_wall_m,
+                    d.offset_along_wall_m + d.width_m,
+                ));
+            }
+        }
+    }
+    for win in model.windows.values() {
+        match model.walls.get(&win.host_wall) {
+            None => issues.push(LintFinding {
+                code: "ORPHAN_HOSTED_ELEMENT".to_string(),
+                severity: LintSeverity::Error,
+                element: win.name.clone(),
+                message: format!("window host wall '{}' does not exist", win.host_wall),
+            }),
+            Some(w) => {
+                if win.offset_along_wall_m < -1e-6
+                    || win.offset_along_wall_m + win.width_m > w.length_m() + 1e-6
+                    || win.sill_m + win.height_m > w.height_m + 1e-6
+                {
+                    issues.push(LintFinding {
+                        code: "HOST_OUT_OF_BOUNDS".to_string(),
+                        severity: LintSeverity::Error,
+                        element: win.name.clone(),
+                        message: format!("window extends outside host wall '{}' (len={:.2}m, h={:.2}m)", w.name, w.length_m(), w.height_m),
+                    });
+                }
+                wall_openings.entry(w.name.clone()).or_default().push((
+                    win.name.clone(),
+                    win.offset_along_wall_m,
+                    win.offset_along_wall_m + win.width_m,
+                ));
+            }
+        }
+    }
+    for (wall_name, mut ops) in wall_openings {
+        ops.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for pair in ops.windows(2) {
+            if pair[0].2 > pair[1].1 + 1e-4 {
+                issues.push(LintFinding {
+                    code: "OVERLAPPING_OPENINGS".to_string(),
+                    severity: LintSeverity::Error,
+                    element: format!("{} x {}", pair[0].0, pair[1].0),
+                    message: format!("openings overlap on host wall '{wall_name}'"),
+                });
+            }
+        }
+    }
+
+    // 3. Analytical 3D OBB-SAT cross-discipline clash detection (structural vs MEP, MEP vs MEP)
+    let mut solids: Vec<(String, &'static str, bool, Aabb3, Obb3)> = Vec::new();
+    let seg_aabb = |p0: Vec3, p1: Vec3, r: f64| -> Aabb3 {
+        let min = Vec3::new(p0.x.min(p1.x) - r, p0.y.min(p1.y) - r, p0.z.min(p1.z) - r);
+        let max = Vec3::new(p0.x.max(p1.x) + r, p0.y.max(p1.y) + r, p0.z.max(p1.z) + r);
+        Aabb3::new(min, max)
+    };
+
+    for w in model.walls.values() {
+        let z0 = model.level_elevation(&w.level).unwrap_or(0.0);
+        let p0 = Vec3::new(w.start.x, w.start.y, z0 + w.height_m * 0.5);
+        let p1 = Vec3::new(w.end.x, w.end.y, z0 + w.height_m * 0.5);
+        if let Some(obb) = Obb3::from_segment(p0, p1, w.thickness_m, w.height_m) {
+            let bb = seg_aabb(p0, p1, w.thickness_m.max(w.height_m) * 0.5);
+            solids.push((w.name.clone(), "Wall", true, bb, obb));
+        }
+    }
+    for c in model.columns.values() {
+        let z0 = model.level_elevation(&c.base_level).unwrap_or(0.0);
+        let min = Vec3::new(c.position.x - c.width_m * 0.5, c.position.y - c.depth_m * 0.5, z0);
+        let max = Vec3::new(c.position.x + c.width_m * 0.5, c.position.y + c.depth_m * 0.5, z0 + c.height_m);
+        solids.push((c.name.clone(), "Column", true, Aabb3::new(min, max), Obb3::from_aabb(min, max)));
+    }
+    for bm in model.beams.values() {
+        if let Some(obb) = Obb3::from_segment(bm.start, bm.end, bm.width_m, bm.depth_m) {
+            let bb = seg_aabb(bm.start, bm.end, bm.width_m.max(bm.depth_m) * 0.5);
+            solids.push((bm.name.clone(), "Beam", true, bb, obb));
+        }
+    }
+    for dt in model.ducts.values() {
+        if let Some(obb) = Obb3::from_segment(dt.start, dt.end, dt.width_m, dt.height_m) {
+            let bb = seg_aabb(dt.start, dt.end, dt.width_m.max(dt.height_m) * 0.5);
+            solids.push((dt.name.clone(), "Duct", false, bb, obb));
+        }
+    }
+    for pp in model.pipes.values() {
+        if let Some(obb) = Obb3::from_segment(pp.start, pp.end, pp.diameter_m, pp.diameter_m) {
+            let bb = seg_aabb(pp.start, pp.end, pp.diameter_m * 0.5);
+            solids.push((pp.name.clone(), "Pipe", false, bb, obb));
+        }
+    }
+
+    const MEP_CLEARANCE_M: f64 = 0.05;
+    for i in 0..solids.len() {
+        for j in (i + 1)..solids.len() {
+            let (ref na, ca, is_struct_a, ba, obb_a) = solids[i];
+            let (ref nb, cb, is_struct_b, bb, obb_b) = solids[j];
+            if is_struct_a && is_struct_b {
+                continue;
+            }
+            // Cheap broad-phase AABB pre-filter expanded by MEP_CLEARANCE_M to protect wasmi fuel on larger models.
+            if ba.max.x + MEP_CLEARANCE_M < bb.min.x
+                || bb.max.x + MEP_CLEARANCE_M < ba.min.x
+                || ba.max.y + MEP_CLEARANCE_M < bb.min.y
+                || bb.max.y + MEP_CLEARANCE_M < ba.min.y
+                || ba.max.z + MEP_CLEARANCE_M < bb.min.z
+                || bb.max.z + MEP_CLEARANCE_M < ba.min.z
+            {
+                continue;
+            }
+            let (sat_dist, _) = obb_sat_distance(&obb_a, &obb_b);
+            let mut reported_hard = false;
+            if sat_dist < -1e-4 {
+                let vol = ba.overlap_volume(bb, 1e-4).max(sat_dist.abs().powi(3));
+                if vol >= min_overlap_m3 {
+                    let pen_mm = sat_dist.abs() * 1000.0;
+                    clashes.push(ClashFinding {
+                        elem_a: na.clone(),
+                        cat_a: ca.to_string(),
+                        elem_b: nb.clone(),
+                        cat_b: cb.to_string(),
+                        overlap_volume_m3: vol,
+                        penetration_mm: pen_mm,
+                    });
+                    issues.push(LintFinding {
+                        code: "HARD_CLASH".to_string(),
+                        severity: LintSeverity::Warning,
+                        element: format!("{na} x {nb}"),
+                        message: format!("3D OBB-SAT hard clash (penetration={pen_mm:.1}mm, vol~={vol:.4} m3)"),
+                    });
+                    reported_hard = true;
+                }
+            }
+            if !reported_hard && sat_dist < MEP_CLEARANCE_M && is_struct_a != is_struct_b {
+                issues.push(LintFinding {
+                    code: "CLEARANCE_CLASH".to_string(),
+                    severity: LintSeverity::Warning,
+                    element: format!("{na} x {nb}"),
+                    message: format!(
+                        "MEP-to-structure clearance {:.1}mm < {:.0}mm minimum",
+                        sat_dist.max(0.0) * 1000.0,
+                        MEP_CLEARANCE_M * 1000.0
+                    ),
+                });
+            }
+        }
+    }
+
+    (issues, clashes)
+}
+
+#[inline(never)]
+fn clash_lint_audit(params: &Value) -> Result<Value, String> {
+    let cfg = validate_clash_lint_params(params)?;
+    let inspect = execute("inspect", &json!({ "brief": true }))?;
+    let counts = inspect.get("counts").unwrap_or(&Value::Null);
+    let levels = fetch_category_if_present(counts, "level", None)?;
+    let walls = fetch_category_if_present(counts, "wall", None)?;
+    let windows = fetch_category_if_present(counts, "window", None)?;
+    let doors = fetch_category_if_present(counts, "door", None)?;
+    let columns = fetch_category_if_present(counts, "column", None)?;
+    let beams = fetch_category_if_present(counts, "beam", None)?;
+    let empty: Vec<Value> = Vec::new();
+    let (mut model, _) =
+        build_bim_model(&inspect, &levels, &walls, &windows, &doors, &empty, &empty, &empty, &columns, &beams, &empty, false);
+    if cfg.include_mep {
+        let ducts = fetch_category_if_present(counts, "duct", None)?;
+        let pipes = fetch_category_if_present(counts, "pipe", None)?;
+        let _ = populate_mep_elements(&mut model, &inspect, &levels, &ducts, &pipes, 250.0, 2.5);
+    }
+
+    let (issues, clashes) = run_clash_and_lint(&model, cfg.min_overlap_m3);
+    let error_count = issues.iter().filter(|i| i.severity == LintSeverity::Error).count();
+    let warning_count = issues.iter().filter(|i| i.severity == LintSeverity::Warning).count();
+    let passed = error_count == 0 && clashes.is_empty();
+
+    let mut md = format!(
+        "# RevCraft 3D Clash & BIM Lint Audit\n\n\
+         - **Project**: {} | **Elements**: {} | **MEP Included**: {}\n\
+         - **Overall**: **{}** | **Errors**: {} | **Warnings**: {} | **Clashes (≥ {:.4} m³)**: {}\n",
+        escape_md_cell(&model.project_name),
+        model.total_elements(),
+        if cfg.include_mep { "yes" } else { "no" },
+        if passed { "PASS" } else { "FAIL" },
+        error_count,
+        warning_count,
+        cfg.min_overlap_m3,
+        clashes.len(),
+    );
+    if !issues.is_empty() {
+        md.push_str("\n## BIM Invariant Findings\n\n| Severity | Code | Element | Message |\n|---|---|---|---|\n");
+        for i in issues.iter().take(50) {
+            let sev = match i.severity {
+                LintSeverity::Error => "ERROR",
+                LintSeverity::Warning => "WARN",
+            };
+            md.push_str(&format!(
+                "| {sev} | `{}` | {} | {} |\n",
+                escape_md_cell(&i.code),
+                escape_md_cell(&i.element),
+                escape_md_cell(&i.message),
+            ));
+        }
+    }
+    if !clashes.is_empty() {
+        md.push_str(
+            "\n## 3D OBB-SAT Clashes\n\n| Element A | Category A | Element B | Category B | Penetration (mm) | Overlap (m³) |\n|---|---|---|---|---:|---:|\n",
+        );
+        for c in clashes.iter().take(50) {
+            md.push_str(&format!(
+                "| {} | {} | {} | {} | {:.1} | {:.4} |\n",
+                escape_md_cell(&c.elem_a),
+                escape_md_cell(&c.cat_a),
+                escape_md_cell(&c.elem_b),
+                escape_md_cell(&c.cat_b),
+                c.penetration_mm,
+                c.overlap_volume_m3,
+            ));
+        }
+    }
+
+    Ok(json!({
+        "solver": "revcraft_clash_lint_audit",
+        "project": model.project_name,
+        "total_elements": model.total_elements(),
+        "include_mep": cfg.include_mep,
+        "min_overlap_m3": cfg.min_overlap_m3,
+        "passed": passed,
+        "error_count": error_count,
+        "warning_count": warning_count,
+        "clash_count": clashes.len(),
+        "issues": issues,
+        "clashes": clashes,
+        "report": {
+            "text": md,
+            "format": "markdown"
+        }
+    }))
+}
+
+struct PdfSheetParams {
+    sheet_key: &'static str,
+    sheet_size: SheetSize,
+    level_filter: Option<String>,
+    include_base64: bool,
+}
+
+fn validate_pdf_sheet_params(params: &Value) -> Result<PdfSheetParams, String> {
+    let (sheet_key, sheet_size) = match params.get("sheet_size") {
+        None | Some(Value::Null) => ("arch-d", SheetSize::ArchD),
+        Some(v) => match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("arch-d") => ("arch-d", SheetSize::ArchD),
+            Some("ansi-d") => ("ansi-d", SheetSize::AnsiD),
+            Some("a1") => ("a1", SheetSize::A1),
+            Some("a3") => ("a3", SheetSize::A3),
+            _ => return Err(format!("Invalid `sheet_size`: expected \"arch-d\", \"ansi-d\", \"a1\", or \"a3\", got {v}")),
+        },
+    };
+    let level_filter = validate_dxf_plan_params(params)?;
+    let include_base64 = match params.get("include_base64") {
+        None | Some(Value::Null) => true,
+        Some(v) => v.as_bool().ok_or_else(|| format!("Invalid `include_base64`: expected boolean, got {v}"))?,
+    };
+    Ok(PdfSheetParams { sheet_key, sheet_size, level_filter, include_base64 })
+}
+
+#[inline(never)]
+fn pdf_sheet_export(params: &Value) -> Result<Value, String> {
+    let cfg = validate_pdf_sheet_params(params)?;
+    let inspect = execute("inspect", &json!({ "brief": true }))?;
+    let counts = inspect.get("counts").unwrap_or(&Value::Null);
+    let levels = fetch_category_if_present(counts, "level", None)?;
+    let walls = fetch_category_if_present(counts, "wall", None)?;
+    let windows = fetch_category_if_present(counts, "window", None)?;
+    let doors = fetch_category_if_present(counts, "door", None)?;
+    let rooms = fetch_category_if_present(counts, "room", None)?;
+    let columns = fetch_category_if_present(counts, "column", None)?;
+    let (model, _) = build_bim_model(&inspect, &levels, &walls, &windows, &doors, &[], &[], &rooms, &columns, &[], &[], false);
+
+    let mut warnings = Vec::new();
+    let matched_level = cfg.level_filter.as_deref().map(|lf| {
+        let matched = model.levels.values().any(|l| l.name.eq_ignore_ascii_case(lf));
+        if !matched {
+            warnings.push(format!("Level filter `{lf}` did not match any level in model"));
+        }
+        matched
+    });
+
+    let pdf_bytes = export_sheet_pdf(&model, cfg.level_filter.as_deref(), cfg.sheet_size);
+    if pdf_bytes.len() > MAX_PDF_BYTES {
+        return Err(format!(
+            "PDF output ({} bytes) exceeds {} byte limit; pass a `level` filter to export a single floor",
+            pdf_bytes.len(),
+            MAX_PDF_BYTES
+        ));
+    }
+    let (w_pt, h_pt) = cfg.sheet_size.dims_pt();
+    let pdf_base64 = if cfg.include_base64 { Some(encode_base64(&pdf_bytes)) } else { None };
+    let mut md = format!(
+        "# RevCraft Vector PDF Architectural Sheet\n\n\
+         - **Project**: {} | **Sheet**: {} (`{:.0} × {:.0} pt`)\n\
+         - **Level Filter**: {} | **PDF Size**: {} bytes (compressed `/FlateDecode`)\n\
+         - **Model Elements**: {} walls, {} doors, {} windows, {} rooms, {} columns\n",
+        escape_md_cell(&model.project_name),
+        cfg.sheet_size.label(),
+        w_pt,
+        h_pt,
+        escape_md_cell(cfg.level_filter.as_deref().unwrap_or("All Levels")),
+        pdf_bytes.len(),
+        model.walls.len(),
+        model.doors.len(),
+        model.windows.len(),
+        model.rooms.len(),
+        model.columns.len(),
+    );
+    if !warnings.is_empty() {
+        md.push_str("\n### Warnings\n");
+        for w in &warnings {
+            md.push_str(&format!("- {}\n", escape_md_cell(w)));
+        }
+    }
+
+    Ok(json!({
+        "solver": "revcraft_pdf_sheet_export",
+        "project": model.project_name,
+        "sheet_size": cfg.sheet_key,
+        "sheet_label": cfg.sheet_size.label(),
+        "sheet_dims_pt": [w_pt, h_pt],
+        "level_filter": cfg.level_filter,
+        "matched_level": matched_level,
+        "pdf_bytes": pdf_bytes.len(),
+        "pdf_base64": pdf_base64,
+        "model_element_counts": {
+            "levels": model.levels.len(),
+            "walls": model.walls.len(),
+            "windows": model.windows.len(),
+            "doors": model.doors.len(),
+            "rooms": model.rooms.len(),
+            "columns": model.columns.len(),
+        },
+        "warnings": warnings,
+        "report": {
+            "text": md,
+            "format": "markdown"
+        }
+    }))
+}
+
 #[inline(never)]
 fn engineering_audit(params: &Value) -> Result<Value, String> {
     // Skip room daylight fetch in the combined 6-solver audit so large models stay comfortably within wasmi's 20M fuel budget
@@ -2175,9 +2649,9 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
 #[allow(unsafe_code)]
 mod wasm_exports {
     use super::{
-        bem_daylight, code_compliance, dxf_plan_export, engineering_audit, fea_check, mep_network_analysis, mep_segment_sizer,
-        parametric_formula_solver, plan_svg_export, quantity_takeoff, rebar_schedule, saf_analytical_export, schedule_4d5d,
-        structural_code_check, thermal_envelope_check,
+        bem_daylight, clash_lint_audit, code_compliance, dxf_plan_export, engineering_audit, fea_check, mep_network_analysis,
+        mep_segment_sizer, parametric_formula_solver, pdf_sheet_export, plan_svg_export, quantity_takeoff, rebar_schedule,
+        saf_analytical_export, schedule_4d5d, structural_code_check, thermal_envelope_check,
     };
 
     bimcraft_plugin_sdk::export! {
@@ -2195,6 +2669,8 @@ mod wasm_exports {
         "parametric_formula_solver" => parametric_formula_solver,
         "dxf_plan_export" => dxf_plan_export,
         "mep_segment_sizer" => mep_segment_sizer,
+        "clash_lint_audit" => clash_lint_audit,
+        "pdf_sheet_export" => pdf_sheet_export,
         "engineering_audit" => engineering_audit,
     }
 }
@@ -2818,5 +3294,73 @@ mod tests {
         assert_eq!(zero_rep.velocity_m_s, 0.0);
         assert!(zero_rep.reynolds.is_finite() && zero_rep.friction_factor.is_finite() && zero_rep.pressure_drop_pa_per_m.is_finite());
         assert!(zero_rep.velocity_ok && zero_rep.friction_ok);
+    }
+
+    #[test]
+    fn validate_clash_lint_and_pdf_sheet_params_enforce_bounds() {
+        let def_cl = validate_clash_lint_params(&json!({})).unwrap();
+        assert!(def_cl.include_mep);
+        assert!((def_cl.min_overlap_m3 - 0.0001).abs() < 1e-12);
+        assert!(validate_clash_lint_params(&json!({ "include_mep": "yes" })).is_err());
+        assert!(validate_clash_lint_params(&json!({ "min_overlap_m3": -0.1 })).is_err());
+        assert!(validate_clash_lint_params(&json!({ "min_overlap_m3": 11.0 })).is_err());
+
+        let def_pdf = validate_pdf_sheet_params(&json!({})).unwrap();
+        assert_eq!(def_pdf.sheet_key, "arch-d");
+        assert_eq!(def_pdf.sheet_size, SheetSize::ArchD);
+        assert!(def_pdf.include_base64);
+        assert_eq!(validate_pdf_sheet_params(&json!({ "sheet_size": " A1 ", "include_base64": false })).unwrap().sheet_size, SheetSize::A1);
+        assert!(validate_pdf_sheet_params(&json!({ "sheet_size": "ledger" })).is_err());
+        assert!(validate_pdf_sheet_params(&json!({ "include_base64": 1 })).is_err());
+    }
+
+    #[test]
+    fn clash_lint_and_pdf_sheet_produce_deterministic_outputs() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"%PDF-1.4"), "JVBERi0xLjQ=");
+
+        let inspect = json!({ "name": "ClashPdfTest", "units": "mm" });
+        let levels = vec![json!({ "guid": "lvl-1", "name": "Level 1", "elevation": 0.0 })];
+        let walls = vec![json!({
+            "guid": "w-1", "name": "Wall-1", "level": "lvl-1",
+            "start": [0.0, 0.0], "end": [5000.0, 0.0], "height": 3000.0, "thickness": 200.0
+        })];
+        let (model, _) = build_bim_model(&inspect, &levels, &walls, &[], &[], &[], &[], &[], &[], &[], &[], false);
+
+        let (issues, clashes) = run_clash_and_lint(&model, 0.0001);
+        assert!(clashes.is_empty());
+        assert!(issues.iter().all(|i| i.severity != LintSeverity::Error));
+
+        // Verify 3D OBB-SAT detects an intersecting MEP duct against the wall
+        let mut clash_model = model.clone();
+        let ducts = vec![json!({
+            "guid": "d-1", "name": "Duct-1", "level": "lvl-1",
+            "start": [2500.0, -1000.0, 1500.0], "end": [2500.0, 1000.0, 1500.0],
+            "width": 400.0, "height": 300.0
+        })];
+        let _ = populate_mep_elements(&mut clash_model, &inspect, &levels, &ducts, &[], 250.0, 2.5);
+        let (clash_issues, found_clashes) = run_clash_and_lint(&clash_model, 0.0001);
+        assert_eq!(found_clashes.len(), 1);
+        assert!(clash_issues.iter().any(|i| i.code == "HARD_CLASH"));
+
+        // Verify 50 mm MEP-to-structure clearance check (20 mm gap from wall face at y=100 mm)
+        let mut clearance_model = model.clone();
+        let near_ducts = vec![json!({
+            "guid": "d-2", "name": "Duct-Near", "level": "lvl-1",
+            "start": [1000.0, 320.0, 1500.0], "end": [4000.0, 320.0, 1500.0],
+            "width": 400.0, "height": 300.0
+        })];
+        let _ = populate_mep_elements(&mut clearance_model, &inspect, &levels, &near_ducts, &[], 250.0, 2.5);
+        let (clr_issues, clr_clashes) = run_clash_and_lint(&clearance_model, 0.0001);
+        assert!(clr_clashes.is_empty());
+        assert!(clr_issues.iter().any(|i| i.code == "CLEARANCE_CLASH"));
+
+        let pdf = export_sheet_pdf(&model, None, SheetSize::A3);
+        assert!(pdf.starts_with(b"%PDF-1.7"));
+        assert!(pdf.windows(5).any(|w| w == b"%%EOF"));
+        assert!(encode_base64(&pdf).starts_with("JVBERi0xLjc"));
     }
 }
