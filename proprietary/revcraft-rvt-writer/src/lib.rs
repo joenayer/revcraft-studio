@@ -17,6 +17,7 @@ pub mod phase3;
 pub mod phase4;
 pub mod phase5;
 pub mod phase6;
+pub mod phase7;
 pub use phase2::{
     FamilyTypeSpec, ParameterEntry, ParameterGroup, ParameterValue, PartAtomSpec, SolidPrimitive, decode_global_history,
     decode_parameter_set, decode_partition_table, format_ms_dtyp_guid, format_revit_unique_id, parse_uuid_to_ms_dtyp, unpage_cfb_stream,
@@ -32,6 +33,12 @@ pub use phase4::{
 pub use phase5::{DuctSpec, ModelExportOptions, ModelExportReport, PipeSpec, export_model_to_rvt};
 pub use phase6::{
     CurtainWallIds, CurtainWallSpec, ExtrudedRoofSpec, MepFittingKind, MepFittingSpec, RailingSpec, StairPartSpec, StairSpec,
+};
+pub use phase7::{
+    DatumViewCatalog, ElementPhaseSpec, GridCurve, GridSpec, MepSystemClassification, MepSystemDomain, MepSystemEdgeSpec, MepSystemGraph,
+    MepSystemSpec, MepSystemTopologyReport, MepSystemTypeSpec, PhaseSpec, SheetSpec, ViewDiscipline, ViewKind, ViewSpec,
+    ViewportPlacementSpec, analyze_mep_system_topology, category_compatible_with_domain, decode_datum_view_catalog,
+    decode_mep_system_graph,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -96,6 +103,14 @@ pub enum CategoryId {
     MechanicalEquipment,
     ElectricalEquipment,
     PlumbingFixture,
+    Grid,
+    Phase,
+    View,
+    Sheet,
+    Viewport,
+    DuctSystem,
+    PipingSystem,
+    ElectricalCircuit,
     Material,
     GenericModel,
     Custom(i64),
@@ -135,6 +150,14 @@ impl CategoryId {
             Self::MechanicalEquipment => -2_001_140,
             Self::ElectricalEquipment => -2_001_040,
             Self::PlumbingFixture => -2_001_160,
+            Self::Grid => -2_000_220,
+            Self::Phase => -2_000_112,
+            Self::View => -2_000_279,
+            Self::Sheet => -2_003_100,
+            Self::Viewport => -2_000_510,
+            Self::DuctSystem => -2_008_015,
+            Self::PipingSystem => -2_008_043,
+            Self::ElectricalCircuit => -2_008_037,
             Self::Material => -2_000_700,
             Self::GenericModel => -2_000_151,
             Self::Custom(id) => id,
@@ -328,6 +351,14 @@ pub struct RvtWriter {
     pub ducts: Vec<DuctSpec>,
     pub pipes: Vec<PipeSpec>,
     pub mep_fittings: Vec<MepFittingSpec>,
+    pub grids: Vec<GridSpec>,
+    pub phases: Vec<PhaseSpec>,
+    pub element_phases: Vec<ElementPhaseSpec>,
+    pub views: Vec<ViewSpec>,
+    pub sheets: Vec<SheetSpec>,
+    pub mep_system_types: Vec<MepSystemTypeSpec>,
+    pub mep_systems: Vec<MepSystemSpec>,
+    pub mep_system_edges: Vec<MepSystemEdgeSpec>,
     pub class_tag_overrides: Vec<(u32, u16)>,
     pub partition_assignments: Vec<(u32, u32)>,
     hosted_opening_hosts: Vec<(u32, u32)>,
@@ -371,6 +402,14 @@ impl RvtWriter {
             ducts: Vec::new(),
             pipes: Vec::new(),
             mep_fittings: Vec::new(),
+            grids: Vec::new(),
+            phases: Vec::new(),
+            element_phases: Vec::new(),
+            views: Vec::new(),
+            sheets: Vec::new(),
+            mep_system_types: Vec::new(),
+            mep_systems: Vec::new(),
+            mep_system_edges: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -433,6 +472,14 @@ impl RvtWriter {
             ducts: Vec::new(),
             pipes: Vec::new(),
             mep_fittings: Vec::new(),
+            grids: Vec::new(),
+            phases: Vec::new(),
+            element_phases: Vec::new(),
+            views: Vec::new(),
+            sheets: Vec::new(),
+            mep_system_types: Vec::new(),
+            mep_systems: Vec::new(),
+            mep_system_edges: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -953,12 +1000,16 @@ impl RvtWriter {
                 return Err(WriteError::InvalidField("mep_fitting.level_id", format!("references unknown level id {}", mf.level_id)));
             }
         }
+        self.validate_phase7(&mut ids)?;
+        let grid_ids: BTreeSet<u32> = self.grids.iter().map(|g| g.id).collect();
         let mut seen_part = BTreeSet::new();
         for &(eid, pid) in &self.partition_assignments {
-            if !elem_ids.contains(&eid) && !sketch_ids.contains(&eid) {
+            if !elem_ids.contains(&eid) && !sketch_ids.contains(&eid) && !grid_ids.contains(&eid) {
                 return Err(WriteError::InvalidField(
                     "partition_assignment",
-                    format!("id {eid} is not a shardable element or sketch line (levels, types, and materials live in partition 21)"),
+                    format!(
+                        "id {eid} is not a shardable element, grid, or sketch line (levels, types, and materials live in partition 21)"
+                    ),
                 ));
             }
             if pid < 21 {
@@ -1007,6 +1058,14 @@ impl RvtWriter {
             let cat_stream = paged(&phase3::encode_type_catalog_stream(catalog)?);
             file.create_stream("/Global/FamilyTypeCatalog")?.write_all(&cat_stream)?;
         }
+        if let Some(ref dv_cat) = self.datum_view_catalog() {
+            let dv_stream = paged(&phase7::encode_datum_view_catalog(dv_cat)?);
+            file.create_stream("/Global/DatumViewCatalog")?.write_all(&dv_stream)?;
+        }
+        if let Some(ref mep_graph) = self.mep_system_graph() {
+            let mg_stream = paged(&phase7::encode_mep_system_graph(mep_graph)?);
+            file.create_stream("/Global/MepSystemGraph")?.write_all(&mg_stream)?;
+        }
 
         file.create_storage("/Partitions")?;
         for (pid, payload) in &partitions {
@@ -1049,6 +1108,10 @@ impl RvtWriter {
         ids.extend(self.types.iter().map(|t| t.id));
         ids.extend(self.materials.iter().map(|m| m.id));
         ids.extend(self.sketch_lines.iter().map(|sl| sl.id));
+        ids.extend(self.grids.iter().map(|g| g.id));
+        ids.extend(self.phases.iter().map(|p| p.id));
+        ids.extend(self.mep_system_types.iter().map(|st| st.id));
+        ids.extend(self.mep_systems.iter().map(|s| s.id));
         // Pad with 5 deterministic non-colliding sentinel IDs so table record stride inference is unambiguous.
         let existing: BTreeSet<u32> = ids.iter().copied().collect();
         let mut added_sentinels = 0usize;
@@ -1093,13 +1156,34 @@ impl RvtWriter {
         let mut buckets: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
         buckets.entry(21).or_default();
 
+        let mut phase_refs_map: BTreeMap<u32, Vec<u64>> = BTreeMap::new();
+        for ep in &self.element_phases {
+            let mut pr = vec![u64::from(ep.created_phase_id)];
+            if let Some(d) = ep.demolished_phase_id {
+                pr.push(u64::from(d));
+            }
+            pr.sort_unstable();
+            pr.dedup();
+            phase_refs_map.insert(ep.element_id, pr);
+        }
+
         for e in &self.elements {
             let out = buckets.entry(part_of(e.id)).or_default();
             let class_tag = tag_map.get(&e.id).copied().unwrap_or(100);
-            if wide {
-                out.extend_from_slice(&encode_record64(e, &[], class_tag));
+            let mut elem_owned;
+            let elem_ref = if let Some(extra_phases) = phase_refs_map.get(&e.id) {
+                elem_owned = e.clone();
+                elem_owned.refs.extend_from_slice(extra_phases);
+                elem_owned.refs.sort_unstable();
+                elem_owned.refs.dedup();
+                &elem_owned
             } else {
-                out.extend_from_slice(&encode_record32(e, &[], class_tag));
+                e
+            };
+            if wide {
+                out.extend_from_slice(&encode_record64(elem_ref, &[], class_tag));
+            } else {
+                out.extend_from_slice(&encode_record32(elem_ref, &[], class_tag));
                 out.extend_from_slice(&[0x44; 5]);
             }
         }
@@ -1181,6 +1265,56 @@ impl RvtWriter {
         for l in &self.levels {
             buckets.entry(21).or_default().extend_from_slice(&encode_level_name_block(l, wide));
         }
+        for g in &self.grids {
+            let out = buckets.entry(part_of(g.id)).or_default();
+            if let Ok(bbox) = g.validate_and_box() {
+                let grid_el = ElementSpec { id: g.id, category: CategoryId::Grid, placed: true, bbox, refs: Vec::new() };
+                if wide {
+                    out.extend_from_slice(&encode_record64(&grid_el, &[], PLANE_TAG));
+                } else {
+                    out.extend_from_slice(&encode_record32(&grid_el, &[], PLANE_TAG));
+                    out.extend_from_slice(&[0x44; 3]);
+                }
+            }
+            out.extend_from_slice(&phase7::encode_grid_curve_data(g, wide));
+            out.extend_from_slice(&phase7::encode_grid_label_hint(g));
+        }
+        if wide && self.phases.len() >= 2 {
+            buckets.entry(21).or_default().extend_from_slice(&phase7::encode_phases_block(&self.phases));
+        }
+        if wide && !self.mep_systems.is_empty() {
+            let type_domains: BTreeMap<u32, MepSystemDomain> =
+                self.mep_system_types.iter().map(|st| (st.id, st.classification.domain())).collect();
+            let elem_cats: BTreeMap<u32, CategoryId> = self.elements.iter().map(|e| (e.id, e.category)).collect();
+            for st in &self.mep_system_types {
+                let block = phase7::encode_native_system_type_object(st);
+                if !block.is_empty() {
+                    buckets.entry(21).or_default().extend_from_slice(&block);
+                }
+            }
+            let mut elem_to_systems: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+            for s in &self.mep_systems {
+                if let Some(&domain) = type_domains.get(&s.type_id) {
+                    let block = phase7::encode_native_system_object(s, domain);
+                    if !block.is_empty() {
+                        buckets.entry(21).or_default().extend_from_slice(&block);
+                    }
+                    if matches!(domain, MepSystemDomain::Hvac | MepSystemDomain::Piping) {
+                        for &mid in &s.member_ids {
+                            elem_to_systems.entry(mid).or_default().push(s.id);
+                        }
+                    }
+                }
+            }
+            for (eid, sids) in elem_to_systems {
+                if let Some(&cat) = elem_cats.get(&eid) {
+                    let block = phase7::encode_native_element_system_link(eid, cat, &sids);
+                    if !block.is_empty() {
+                        buckets.entry(part_of(eid)).or_default().extend_from_slice(&block);
+                    }
+                }
+            }
+        }
 
         let mut encoded = Vec::with_capacity(buckets.len());
         for (pid, raw) in buckets {
@@ -1261,6 +1395,7 @@ fn encode_schema() -> Vec<u8> {
     push_class(&mut out, "ElementGroup", &[("m_members", 5, 0)]);
     push_class(&mut out, "Toposolid", &[("m_surface", 5, 0)]);
     push_class(&mut out, "SiteSurface", &[("m_points", 5, 0)]);
+    phase7::append_mep_system_schema(&mut out);
     out.extend_from_slice(&0u16.to_le_bytes());
     out
 }
@@ -4404,5 +4539,869 @@ mod tests {
         w.add_pipe(PipeSpec { id: 800, level_id: 100, start_m: [0.0, 0.0, 2.5], end_m: [3.0, 0.0, 2.5], diameter_m: 0.1 }).unwrap();
         w.add_mep_fitting(base_fit).unwrap();
         assert!(matches!(w.validate(), Err(WriteError::DuplicateElementId(800))));
+    }
+
+    #[test]
+    fn phase7_grids_phases_views_sheets_and_mep_systems_roundtrip_across_releases() {
+        use bimcraft_core::model::Element;
+        use std::io::Read;
+        for &year in &[2024u32, 2023u32] {
+            let mut w = RvtWriter::new_project(year, format!("C:\\Projects\\Phase7_{year}.rvt"));
+            w.add_level(LevelSpec::from_meters(100, "Level 1", 0.0).unwrap());
+            w.add_level(LevelSpec::from_meters(101, "Level 2", 4.0).unwrap());
+
+            // 1. Datum Grids (straight + arc)
+            w.add_grid(GridSpec {
+                id: 1100,
+                label: "A".into(),
+                curve: GridCurve::Straight { start_m: [0.0, -1.0], end_m: [0.0, 11.0] },
+                bottom_m: -1.0,
+                top_m: 8.0,
+                start_bubble: true,
+                end_bubble: true,
+                partition_id: None,
+            })
+            .unwrap();
+            w.add_grid(GridSpec {
+                id: 1101,
+                label: "R1".into(),
+                curve: GridCurve::Arc {
+                    center_m: [0.0, 0.0],
+                    radius_m: 6.0,
+                    start_angle_rad: 0.0,
+                    end_angle_rad: std::f64::consts::FRAC_PI_2,
+                },
+                bottom_m: -1.0,
+                top_m: 8.0,
+                start_bubble: false,
+                end_bubble: true,
+                partition_id: Some(21),
+            })
+            .unwrap();
+
+            // 2. Construction Phases + phased architectural walls
+            w.add_phase(PhaseSpec { id: 1200, name: "Existing".into(), description: "Existing shell".into() }).unwrap();
+            w.add_phase(PhaseSpec { id: 1201, name: "New Construction".into(), description: "Main build".into() }).unwrap();
+            w.add_phase(PhaseSpec { id: 1202, name: "Future".into(), description: "".into() }).unwrap();
+
+            w.add_element(ElementSpec {
+                id: 1300,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox::from_meters([0.0, -0.125, 0.0], [6.0, 0.125, 3.5]).unwrap(),
+                refs: vec![100],
+            })
+            .add_wall_geometry(
+                1300,
+                WallCurve::Line { start_m: [0.0, 0.0, 0.0], end_m: [6.0, 0.0, 0.0] },
+                WallOrientationSpec { location_line: 0, flip: false },
+            );
+            w.add_element(ElementSpec {
+                id: 1301,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox::from_meters([0.0, 3.875, 0.0], [6.0, 4.125, 3.5]).unwrap(),
+                refs: vec![100],
+            })
+            .add_wall_geometry(
+                1301,
+                WallCurve::Line { start_m: [0.0, 4.0, 0.0], end_m: [6.0, 4.0, 0.0] },
+                WallOrientationSpec { location_line: 0, flip: false },
+            );
+            w.assign_element_phase(1300, 1200, Some(1201)).unwrap();
+            w.assign_element_phase(1301, 1201, None).unwrap();
+
+            // 3. Views, Sheets & Viewports
+            w.add_view(ViewSpec {
+                id: 1400,
+                name: "Level 1 - Floor Plan".into(),
+                kind: ViewKind::FloorPlan,
+                discipline: ViewDiscipline::Architectural,
+                scale: 100,
+                level_id: Some(100),
+                phase_id: Some(1201),
+                crop_box_m: Some(([-2.0, -2.0, -0.5], [12.0, 12.0, 4.5])),
+            })
+            .unwrap();
+            w.add_view(ViewSpec {
+                id: 1401,
+                name: "Section 1".into(),
+                kind: ViewKind::Section,
+                discipline: ViewDiscipline::Coordination,
+                scale: 50,
+                level_id: None,
+                phase_id: Some(1201),
+                crop_box_m: None,
+            })
+            .unwrap();
+            w.add_sheet(SheetSpec {
+                id: 1450,
+                sheet_number: "A101".into(),
+                sheet_name: "Ground Floor & Section".into(),
+                title_block_name: "A1 Metric".into(),
+                width_mm: 841.0,
+                height_mm: 594.0,
+                viewports: vec![
+                    ViewportPlacementSpec {
+                        id: 1460,
+                        view_id: 1400,
+                        detail_number: "1".into(),
+                        title_on_sheet: "Level 1 Plan".into(),
+                        center_mm: [280.0, 300.0],
+                    },
+                    ViewportPlacementSpec {
+                        id: 1461,
+                        view_id: 1401,
+                        detail_number: "2".into(),
+                        title_on_sheet: "Building Section".into(),
+                        center_mm: [620.0, 300.0],
+                    },
+                ],
+            })
+            .unwrap();
+
+            // 4. Typed MEP System Graphs (HVAC, Piping, Electrical)
+            w.add_duct(DuctSpec {
+                id: 1500,
+                level_id: 100,
+                cable_tray: false,
+                start_m: [1.0, 2.0, 3.0],
+                end_m: [5.0, 2.0, 3.0],
+                width_m: 0.4,
+                height_m: 0.25,
+                round: false,
+            })
+            .unwrap();
+            w.add_mep_fitting(MepFittingSpec {
+                id: 1501,
+                kind: MepFittingKind::MechanicalEquipment,
+                level_id: 100,
+                min_m: [0.0, 1.5, 2.5],
+                max_m: [1.0, 2.5, 3.5],
+                connectors_m: vec![[1.0, 2.0, 3.0]],
+                symbol_id: Some(1590),
+                type_name: Some("AHU-1".into()),
+            })
+            .unwrap();
+            w.add_mep_fitting(MepFittingSpec {
+                id: 1502,
+                kind: MepFittingKind::AirTerminal,
+                level_id: 100,
+                min_m: [5.0, 1.75, 2.75],
+                max_m: [5.5, 2.25, 3.25],
+                connectors_m: vec![[5.0, 2.0, 3.0]],
+                symbol_id: Some(1591),
+                type_name: Some("Supply Diffuser".into()),
+            })
+            .unwrap();
+            w.add_pipe(PipeSpec { id: 1510, level_id: 100, start_m: [1.0, 3.0, 2.6], end_m: [5.0, 3.0, 2.6], diameter_m: 0.08 }).unwrap();
+            w.add_mep_fitting(MepFittingSpec {
+                id: 1511,
+                kind: MepFittingKind::PipeFitting,
+                level_id: 100,
+                min_m: [5.0, 2.9, 2.5],
+                max_m: [5.2, 3.1, 2.7],
+                connectors_m: vec![[5.0, 3.0, 2.6], [5.1, 3.1, 2.6]],
+                symbol_id: None,
+                type_name: None,
+            })
+            .unwrap();
+            w.add_duct(DuctSpec {
+                id: 1520,
+                level_id: 100,
+                cable_tray: true,
+                round: false,
+                start_m: [1.0, 1.0, 3.2],
+                end_m: [5.0, 1.0, 3.2],
+                width_m: 0.3,
+                height_m: 0.1,
+            })
+            .unwrap();
+            w.add_mep_fitting(MepFittingSpec {
+                id: 1521,
+                kind: MepFittingKind::ElectricalEquipment,
+                level_id: 100,
+                min_m: [0.2, 0.7, 1.0],
+                max_m: [1.0, 1.3, 3.2],
+                connectors_m: vec![[1.0, 1.0, 3.2]],
+                symbol_id: None,
+                type_name: None,
+            })
+            .unwrap();
+
+            w.add_mep_system_type(MepSystemTypeSpec {
+                id: 1600,
+                name: "Supply Air".into(),
+                abbreviation: "SA".into(),
+                classification: MepSystemClassification::SupplyAir,
+                color_rgb: Some([0, 128, 255]),
+                material_id: None,
+                fluid_temp_k: Some(287.15),
+            })
+            .unwrap();
+            w.add_mep_system_type(MepSystemTypeSpec {
+                id: 1601,
+                name: "Domestic Hot Water".into(),
+                abbreviation: "DHW".into(),
+                classification: MepSystemClassification::DomesticHotWater,
+                color_rgb: Some([220, 40, 40]),
+                material_id: None,
+                fluid_temp_k: Some(333.15),
+            })
+            .unwrap();
+            w.add_mep_system_type(MepSystemTypeSpec {
+                id: 1602,
+                name: "Power 480V".into(),
+                abbreviation: "PWR".into(),
+                classification: MepSystemClassification::Power,
+                color_rgb: None,
+                material_id: None,
+                fluid_temp_k: None,
+            })
+            .unwrap();
+
+            let hvac_sys = MepSystemSpec {
+                id: 1700,
+                name: "SA-1".into(),
+                type_id: 1600,
+                member_ids: vec![1501, 1500, 1502],
+                design_flow_l_s: Some(450.0),
+                design_load_va: None,
+                voltage_v: None,
+            };
+            w.add_mep_system(hvac_sys.clone()).unwrap();
+            w.add_mep_system(MepSystemSpec {
+                id: 1701,
+                name: "DHW-1".into(),
+                type_id: 1601,
+                member_ids: vec![1510, 1511],
+                design_flow_l_s: Some(12.5),
+                design_load_va: None,
+                voltage_v: None,
+            })
+            .unwrap();
+            w.add_mep_system(MepSystemSpec {
+                id: 1702,
+                name: "LP-1".into(),
+                type_id: 1602,
+                member_ids: vec![1521, 1520],
+                design_flow_l_s: None,
+                design_load_va: Some(15_000.0),
+                voltage_v: Some(480.0),
+            })
+            .unwrap();
+
+            let hvac_edges = vec![
+                MepSystemEdgeSpec {
+                    system_id: 1700,
+                    from_element_id: 1501,
+                    from_port: 0,
+                    to_element_id: 1500,
+                    to_port: 0,
+                    flow_l_s: Some(450.0),
+                },
+                MepSystemEdgeSpec {
+                    system_id: 1700,
+                    from_element_id: 1500,
+                    from_port: 1,
+                    to_element_id: 1502,
+                    to_port: 0,
+                    flow_l_s: Some(450.0),
+                },
+            ];
+            for e in &hvac_edges {
+                w.add_mep_system_edge(e.clone()).unwrap();
+            }
+            w.add_mep_system_edge(MepSystemEdgeSpec {
+                system_id: 1701,
+                from_element_id: 1510,
+                from_port: 1,
+                to_element_id: 1511,
+                to_port: 0,
+                flow_l_s: Some(12.5),
+            })
+            .unwrap();
+            w.add_mep_system_edge(MepSystemEdgeSpec {
+                system_id: 1702,
+                from_element_id: 1521,
+                from_port: 0,
+                to_element_id: 1520,
+                to_port: 0,
+                flow_l_s: None,
+            })
+            .unwrap();
+
+            // Topology analysis check
+            let topo = analyze_mep_system_topology(&hvac_sys, &hvac_edges);
+            assert_eq!(topo.member_count, 3);
+            assert_eq!(topo.edge_count, 2);
+            assert_eq!(topo.connected_components, 1);
+            assert!(topo.orphan_member_ids.is_empty());
+            assert!(!topo.has_cycle);
+            assert!((topo.total_edge_flow_l_s - 900.0).abs() < 1e-9);
+
+            let bytes = w.to_bytes().expect("Phase 7 build must succeed");
+            let mut rvt =
+                bimcraft_rvt::Revit::from_bytes(bytes.clone(), bimcraft_rvt::Limits::default()).expect("open generated Phase 7 rvt");
+            let inv = rvt.inventory().expect("inventory");
+            let grid_count = inv.elements.iter().filter(|e| e.category == CategoryId::Grid.as_i64()).count();
+            assert_eq!(grid_count, 2, "year {year}: expected 2 OST_Grids elements in inventory");
+
+            // Lossless /Global/DatumViewCatalog & /Global/MepSystemGraph round-trip
+            let mut cfb_doc = cfb::CompoundFile::open(Cursor::new(&bytes)).expect("open CFB");
+            let mut rcvd_stream = Vec::new();
+            cfb_doc.open_stream("/Global/DatumViewCatalog").expect("open DatumViewCatalog").read_to_end(&mut rcvd_stream).unwrap();
+            let catalog = decode_datum_view_catalog(&rcvd_stream).expect("decode DatumViewCatalog");
+            assert_eq!(catalog.grids.len(), 2);
+            assert_eq!(catalog.grids[0].label, "A");
+            assert_eq!(catalog.grids[1].label, "R1");
+            assert_eq!(catalog.phases.len(), 3);
+            assert_eq!(catalog.element_phases.len(), 2);
+            assert_eq!(catalog.views.len(), 2);
+            assert_eq!(catalog.sheets.len(), 1);
+            assert_eq!(catalog.sheets[0].viewports.len(), 2);
+
+            let mut rcmg_stream = Vec::new();
+            cfb_doc.open_stream("/Global/MepSystemGraph").expect("open MepSystemGraph").read_to_end(&mut rcmg_stream).unwrap();
+            let graph = decode_mep_system_graph(&rcmg_stream).expect("decode MepSystemGraph");
+            assert_eq!(graph.system_types.len(), 3);
+            assert_eq!(graph.systems.len(), 3);
+            assert_eq!(graph.edges.len(), 4);
+
+            // Full bimcraft_rvt::import verification (native phases + MEP systems are 2024+ 64-bit in bimcraft-rvt)
+            let imported = bimcraft_rvt::import(&bytes, &format!("Phase7_{year}.rvt")).expect("bimcraft_rvt::import");
+            let ducts: Vec<_> =
+                imported.model.elements.values().filter_map(|e| if let Element::Duct(d) = e { Some(d) } else { None }).collect();
+            let pipes: Vec<_> =
+                imported.model.elements.values().filter_map(|e| if let Element::Pipe(p) = e { Some(p) } else { None }).collect();
+            assert_eq!(ducts.len(), 1, "year {year}: expected 1 duct");
+            assert_eq!(pipes.len(), 1, "year {year}: expected 1 pipe");
+
+            if year >= 2024 {
+                assert_eq!(
+                    imported.model.phases,
+                    vec!["Existing".to_string(), "New Construction".to_string(), "Future".to_string()],
+                    "year {year}: native phases must round-trip into model.phases"
+                );
+
+                // Check walls carry Phase Created / Phase Demolished
+                let mut found_demolished = false;
+                let mut found_new = false;
+                for el in imported.model.elements.values() {
+                    if let Element::Wall(wall) = el {
+                        let created = wall.params.get("Phase Created").and_then(|v| v.as_str());
+                        let demolished = wall.params.get("Phase Demolished").and_then(|v| v.as_str());
+                        // First phase ("Existing") is default so bimcraft-rvt omits Phase Created on walls
+                        if created.is_none() && demolished == Some("New Construction") {
+                            found_demolished = true;
+                        }
+                        if created == Some("New Construction") && demolished.is_none() {
+                            found_new = true;
+                        }
+                    }
+                }
+                assert!(found_demolished, "year {year}: expected Existing->New Construction phased wall");
+                assert!(found_new, "year {year}: expected New Construction phased wall");
+
+                // Check native MEP systems and override colors round-tripped on ducts and pipes
+                assert_eq!(ducts[0].system, "SA-1", "year {year}: duct system");
+                assert_eq!(pipes[0].system, "DHW-1", "year {year}: pipe system");
+                assert!(
+                    imported.model.materials.contains_key("Supply Air") || imported.model.materials.contains_key("Domestic Hot Water"),
+                    "year {year}: expected MEP system override color/material entry in imported.model.materials"
+                );
+            }
+        }
+
+        // Verify MEP topology analyzer handles 2-cycles (parallel multi-edges), 3-cycles,
+        // disconnected components, and orphan members.
+        let sys_two_cycle = MepSystemSpec {
+            id: 2001,
+            name: "TwoCycle".into(),
+            type_id: 1600,
+            member_ids: vec![10, 11],
+            design_flow_l_s: None,
+            design_load_va: None,
+            voltage_v: None,
+        };
+        let two_cycle_edges = vec![
+            MepSystemEdgeSpec { system_id: 2001, from_element_id: 10, from_port: 0, to_element_id: 11, to_port: 0, flow_l_s: Some(1.5) },
+            MepSystemEdgeSpec { system_id: 2001, from_element_id: 10, from_port: 1, to_element_id: 11, to_port: 1, flow_l_s: Some(1.5) },
+        ];
+        let rep_2 = analyze_mep_system_topology(&sys_two_cycle, &two_cycle_edges);
+        assert!(rep_2.has_cycle, "parallel multi-edges between two nodes must be detected as a 2-cycle");
+        assert_eq!(rep_2.connected_components, 1);
+        assert!(rep_2.orphan_member_ids.is_empty());
+
+        let sys_three_cycle_plus_orphan = MepSystemSpec {
+            id: 2002,
+            name: "ThreeCycleOrphan".into(),
+            type_id: 1600,
+            member_ids: vec![20, 21, 22, 23],
+            design_flow_l_s: None,
+            design_load_va: None,
+            voltage_v: None,
+        };
+        let three_cycle_edges = vec![
+            MepSystemEdgeSpec { system_id: 2002, from_element_id: 20, from_port: 0, to_element_id: 21, to_port: 0, flow_l_s: Some(2.0) },
+            MepSystemEdgeSpec { system_id: 2002, from_element_id: 21, from_port: 1, to_element_id: 22, to_port: 0, flow_l_s: Some(2.0) },
+            MepSystemEdgeSpec { system_id: 2002, from_element_id: 22, from_port: 1, to_element_id: 20, to_port: 1, flow_l_s: Some(2.0) },
+        ];
+        let rep_3 = analyze_mep_system_topology(&sys_three_cycle_plus_orphan, &three_cycle_edges);
+        assert!(rep_3.has_cycle, "3-node ring must be detected as a cycle");
+        assert_eq!(rep_3.connected_components, 2);
+        assert_eq!(rep_3.orphan_member_ids, vec![23]);
+        assert!((rep_3.total_edge_flow_l_s - 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn phase7_negative_validation_rejects_malformed_specs() {
+        // 1. GridSpec validation
+        assert!(matches!(
+            GridSpec {
+                id: 1100,
+                label: "A".into(),
+                curve: GridCurve::Straight { start_m: [0.0, 0.0], end_m: [0.0, 0.0] },
+                bottom_m: 0.0,
+                top_m: 5.0,
+                start_bubble: true,
+                end_bubble: true,
+                partition_id: None,
+            }
+            .validate_and_box(),
+            Err(WriteError::InvalidField("grid.curve", _))
+        ));
+        assert!(matches!(
+            GridSpec {
+                id: 1100,
+                label: "A".into(),
+                curve: GridCurve::Arc { center_m: [0.0, 0.0], radius_m: 5.0, start_angle_rad: 0.0, end_angle_rad: 0.0 },
+                bottom_m: 0.0,
+                top_m: 5.0,
+                start_bubble: true,
+                end_bubble: true,
+                partition_id: None,
+            }
+            .validate_and_box(),
+            Err(WriteError::InvalidField("grid.curve.angle", _))
+        ));
+        assert!(matches!(
+            GridSpec {
+                id: 1100,
+                label: "A".into(),
+                curve: GridCurve::Straight { start_m: [0.0, 0.0], end_m: [5.0, 0.0] },
+                bottom_m: 0.0,
+                top_m: 5.0,
+                start_bubble: true,
+                end_bubble: true,
+                partition_id: Some(20),
+            }
+            .validate_and_box(),
+            Err(WriteError::InvalidField("grid.partition_id", _))
+        ));
+
+        // 2. Phase ordering & demolition validation
+        let mut w_phase = RvtWriter::new_project(2026, "C:\\Projects\\BadPhase.rvt");
+        w_phase.add_level(LevelSpec::from_meters(100, "L1", 0.0).unwrap());
+        w_phase.add_phase(PhaseSpec { id: 1200, name: "Existing".into(), description: "".into() }).unwrap();
+        w_phase.add_phase(PhaseSpec { id: 1201, name: "New".into(), description: "".into() }).unwrap();
+        w_phase
+            .add_element(ElementSpec {
+                id: 1300,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox::from_meters([0.0, -0.1, 0.0], [4.0, 0.1, 3.0]).unwrap(),
+                refs: vec![100],
+            })
+            .add_wall_geometry(
+                1300,
+                WallCurve::Line { start_m: [0.0, 0.0, 0.0], end_m: [4.0, 0.0, 0.0] },
+                WallOrientationSpec { location_line: 0, flip: false },
+            );
+        // Demolished before created must fail on validate()
+        w_phase.assign_element_phase(1300, 1201, Some(1200)).unwrap();
+        assert!(matches!(w_phase.validate(), Err(WriteError::InvalidField("element_phase.demolished_phase_id", _))));
+
+        // 3. View / Sheet / Viewport validation
+        assert!(matches!(
+            ViewSpec {
+                id: 1400,
+                name: "Missing Level Plan".into(),
+                kind: ViewKind::FloorPlan,
+                discipline: ViewDiscipline::Architectural,
+                scale: 100,
+                level_id: None,
+                phase_id: None,
+                crop_box_m: None,
+            }
+            .validate(),
+            Err(WriteError::InvalidField("view.level_id", _))
+        ));
+        assert!(matches!(
+            SheetSpec {
+                id: 1450,
+                sheet_number: "A101".into(),
+                sheet_name: "Out of bounds".into(),
+                title_block_name: "A1".into(),
+                width_mm: 841.0,
+                height_mm: 594.0,
+                viewports: vec![ViewportPlacementSpec {
+                    id: 1460,
+                    view_id: 1400,
+                    detail_number: "1".into(),
+                    title_on_sheet: "OOB".into(),
+                    center_mm: [900.0, 300.0],
+                }],
+            }
+            .validate(),
+            Err(WriteError::InvalidField("viewport.center_mm", _))
+        ));
+
+        // Duplicate view_id across two sheets (Revit 1-sheet-per-view rule)
+        let mut w_dup_vp = RvtWriter::new_project(2026, "C:\\Projects\\DupVp.rvt");
+        w_dup_vp.add_level(LevelSpec::from_meters(100, "L1", 0.0).unwrap());
+        w_dup_vp
+            .add_view(ViewSpec {
+                id: 1400,
+                name: "Plan".into(),
+                kind: ViewKind::FloorPlan,
+                discipline: ViewDiscipline::Architectural,
+                scale: 100,
+                level_id: Some(100),
+                phase_id: None,
+                crop_box_m: None,
+            })
+            .unwrap();
+        w_dup_vp
+            .add_sheet(SheetSpec {
+                id: 1450,
+                sheet_number: "A101".into(),
+                sheet_name: "S1".into(),
+                title_block_name: "A1".into(),
+                width_mm: 841.0,
+                height_mm: 594.0,
+                viewports: vec![ViewportPlacementSpec {
+                    id: 1460,
+                    view_id: 1400,
+                    detail_number: "1".into(),
+                    title_on_sheet: "P1".into(),
+                    center_mm: [400.0, 300.0],
+                }],
+            })
+            .unwrap();
+        w_dup_vp
+            .add_sheet(SheetSpec {
+                id: 1451,
+                sheet_number: "A102".into(),
+                sheet_name: "S2".into(),
+                title_block_name: "A1".into(),
+                width_mm: 841.0,
+                height_mm: 594.0,
+                viewports: vec![ViewportPlacementSpec {
+                    id: 1461,
+                    view_id: 1400,
+                    detail_number: "1".into(),
+                    title_on_sheet: "P1 Dup".into(),
+                    center_mm: [400.0, 300.0],
+                }],
+            })
+            .unwrap();
+        assert!(matches!(w_dup_vp.validate(), Err(WriteError::InvalidField("viewport.view_id", _))));
+
+        // 4. MEP System domain mismatch & self-loop rejection
+        assert!(matches!(
+            MepSystemEdgeSpec { system_id: 1700, from_element_id: 1500, from_port: 0, to_element_id: 1500, to_port: 1, flow_l_s: None }
+                .validate(),
+            Err(WriteError::InvalidField("mep_edge", _))
+        ));
+
+        let mut w_mep_bad = RvtWriter::new_project(2026, "C:\\Projects\\BadMep.rvt");
+        w_mep_bad.add_level(LevelSpec::from_meters(100, "L1", 0.0).unwrap());
+        w_mep_bad
+            .add_pipe(PipeSpec { id: 1510, level_id: 100, start_m: [0.0, 0.0, 2.5], end_m: [3.0, 0.0, 2.5], diameter_m: 0.1 })
+            .unwrap();
+        w_mep_bad
+            .add_mep_system_type(MepSystemTypeSpec {
+                id: 1600,
+                name: "Supply Air".into(),
+                abbreviation: "SA".into(),
+                classification: MepSystemClassification::SupplyAir,
+                color_rgb: None,
+                material_id: None,
+                fluid_temp_k: None,
+            })
+            .unwrap();
+        w_mep_bad
+            .add_mep_system(MepSystemSpec {
+                id: 1700,
+                name: "SA-1".into(),
+                type_id: 1600,
+                member_ids: vec![1510], // Pipe inside HVAC system!
+                design_flow_l_s: None,
+                design_load_va: None,
+                voltage_v: None,
+            })
+            .unwrap();
+        assert!(matches!(w_mep_bad.validate(), Err(WriteError::InvalidField("mep_system.member_ids", _))));
+
+        // 5. Expanded Phase 7 validation rejections (huge arc angles, duplicates, cross-collection IDs, ports)
+        assert!(matches!(
+            GridSpec {
+                id: 1100,
+                label: "HugeArc".into(),
+                curve: GridCurve::Arc { center_m: [0.0, 0.0], radius_m: 5.0, start_angle_rad: 1e19, end_angle_rad: 1e19 + 1.0 },
+                bottom_m: 0.0,
+                top_m: 5.0,
+                start_bubble: true,
+                end_bubble: true,
+                partition_id: None,
+            }
+            .validate_and_box(),
+            Err(WriteError::InvalidField("grid.curve.angle", _))
+        ));
+
+        // Duplicate grid labels
+        let mut w_dup_grid = RvtWriter::new_project(2026, "C:\\Projects\\DupGrid.rvt");
+        w_dup_grid
+            .add_grid(GridSpec {
+                id: 1101,
+                label: "A".into(),
+                curve: GridCurve::Straight { start_m: [0.0, 0.0], end_m: [0.0, 5.0] },
+                bottom_m: 0.0,
+                top_m: 5.0,
+                start_bubble: true,
+                end_bubble: true,
+                partition_id: None,
+            })
+            .unwrap();
+        w_dup_grid
+            .add_grid(GridSpec {
+                id: 1102,
+                label: "A".into(),
+                curve: GridCurve::Straight { start_m: [5.0, 0.0], end_m: [5.0, 5.0] },
+                bottom_m: 0.0,
+                top_m: 5.0,
+                start_bubble: true,
+                end_bubble: true,
+                partition_id: None,
+            })
+            .unwrap();
+        assert!(matches!(w_dup_grid.validate(), Err(WriteError::InvalidField("grid.label", _))));
+
+        // Single-phase rejection & duplicate phase names & demolished == created
+        let mut w_one_phase = RvtWriter::new_project(2026, "C:\\Projects\\OnePhase.rvt");
+        w_one_phase.add_phase(PhaseSpec { id: 1200, name: "Only".into(), description: "".into() }).unwrap();
+        assert!(matches!(w_one_phase.validate(), Err(WriteError::InvalidField("phases", _))));
+        w_one_phase.add_phase(PhaseSpec { id: 1201, name: "Only".into(), description: "".into() }).unwrap();
+        assert!(matches!(w_one_phase.validate(), Err(WriteError::InvalidField("phase.name", _))));
+        assert!(matches!(
+            w_one_phase.assign_element_phase(1300, 1200, Some(1200)),
+            Err(WriteError::InvalidField("element_phase.demolished_phase_id", _))
+        ));
+
+        // Duplicate viewport ID / view_id / detail number within a single SheetSpec
+        assert!(matches!(
+            SheetSpec {
+                id: 1450,
+                sheet_number: "A101".into(),
+                sheet_name: "DupVpId".into(),
+                title_block_name: "A1".into(),
+                width_mm: 841.0,
+                height_mm: 594.0,
+                viewports: vec![
+                    ViewportPlacementSpec {
+                        id: 1460,
+                        view_id: 1400,
+                        detail_number: "1".into(),
+                        title_on_sheet: "A".into(),
+                        center_mm: [200.0, 200.0]
+                    },
+                    ViewportPlacementSpec {
+                        id: 1460,
+                        view_id: 1401,
+                        detail_number: "2".into(),
+                        title_on_sheet: "B".into(),
+                        center_mm: [400.0, 200.0]
+                    },
+                ],
+            }
+            .validate(),
+            Err(WriteError::DuplicateElementId(1460))
+        ));
+        assert!(matches!(
+            SheetSpec {
+                id: 1450,
+                sheet_number: "A101".into(),
+                sheet_name: "DupViewId".into(),
+                title_block_name: "A1".into(),
+                width_mm: 841.0,
+                height_mm: 594.0,
+                viewports: vec![
+                    ViewportPlacementSpec {
+                        id: 1460,
+                        view_id: 1400,
+                        detail_number: "1".into(),
+                        title_on_sheet: "A".into(),
+                        center_mm: [200.0, 200.0]
+                    },
+                    ViewportPlacementSpec {
+                        id: 1461,
+                        view_id: 1400,
+                        detail_number: "2".into(),
+                        title_on_sheet: "B".into(),
+                        center_mm: [400.0, 200.0]
+                    },
+                ],
+            }
+            .validate(),
+            Err(WriteError::InvalidField("viewport.view_id", _))
+        ));
+        assert!(matches!(
+            SheetSpec {
+                id: 1450,
+                sheet_number: "A101".into(),
+                sheet_name: "DupDetail".into(),
+                title_block_name: "A1".into(),
+                width_mm: 841.0,
+                height_mm: 594.0,
+                viewports: vec![
+                    ViewportPlacementSpec {
+                        id: 1460,
+                        view_id: 1400,
+                        detail_number: "1".into(),
+                        title_on_sheet: "A".into(),
+                        center_mm: [200.0, 200.0]
+                    },
+                    ViewportPlacementSpec {
+                        id: 1461,
+                        view_id: 1401,
+                        detail_number: "1".into(),
+                        title_on_sheet: "B".into(),
+                        center_mm: [400.0, 200.0]
+                    },
+                ],
+            }
+            .validate(),
+            Err(WriteError::InvalidField("viewport.detail_number", _))
+        ));
+
+        // Direct pub field mutation colliding View ID with existing Grid ID
+        let mut w_cross_id = RvtWriter::new_project(2026, "C:\\Projects\\CrossId.rvt");
+        w_cross_id
+            .add_grid(GridSpec {
+                id: 1900,
+                label: "G1".into(),
+                curve: GridCurve::Straight { start_m: [0.0, 0.0], end_m: [5.0, 0.0] },
+                bottom_m: 0.0,
+                top_m: 5.0,
+                start_bubble: true,
+                end_bubble: true,
+                partition_id: None,
+            })
+            .unwrap();
+        w_cross_id.views.push(ViewSpec {
+            id: 1900,
+            name: "3D Collision".into(),
+            kind: ViewKind::ThreeD,
+            discipline: ViewDiscipline::Architectural,
+            scale: 100,
+            level_id: None,
+            phase_id: None,
+            crop_box_m: None,
+        });
+        assert!(matches!(w_cross_id.validate(), Err(WriteError::DuplicateElementId(1900))));
+
+        // MEP port out-of-bounds & duplicate edges
+        let mut w_mep_port = RvtWriter::new_project(2026, "C:\\Projects\\BadPort.rvt");
+        w_mep_port.add_level(LevelSpec::from_meters(100, "L1", 0.0).unwrap());
+        w_mep_port
+            .add_pipe(PipeSpec { id: 1510, level_id: 100, start_m: [0.0, 0.0, 2.5], end_m: [3.0, 0.0, 2.5], diameter_m: 0.1 })
+            .unwrap();
+        w_mep_port
+            .add_pipe(PipeSpec { id: 1511, level_id: 100, start_m: [3.0, 0.0, 2.5], end_m: [6.0, 0.0, 2.5], diameter_m: 0.1 })
+            .unwrap();
+        w_mep_port
+            .add_mep_system_type(MepSystemTypeSpec {
+                id: 1600,
+                name: "DHW".into(),
+                abbreviation: "DHW".into(),
+                classification: MepSystemClassification::DomesticHotWater,
+                color_rgb: None,
+                material_id: None,
+                fluid_temp_k: None,
+            })
+            .unwrap();
+        w_mep_port
+            .add_mep_system(MepSystemSpec {
+                id: 1700,
+                name: "DHW-1".into(),
+                type_id: 1600,
+                member_ids: vec![1510, 1511],
+                design_flow_l_s: None,
+                design_load_va: None,
+                voltage_v: None,
+            })
+            .unwrap();
+        w_mep_port
+            .add_mep_system_edge(MepSystemEdgeSpec {
+                system_id: 1700,
+                from_element_id: 1510,
+                from_port: 2, // Pipe only has ports 0..2
+                to_element_id: 1511,
+                to_port: 0,
+                flow_l_s: None,
+            })
+            .unwrap();
+        assert!(matches!(w_mep_port.validate(), Err(WriteError::InvalidField("mep_edge.from_port", _))));
+
+        // 6. Corrupted & hostile binary catalog streams rejected (trailing bytes, bad bool, bad version, gzip bomb)
+        assert!(decode_datum_view_catalog(&[0xde, 0xad, 0xbe, 0xef]).is_err());
+        assert!(decode_mep_system_graph(&[0xde, 0xad, 0xbe, 0xef]).is_err());
+
+        let page_raw = |raw: &[u8]| -> Vec<u8> {
+            let gz = crate::gzip(raw).unwrap();
+            crate::paged(&gz)
+        };
+
+        // Trailing bytes on empty RCVD & RCMG
+        let mut rcvd_trailing = b"RCVD".to_vec();
+        rcvd_trailing.extend_from_slice(&1u16.to_le_bytes());
+        rcvd_trailing.extend_from_slice(&[0u8; 20]); // 5 empty u32 counts
+        rcvd_trailing.push(0x99); // trailing byte
+        assert!(matches!(decode_datum_view_catalog(&page_raw(&rcvd_trailing)), Err(WriteError::InvalidField("DatumViewCatalog", _))));
+
+        let mut rcmg_trailing = b"RCMG".to_vec();
+        rcmg_trailing.extend_from_slice(&1u16.to_le_bytes());
+        rcmg_trailing.extend_from_slice(&[0u8; 12]); // 3 empty u32 counts
+        rcmg_trailing.push(0x99);
+        assert!(matches!(decode_mep_system_graph(&page_raw(&rcmg_trailing)), Err(WriteError::InvalidField("MepSystemGraph", _))));
+
+        // Bad version on RCVD
+        let mut rcvd_bad_ver = b"RCVD".to_vec();
+        rcvd_bad_ver.extend_from_slice(&99u16.to_le_bytes());
+        assert!(matches!(decode_datum_view_catalog(&page_raw(&rcvd_bad_ver)), Err(WriteError::InvalidField("DatumViewCatalog", _))));
+
+        // Invalid bool tag (2) in RCVD GridSpec.start_bubble
+        let mut rcvd_bad_bool = b"RCVD".to_vec();
+        rcvd_bad_bool.extend_from_slice(&1u16.to_le_bytes());
+        rcvd_bad_bool.extend_from_slice(&1u32.to_le_bytes()); // 1 grid
+        rcvd_bad_bool.extend_from_slice(&1100u32.to_le_bytes()); // id
+        rcvd_bad_bool.extend_from_slice(&1u32.to_le_bytes()); // label len
+        rcvd_bad_bool.push(b'A'); // label
+        rcvd_bad_bool.push(1); // straight
+        for v in [0.0f64, 0.0, 5.0, 0.0, 0.0, 4.0] {
+            rcvd_bad_bool.extend_from_slice(&v.to_le_bytes());
+        }
+        rcvd_bad_bool.push(2); // INVALID bool tag!
+        rcvd_bad_bool.push(1);
+        rcvd_bad_bool.push(0); // partition_id None
+        rcvd_bad_bool.extend_from_slice(&[0u8; 16]); // remaining 4 counts
+        assert!(matches!(decode_datum_view_catalog(&page_raw(&rcvd_bad_bool)), Err(WriteError::InvalidField("grid.start_bubble", _))));
+
+        // Gzip decompression bomb (> 16 MiB) rejected without OOM
+        let bomb_raw = vec![0u8; 17 * 1024 * 1024];
+        let bomb_paged = page_raw(&bomb_raw);
+        assert!(matches!(decode_datum_view_catalog(&bomb_paged), Err(WriteError::InvalidField("DatumViewCatalog", _))));
+        assert!(matches!(decode_mep_system_graph(&bomb_paged), Err(WriteError::InvalidField("MepSystemGraph", _))));
     }
 }
