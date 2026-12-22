@@ -19,7 +19,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [profile.release]
-opt-level = 3
+# opt-level "s" balances compact WASM size (~1.02 MiB for 13 commands) with
+# wasmi's 20M fuel budget ("z" strips inlining/unrolling in serde_json and
+# exhausts wasmi fuel on multi-category fetches).
+opt-level = "s"
 lto = true
 codegen-units = 1
 strip = "symbols"

@@ -19,6 +19,7 @@ use revcraft_bim::analysis::{
 };
 use revcraft_bim::bbs::{RoundingMode, bbs_to_csv, bbs_to_markdown, generate_bbs_for_model};
 use revcraft_bim::bem::{EnvelopePreset, analyze_model_bem, bem_report_to_markdown};
+use revcraft_bim::formula::solve_formulas;
 use revcraft_bim::mep_network::{
     DuctSizingOptions, MepAnalysisBundle, PipeSolveOptions, extract_duct_tree_from_model, extract_pipe_network_from_model,
     mep_report_to_markdown, size_ashrae_duct_tree, solve_pipe_network,
@@ -31,7 +32,10 @@ use revcraft_bim::structural_code::{
 use revcraft_bim::{BimModel, Category, CompoundAssembly, CompoundLayer, LayerFunction};
 use revcraft_formats::fea::{FeaLoadOptions, fea_report_to_markdown, solve_saf_fea};
 use revcraft_formats::saf::{extract_saf_model, saf_to_csv_bundle, saf_to_markdown};
+use revcraft_formats::svg::{draw_floor_plan_svg, draw_hlr_section_svg};
+use revcraft_geom::hlr::ViewPreset;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 fn fetch_category_if_present(counts: &Value, category: &str, limit: Option<usize>) -> Result<Vec<Value>, String> {
     let n = counts.get(category).and_then(Value::as_u64).unwrap_or(0);
@@ -1394,6 +1398,239 @@ fn thermal_envelope_check(params: &Value) -> Result<Value, String> {
     }))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SvgViewMode {
+    Plan,
+    Hlr(ViewPreset),
+}
+
+struct PlanSvgParams {
+    view_label: &'static str,
+    mode: SvgViewMode,
+    level: Option<String>,
+    show_hidden: bool,
+}
+
+fn validate_plan_svg_params(params: &Value) -> Result<PlanSvgParams, String> {
+    let (view_label, mode) = match params.get("view") {
+        None | Some(Value::Null) => ("plan", SvgViewMode::Plan),
+        Some(v) => match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("plan") => ("plan", SvgViewMode::Plan),
+            Some("north") => ("north", SvgViewMode::Hlr(ViewPreset::North)),
+            Some("south") => ("south", SvgViewMode::Hlr(ViewPreset::South)),
+            Some("east") => ("east", SvgViewMode::Hlr(ViewPreset::East)),
+            Some("west") => ("west", SvgViewMode::Hlr(ViewPreset::West)),
+            Some("section_aa") => ("section_aa", SvgViewMode::Hlr(ViewPreset::SectionAA)),
+            _ => {
+                return Err(format!(
+                    "Invalid `view`: expected \"plan\", \"north\", \"south\", \"east\", \"west\", or \"section_aa\", got {v}"
+                ));
+            }
+        },
+    };
+    let level = match params.get("level") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let s = v.as_str().ok_or_else(|| format!("Invalid `level`: expected string, got {v}"))?.trim();
+            if s.len() > 128 {
+                return Err(format!("Invalid `level`: length {} exceeds 128 chars", s.len()));
+            }
+            if s.is_empty() { None } else { Some(s.to_string()) }
+        }
+    };
+    let show_hidden = match params.get("show_hidden") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| format!("Invalid `show_hidden`: expected boolean, got {v}"))?,
+    };
+    Ok(PlanSvgParams { view_label, mode, level, show_hidden })
+}
+
+#[inline(never)]
+fn plan_svg_export(params: &Value) -> Result<Value, String> {
+    let cfg = validate_plan_svg_params(params)?;
+    let inspect = execute("inspect", &json!({ "brief": true }))?;
+    let counts = inspect.get("counts").unwrap_or(&Value::Null);
+    let levels = fetch_category_if_present(counts, "level", None)?;
+    let walls = fetch_category_if_present(counts, "wall", None)?;
+    let windows = fetch_category_if_present(counts, "window", None)?;
+    let doors = fetch_category_if_present(counts, "door", None)?;
+    let floors = fetch_category_if_present(counts, "floor", None)?;
+    let columns = fetch_category_if_present(counts, "column", None)?;
+    let (roofs, rooms, beams) = match cfg.mode {
+        SvgViewMode::Plan => (Vec::new(), fetch_category_if_present(counts, "room", None)?, Vec::new()),
+        SvgViewMode::Hlr(_) => {
+            (fetch_category_if_present(counts, "roof", None)?, Vec::new(), fetch_category_if_present(counts, "beam", None)?)
+        }
+    };
+    let (model, _) = build_bim_model(&inspect, &levels, &walls, &windows, &doors, &floors, &roofs, &rooms, &columns, &beams, &[], false);
+
+    let svg = match cfg.mode {
+        SvgViewMode::Plan => draw_floor_plan_svg(&model, cfg.level.as_deref()),
+        SvgViewMode::Hlr(preset) => draw_hlr_section_svg(&model, preset, cfg.show_hidden),
+    };
+
+    Ok(json!({
+        "solver": "revcraft_plan_svg_export",
+        "project": model.project_name,
+        "view": cfg.view_label,
+        "level_filter": cfg.level,
+        "show_hidden": cfg.show_hidden,
+        "svg_bytes": svg.len(),
+        "element_counts": {
+            "levels": model.levels.len(),
+            "walls": model.walls.len(),
+            "windows": model.windows.len(),
+            "doors": model.doors.len(),
+            "floors": model.floors.len(),
+            "roofs": model.roofs.len(),
+            "rooms": model.rooms.len(),
+            "columns": model.columns.len(),
+            "beams": model.beams.len(),
+        },
+        "report": {
+            "text": svg,
+            "format": "svg"
+        }
+    }))
+}
+
+fn is_valid_formula_ident(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else { return false };
+    if name.len() > 64 || !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+struct FormulaSolverParams {
+    variables: BTreeMap<String, f64>,
+    formulas: BTreeMap<String, String>,
+    used_default_formulas: bool,
+    include_model_metrics: bool,
+}
+
+fn validate_formula_solver_params(params: &Value) -> Result<FormulaSolverParams, String> {
+    let include_model_metrics = match params.get("include_model_metrics") {
+        None | Some(Value::Null) => true,
+        Some(v) => v.as_bool().ok_or_else(|| format!("Invalid `include_model_metrics`: expected boolean, got {v}"))?,
+    };
+    let mut variables = BTreeMap::new();
+    if let Some(obj) = params.get("variables")
+        && !obj.is_null()
+    {
+        let map = obj.as_object().ok_or_else(|| "Invalid `variables`: expected JSON object".to_string())?;
+        if map.len() > 64 {
+            return Err(format!("Invalid `variables`: too many entries ({} > 64)", map.len()));
+        }
+        for (k, v) in map {
+            if !is_valid_formula_ident(k) {
+                return Err(format!("Invalid variable name `{k}`: expected [A-Za-z_][A-Za-z0-9_]* (<= 64 chars)"));
+            }
+            let num =
+                v.as_f64().filter(|x| x.is_finite()).ok_or_else(|| format!("Invalid `variables.{k}`: expected finite number, got {v}"))?;
+            variables.insert(k.clone(), num);
+        }
+    }
+    let mut formulas = BTreeMap::new();
+    let mut used_default_formulas = false;
+    if let Some(obj) = params.get("formulas")
+        && !obj.is_null()
+    {
+        let map = obj.as_object().ok_or_else(|| "Invalid `formulas`: expected JSON object".to_string())?;
+        if map.len() > 64 {
+            return Err(format!("Invalid `formulas`: too many entries ({} > 64)", map.len()));
+        }
+        for (k, v) in map {
+            if !is_valid_formula_ident(k) {
+                return Err(format!("Invalid formula name `{k}`: expected [A-Za-z_][A-Za-z0-9_]* (<= 64 chars)"));
+            }
+            let expr = v
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 256)
+                .ok_or_else(|| format!("Invalid `formulas.{k}`: expected non-empty string <= 256 chars"))?;
+            formulas.insert(k.clone(), expr.to_string());
+        }
+    }
+    if formulas.is_empty() {
+        if !include_model_metrics {
+            return Err("Invalid `formulas`: supply at least one formula when `include_model_metrics` is false".to_string());
+        }
+        used_default_formulas = true;
+        formulas.insert("total_openings".to_string(), "window_count + door_count".to_string());
+        formulas.insert("structural_frame_members".to_string(), "column_count + beam_count".to_string());
+        formulas.insert("mep_segments".to_string(), "duct_count + pipe_count".to_string());
+        formulas
+            .insert("openings_per_wall".to_string(), "if(wall_count > 0, round(total_openings / wall_count * 100) / 100, 0)".to_string());
+    }
+    Ok(FormulaSolverParams { variables, formulas, used_default_formulas, include_model_metrics })
+}
+
+fn seed_model_metric_variables(counts: &Value, values: &mut BTreeMap<String, f64>) {
+    for (cat, var_name) in [
+        ("level", "level_count"),
+        ("wall", "wall_count"),
+        ("window", "window_count"),
+        ("door", "door_count"),
+        ("floor", "floor_count"),
+        ("roof", "roof_count"),
+        ("room", "room_count"),
+        ("column", "column_count"),
+        ("beam", "beam_count"),
+        ("duct", "duct_count"),
+        ("pipe", "pipe_count"),
+    ] {
+        let c = counts.get(cat).and_then(Value::as_u64).unwrap_or(0) as f64;
+        values.entry(var_name.to_string()).or_insert(c);
+    }
+}
+
+#[inline(never)]
+fn parametric_formula_solver(params: &Value) -> Result<Value, String> {
+    let cfg = validate_formula_solver_params(params)?;
+    let mut values = cfg.variables.clone();
+    let project_name = if cfg.include_model_metrics {
+        let inspect = execute("inspect", &json!({ "brief": true }))?;
+        let counts = inspect.get("counts").unwrap_or(&Value::Null);
+        seed_model_metric_variables(counts, &mut values);
+        inspect.get("name").and_then(Value::as_str).unwrap_or("BIMCraft Model").to_string()
+    } else {
+        "Standalone".to_string()
+    };
+
+    solve_formulas(&cfg.formulas, &mut values).map_err(|e| format!("Formula solver error: {e}"))?;
+
+    let mut md = format!(
+        "# RevCraft Parametric Formula Solver — {}\n\n\
+         - **Formulas Evaluated**: {} ({})\n\
+         - **Model Metrics Seeded**: `{}`\n\n\
+         | Parameter | Formula | Resolved Value |\n\
+         |---|---|---:|\n",
+        escape_md_cell(&project_name),
+        cfg.formulas.len(),
+        if cfg.used_default_formulas { "default model KPI pack" } else { "user-supplied" },
+        cfg.include_model_metrics,
+    );
+    for (name, expr) in &cfg.formulas {
+        let val = values.get(name).copied().unwrap_or(0.0);
+        md.push_str(&format!("| `{}` | `{}` | {:.4} |\n", escape_md_cell(name), escape_md_cell(expr), val));
+    }
+
+    Ok(json!({
+        "solver": "revcraft_parametric_formula_solver",
+        "project": project_name,
+        "include_model_metrics": cfg.include_model_metrics,
+        "used_default_formulas": cfg.used_default_formulas,
+        "formulas_evaluated": cfg.formulas.len(),
+        "resolved_values": values,
+        "report": {
+            "text": md,
+            "format": "markdown"
+        }
+    }))
+}
+
 #[inline(never)]
 fn engineering_audit(params: &Value) -> Result<Value, String> {
     // Skip room daylight fetch in the combined 6-solver audit so large models stay comfortably within wasmi's 20M fuel budget
@@ -1724,8 +1961,8 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
 #[allow(unsafe_code)]
 mod wasm_exports {
     use super::{
-        bem_daylight, code_compliance, engineering_audit, fea_check, mep_network_analysis, quantity_takeoff, rebar_schedule,
-        saf_analytical_export, schedule_4d5d, structural_code_check, thermal_envelope_check,
+        bem_daylight, code_compliance, engineering_audit, fea_check, mep_network_analysis, parametric_formula_solver, plan_svg_export,
+        quantity_takeoff, rebar_schedule, saf_analytical_export, schedule_4d5d, structural_code_check, thermal_envelope_check,
     };
 
     bimcraft_plugin_sdk::export! {
@@ -1739,6 +1976,8 @@ mod wasm_exports {
         "quantity_takeoff" => quantity_takeoff,
         "saf_analytical_export" => saf_analytical_export,
         "thermal_envelope_check" => thermal_envelope_check,
+        "plan_svg_export" => plan_svg_export,
+        "parametric_formula_solver" => parametric_formula_solver,
         "engineering_audit" => engineering_audit,
     }
 }
@@ -2230,5 +2469,75 @@ mod tests {
         .unwrap();
         let eval_phi = evaluate_model_thermal_envelope(&model, &cfg_phi_uninsulated);
         assert!(eval_phi.iter().all(|e| !e.passed), "20 mm insulation must fail Passive House");
+    }
+
+    #[test]
+    fn validate_plan_svg_and_formula_params_enforce_bounds() {
+        let p = validate_plan_svg_params(&json!({})).unwrap();
+        assert_eq!(p.view_label, "plan");
+        assert_eq!(p.mode, SvgViewMode::Plan);
+        assert!(p.level.is_none());
+        assert!(!p.show_hidden);
+
+        let sec = validate_plan_svg_params(&json!({ "view": "section_aa", "level": " Level 1 ", "show_hidden": true })).unwrap();
+        assert_eq!(sec.view_label, "section_aa");
+        assert_eq!(sec.mode, SvgViewMode::Hlr(ViewPreset::SectionAA));
+        assert_eq!(sec.level.as_deref(), Some("Level 1"));
+        assert!(sec.show_hidden);
+
+        assert!(validate_plan_svg_params(&json!({ "view": "axonometric" })).is_err());
+        assert!(validate_plan_svg_params(&json!({ "level": "x".repeat(129) })).is_err());
+        assert!(validate_plan_svg_params(&json!({ "show_hidden": "yes" })).is_err());
+
+        let f_def = validate_formula_solver_params(&json!({})).unwrap();
+        assert!(f_def.used_default_formulas);
+        assert!(f_def.include_model_metrics);
+        assert_eq!(f_def.formulas.len(), 4);
+
+        assert!(validate_formula_solver_params(&json!({ "variables": { "1bad": 1.0 } })).is_err());
+        assert!(validate_formula_solver_params(&json!({ "variables": { "ok": "nope" } })).is_err());
+        assert!(validate_formula_solver_params(&json!({ "formulas": { "a": "" } })).is_err());
+        assert!(validate_formula_solver_params(&json!({ "formulas": { "bad-name": "1 + 1" } })).is_err());
+    }
+
+    #[test]
+    fn plan_svg_and_formula_solver_produce_deterministic_outputs() {
+        let inspect = json!({ "name": "SvgFormulaTest", "units": "mm" });
+        let levels = vec![json!({ "guid": "lvl-1", "name": "Level 1", "elevation": 0.0 })];
+        let walls = vec![
+            json!({ "guid": "w-1", "name": "South", "level": "lvl-1", "start": [0.0, 0.0], "end": [6000.0, 0.0], "height": 3000.0, "thickness": 200.0 }),
+            json!({ "guid": "w-2", "name": "East", "level": "lvl-1", "start": [6000.0, 0.0], "end": [6000.0, 4000.0], "height": 3000.0, "thickness": 200.0 }),
+        ];
+        let (model, _) = build_bim_model(&inspect, &levels, &walls, &[], &[], &[], &[], &[], &[], &[], &[], false);
+
+        let plan_svg = draw_floor_plan_svg(&model, None);
+        assert!(plan_svg.contains("<svg"));
+        assert!(plan_svg.contains("</svg>"));
+        let hlr_svg = draw_hlr_section_svg(&model, ViewPreset::South, false);
+        assert!(hlr_svg.contains("<svg"));
+        assert!(hlr_svg.contains("</svg>"));
+
+        let cfg = validate_formula_solver_params(&json!({
+            "variables": { "span_m": 6.0, "load_kn_m": 12.0 },
+            "formulas": {
+                "depth_mm": "round(span_m * 1000 / 12)",
+                "moment_knm": "load_kn_m * span_m * span_m / 8",
+                "total_openings": "window_count + door_count"
+            }
+        }))
+        .unwrap();
+        let mut vals = cfg.variables.clone();
+        seed_model_metric_variables(&json!({ "wall": 4, "window": 3, "door": 2 }), &mut vals);
+        solve_formulas(&cfg.formulas, &mut vals).unwrap();
+        assert!((vals["depth_mm"] - 500.0).abs() < 1e-9);
+        assert!((vals["moment_knm"] - 54.0).abs() < 1e-9);
+        assert!((vals["total_openings"] - 5.0).abs() < 1e-9);
+
+        let cyc = validate_formula_solver_params(&json!({
+            "formulas": { "a": "b + 1", "b": "a + 1" }
+        }))
+        .unwrap();
+        let mut cyc_vals = BTreeMap::new();
+        assert!(solve_formulas(&cyc.formulas, &mut cyc_vals).is_err(), "cyclic formulas must be rejected");
     }
 }

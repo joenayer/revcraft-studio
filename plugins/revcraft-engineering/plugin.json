@@ -357,12 +357,65 @@
       }
     },
     {
+      "id": "plan_svg_export",
+      "label": "Plan & Section SVG",
+      "description": "Generate an architectural 2D floor plan or analytic Hidden-Line-Removed (HLR) elevation/section vector SVG drawing.",
+      "tab": "RevCraft",
+      "panel": "Drawings",
+      "order": 11,
+      "ui": "both",
+      "params": {
+        "type": "object",
+        "properties": {
+          "view": {
+            "type": "string",
+            "enum": ["plan", "north", "south", "east", "west", "section_aa"],
+            "description": "Drawing view preset: 2D floor plan or HLR elevation/section (default plan)."
+          },
+          "level": {
+            "type": "string",
+            "description": "Optional level name filter for 2D floor plan view (e.g., Level 1)."
+          },
+          "show_hidden": {
+            "type": "boolean",
+            "description": "Render occluded edges as dashed hidden lines on HLR views (default false)."
+          }
+        }
+      }
+    },
+    {
+      "id": "parametric_formula_solver",
+      "label": "Parametric Formula Solver",
+      "description": "Evaluate interdependent Revit-style engineering formulas in topological DAG order with cycle detection and live model metrics.",
+      "tab": "RevCraft",
+      "panel": "Parametric",
+      "order": 12,
+      "ui": "both",
+      "params": {
+        "type": "object",
+        "properties": {
+          "variables": {
+            "type": "object",
+            "description": "Optional numeric seed variables {name: value} (up to 64 finite values)."
+          },
+          "formulas": {
+            "type": "object",
+            "description": "Optional interdependent formula map {name: expression} (up to 64 formulas; defaults to model KPI pack if omitted)."
+          },
+          "include_model_metrics": {
+            "type": "boolean",
+            "description": "Seed read-only live BIM model element counts as formula variables (default true)."
+          }
+        }
+      }
+    },
+    {
       "id": "engineering_audit",
       "label": "Full Engineering Audit",
-      "description": "Run all 8 RevCraft solvers (FEA, Rebar, EC2, MEP, IBC Code, CSI QTO, BEM/Daylight, 4D/5D CPM) in one executive Markdown report.",
+      "description": "Run the 8 core RevCraft solvers (FEA, Rebar, EC2, MEP, IBC Code, CSI QTO, BEM/Daylight, 4D/5D CPM) in one executive Markdown report.",
       "tab": "RevCraft",
       "panel": "Executive",
-      "order": 11,
+      "order": 13,
       "ui": "both",
       "params": {
         "type": "object",
