@@ -2,9 +2,9 @@
 //! into a `revcraft_bim::BimModel` in SI meters.
 
 use revcraft_bim::{
-    BimModel, Door, Duct, Floor, Foundation, Level, MepSystem, Pipe, Roof, Room, StructuralBeam, StructuralColumn, Wall, Window,
+    BimModel, Door, Duct, Floor, Foundation, Level, MepSystem, Pipe, Roof, Room, Stair, StructuralBeam, StructuralColumn, Wall, Window,
 };
-use revcraft_geom::{Vec2, Vec3, WallCurve};
+use revcraft_geom::{StairTopology, Vec2, Vec3, WallCurve};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -24,6 +24,7 @@ pub struct AdapterSummary {
     pub footings: usize,
     pub ducts: usize,
     pub pipes: usize,
+    pub stairs: usize,
     pub structural_mode: &'static str,
 }
 
@@ -207,17 +208,21 @@ pub fn build_bim_model(
         );
     }
 
-    // Doors
+    // Doors (allow "Unassigned" host_wall fallback when walls are not fetched, e.g. fuel-budgeted code_compliance)
     for (idx, d) in doors.iter().enumerate() {
         let host_wall = d
             .get("host")
             .and_then(Value::as_str)
             .and_then(|g| wall_guid_to_name.get(g).cloned())
-            .or_else(|| model.walls.keys().next().cloned());
-        let Some(host_wall) = host_wall else {
-            continue;
-        };
-        let name = elem_name(d, "Door", idx);
+            .or_else(|| model.walls.keys().next().cloned())
+            .unwrap_or_else(|| "Unassigned".to_string());
+        let base_name = elem_name(d, "Door", idx);
+        let mut name = base_name.clone();
+        let mut suffix = 2usize;
+        while model.doors.contains_key(&name) {
+            name = format!("{base_name}_{suffix}");
+            suffix += 1;
+        }
         let id = model.alloc_id();
         model.doors.insert(
             name.clone(),
@@ -226,10 +231,10 @@ pub fn build_bim_model(
                 name: name.clone(),
                 mark: str_field(d, "mark", &name).to_string(),
                 host_wall,
-                offset_along_wall_m: (f64_field(d, "offset", 1000.0) * scale).max(0.0),
-                width_m: (f64_field(d, "width", 900.0) * scale).max(0.3),
-                height_m: (f64_field(d, "height", 2100.0) * scale).max(0.5),
-                sill_m: (f64_field(d, "sill", 0.0) * scale).max(0.0),
+                offset_along_wall_m: optional_f64_field(d, "offset").map_or(1.0, |v| v * scale).max(0.0),
+                width_m: optional_f64_field(d, "width").map_or(0.90, |v| v * scale).max(0.3),
+                height_m: optional_f64_field(d, "height").map_or(2.10, |v| v * scale).max(0.5),
+                sill_m: optional_f64_field(d, "sill").map_or(0.0, |v| v * scale).max(0.0),
                 swing_left: d.get("flip_hand").and_then(Value::as_bool).unwrap_or(false),
                 fire_rating: String::new(),
                 family_type: str_field(d, "type", "Single Door").to_string(),
@@ -577,6 +582,7 @@ pub fn build_bim_model(
         footings: model.foundations.len(),
         ducts: model.ducts.len(),
         pipes: model.pipes.len(),
+        stairs: model.stairs.len(),
         structural_mode,
     };
     (model, summary)
@@ -742,4 +748,88 @@ pub fn populate_mep_elements(
     }
 
     (ducts_added, pipes_added, ducts_defaulted, pipes_defaulted)
+}
+
+/// Populates `model.stairs` from BIMCraft `elements` JSON slices for IBC 2024 straight-run stair compliance checks.
+/// Returns `(stairs_added, stairs_defaulted)` where `stairs_defaulted` counts stairs that fell back to default width/risers.
+pub fn populate_stairs(model: &mut BimModel, inspect: &Value, level_elems: &[Value], stairs: &[Value]) -> (usize, usize) {
+    let scale = unit_to_meters(str_field(inspect, "units", "mm"));
+    let mut level_guid_to_name: BTreeMap<String, String> = BTreeMap::new();
+    let level_elevs: BTreeMap<String, f64> = model.levels.iter().map(|(k, v)| (k.clone(), v.elevation_m)).collect();
+    let mut ordered_levels: Vec<(String, f64)> = level_elevs.iter().map(|(k, &v)| (k.clone(), v)).collect();
+    ordered_levels.sort_by(|a, b| a.1.total_cmp(&b.1));
+    for lv in level_elems {
+        if let (Some(guid), Some(name)) = (lv.get("guid").and_then(Value::as_str), lv.get("name").and_then(Value::as_str)) {
+            level_guid_to_name.insert(guid.to_string(), name.to_string());
+        }
+    }
+    let default_base = ordered_levels.first().map_or_else(|| "Level 1".to_string(), |(n, _)| n.clone());
+    let resolve_level = |v: &Value, key: &str| -> Option<String> {
+        let raw = v.get(key).and_then(Value::as_str)?;
+        level_guid_to_name.get(raw).cloned().or_else(|| level_elevs.contains_key(raw).then(|| raw.to_string()))
+    };
+
+    let mut added = 0usize;
+    let mut defaulted = 0usize;
+    for (idx, st) in stairs.iter().enumerate() {
+        let base_level = resolve_level(st, "level").or_else(|| resolve_level(st, "base_level")).unwrap_or_else(|| default_base.clone());
+        let base_z = level_elevs.get(&base_level).copied().unwrap_or(0.0);
+        let top_level = resolve_level(st, "top_level")
+            .or_else(|| ordered_levels.iter().find(|(_, z)| *z > base_z + 0.1).map(|(n, _)| n.clone()))
+            .unwrap_or_else(|| base_level.clone());
+
+        let endpoints = vec2_field(st, "start", scale).zip(vec2_field(st, "end", scale)).or_else(|| {
+            let pts = st.get("points").or_else(|| st.get("path")).or_else(|| st.get("run")).and_then(Value::as_array)?;
+            if pts.len() < 2 {
+                return None;
+            }
+            let p0 = pts.first()?.as_array()?;
+            let p1 = pts.last()?.as_array()?;
+            let (x0, y0) = (p0.first()?.as_f64()?, p0.get(1)?.as_f64()?);
+            let (x1, y1) = (p1.first()?.as_f64()?, p1.get(1)?.as_f64()?);
+            if [x0, y0, x1, y1].iter().all(|v| v.is_finite()) {
+                Some((Vec2::new(x0 * scale, y0 * scale), Vec2::new(x1 * scale, y1 * scale)))
+            } else {
+                None
+            }
+        });
+        let (start, end) = match endpoints {
+            Some((s, e)) if s.distance(e) > 0.1 => (s, e),
+            _ => continue,
+        };
+        let base_name = elem_name(st, "Stair", idx);
+        let mut name = base_name.clone();
+        let mut suffix = 2usize;
+        while model.stairs.contains_key(&name) {
+            name = format!("{base_name}_{suffix}");
+            suffix += 1;
+        }
+        let raw_width = optional_f64_field(st, "width");
+        let raw_risers = st.get("risers").and_then(Value::as_u64).and_then(|r| usize::try_from(r).ok()).filter(|&r| (2..=500).contains(&r));
+        if raw_width.is_none() || raw_risers.is_none() {
+            defaulted += 1;
+        }
+        let width_m = raw_width.map_or(1.20, |v| v * scale).max(0.5);
+        let risers = raw_risers.unwrap_or(16);
+        let id = model.alloc_id();
+        model.stairs.insert(
+            name.clone(),
+            Stair {
+                id,
+                name,
+                base_level,
+                top_level,
+                start,
+                end,
+                width_m,
+                risers,
+                phase: "New Construction".into(),
+                topology: StairTopology::Straight,
+                stories: 1,
+                include_railings: true,
+            },
+        );
+        added += 1;
+    }
+    (added, defaulted)
 }

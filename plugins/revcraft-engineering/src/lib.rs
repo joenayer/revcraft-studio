@@ -10,10 +10,13 @@ pub mod adapter;
 #[forbid(unsafe_code)]
 pub mod materials;
 
-use adapter::{AdapterSummary, build_bim_model, populate_mep_elements};
+use adapter::{AdapterSummary, build_bim_model, populate_mep_elements, populate_stairs};
 use bimcraft_plugin_sdk::execute;
 use materials::apply_material_properties;
 use revcraft_bim::BimModel;
+use revcraft_bim::analysis::{
+    CodeComplianceReport, CodeSeverity, check_building_code, code_report_to_sarif, compute_qto, qto_to_csv, qto_to_markdown,
+};
 use revcraft_bim::bbs::{RoundingMode, bbs_to_csv, bbs_to_markdown, generate_bbs_for_model};
 use revcraft_bim::bem::{EnvelopePreset, analyze_model_bem, bem_report_to_markdown};
 use revcraft_bim::mep_network::{
@@ -68,22 +71,20 @@ fn load_model_from_host_with_mep(
     let counts = inspect.get("counts").unwrap_or(&Value::Null);
     let host_room_count = counts.get("room").and_then(Value::as_u64).unwrap_or(0) as usize;
 
-    // Fetch levels so element level/top_level GUIDs resolve accurately on multi-story models
+    // Fetch only required categories to stay within wasmi's 20M fuel budget on multi-story models.
     let levels = fetch_category_if_present(counts, "level", None)?;
     let walls = fetch_category_if_present(counts, "wall", None)?;
     let floors = if include_floors { fetch_category_if_present(counts, "floor", None)? } else { Vec::new() };
-
-    let (doors, windows, roofs, rooms) = if need_envelope {
+    let doors: Vec<Value> = Vec::new();
+    let (windows, roofs, rooms) = if need_envelope {
         (
-            Vec::new(), // Doors are not required for BEM, Daylight, or 4D/5D CPM (saves wasmi JSON fuel)
             fetch_category_if_present(counts, "window", None)?,
             fetch_category_if_present(counts, "roof", None)?,
             if room_limit == Some(0) { Vec::new() } else { fetch_category_if_present(counts, "room", room_limit)? },
         )
     } else {
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), Vec::new())
     };
-
     let (columns, beams, footings) = if need_structural {
         (
             fetch_category_if_present(counts, "column", None)?,
@@ -93,13 +94,16 @@ fn load_model_from_host_with_mep(
     } else {
         (Vec::new(), Vec::new(), Vec::new())
     };
+    let (ducts, pipes) = if need_mep {
+        (fetch_category_if_present(counts, "duct", None)?, fetch_category_if_present(counts, "pipe", None)?)
+    } else {
+        (Vec::new(), Vec::new())
+    };
 
     let (mut model, mut summary) =
         build_bim_model(&inspect, &levels, &walls, &doors, &windows, &floors, &roofs, &rooms, &columns, &beams, &footings, need_structural);
 
     let (ducts_defaulted, pipes_defaulted) = if need_mep {
-        let ducts = fetch_category_if_present(counts, "duct", None)?;
-        let pipes = fetch_category_if_present(counts, "pipe", None)?;
         let (da, pa, dd, pd) =
             populate_mep_elements(&mut model, &inspect, &levels, &ducts, &pipes, default_duct_airflow_lps, default_pipe_flow_lps);
         summary.ducts = da;
@@ -148,6 +152,7 @@ fn extract_host_materials(params: &Value) -> Value {
     params.get("host_materials").or_else(|| params.get("materials")).cloned().unwrap_or(Value::Null)
 }
 
+#[inline(never)]
 fn fea_check(params: &Value) -> Result<Value, String> {
     // Omit floor plate shell triangulation for 1D frame FEA so solves stay well inside wasmi's 20M fuel budget
     let (model, summary, _) = load_model_from_host(true, false, false, Some(0))?;
@@ -221,6 +226,7 @@ fn fea_check(params: &Value) -> Result<Value, String> {
     }))
 }
 
+#[inline(never)]
 fn bem_daylight(params: &Value) -> Result<Value, String> {
     let (model, summary, _) = load_model_from_host(false, true, true, None)?;
     let preset = parse_preset(params);
@@ -252,6 +258,7 @@ fn bem_daylight(params: &Value) -> Result<Value, String> {
     }))
 }
 
+#[inline(never)]
 fn schedule_4d5d(params: &Value) -> Result<Value, String> {
     let (model, summary, _) = load_model_from_host(true, true, true, Some(0))?;
     let cci = parse_pos_param(params, "cci", 1.0)?;
@@ -324,6 +331,7 @@ fn format_daylight_rooms_summary(screened: usize, host_total: usize) -> String {
     }
 }
 
+#[inline(never)]
 fn rebar_schedule(params: &Value) -> Result<Value, String> {
     let (rounding, strict_bs8666, fmt) = validate_rebar_params(params)?;
     let (model, summary, _) = load_model_from_host(true, false, true, Some(0))?;
@@ -497,6 +505,7 @@ fn evaluate_structural_codes(model: &BimModel, cfg: StructuralCodeParams) -> Str
     StructuralCodeReport { code: cfg.code, beams, columns, total_pass, total_fail }
 }
 
+#[inline(never)]
 fn structural_code_check(params: &Value) -> Result<Value, String> {
     let cfg = validate_structural_code_params(params)?;
     let (model, summary, _) = load_model_from_host(true, false, false, Some(0))?;
@@ -649,6 +658,7 @@ fn load_mep_only_from_host(cfg: MepNetworkParams) -> Result<(BimModel, AdapterSu
     Ok((model, summary, dd, pd))
 }
 
+#[inline(never)]
 fn mep_network_analysis(params: &Value) -> Result<Value, String> {
     let cfg = validate_mep_params(params)?;
     let (model, summary, ducts_defaulted, pipes_defaulted) = load_mep_only_from_host(cfg)?;
@@ -708,6 +718,249 @@ fn mep_network_analysis(params: &Value) -> Result<Value, String> {
     }))
 }
 
+fn parse_room_limit_param(params: &Value, default: usize) -> Result<usize, String> {
+    match params.get("room_limit") {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => {
+            let n = v.as_u64().ok_or_else(|| format!("Invalid `room_limit`: expected integer in 1..=200, got {v}"))?;
+            if !(1..=200).contains(&n) {
+                return Err(format!("Invalid `room_limit`: {n} out of supported range 1..=200"));
+            }
+            Ok(n as usize)
+        }
+    }
+}
+
+struct CodeComplianceParams {
+    strict_metric_815mm: bool,
+    format: &'static str,
+    room_limit: usize,
+}
+
+fn validate_code_compliance_params(params: &Value) -> Result<CodeComplianceParams, String> {
+    let strict_metric_815mm = match params.get("strict_metric_815mm") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| format!("Invalid `strict_metric_815mm`: expected boolean, got {v}"))?,
+    };
+    let format = match params.get("format") {
+        None | Some(Value::Null) => "markdown",
+        Some(v) => match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("markdown") => "markdown",
+            Some("sarif") => "sarif",
+            _ => return Err(format!("Invalid `format`: expected \"markdown\" or \"sarif\", got {v}")),
+        },
+    };
+    let room_limit = parse_room_limit_param(params, 64)?;
+    Ok(CodeComplianceParams { strict_metric_815mm, format, room_limit })
+}
+
+fn escape_md_cell(s: &str) -> String {
+    s.replace('|', "\\|").replace(['\n', '\r'], " ")
+}
+
+fn code_report_to_markdown(
+    rep: &CodeComplianceReport,
+    strict_metric_815mm: bool,
+    room_note: Option<&str>,
+    stair_note: Option<&str>,
+) -> String {
+    let mut md = format!(
+        "# RevCraft Building Code & Accessibility Audit — {}\n\n\
+         - **Profile**: `{}` (min door clear width: {} mm)\n\
+         - **Summary**: **{} PASS** | **{} ERRORS** | **{} WARNINGS** ({} checks)\n",
+        escape_md_cell(&rep.project),
+        rep.code_profile,
+        if strict_metric_815mm { 815 } else { 813 },
+        rep.passed_count,
+        rep.failed_errors,
+        rep.warnings,
+        rep.findings.len(),
+    );
+    if let Some(note) = room_note {
+        md.push_str(&format!("- **Room Sampling**: {note}\n"));
+    }
+    if let Some(note) = stair_note {
+        md.push_str(&format!("- **Stair Assumptions**: {note}\n"));
+    }
+    if rep.findings.is_empty() {
+        md.push_str("\n_No doors, stairs, rooms, or beams found in the active model._\n");
+        return md;
+    }
+    md.push_str("\n| Rule | Code Ref | Element | Status | Measured | Limit | Detail |\n|---|---|---|---|---:|---:|---|\n");
+    for f in &rep.findings {
+        let status = if f.passed {
+            "PASS"
+        } else {
+            match f.severity {
+                CodeSeverity::Error => "FAIL",
+                CodeSeverity::Warning => "WARN",
+                CodeSeverity::Info => "INFO",
+            }
+        };
+        md.push_str(&format!(
+            "| `{}` | {} | {} | **{}** | {:.1} {} | {:.1} {} | {} |\n",
+            escape_md_cell(&f.rule_id),
+            escape_md_cell(&f.code_ref),
+            escape_md_cell(&f.element),
+            status,
+            f.measured,
+            escape_md_cell(&f.unit),
+            f.limit,
+            escape_md_cell(&f.unit),
+            escape_md_cell(&f.message),
+        ));
+    }
+    md
+}
+
+#[inline(never)]
+fn code_compliance(params: &Value) -> Result<Value, String> {
+    let cfg = validate_code_compliance_params(params)?;
+    let inspect = execute("inspect", &json!({ "brief": true }))?;
+    let counts = inspect.get("counts").unwrap_or(&Value::Null);
+    let host_room_count = counts.get("room").and_then(Value::as_u64).unwrap_or(0) as usize;
+
+    // Fetch only code-compliance categories (levels, doors, stairs, rooms up to room_limit, beams) to stay well under 20M wasmi fuel.
+    let levels = fetch_category_if_present(counts, "level", None)?;
+    let doors = fetch_category_if_present(counts, "door", None)?;
+    let rooms = fetch_category_if_present(counts, "room", Some(cfg.room_limit))?;
+    let beams = fetch_category_if_present(counts, "beam", None)?;
+    let stairs = fetch_category_if_present(counts, "stair", None)?;
+
+    let (mut model, mut summary) = build_bim_model(&inspect, &levels, &[], &doors, &[], &[], &[], &rooms, &[], &beams, &[], false);
+    let (stairs_added, stairs_defaulted) = populate_stairs(&mut model, &inspect, &levels, &stairs);
+    summary.stairs = stairs_added;
+
+    let rooms_sampled = model.rooms.len();
+    let rooms_truncated = host_room_count > rooms_sampled;
+    let room_note = rooms_truncated.then(|| {
+        format!("Sampled {rooms_sampled} of {host_room_count} rooms (capped at room_limit={} for WASM fuel safety)", cfg.room_limit)
+    });
+    let stair_note = (summary.stairs > 0).then(|| {
+        if stairs_defaulted > 0 {
+            format!(
+                "Straight-run geometry assumed; {stairs_defaulted} of {} stairs used fallback width (1.20 m) and/or risers (16).",
+                summary.stairs
+            )
+        } else {
+            "Straight-run geometry assumed between start/end endpoints.".to_string()
+        }
+    });
+
+    let rep = check_building_code(&model, cfg.strict_metric_815mm);
+    let report_text = if cfg.format == "sarif" {
+        let sarif = code_report_to_sarif(&rep);
+        serde_json::to_string_pretty(&sarif).unwrap_or_else(|_| "{}".to_string())
+    } else {
+        code_report_to_markdown(&rep, cfg.strict_metric_815mm, room_note.as_deref(), stair_note.as_deref())
+    };
+
+    Ok(json!({
+        "solver": "revcraft_code_compliance",
+        "project": rep.project,
+        "code_profile": rep.code_profile,
+        "strict_metric_815mm": cfg.strict_metric_815mm,
+        "elements_checked": {
+            "doors": summary.doors,
+            "stairs": summary.stairs,
+            "stairs_defaulted": stairs_defaulted,
+            "rooms_sampled": rooms_sampled,
+            "rooms_total": host_room_count,
+            "rooms_truncated": rooms_truncated,
+            "beams": summary.beams,
+        },
+        "passed_count": rep.passed_count,
+        "failed_errors": rep.failed_errors,
+        "warnings": rep.warnings,
+        "all_pass": rep.failed_errors == 0,
+        "findings": rep.findings,
+        "sarif_in_report": cfg.format == "sarif",
+        "report": {
+            "text": report_text,
+            "format": if cfg.format == "sarif" { "json" } else { "markdown" }
+        }
+    }))
+}
+
+struct QtoParams {
+    cci: f64,
+    format: &'static str,
+    room_limit: usize,
+}
+
+fn validate_qto_params(params: &Value) -> Result<QtoParams, String> {
+    let cci = parse_bounded_param(params, "cci", 1.0, 0.1, 10.0, "x")?;
+    let format = match params.get("format") {
+        None | Some(Value::Null) => "markdown",
+        Some(v) => match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("markdown") => "markdown",
+            Some("csv") => "csv",
+            _ => return Err(format!("Invalid `format`: expected \"markdown\" or \"csv\", got {v}")),
+        },
+    };
+    let room_limit = parse_room_limit_param(params, 64)?;
+    Ok(QtoParams { cci, format, room_limit })
+}
+
+#[inline(never)]
+fn quantity_takeoff(params: &Value) -> Result<Value, String> {
+    let cfg = validate_qto_params(params)?;
+    let inspect = execute("inspect", &json!({ "brief": true }))?;
+    let counts = inspect.get("counts").unwrap_or(&Value::Null);
+    let host_room_count = counts.get("room").and_then(Value::as_u64).unwrap_or(0) as usize;
+
+    let levels = fetch_category_if_present(counts, "level", None)?;
+    let walls = fetch_category_if_present(counts, "wall", None)?;
+    let doors = fetch_category_if_present(counts, "door", None)?;
+    let windows = fetch_category_if_present(counts, "window", None)?;
+    let floors = fetch_category_if_present(counts, "floor", None)?;
+    let footings = fetch_category_if_present(counts, "footing", None)?;
+    let columns = fetch_category_if_present(counts, "column", None)?;
+    let beams = fetch_category_if_present(counts, "beam", None)?;
+    let rooms = fetch_category_if_present(counts, "room", Some(cfg.room_limit))?;
+
+    let (mut model, _summary) =
+        build_bim_model(&inspect, &levels, &walls, &doors, &windows, &floors, &[], &rooms, &columns, &beams, &footings, false);
+    let ducts = fetch_category_if_present(counts, "duct", None)?;
+    let pipes = fetch_category_if_present(counts, "pipe", None)?;
+    let _ = populate_mep_elements(&mut model, &inspect, &levels, &ducts, &pipes, 250.0, 2.5);
+
+    let rooms_sampled = model.rooms.len();
+    let rooms_truncated = host_room_count > rooms_sampled;
+    let qto = compute_qto(&model, cfg.cci);
+    let mut report_text = if cfg.format == "csv" { qto_to_csv(&qto) } else { qto_to_markdown(&qto) };
+    if cfg.format == "markdown" {
+        if rooms_truncated {
+            report_text.push_str(&format!(
+                "\n_Room Sampling: Sampled {rooms_sampled} of {host_room_count} rooms (capped at room_limit={} for WASM fuel safety); Div 09 finishes reflect sampled rooms only._\n",
+                cfg.room_limit
+            ));
+        }
+        report_text.push_str(&format!("\n_Note: {}_\n", qto.rate_card_note));
+    }
+
+    Ok(json!({
+        "solver": "revcraft_quantity_takeoff",
+        "project": qto.project,
+        "cci": qto.cci,
+        "currency": qto.currency,
+        "rate_card_note": qto.rate_card_note,
+        "divisions_count": qto.items.len(),
+        "direct_total_usd": (qto.direct_total_usd * 100.0).round() / 100.0,
+        "band_low_85pct_usd": (qto.band_low_85pct_usd * 100.0).round() / 100.0,
+        "band_high_125pct_usd": (qto.band_high_125pct_usd * 100.0).round() / 100.0,
+        "rooms_total": host_room_count,
+        "rooms_sampled": rooms_sampled,
+        "rooms_truncated": rooms_truncated,
+        "items": qto.items,
+        "report": {
+            "text": report_text,
+            "format": cfg.format
+        }
+    }))
+}
+
+#[inline(never)]
 fn engineering_audit(params: &Value) -> Result<Value, String> {
     // Skip room daylight fetch in the combined 6-solver audit so large models stay comfortably within wasmi's 20M fuel budget
     // (explicitly disclosed via rooms_total/rooms_sampled/rooms_truncated; run `bem_daylight` for room-by-room daylight).
@@ -736,11 +989,13 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
     let bbs = generate_bbs_for_model(&model, RoundingMode::Ceil25, true);
     let bbs_warnings: usize = bbs.rows.iter().map(|r| r.warnings.len()).sum();
 
-    // 4. Eurocode 2 (EN 1992-1-1) & ACI 318-19 ULS/SLS Structural Code Check (skipped when non-concrete grade is supplied)
+    // 4. Eurocode 2 (EN 1992-1-1) ULS/SLS Structural Code Check (single-code in combined 8-solver audit for WASM fuel safety;
+    // run `structural_code_check` for dual EC2 + ACI 318-19)
     let (audit_fck, fck_source, fck_note) = resolve_audit_concrete_fck(params);
     let (code_md_cell, code_json) = match audit_fck {
         Some(f_ck_mpa) => {
-            let code_cfg = StructuralCodeParams { code: DesignCode::Both, f_ck_mpa, f_yk_mpa: 500.0, cover_mm: 35.0, beam_udl_kn_m: None };
+            let code_cfg =
+                StructuralCodeParams { code: DesignCode::Eurocode2, f_ck_mpa, f_yk_mpa: 500.0, cover_mm: 35.0, beam_udl_kn_m: None };
             let code_rep = evaluate_structural_codes(&model, code_cfg);
             (
                 format!(
@@ -850,7 +1105,29 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
         }
     };
 
-    // 6. 3D FEA (1D frame solve in combined audit; clear surface shells in-place to stay well under 20M wasmi fuel)
+    // 6. CSI MasterFormat QTO (Div 03–23 on already-loaded elements; zero extra host calls for fuel safety)
+    let qto = compute_qto(&model, cci);
+    let qto_md_cell = format!(
+        "{} divisions | ${:.0} (AACE Class 5: ${:.0}–${:.0}; doors/rooms omitted for WASM fuel — run `quantity_takeoff`)",
+        qto.items.len(),
+        qto.direct_total_usd,
+        qto.band_low_85pct_usd,
+        qto.band_high_125pct_usd,
+    );
+
+    // 7. IBC 2024 / ACI Beam L/d Code Screening (explicit beams only; run `code_compliance` for doors/stairs/rooms ADA + SARIF)
+    let (code_screen_passed, code_screen_err, code_screen_warn, code_screen_md_cell) = if summary.structural_mode == "explicit" {
+        let cs = check_building_code(&model, false);
+        let cell = format!(
+            "{} PASS / {} ERR / {} WARN (beams only; run `code_compliance` for doors/stairs/rooms + SARIF)",
+            cs.passed_count, cs.failed_errors, cs.warnings,
+        );
+        (cs.passed_count, cs.failed_errors, cs.warnings, cell)
+    } else {
+        (0, 0, 0, "0 explicit beams (run `code_compliance` for doors/stairs/rooms + SARIF)".to_string())
+    };
+
+    // 8. 3D FEA (1D frame solve in combined audit; clear surface shells in-place to stay well under 20M wasmi fuel)
     model.walls.clear();
     model.floors.clear();
     model.roofs.clear();
@@ -924,8 +1201,10 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
          | **BRE Daylight** | Screened Rooms | {} |\n\
          | **4D/5D CPM** | Duration / Budget | {:.1} days / ${:.2} |\n\
          | **4D/5D CPM** | Critical Path | `{}` |\n\
-         | **MEP Hydraulics & HVAC** | Pipes / Ducts | {} |\n\n\
-         _Run `fea_check`, `rebar_schedule`, `structural_code_check`, `bem_daylight`, `schedule_4d5d`, or `mep_network_analysis` individually for full member-by-member, bar-mark, code-clause, monthly, activity, and hydraulic tables._",
+         | **MEP Hydraulics & HVAC** | Pipes / Ducts | {} |\n\
+         | **IBC 2024 / ADA Code** | Screening (Beams) | {} |\n\
+         | **CSI MasterFormat QTO** | Direct Est. / AACE Band | {} |\n\n\
+         _Run `fea_check`, `rebar_schedule`, `structural_code_check`, `bem_daylight`, `schedule_4d5d`, `mep_network_analysis`, `code_compliance`, or `quantity_takeoff` individually for full member, bar-mark, SARIF, CSV, and hydraulic tables._",
         model.project_name,
         summary.structural_mode,
         fea_nodes,
@@ -949,6 +1228,8 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
         sched.total_budget_usd,
         sched.critical_path.join(" -> "),
         mep_md_cell,
+        code_screen_md_cell,
+        qto_md_cell,
     );
 
     Ok(json!({
@@ -978,6 +1259,27 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
             "critical_path": sched.critical_path,
         },
         "mep_network": mep_json,
+        "code_compliance": {
+            "profile": "IBC-2024+ADA-2010",
+            "scope": "beams_only_fuel_budgeted",
+            "passed_count": code_screen_passed,
+            "failed_errors": code_screen_err,
+            "warnings": code_screen_warn,
+            "all_pass": code_screen_err == 0,
+            "doors_omitted": true,
+            "stairs_omitted": true,
+            "rooms_omitted": host_room_count > 0,
+        },
+        "quantity_takeoff": {
+            "cci": qto.cci,
+            "currency": qto.currency,
+            "divisions_count": qto.items.len(),
+            "direct_total_usd": (qto.direct_total_usd * 100.0).round() / 100.0,
+            "band_low_85pct_usd": (qto.band_low_85pct_usd * 100.0).round() / 100.0,
+            "band_high_125pct_usd": (qto.band_high_125pct_usd * 100.0).round() / 100.0,
+            "doors_omitted": true,
+            "rooms_omitted": host_room_count > 0,
+        },
         "report": {
             "text": md,
             "format": "markdown"
@@ -987,7 +1289,10 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
 
 #[allow(unsafe_code)]
 mod wasm_exports {
-    use super::{bem_daylight, engineering_audit, fea_check, mep_network_analysis, rebar_schedule, schedule_4d5d, structural_code_check};
+    use super::{
+        bem_daylight, code_compliance, engineering_audit, fea_check, mep_network_analysis, quantity_takeoff, rebar_schedule, schedule_4d5d,
+        structural_code_check,
+    };
 
     bimcraft_plugin_sdk::export! {
         "fea_check" => fea_check,
@@ -996,6 +1301,8 @@ mod wasm_exports {
         "rebar_schedule" => rebar_schedule,
         "structural_code_check" => structural_code_check,
         "mep_network_analysis" => mep_network_analysis,
+        "code_compliance" => code_compliance,
+        "quantity_takeoff" => quantity_takeoff,
         "engineering_audit" => engineering_audit,
     }
 }
@@ -1283,5 +1590,118 @@ mod tests {
 
         let md = mep_report_to_markdown(&bundle);
         assert!(md.contains("MEP"));
+    }
+
+    #[test]
+    fn validate_code_compliance_and_qto_params_enforce_bounds() {
+        let cc = validate_code_compliance_params(&json!({})).unwrap();
+        assert!(!cc.strict_metric_815mm);
+        assert_eq!(cc.format, "markdown");
+        assert_eq!(cc.room_limit, 64);
+
+        let cc_sarif = validate_code_compliance_params(&json!({
+            "strict_metric_815mm": true,
+            "format": "sarif",
+            "room_limit": 20
+        }))
+        .unwrap();
+        assert!(cc_sarif.strict_metric_815mm);
+        assert_eq!(cc_sarif.format, "sarif");
+        assert_eq!(cc_sarif.room_limit, 20);
+
+        assert!(validate_code_compliance_params(&json!({ "format": "xml" })).is_err());
+        assert!(validate_code_compliance_params(&json!({ "room_limit": 0 })).is_err());
+        assert!(validate_code_compliance_params(&json!({ "room_limit": 500 })).is_err());
+        assert!(validate_code_compliance_params(&json!({ "strict_metric_815mm": "yes" })).is_err());
+
+        let qto_def = validate_qto_params(&json!({})).unwrap();
+        assert!((qto_def.cci - 1.0).abs() < 1e-9);
+        assert_eq!(qto_def.format, "markdown");
+        assert_eq!(qto_def.room_limit, 64);
+
+        let qto_csv = validate_qto_params(&json!({ "cci": 1.25, "format": "csv", "room_limit": 12 })).unwrap();
+        assert!((qto_csv.cci - 1.25).abs() < 1e-9);
+        assert_eq!(qto_csv.format, "csv");
+        assert_eq!(qto_csv.room_limit, 12);
+
+        assert!(validate_qto_params(&json!({ "cci": 0.0 })).is_err());
+        assert!(validate_qto_params(&json!({ "cci": 25.0 })).is_err());
+        assert!(validate_qto_params(&json!({ "format": "xlsx" })).is_err());
+    }
+
+    #[test]
+    fn code_compliance_evaluates_doors_stairs_rooms_beams_and_emits_sarif() {
+        let inspect = json!({ "name": "CodeCheckTest", "units": "mm" });
+        let levels = vec![
+            json!({ "guid": "lvl-1", "name": "Level 1", "elevation": 0.0 }),
+            json!({ "guid": "lvl-2", "name": "Level 2", "elevation": 3000.0 }),
+        ];
+        let doors = vec![
+            json!({ "id": 1, "name": "Door", "width": 750.0, "height": 2100.0 }),
+            json!({ "id": 2, "name": "Door", "width": 915.0, "height": 2135.0 }),
+        ];
+        let rooms = vec![json!({
+            "id": 3, "name": "Closet", "level": "lvl-1",
+            "area_m2": 4.0, "perimeter_m": 8.0, "unbounded_height": 2600.0, "point": [1000.0, 1000.0]
+        })];
+        let stairs = vec![json!({
+            "id": 4, "name": "MainStair", "level": "lvl-1", "top_level": "lvl-2",
+            "start": [0.0, 0.0], "end": [4500.0, 0.0], "width": 1200.0, "risers": 18
+        })];
+        let beams = vec![json!({
+            "id": 5, "name": "B1", "level": "lvl-2",
+            "axis": [[0.0, 0.0, 3000.0], [6000.0, 0.0, 3000.0]], "width": 300.0, "depth": 500.0
+        })];
+
+        let (mut model, mut summary) = build_bim_model(&inspect, &levels, &[], &doors, &[], &[], &[], &rooms, &[], &beams, &[], false);
+        let (stairs_added, stairs_defaulted) = populate_stairs(&mut model, &inspect, &levels, &stairs);
+        summary.stairs = stairs_added;
+        assert_eq!(summary.doors, 2, "duplicate door names should be deduplicated and kept without walls");
+        assert_eq!(summary.stairs, 1);
+        assert_eq!(stairs_defaulted, 0);
+
+        let rep = check_building_code(&model, false);
+        assert!(rep.failed_errors >= 2, "narrow 750mm door and 4m2 room should fail: {rep:?}");
+        let sarif = code_report_to_sarif(&rep);
+        assert_eq!(sarif["version"], "2.1.0");
+        assert!(!sarif["runs"][0]["results"].as_array().unwrap().is_empty());
+
+        let md = code_report_to_markdown(&rep, false, Some("Sampled 1 of 4 rooms"), Some("Straight-run"));
+        assert!(md.contains("DOOR-CW-01"));
+        assert!(md.contains("Sampled 1 of 4 rooms"));
+        assert_eq!(escape_md_cell("Door | A\nB"), "Door \\| A B");
+    }
+
+    #[test]
+    fn quantity_takeoff_computes_csi_divisions_csv_and_markdown() {
+        let inspect = json!({ "name": "QtoOffice", "units": "mm" });
+        let levels = vec![json!({ "guid": "lvl-1", "name": "Level 1", "elevation": 0.0 })];
+        let walls = vec![json!({
+            "guid": "w-1", "name": "ExtWall", "level": "lvl-1",
+            "start": [0.0, 0.0], "end": [10000.0, 0.0], "height": 3000.0, "thickness": 250.0
+        })];
+        let doors = vec![json!({ "id": 1, "host": "w-1", "width": 900.0, "height": 2100.0 })];
+        let floors = vec![json!({
+            "id": 2, "level": "lvl-1", "thickness": 200.0,
+            "boundary": [[0.0, 0.0], [10000.0, 0.0], [10000.0, 8000.0], [0.0, 8000.0]]
+        })];
+        let rooms = vec![json!({
+            "id": 3, "name": "Office", "level": "lvl-1",
+            "area_m2": 80.0, "perimeter_m": 36.0, "unbounded_height": 2800.0, "point": [5000.0, 4000.0]
+        })];
+        let (model, _) = build_bim_model(&inspect, &levels, &walls, &doors, &[], &floors, &[], &rooms, &[], &[], &[], false);
+
+        let qto_base = compute_qto(&model, 1.0);
+        let qto_scaled = compute_qto(&model, 1.2);
+        assert!(qto_base.items.len() >= 4, "expected Div 03, 04, 08, 09: {:?}", qto_base.items);
+        assert!(qto_base.direct_total_usd > 0.0);
+        assert!((qto_scaled.direct_total_usd - qto_base.direct_total_usd * 1.2).abs() < 1e-3);
+
+        let csv = qto_to_csv(&qto_base);
+        assert!(csv.contains("CSI,Division,Description"));
+        assert!(csv.contains("TOTAL"));
+        let md = qto_to_markdown(&qto_base);
+        assert!(md.contains("CSI MasterFormat QTO"));
+        assert!(md.contains("AACE Class 5"));
     }
 }

@@ -2,7 +2,7 @@
   "id": "revcraft-engineering",
   "version": "0.1.0",
   "name": "RevCraft Engineering",
-  "description": "Pure-Rust 3D FEA, BS 8666:2020 Rebar, EC2/ACI 318-19 Code Check, MEP Hydraulics & ASHRAE Duct Sizing, ISO 13790 BEM/Daylight, and 4D/5D CPM/EVM.",
+  "description": "Pure-Rust 3D FEA, BS 8666 Rebar, EC2/ACI 318-19, MEP Hydraulics/HVAC, IBC/ADA Code + SARIF, CSI QTO, BEM/Daylight, and 4D/5D CPM.",
   "abi": 2,
   "module": "revcraft_engineering.wasm",
   "author": "RevCraft Studio",
@@ -206,12 +206,72 @@
       }
     },
     {
+      "id": "code_compliance",
+      "label": "IBC 2024 & ADA Code Check",
+      "description": "Run IBC 2024 & ADA 2010 building code and accessibility checks (doors, stairs, rooms, beam L/d) with Markdown or SARIF 2.1.0 output.",
+      "tab": "RevCraft",
+      "panel": "Code & QTO",
+      "order": 7,
+      "ui": "both",
+      "params": {
+        "type": "object",
+        "properties": {
+          "strict_metric_815mm": {
+            "type": "boolean",
+            "description": "Enforce strict 815 mm metric door clear width instead of 813 mm (32 in) ADA minimum (default false)."
+          },
+          "format": {
+            "type": "string",
+            "enum": ["markdown", "sarif"],
+            "description": "Output report format: markdown table or GitHub Code Scanning SARIF 2.1.0 JSON (default markdown)."
+          },
+          "room_limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "description": "Maximum rooms sampled for WASM fuel safety (1..200, default 64)."
+          }
+        }
+      }
+    },
+    {
+      "id": "quantity_takeoff",
+      "label": "CSI Quantity Takeoff",
+      "description": "Compute CSI MasterFormat (Divisions 03-23) Quantity Takeoff and AACE Class 5 cost estimate with CCI scaling in Markdown or CSV.",
+      "tab": "RevCraft",
+      "panel": "Code & QTO",
+      "order": 8,
+      "ui": "both",
+      "params": {
+        "type": "object",
+        "properties": {
+          "cci": {
+            "type": "number",
+            "minimum": 0.1,
+            "maximum": 10.0,
+            "description": "Construction Cost Index multiplier (0.1..10.0, default 1.0)."
+          },
+          "format": {
+            "type": "string",
+            "enum": ["markdown", "csv"],
+            "description": "Output report format: markdown table or RFC 4180 CSV (default markdown)."
+          },
+          "room_limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "description": "Maximum rooms sampled for WASM fuel safety (1..200, default 64)."
+          }
+        }
+      }
+    },
+    {
       "id": "engineering_audit",
       "label": "Full Engineering Audit",
-      "description": "Run all 6 RevCraft solvers (FEA, BS 8666 Rebar, EC2/ACI Code, MEP Hydraulics/HVAC, BEM/Daylight, 4D/5D CPM) in one executive Markdown report.",
+      "description": "Run all 8 RevCraft solvers (FEA, Rebar, EC2, MEP, IBC Code, CSI QTO, BEM/Daylight, 4D/5D CPM) in one executive Markdown report.",
       "tab": "RevCraft",
       "panel": "Executive",
-      "order": 7,
+      "order": 9,
       "ui": "both",
       "params": {
         "type": "object",
