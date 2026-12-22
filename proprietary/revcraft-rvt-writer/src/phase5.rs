@@ -261,6 +261,8 @@ pub struct ModelExportReport {
     pub ducts: usize,
     pub cable_trays: usize,
     pub pipes: usize,
+    pub stairs: usize,
+    pub railings: usize,
     /// Human-readable descriptions of any model elements that were skipped (unsupported category or degenerate geometry).
     pub skipped: Vec<String>,
     /// Non-fatal export diagnostics (for example, square rectangular ducts coerced to round for Revit compatibility).
@@ -725,13 +727,44 @@ pub fn export_model_to_rvt(model: &Model, options: &ModelExportOptions) -> Resul
                 }
             }
             Element::Roof(rf) => {
-                if rf.extrusion.is_some() || rf.boundary.len() < 3 {
-                    report.skipped.push(format!("Roof {bid}: extruded or empty-boundary roof not yet supported"));
-                    continue;
-                }
                 let (lvl_id, lvl_elev_m) = resolve_level(rf.level);
                 let (type_id, thickness_m) =
                     ensure_slab_type(&mut writer, &mut roof_type_ids, CategoryId::Roof, &rf.type_name, 0.25, &mut ids)?;
+                if let Some(ref ext) = rf.extrusion {
+                    let line_start_m = p2_to_m(ext.line[0]);
+                    let line_end_m = p2_to_m(ext.line[1]);
+                    let z_base_m = lvl_elev_m + rf.offset / MM_PER_METER;
+                    let under_m: Vec<[f64; 2]> = ext.profile.iter().map(|p| [p.0 / MM_PER_METER, z_base_m + p.1 / MM_PER_METER]).collect();
+                    match crate::phase6::roof_top_from_underside_m(&under_m, thickness_m) {
+                        Ok(profile_top_m) => {
+                            let segs = profile_top_m.len().saturating_sub(1);
+                            let rvt_id = ids.alloc()?;
+                            let sketch_start = ids.alloc_range(segs as u32)?;
+                            let spec = crate::phase6::ExtrudedRoofSpec {
+                                id: rvt_id,
+                                level_id: lvl_id,
+                                type_id,
+                                thickness_m,
+                                line_start_m,
+                                line_end_m,
+                                profile_top_m,
+                                extrude_from_m: ext.from / MM_PER_METER,
+                                extrude_to_m: ext.to / MM_PER_METER,
+                                sketch_line_start_id: sketch_start,
+                            };
+                            match writer.add_extruded_roof(spec) {
+                                Ok(_) => report.roofs += 1,
+                                Err(e) => report.skipped.push(format!("Roof {bid}: {e}")),
+                            }
+                        }
+                        Err(e) => report.skipped.push(format!("Roof {bid}: {e}")),
+                    }
+                    continue;
+                }
+                if rf.boundary.len() < 3 {
+                    report.skipped.push(format!("Roof {bid}: boundary has fewer than 3 vertices"));
+                    continue;
+                }
                 let outer_m: Vec<[f64; 2]> = rf.boundary.iter().copied().map(p2_to_m).collect();
                 let mut voids_m: Vec<Vec<[f64; 2]>> = rf.openings.iter().map(|v| v.iter().copied().map(p2_to_m).collect()).collect();
                 voids_m.extend(rf.courtyards.iter().map(|v| v.iter().copied().map(p2_to_m).collect()));
@@ -937,6 +970,85 @@ pub fn export_model_to_rvt(model: &Model, options: &ModelExportOptions) -> Resul
                     }
                     Err(e) => report.skipped.push(format!("Pipe {bid}: {e}")),
                 }
+            }
+            Element::Stair(st) => {
+                let (lvl_id, lvl_elev_m) = resolve_level(st.level);
+                // In `bimcraft_core::model::Stair`, `base_offset` and `top_offset` are downward offsets below
+                // their respective levels (negative = above).
+                let z0 = lvl_elev_m - st.base_offset / MM_PER_METER;
+                let h_m = if let Some(top_g) = st.top_level {
+                    let (_, top_elev) = resolve_level(top_g);
+                    ((top_elev - st.top_offset / MM_PER_METER) - z0).max(0.5)
+                } else if st.height > 0.0 {
+                    (st.height / MM_PER_METER).max(0.5)
+                } else {
+                    2.7
+                };
+                let riser_m = (st.riser / MM_PER_METER).clamp(0.10, 0.25);
+                let tread_m = (st.tread / MM_PER_METER).clamp(0.20, 0.45);
+                let risers = (h_m / riser_m).round().max(2.0);
+                let run_len_m = (risers - 1.0) * tread_m;
+                let width_m = (st.width / MM_PER_METER).clamp(0.6, 10.0);
+                let s2 = p2_to_m(st.start);
+                let ang = st.angle.to_radians();
+                let (ux, uy) = (ang.cos(), ang.sin());
+                let (nx, ny) = (-uy, ux);
+                let half_w = 0.5 * width_m;
+                let pts = [
+                    [s2[0] - nx * half_w, s2[1] - ny * half_w],
+                    [s2[0] + nx * half_w, s2[1] + ny * half_w],
+                    [s2[0] + ux * run_len_m - nx * half_w, s2[1] + uy * run_len_m - ny * half_w],
+                    [s2[0] + ux * run_len_m + nx * half_w, s2[1] + uy * run_len_m + ny * half_w],
+                ];
+                let min_x = pts.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+                let max_x = pts.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
+                let min_y = pts.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+                let max_y = pts.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
+                let stair_id = ids.alloc()?;
+                let run_id = ids.alloc()?;
+                let spec = crate::phase6::StairSpec {
+                    id: stair_id,
+                    level_id: lvl_id,
+                    runs: vec![crate::phase6::StairPartSpec { id: run_id, min_m: [min_x, min_y, z0], max_m: [max_x, max_y, z0 + h_m] }],
+                    landings: Vec::new(),
+                    symbol_id: None,
+                    type_name: None,
+                };
+                match writer.add_stair(spec) {
+                    Ok(_) => report.stairs += 1,
+                    Err(e) => report.skipped.push(format!("Stair {bid}: {e}")),
+                }
+            }
+            Element::Railing(rl) => {
+                let (lvl_id, lvl_elev_m) = resolve_level(rl.level);
+                let z0 = lvl_elev_m + rl.base_offset / MM_PER_METER;
+                if rl.path.len() < 2 {
+                    report.skipped.push(format!("Railing {bid}: path has fewer than 2 points"));
+                    continue;
+                }
+                let mut seg_errors = Vec::new();
+                for w in rl.path.windows(2) {
+                    let s2 = p2_to_m(w[0]);
+                    let e2 = p2_to_m(w[1]);
+                    let rvt_id = ids.alloc()?;
+                    let spec = crate::phase6::RailingSpec {
+                        id: rvt_id,
+                        level_id: lvl_id,
+                        start_m: [s2[0], s2[1], z0],
+                        end_m: [e2[0], e2[1], z0],
+                        height_m: 1.05,
+                        thickness_m: 0.06,
+                        symbol_id: None,
+                        type_name: None,
+                    };
+                    match writer.add_railing(spec) {
+                        Ok(_) => {
+                            report.railings += 1;
+                        }
+                        Err(e) => seg_errors.push(format!("Railing {bid} segment: {e}")),
+                    }
+                }
+                report.skipped.extend(seg_errors);
             }
             other => {
                 let dbg = format!("{other:?}");

@@ -2,7 +2,7 @@
 
 **Repository:** `joenayer/revcraft-studio` (Private & Proprietary)  
 **Crate:** `proprietary/revcraft-rvt-writer`  
-**Status:** Phase 1–5 Implemented & Verified (Full end-to-end `bimcraft-rvt::import` multi-discipline buildings + direct `bimcraft_core::Model -> RvtWriter` & IFC4-to-RVT export bridge: compound Walls, hosted Doors/Windows with named symbols, sketched Floors with voids, Ceilings, `ProfileRoof` Footprint Roofs, Architectural & Structural Columns, Structural Framing Beams, Isolated Foundations, Rooms, Materials, native MEP Ducts/Cable Trays/Pipes, Multi-Partition Sharding `/Partitions/21+`, `document_atom()`, `GeometryTable`, and `FamilyTypeCatalog`)
+**Status:** Phase 1–6 Implemented & Verified (Full end-to-end `bimcraft-rvt::import` multi-discipline buildings + direct `bimcraft_core::Model -> RvtWriter` & IFC4-to-RVT export bridge: compound Walls, Curtain Walls [mullions + panels], hosted Doors/Windows, sketched Floors/Ceilings/Footprint Roofs, Sloped/Extruded `Roof` assemblies, Stairs & Railings, Architectural & Structural Columns, Beams, Isolated Foundations, Rooms, Materials, native MEP Ducts/Cable Trays/Pipes + MEP Fittings & Equipment with multi-port Connectors, Multi-Partition Sharding `/Partitions/21+`, `document_atom()`, `GeometryTable`, and `FamilyTypeCatalog`)
 
 ---
 
@@ -81,7 +81,13 @@ A Revit `.rvt` project or `.rfa` family file is an **MS-CFB (OLE2 Compound File 
 - Native MEP streams in `/Partitions/23` (or caller-assigned partitions `>= 21`):
   - Rectangular & round Ducts (`OST_DuctCurves` `-2_008_000`) and Cable Trays (`OST_CableTray` `-2_008_130`) with `CellList` 48B/56B section width/height (`f64` ft) + `BoundedLine` centerline.
   - Horizontal & sloped Pipes (`OST_PipeCurves` `-2_008_044`) with exact cylinder bounding boxes (`pad_k = 0.5 * d * sqrt(1 - u_k^2)`) and dual `CellList` Connector 0/1 origin records.
-- Direct `export_model_to_rvt(&bimcraft_core::Model, &ModelExportOptions)` bridge with deterministic ID allocation, discipline partition sharding (`/Partitions/21` Arch, `/Partitions/22` Struct, `/Partitions/23` MEP), full architectural/structural/MEP mapping (with explicit `report.skipped` / `report.warnings` diagnostics for Phase 6 items such as curved-wall hosted openings, extruded roofs, non-axis-aligned beams, and square-duct round coercion), and end-to-end `IFC4 -> bimcraft_core::import::ifc -> .rvt -> bimcraft_rvt::import` round-trip verification.
+- Direct `export_model_to_rvt(&bimcraft_core::Model, &ModelExportOptions)` bridge with deterministic ID allocation, discipline partition sharding (`/Partitions/21` Arch, `/Partitions/22` Struct, `/Partitions/23` MEP), full architectural/structural/MEP mapping (with explicit `report.skipped` / `report.warnings` diagnostics for curved-wall hosted openings, non-axis-aligned beams, and square-duct round coercion), and end-to-end `IFC4 -> bimcraft_core::import::ifc -> .rvt -> bimcraft_rvt::import` round-trip verification.
 
-### Phase 6 — Curtain Walls, Sloped Roofs, Stairs/Railings & Multi-System MEP Connectors (Next)
-- Curtain wall mullions/panels, sloped/extruded roofs, stairs/railings, and MEP fittings/mechanical equipment connections.
+### Phase 6 — Curtain Walls, Sloped/Extruded Roofs, Stairs/Railings & MEP Fittings/Equipment Connectors (Completed)
+- **Sloped/Extruded Roofs** (`OST_Roofs` `-2_000_035`, schema class `Roof` tag `22`): open-chain 3D `OST_SketchLines` top-surface profile with exact perpendicular-offset underside bounding-box calculation (`roof_underside_m` / `roof_top_from_underside_m`) round-tripping through `bimcraft-rvt::roofs::extruded()` and `export_model_to_rvt()`.
+- **Curtain Walls**: axis-aligned multi-bay assemblies emitting shared family symbols, vertical mullions & horizontal transoms (`OST_CurtainWallMullions` `-2_000_171`), and glazed panels (`OST_CurtainWallPanels` `-2_000_170`) satisfying Revit `Shape::Path` proportions.
+- **Stairs & Railings**: `OST_Stairs` (`-2_000_120`) enclosing `OST_StairsRuns` (`-2_000_919`) and `OST_StairsLandings` (`-2_000_920`), plus axis-aligned `OST_Railings` (`-2_000_126`), wired into `export_model_to_rvt()`.
+- **MEP Fittings & Equipment**: `OST_PipeFitting` (`-2_008_049`), `OST_DuctFitting` (`-2_008_010`), `OST_CableTrayFitting` (`-2_008_126`), `OST_AirTerminal` (`-2_008_013`), `OST_Sprinklers` (`-2_008_099`), `OST_MechanicalEquipment` (`-2_001_140`), `OST_ElectricalEquipment` (`-2_001_040`), and `OST_PlumbingFixtures` (`-2_001_160`) with native multi-port `CellList` Connector `0..N` records in `/Partitions/23` (component shells round-trip through `bimcraft-rvt::import`, and connector port coordinates are binary-verified in `/Partitions/23`).
+
+### Phase 7 — Annotation, Views/Sheets, Grids/Phases & MEP System Graphs (Next)
+- Structural Grids (`OST_Grids`), Phases (`Phase` table), 2D View/Sheet definitions, and typed `RbsHvacSystem`/`RbsPipingSystem` system-graph records.

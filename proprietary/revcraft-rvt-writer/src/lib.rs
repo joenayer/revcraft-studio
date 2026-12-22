@@ -16,6 +16,7 @@ pub mod phase2;
 pub mod phase3;
 pub mod phase4;
 pub mod phase5;
+pub mod phase6;
 pub use phase2::{
     FamilyTypeSpec, ParameterEntry, ParameterGroup, ParameterValue, PartAtomSpec, SolidPrimitive, decode_global_history,
     decode_parameter_set, decode_partition_table, format_ms_dtyp_guid, format_revit_unique_id, parse_uuid_to_ms_dtyp, unpage_cfb_stream,
@@ -29,6 +30,9 @@ pub use phase4::{
     BeamSpec, ColumnSpec, FoundationSpec, HostedOpeningSpec, OpeningKind, SketchLineSpec, SketchedSlabSpec, SlabKind, SymbolNameSpec,
 };
 pub use phase5::{DuctSpec, ModelExportOptions, ModelExportReport, PipeSpec, export_model_to_rvt};
+pub use phase6::{
+    CurtainWallIds, CurtainWallSpec, ExtrudedRoofSpec, MepFittingKind, MepFittingSpec, RailingSpec, StairPartSpec, StairSpec,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -77,6 +81,21 @@ pub enum CategoryId {
     Duct,
     CableTray,
     Pipe,
+    CurtainPanel,
+    CurtainWallMullion,
+    Stair,
+    StairRun,
+    StairLanding,
+    StairSupport,
+    Railing,
+    PipeFitting,
+    DuctFitting,
+    CableTrayFitting,
+    AirTerminal,
+    Sprinkler,
+    MechanicalEquipment,
+    ElectricalEquipment,
+    PlumbingFixture,
     Material,
     GenericModel,
     Custom(i64),
@@ -101,6 +120,21 @@ impl CategoryId {
             Self::Duct => -2_008_000,
             Self::CableTray => -2_008_130,
             Self::Pipe => -2_008_044,
+            Self::CurtainPanel => -2_000_170,
+            Self::CurtainWallMullion => -2_000_171,
+            Self::Stair => -2_000_120,
+            Self::StairRun => -2_000_919,
+            Self::StairLanding => -2_000_920,
+            Self::StairSupport => -2_000_123,
+            Self::Railing => -2_000_126,
+            Self::PipeFitting => -2_008_049,
+            Self::DuctFitting => -2_008_010,
+            Self::CableTrayFitting => -2_008_126,
+            Self::AirTerminal => -2_008_013,
+            Self::Sprinkler => -2_008_099,
+            Self::MechanicalEquipment => -2_001_140,
+            Self::ElectricalEquipment => -2_001_040,
+            Self::PlumbingFixture => -2_001_160,
             Self::Material => -2_000_700,
             Self::GenericModel => -2_000_151,
             Self::Custom(id) => id,
@@ -293,6 +327,7 @@ pub struct RvtWriter {
     pub sketch_lines: Vec<SketchLineSpec>,
     pub ducts: Vec<DuctSpec>,
     pub pipes: Vec<PipeSpec>,
+    pub mep_fittings: Vec<MepFittingSpec>,
     pub class_tag_overrides: Vec<(u32, u16)>,
     pub partition_assignments: Vec<(u32, u32)>,
     hosted_opening_hosts: Vec<(u32, u32)>,
@@ -335,6 +370,7 @@ impl RvtWriter {
             sketch_lines: Vec::new(),
             ducts: Vec::new(),
             pipes: Vec::new(),
+            mep_fittings: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -396,6 +432,7 @@ impl RvtWriter {
             sketch_lines: Vec::new(),
             ducts: Vec::new(),
             pipes: Vec::new(),
+            mep_fittings: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -879,10 +916,10 @@ impl RvtWriter {
                 return Err(WriteError::DuplicateElementId(eid));
             }
         }
-        let mut seen_ducts = BTreeSet::new();
+        let mut seen_mep_ids = BTreeSet::new();
         for d in &self.ducts {
             d.validate_and_box()?;
-            if !seen_ducts.insert(d.id) {
+            if !seen_mep_ids.insert(d.id) {
                 return Err(WriteError::DuplicateElementId(d.id));
             }
             if !elem_ids.contains(&d.id) {
@@ -892,10 +929,9 @@ impl RvtWriter {
                 return Err(WriteError::InvalidField("duct.level_id", format!("references unknown level id {}", d.level_id)));
             }
         }
-        let mut seen_pipes = BTreeSet::new();
         for p in &self.pipes {
             p.validate_and_box()?;
-            if !seen_pipes.insert(p.id) {
+            if !seen_mep_ids.insert(p.id) {
                 return Err(WriteError::DuplicateElementId(p.id));
             }
             if !elem_ids.contains(&p.id) {
@@ -903,6 +939,18 @@ impl RvtWriter {
             }
             if !level_ids.contains(&p.level_id) {
                 return Err(WriteError::InvalidField("pipe.level_id", format!("references unknown level id {}", p.level_id)));
+            }
+        }
+        for mf in &self.mep_fittings {
+            mf.validate_and_box()?;
+            if !seen_mep_ids.insert(mf.id) {
+                return Err(WriteError::DuplicateElementId(mf.id));
+            }
+            if !elem_ids.contains(&mf.id) {
+                return Err(WriteError::InvalidField("mep_fitting.id", format!("references unknown element id {}", mf.id)));
+            }
+            if !level_ids.contains(&mf.level_id) {
+                return Err(WriteError::InvalidField("mep_fitting.level_id", format!("references unknown level id {}", mf.level_id)));
             }
         }
         let mut seen_part = BTreeSet::new();
@@ -1117,6 +1165,12 @@ impl RvtWriter {
         }
         for p in &self.pipes {
             buckets.entry(part_of(p.id)).or_default().extend_from_slice(&phase5::encode_pipe_data(p, wide));
+        }
+        for mf in &self.mep_fittings {
+            let data = phase6::encode_mep_fitting_data(mf, wide);
+            if !data.is_empty() {
+                buckets.entry(part_of(mf.id)).or_default().extend_from_slice(&data);
+            }
         }
         for ri in &self.room_identities {
             buckets.entry(part_of(ri.element_id)).or_default().extend_from_slice(&phase3::encode_room_identity_data(ri, wide));
@@ -3680,5 +3734,675 @@ mod tests {
         w_pipe.add_level(LevelSpec::from_meters(100, "L1", 0.0).unwrap());
         w_pipe.add_pipe(PipeSpec { level_id: 999, ..base_pipe }).unwrap();
         assert!(matches!(w_pipe.validate(), Err(WriteError::InvalidField("element.level_id", _))));
+    }
+
+    #[test]
+    fn phase6_curtain_walls_extruded_roofs_stairs_railings_and_mep_fittings_roundtrip_across_releases() {
+        use bimcraft_core::family::Category;
+        use bimcraft_core::model::Element;
+
+        for year in [2023u32, 2024, 2026] {
+            let mut w = RvtWriter::new_project(year, format!("C:\\Projects\\Phase6_{year}.rvt"));
+            w.add_level(LevelSpec::from_meters(100, "Level 1", 0.0).unwrap())
+                .add_level(LevelSpec::from_meters(101, "Level 2", 3.6).unwrap())
+                .add_compound_type(
+                    200,
+                    CategoryId::Roof,
+                    "Basic Roof - 250mm",
+                    vec![CompoundLayerSpec { width_m: 0.25, material_id: None, function: LayerFunction::Structure }],
+                );
+
+            // 1a. Sloped gable extruded roof (+X plan line)
+            w.add_extruded_roof(ExtrudedRoofSpec {
+                id: 500,
+                level_id: 101,
+                type_id: 200,
+                line_start_m: [0.0, 0.0],
+                line_end_m: [10.0, 0.0],
+                extrude_from_m: 0.0,
+                extrude_to_m: 6.0,
+                profile_top_m: vec![[0.0, 4.0], [5.0, 5.5], [10.0, 4.0]],
+                thickness_m: 0.25,
+                sketch_line_start_id: 510,
+            })
+            .unwrap();
+
+            // 1b. Reversed-direction (-X) extruded roof verifying non-mirrored extrude bounds
+            w.add_extruded_roof(ExtrudedRoofSpec {
+                id: 550,
+                level_id: 101,
+                type_id: 200,
+                line_start_m: [10.0, 12.0],
+                line_end_m: [0.0, 12.0],
+                extrude_from_m: 1.0,
+                extrude_to_m: 5.0,
+                profile_top_m: vec![[0.0, 4.0], [5.0, 5.2], [10.0, 4.0]],
+                thickness_m: 0.25,
+                sketch_line_start_id: 560,
+            })
+            .unwrap();
+
+            // 2a. X-axis curtain wall (3 bays, 1 transom -> 13 mullions + 6 panels = 19 elements)
+            let cw_ids = w
+                .add_curtain_wall(CurtainWallSpec {
+                    id_start: 600,
+                    level_id: 100,
+                    level_elevation_m: 0.0,
+                    start_m: [0.0, 0.0],
+                    end_m: [9.0, 0.0],
+                    height_m: 3.6,
+                    base_offset_m: 0.0,
+                    bay_count: 3,
+                    transom_count: 1,
+                    mullion_width_m: 0.06,
+                    mullion_depth_m: 0.14,
+                    panel_thickness_m: 0.03,
+                    mullion_symbol_id: 690,
+                    mullion_type_name: "60x140mm Rectangular Mullion".into(),
+                    panel_symbol_id: 691,
+                    panel_type_name: "System Panel - Glazed".into(),
+                })
+                .unwrap();
+            assert_eq!(cw_ids.mullion_ids.len(), 4 + 3 * 3);
+            assert_eq!(cw_ids.panel_ids.len(), 6);
+
+            // 2b. Y-axis curtain wall reusing shared symbols 690/691 (2 bays, 0 transoms -> 7 mullions + 2 panels = 9)
+            let cw_y_ids = w
+                .add_curtain_wall(CurtainWallSpec {
+                    id_start: cw_ids.next_free_id,
+                    level_id: 100,
+                    level_elevation_m: 0.0,
+                    start_m: [9.0, 0.0],
+                    end_m: [9.0, 6.0],
+                    height_m: 3.6,
+                    base_offset_m: 0.0,
+                    bay_count: 2,
+                    transom_count: 0,
+                    mullion_width_m: 0.06,
+                    mullion_depth_m: 0.14,
+                    panel_thickness_m: 0.03,
+                    mullion_symbol_id: 690,
+                    mullion_type_name: "60x140mm Rectangular Mullion".into(),
+                    panel_symbol_id: 691,
+                    panel_type_name: "System Panel - Glazed".into(),
+                })
+                .unwrap();
+            assert_eq!(cw_y_ids.mullion_ids.len(), 3 + 2 * 2);
+            assert_eq!(cw_y_ids.panel_ids.len(), 2);
+
+            // 3. Multi-flight stair (2 runs + 1 landing)
+            w.add_stair(StairSpec {
+                id: 700,
+                level_id: 100,
+                runs: vec![
+                    StairPartSpec { id: 701, min_m: [1.0, 1.0, 0.0], max_m: [4.0, 2.2, 1.8] },
+                    StairPartSpec { id: 702, min_m: [1.0, 2.4, 1.8], max_m: [4.0, 3.6, 3.6] },
+                ],
+                landings: vec![StairPartSpec { id: 703, min_m: [4.0, 1.0, 1.65], max_m: [5.2, 3.6, 1.85] }],
+                symbol_id: Some(790),
+                type_name: Some("Monolithic Stair".into()),
+            })
+            .unwrap();
+
+            // 4. Axis-aligned railings (X-axis and Y-axis reusing shared symbol 791)
+            w.add_railing(RailingSpec {
+                id: 750,
+                level_id: 101,
+                start_m: [1.0, 3.6, 3.6],
+                end_m: [5.2, 3.6, 3.6],
+                height_m: 1.05,
+                thickness_m: 0.06,
+                symbol_id: Some(791),
+                type_name: Some("1050mm Glass Guardrail".into()),
+            })
+            .unwrap()
+            .add_railing(RailingSpec {
+                id: 751,
+                level_id: 101,
+                start_m: [5.2, 1.0, 3.6],
+                end_m: [5.2, 3.6, 3.6],
+                height_m: 1.05,
+                thickness_m: 0.06,
+                symbol_id: Some(791),
+                type_name: Some("1050mm Glass Guardrail".into()),
+            })
+            .unwrap();
+
+            // 5. All 8 MepFittingKind variants with multi-port connectors
+            w.add_mep_fitting(MepFittingSpec {
+                id: 800,
+                kind: MepFittingKind::PipeFitting,
+                level_id: 100,
+                min_m: [2.0, 2.0, 2.8],
+                max_m: [2.25, 2.25, 3.05],
+                connectors_m: vec![[2.0, 2.125, 2.925], [2.125, 2.25, 2.925]],
+                symbol_id: Some(890),
+                type_name: Some("90 Deg Elbow - Copper".into()),
+            })
+            .unwrap()
+            .add_mep_fitting(MepFittingSpec {
+                id: 801,
+                kind: MepFittingKind::DuctFitting,
+                level_id: 100,
+                min_m: [3.0, 2.0, 3.0],
+                max_m: [3.6, 2.6, 3.4],
+                connectors_m: vec![[3.0, 2.3, 3.2], [3.6, 2.3, 3.2], [3.3, 2.6, 3.2]],
+                symbol_id: Some(891),
+                type_name: Some("Rectangular Duct Tee".into()),
+            })
+            .unwrap()
+            .add_mep_fitting(MepFittingSpec {
+                id: 802,
+                kind: MepFittingKind::MechanicalEquipment,
+                level_id: 100,
+                min_m: [6.0, 1.0, 0.0],
+                max_m: [7.6, 2.2, 1.8],
+                connectors_m: vec![[6.0, 1.6, 1.4], [7.6, 1.6, 1.4]],
+                symbol_id: Some(892),
+                type_name: Some("Rooftop AHU-01".into()),
+            })
+            .unwrap()
+            .add_mep_fitting(MepFittingSpec {
+                id: 803,
+                kind: MepFittingKind::ElectricalEquipment,
+                level_id: 100,
+                min_m: [8.0, 0.2, 1.0],
+                max_m: [8.6, 0.45, 2.1],
+                connectors_m: vec![[8.3, 0.325, 2.1]],
+                symbol_id: Some(893),
+                type_name: Some("208V Distribution Panel".into()),
+            })
+            .unwrap()
+            .add_mep_fitting(MepFittingSpec {
+                id: 804,
+                kind: MepFittingKind::PlumbingFixture,
+                level_id: 100,
+                min_m: [8.0, 4.0, 0.0],
+                max_m: [8.6, 4.5, 0.85],
+                connectors_m: vec![[8.3, 4.0, 0.5]],
+                symbol_id: Some(894),
+                type_name: Some("Lavatory Sink".into()),
+            })
+            .unwrap()
+            .add_mep_fitting(MepFittingSpec {
+                id: 805,
+                kind: MepFittingKind::AirTerminal,
+                level_id: 100,
+                min_m: [4.0, 4.0, 2.7],
+                max_m: [4.6, 4.6, 2.9],
+                connectors_m: vec![[4.3, 4.3, 2.9]],
+                symbol_id: Some(895),
+                type_name: Some("600x600 Supply Diffuser".into()),
+            })
+            .unwrap()
+            .add_mep_fitting(MepFittingSpec {
+                id: 806,
+                kind: MepFittingKind::Sprinkler,
+                level_id: 100,
+                min_m: [5.0, 4.0, 2.75],
+                max_m: [5.15, 4.15, 2.9],
+                connectors_m: vec![[5.075, 4.075, 2.9]],
+                symbol_id: Some(896),
+                type_name: Some("Pendent Fire Sprinkler".into()),
+            })
+            .unwrap()
+            .add_mep_fitting(MepFittingSpec {
+                id: 807,
+                kind: MepFittingKind::CableTrayFitting,
+                level_id: 100,
+                min_m: [2.0, 5.0, 2.8],
+                max_m: [2.4, 5.4, 2.95],
+                connectors_m: vec![[2.0, 5.2, 2.875], [2.2, 5.4, 2.875]],
+                symbol_id: Some(897),
+                type_name: Some("90 Deg Cable Tray Bend".into()),
+            })
+            .unwrap();
+
+            for mid in 800..=807 {
+                w.assign_partition(mid, 23);
+            }
+
+            let bytes = w.to_bytes().unwrap();
+            let imported = bimcraft_rvt::import(&bytes, "Phase6.rvt").unwrap();
+
+            // Verify both extruded roofs (normal +X and reversed -X) imported with exact spans
+            let mut roof_spans: Vec<f64> = imported
+                .model
+                .elements
+                .values()
+                .filter_map(|e| match e {
+                    Element::Roof(r) => {
+                        let ext = r.extrusion.as_ref().expect("extruded roof must decode extrusion");
+                        assert_eq!(ext.profile.len(), 3, "year {year}: expected 3-point gable profile");
+                        assert!(ext.to > ext.from, "year {year}: ext.to must exceed ext.from");
+                        Some(ext.to - ext.from)
+                    }
+                    _ => None,
+                })
+                .collect();
+            roof_spans.sort_by(|a, b| a.total_cmp(b));
+            assert_eq!(roof_spans.len(), 2, "year {year}: expected 2 extruded roofs");
+            assert!((roof_spans[0] - 4000.0).abs() < 50.0, "year {year}: reversed roof span={} mm", roof_spans[0]);
+            assert!((roof_spans[1] - 6000.0).abs() < 50.0, "year {year}: primary roof span={} mm", roof_spans[1]);
+
+            // Verify exact component counts across curtain walls, stairs, railings, and all 8 MEP kinds
+            let mut curtain_count = 0usize;
+            let mut stair_parts = 0usize;
+            let mut railing_count = 0usize;
+            let mut pipe_fitting_count = 0usize;
+            let mut duct_fitting_count = 0usize;
+            let mut equip_count = 0usize;
+            let mut plumbing_count = 0usize;
+            let mut terminal_sprinkler_tray_count = 0usize;
+            for el in imported.model.elements.values() {
+                if let Element::Component(c) = el {
+                    let cat = imported.model.families.get(&c.family).map(|f| f.category);
+                    let fam = c.family.as_str();
+                    if fam.contains("Curtain") {
+                        curtain_count += 1;
+                    } else if fam.contains("Stair") {
+                        stair_parts += 1;
+                    } else if fam.contains("Railing") {
+                        railing_count += 1;
+                    } else if fam.contains("Duct") {
+                        duct_fitting_count += 1;
+                    } else if cat == Some(Category::PipeFitting) {
+                        pipe_fitting_count += 1;
+                    } else if cat == Some(Category::Equipment) || fam.contains("Mechanical Equipment") {
+                        equip_count += 1;
+                    } else if cat == Some(Category::Plumbing) {
+                        plumbing_count += 1;
+                    } else if fam.contains("Air Terminal") || fam.contains("Sprinkler") || fam.contains("Cable Tray") {
+                        terminal_sprinkler_tray_count += 1;
+                    }
+                }
+            }
+            assert_eq!(curtain_count, 19 + 9, "year {year}: curtain_count={curtain_count}");
+            assert_eq!(stair_parts, 3, "year {year}: stair_parts (2 runs + 1 landing)={stair_parts}");
+            assert_eq!(railing_count, 2, "year {year}: railing_count={railing_count}");
+            assert_eq!(pipe_fitting_count, 1, "year {year}: pipe_fitting_count={pipe_fitting_count}");
+            assert_eq!(duct_fitting_count, 1, "year {year}: duct_fitting_count={duct_fitting_count}");
+            assert_eq!(equip_count, 2, "year {year}: equip_count={equip_count}");
+            assert_eq!(plumbing_count, 1, "year {year}: plumbing_count={plumbing_count}");
+            assert_eq!(
+                terminal_sprinkler_tray_count, 3,
+                "year {year}: air_terminal+sprinkler+cable_tray_fitting={terminal_sprinkler_tray_count}"
+            );
+
+            // Verify Phase 5 -> Phase 6 Model bridge round-trips both extruded roofs across ALL releases
+            let opts = ModelExportOptions { release_year: year, ..ModelExportOptions::default() };
+            let (reexported, report) = export_model_to_rvt(&imported.model, &opts).unwrap();
+            assert_eq!(report.roofs, 2, "year {year}: expected 2 roofs in Model export report");
+            let reimported = bimcraft_rvt::import(&reexported, "Phase6Reexport.rvt").unwrap();
+            let re_roofs: Vec<_> = reimported
+                .model
+                .elements
+                .values()
+                .filter_map(|e| match e {
+                    Element::Roof(r) if r.extrusion.is_some() => Some(r),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(re_roofs.len(), 2, "year {year}: both extruded roofs must survive Model -> RVT -> Model");
+        }
+    }
+
+    #[test]
+    fn phase6_model_export_bridge_stairs_railings_and_binary_connectors() {
+        use bimcraft_core::geom::P2;
+        use bimcraft_core::model::{Element, Model, Railing, Stair, StairLine};
+        use flate2::read::GzDecoder;
+        use std::collections::BTreeMap;
+        use std::io::{Cursor, Read};
+
+        // 1. Direct bimcraft_core::Model with Element::Stair & Element::Railing -> export_model_to_rvt
+        let mut model = Model::new("StairsRailings");
+        let mut levels: Vec<(bimcraft_core::model::Guid, f64)> = model
+            .elements
+            .iter()
+            .filter_map(|(&id, el)| match el {
+                Element::Level(l) => Some((model.guid(id), l.elevation)),
+                _ => None,
+            })
+            .collect();
+        levels.sort_by(|a, b| a.1.total_cmp(&b.1));
+        assert!(levels.len() >= 2, "Model::new must provide at least 2 levels");
+        let l1_id = levels[0].0;
+        let l2_id = levels[1].0;
+
+        // Short 1.5m stair (no top_level) verifying no artificial 2.7m clamp
+        let short_stair = Stair {
+            type_name: "Short Mezzanine Stair".into(),
+            level: l1_id,
+            top_level: None,
+            height: 1500.0,
+            base_offset: 0.0,
+            top_offset: 0.0,
+            lock_going: true,
+            unsketched: None,
+            start: P2(1000.0, 1000.0),
+            angle: 0.0,
+            width: 1200.0,
+            riser: 175.0,
+            tread: 280.0,
+            landings: vec![],
+            line: StairLine::Centre,
+            offset: 0.0,
+            spiral: None,
+            path: vec![],
+            sketch: vec![],
+            multistorey: false,
+            edges: vec![],
+            params: BTreeMap::new(),
+        };
+        // Full-story stair with downward base_offset (200mm below L1) and top_offset (300mm below L2)
+        let full_stair = Stair {
+            type_name: "Main Stair".into(),
+            level: l1_id,
+            top_level: Some(l2_id),
+            height: 0.0,
+            base_offset: 200.0,
+            top_offset: 300.0,
+            start: P2(6000.0, 1000.0),
+            angle: 90.0,
+            ..short_stair.clone()
+        };
+        let rail_x = Railing {
+            type_name: "Guardrail 1050".into(),
+            level: l2_id,
+            path: vec![P2(0.0, 0.0), P2(4000.0, 0.0)],
+            base_offset: 100.0,
+            host: None,
+            side: None,
+            hosts: vec![],
+            flip: false,
+            params: BTreeMap::new(),
+            parts: vec![],
+        };
+        let rail_y = Railing { path: vec![P2(4000.0, 0.0), P2(4000.0, 3000.0)], base_offset: 0.0, ..rail_x.clone() };
+        model.insert(Element::Stair(short_stair));
+        model.insert(Element::Stair(full_stair));
+        model.insert(Element::Railing(rail_x));
+        model.insert(Element::Railing(rail_y));
+
+        let (bytes, report) = export_model_to_rvt(&model, &ModelExportOptions::default()).unwrap();
+        assert_eq!(report.stairs, 2);
+        assert_eq!(report.railings, 2);
+        assert!(report.skipped.is_empty(), "unexpected skipped: {:?}", report.skipped);
+
+        let imported = bimcraft_rvt::import(&bytes, "StairsRailings.rvt").unwrap();
+        let stair_count =
+            imported.model.elements.values().filter(|e| matches!(e, Element::Component(c) if c.family.contains("Stair"))).count();
+        let railing_count =
+            imported.model.elements.values().filter(|e| matches!(e, Element::Component(c) if c.family.contains("Railing"))).count();
+        assert_eq!(stair_count, 2, "2 single-run stairs = 2 stair run components");
+        assert_eq!(railing_count, 2, "2 axis-aligned railing segments");
+
+        // 2. Binary /Partitions/23 verification of multi-port MEP Connector records across 32-bit & 64-bit
+        for year in [2023u32, 2026u32] {
+            let mut w = RvtWriter::new_project(year, "C:\\Projects\\Connectors.rvt");
+            w.add_level(LevelSpec::from_meters(100, "L1", 0.0).unwrap());
+            w.add_mep_fitting(MepFittingSpec {
+                id: 800,
+                kind: MepFittingKind::PipeFitting,
+                level_id: 100,
+                min_m: [2.0, 2.0, 2.8],
+                max_m: [2.25, 2.25, 3.05],
+                connectors_m: vec![[2.0, 2.125, 2.925], [2.125, 2.25, 2.925]],
+                symbol_id: None,
+                type_name: None,
+            })
+            .unwrap()
+            .add_mep_fitting(MepFittingSpec {
+                id: 801,
+                kind: MepFittingKind::DuctFitting,
+                level_id: 100,
+                min_m: [3.0, 2.0, 3.0],
+                max_m: [3.6, 2.6, 3.4],
+                connectors_m: vec![[3.0, 2.3, 3.2], [3.6, 2.3, 3.2], [3.3, 2.6, 3.2]],
+                symbol_id: None,
+                type_name: None,
+            })
+            .unwrap();
+            w.assign_partition(800, 23).assign_partition(801, 23);
+
+            let rvt = w.to_bytes().unwrap();
+            let mut cfb_doc = cfb::CompoundFile::open(Cursor::new(&rvt)).unwrap();
+            let mut raw_stream = Vec::new();
+            cfb_doc.open_stream("/Partitions/23").unwrap().read_to_end(&mut raw_stream).unwrap();
+            // Strip Revit page trailers and inflate all gzip chunks after the 44-byte partition header
+            let mut unpaged = Vec::new();
+            for page in raw_stream.chunks(PAGE_STORED) {
+                unpaged.extend_from_slice(&page[..page.len().min(PAGE_PAYLOAD)]);
+            }
+            let mut decompressed = Vec::new();
+            let mut cursor = 44usize;
+            while cursor + 3 <= unpaged.len() {
+                if unpaged[cursor..cursor + 3] == [0x1f, 0x8b, 0x08] {
+                    let mut gz = GzDecoder::new(&unpaged[cursor..]);
+                    let mut chunk_out = Vec::new();
+                    if gz.read_to_end(&mut chunk_out).is_ok() {
+                        decompressed.extend_from_slice(&chunk_out);
+                        let rem = gz.into_inner().len();
+                        cursor += (unpaged.len() - cursor).saturating_sub(rem).max(1);
+                        continue;
+                    }
+                }
+                cursor += 1;
+            }
+
+            // Decode binary 48-byte Connector records ([1u32, x_ft, y_ft, z_ft, 0.0f64, 3u32, idx, 0xFFFFFFFF])
+            let mut decoded_ports: Vec<(u32, [f64; 3])> = Vec::new();
+            let mut pos = 0usize;
+            while pos + 48 <= decompressed.len() {
+                if decompressed[pos..pos + 4] == 1u32.to_le_bytes()
+                    && decompressed[pos + 28..pos + 36] == 0.0f64.to_le_bytes()
+                    && decompressed[pos + 36..pos + 40] == 3u32.to_le_bytes()
+                    && decompressed[pos + 44..pos + 48] == [0xff; 4]
+                {
+                    let x = f64::from_le_bytes(decompressed[pos + 4..pos + 12].try_into().unwrap()) * METERS_PER_FOOT;
+                    let y = f64::from_le_bytes(decompressed[pos + 12..pos + 20].try_into().unwrap()) * METERS_PER_FOOT;
+                    let z = f64::from_le_bytes(decompressed[pos + 20..pos + 28].try_into().unwrap()) * METERS_PER_FOOT;
+                    let idx = u32::from_le_bytes(decompressed[pos + 40..pos + 44].try_into().unwrap());
+                    decoded_ports.push((idx, [x, y, z]));
+                    pos += 48;
+                } else {
+                    pos += 1;
+                }
+            }
+            assert_eq!(decoded_ports.len(), 5, "year {year}: expected 2 + 3 = 5 binary Connector records in /Partitions/23");
+            let expected_ports =
+                [(0u32, [2.0, 2.125, 2.925]), (1, [2.125, 2.25, 2.925]), (0, [3.0, 2.3, 3.2]), (1, [3.6, 2.3, 3.2]), (2, [3.3, 2.6, 3.2])];
+            for (got, exp) in decoded_ports.iter().zip(expected_ports.iter()) {
+                assert_eq!(got.0, exp.0, "year {year}: connector port index mismatch");
+                for axis in 0..3 {
+                    assert!((got.1[axis] - exp.1[axis]).abs() < 1e-6, "year {year}: connector coord mismatch");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn phase6_negative_validation_rejects_malformed_specs() {
+        // 1. ExtrudedRoofSpec validation (diagonal, non-monotonic, near-collinear, NaN, thickness, level==type)
+        let base_roof = ExtrudedRoofSpec {
+            id: 500,
+            level_id: 100,
+            type_id: 200,
+            line_start_m: [0.0, 0.0],
+            line_end_m: [10.0, 0.0],
+            extrude_from_m: 0.0,
+            extrude_to_m: 6.0,
+            profile_top_m: vec![[0.0, 4.0], [5.0, 5.5], [10.0, 4.0]],
+            thickness_m: 0.25,
+            sketch_line_start_id: 510,
+        };
+        assert!(matches!(
+            ExtrudedRoofSpec { line_end_m: [5.0, 5.0], ..base_roof.clone() }.validate_and_build(),
+            Err(WriteError::InvalidField(_, _))
+        ));
+        assert!(matches!(
+            ExtrudedRoofSpec { profile_top_m: vec![[0.0, 4.0], [6.0, 5.0], [4.0, 4.0]], ..base_roof.clone() }.validate_and_build(),
+            Err(WriteError::InvalidField(_, _))
+        ));
+        assert!(matches!(
+            ExtrudedRoofSpec { profile_top_m: vec![[0.0, 4.0], [1e-12, 4.5], [10.0, 4.0]], ..base_roof.clone() }.validate_and_build(),
+            Err(WriteError::InvalidField(_, _))
+        ));
+        assert!(matches!(
+            ExtrudedRoofSpec { profile_top_m: vec![[0.0, 4.0], [f64::NAN, 5.0], [10.0, 4.0]], ..base_roof.clone() }.validate_and_build(),
+            Err(WriteError::InvalidField(_, _))
+        ));
+        assert!(matches!(
+            ExtrudedRoofSpec { thickness_m: 0.0, ..base_roof.clone() }.validate_and_build(),
+            Err(WriteError::InvalidField("extruded_roof.thickness_m", _))
+        ));
+        assert!(matches!(
+            ExtrudedRoofSpec { type_id: 100, ..base_roof.clone() }.validate_and_build(),
+            Err(WriteError::DuplicateElementId(100))
+        ));
+
+        // 2. CurtainWallSpec validation (diagonal, bay_count, duplicate symbol, MAX_REVIT_FEET bounds)
+        let base_cw = CurtainWallSpec {
+            id_start: 600,
+            level_id: 100,
+            level_elevation_m: 0.0,
+            start_m: [0.0, 0.0],
+            end_m: [9.0, 0.0],
+            height_m: 3.6,
+            base_offset_m: 0.0,
+            bay_count: 3,
+            transom_count: 1,
+            mullion_width_m: 0.06,
+            mullion_depth_m: 0.14,
+            panel_thickness_m: 0.03,
+            mullion_symbol_id: 690,
+            mullion_type_name: "Mullion".into(),
+            panel_symbol_id: 691,
+            panel_type_name: "Panel".into(),
+        };
+        assert!(matches!(
+            CurtainWallSpec { end_m: [5.0, 5.0], ..base_cw.clone() }.validate(),
+            Err(WriteError::InvalidField("curtain_wall.line", _))
+        ));
+        assert!(matches!(
+            CurtainWallSpec { bay_count: 40, ..base_cw.clone() }.validate(),
+            Err(WriteError::InvalidField("curtain_wall.bay_count", _))
+        ));
+        assert!(matches!(CurtainWallSpec { panel_symbol_id: 690, ..base_cw.clone() }.validate(), Err(WriteError::DuplicateElementId(690))));
+        assert!(matches!(
+            CurtainWallSpec { start_m: [0.0, 0.0], end_m: [1.0e7, 0.0], ..base_cw.clone() }.validate(),
+            Err(WriteError::InvalidField(_, _))
+        ));
+
+        // 3. StairSpec & RailingSpec validation (including unpaired type_name without symbol_id)
+        assert!(matches!(
+            StairSpec { id: 700, level_id: 100, runs: vec![], landings: vec![], symbol_id: None, type_name: None }.validate_and_boxes(),
+            Err(WriteError::InvalidField("stair.runs", _))
+        ));
+        assert!(matches!(
+            StairSpec {
+                id: 700,
+                level_id: 100,
+                runs: vec![StairPartSpec { id: 701, min_m: [0.0, 0.0, 0.0], max_m: [3.0, 1.2, 1.8] }],
+                landings: vec![],
+                symbol_id: None,
+                type_name: Some("Orphan Type".into()),
+            }
+            .validate_and_boxes(),
+            Err(WriteError::InvalidField("stair.type_name", _))
+        ));
+        assert!(matches!(
+            RailingSpec {
+                id: 750,
+                level_id: 100,
+                start_m: [0.0, 0.0, 0.0],
+                end_m: [2.0, 2.0, 0.0],
+                height_m: 1.0,
+                thickness_m: 0.05,
+                symbol_id: None,
+                type_name: None,
+            }
+            .validate_and_box(),
+            Err(WriteError::InvalidField(_, _))
+        ));
+        assert!(matches!(
+            RailingSpec {
+                id: 750,
+                level_id: 100,
+                start_m: [0.0, 0.0, 0.0],
+                end_m: [2.0, 0.0, 0.0],
+                height_m: 1.0,
+                thickness_m: 0.05,
+                symbol_id: None,
+                type_name: Some("Orphan Railing".into()),
+            }
+            .validate_and_box(),
+            Err(WriteError::InvalidField("railing.type_name", _))
+        ));
+
+        // 4. MepFittingSpec validation (too many connectors, NaN connector, unpaired type_name)
+        let base_fit = MepFittingSpec {
+            id: 800,
+            kind: MepFittingKind::PipeFitting,
+            level_id: 100,
+            min_m: [0.0, 0.0, 2.0],
+            max_m: [0.2, 0.2, 2.2],
+            connectors_m: vec![[0.0, 0.1, 2.1]],
+            symbol_id: None,
+            type_name: None,
+        };
+        assert!(matches!(
+            MepFittingSpec { connectors_m: vec![[0.0, 0.0, 2.0]; 17], ..base_fit.clone() }.validate_and_box(),
+            Err(WriteError::InvalidField("mep_fitting.connectors_m", _))
+        ));
+        assert!(matches!(
+            MepFittingSpec { connectors_m: vec![[f64::NAN, 0.0, 2.0]], ..base_fit.clone() }.validate_and_box(),
+            Err(WriteError::InvalidField("mep_fitting.connectors_m", _))
+        ));
+        assert!(matches!(
+            MepFittingSpec { type_name: Some("Orphan Fitting".into()), ..base_fit.clone() }.validate_and_box(),
+            Err(WriteError::InvalidField("mep_fitting.type_name", _))
+        ));
+
+        // 5. Dangling level/type refs caught by RvtWriter::validate()
+        let mut w_dangling = RvtWriter::new_project(2026, "C:\\Projects\\Dangling.rvt");
+        w_dangling.add_level(LevelSpec::from_meters(999, "Other", 0.0).unwrap());
+        w_dangling.add_extruded_roof(base_roof.clone()).unwrap();
+        assert!(matches!(w_dangling.validate(), Err(WriteError::InvalidField("sketch_line.level_id", _))));
+
+        let mut w_dangling_type = RvtWriter::new_project(2026, "C:\\Projects\\DanglingType.rvt");
+        w_dangling_type.add_level(LevelSpec::from_meters(100, "L1", 0.0).unwrap());
+        w_dangling_type.add_extruded_roof(base_roof).unwrap();
+        assert!(matches!(w_dangling_type.validate(), Err(WriteError::InvalidField("element.type_id", _))));
+
+        let mut w_dangling_fit = RvtWriter::new_project(2026, "C:\\Projects\\DanglingFit.rvt");
+        w_dangling_fit.add_level(LevelSpec::from_meters(999, "Other", 0.0).unwrap());
+        w_dangling_fit.add_mep_fitting(base_fit.clone()).unwrap();
+        assert!(matches!(w_dangling_fit.validate(), Err(WriteError::InvalidField("element.level_id", _))));
+
+        // 6. Atomicity & symbol collision guard on add_curtain_wall
+        let mut w_atom = RvtWriter::new_project(2026, "C:\\Projects\\AtomicCw.rvt");
+        w_atom.add_level(LevelSpec::from_meters(100, "L1", 0.0).unwrap());
+        // Pre-occupy panel_symbol_id 691 with a placed element of another category
+        w_atom.add_element(ElementSpec {
+            id: 691,
+            category: CategoryId::Wall,
+            placed: true,
+            bbox: FeetBox::from_meters([0.0, 0.0, 0.0], [1.0, 0.2, 3.0]).unwrap(),
+            refs: vec![100],
+        });
+        let before_els = w_atom.elements.len();
+        let before_syms = w_atom.symbol_names.len();
+        assert!(matches!(w_atom.add_curtain_wall(base_cw), Err(WriteError::InvalidField("curtain_wall.symbol_id", _))));
+        assert_eq!(w_atom.elements.len(), before_els, "failed add_curtain_wall must not mutate elements");
+        assert_eq!(w_atom.symbol_names.len(), before_syms, "failed add_curtain_wall must not mutate symbol_names");
+
+        // 7. Cross-collection ID collision between PipeSpec and MepFittingSpec caught by RvtWriter::validate()
+        let mut w = RvtWriter::new_project(2026, "C:\\Projects\\MepCollision.rvt");
+        w.add_level(LevelSpec::from_meters(100, "L1", 0.0).unwrap());
+        w.add_pipe(PipeSpec { id: 800, level_id: 100, start_m: [0.0, 0.0, 2.5], end_m: [3.0, 0.0, 2.5], diameter_m: 0.1 }).unwrap();
+        w.add_mep_fitting(base_fit).unwrap();
+        assert!(matches!(w.validate(), Err(WriteError::DuplicateElementId(800))));
     }
 }
