@@ -2,7 +2,7 @@
 
 **Repository:** `joenayer/revcraft-studio` (Private & Proprietary)  
 **Crate:** `proprietary/revcraft-rvt-writer`  
-**Status:** Phase 1 Implemented & Verified (Round-trips through `bimcraft-rvt` & `bimcraft-cli info`)
+**Status:** Phase 1 & Phase 2 Core Implemented & Verified (Round-trips through `bimcraft-rvt` & `rvt-binary-forensics` decoders)
 
 ---
 
@@ -23,7 +23,11 @@ A Revit `.rvt` project or `.rfa` family file is an **MS-CFB (OLE2 Compound File 
 | `/BasicFileInfo` | Binary head + UTF-16LE `Key: value\r\n` lines | Release year (`Format:`), build, document GUID, worksharing mode, username, paths, locale, and narrow-string `IsSingleUserCloudModel` marker. |
 | `/Formats/Latest` | Paged gzip (`PAGE_PAYLOAD` / `PAGE_STORED`) | Class schema table (`Outline`, `ElementParents`, `ElementHeader`, `Plane`, `CellList`, `VerticalRegionsStructure`, `Material`, etc.) assigning 16-bit class tags. |
 | `/Global/ElemTable` | Paged `[1,0,0,0,0,0,0,0]` + gzip | Element ID directory (`0xaa 0x05` + `u32` count + fixed-width 40-byte [2024+] or 28-byte [<=2023] records). |
+| `/Global/History` | Paged gzip (`EPIS` + 16B MS-DTYP GUID) | Episode history GUIDs ([MS-DTYP §2.3.4.2] mixed-endian) for Revit `UniqueId` synthesis (Phase 2). |
+| `/Global/PartitionTable` | Paged gzip (`Workset:` / `Partition:`) | Workset (`.rvt`) and partition (`.rfa`) directory (Phase 2). |
+| `/Global/ParameterSet` | Paged gzip (`RCPS` v1 typed binary) | Clean-room typed built-in & shared parameter table with SI-to-internal-feet conversion (Phase 2). |
 | `/Partitions/21` | Paged 44-byte header + gzip member(s) | Serialized element frames (bounding boxes in feet, category IDs, reference lists), level records + elevation confirmation + name blocks, type/material objects, and geometry/parameter blocks. |
+| `/PartAtom` | UTF-8 Atom XML (`.rfa` families, Phase 2) | Family title, category, `<A:part>` types, `<A:param>` parameters, and `<Extrusion>`/`<Sweep>`/`<Revolve>`/`<Blend>` solids. |
 | `/RevitPreview4.0` | Clean-room PNG stream (Phase 1 default) | Clean-room generated minimal PNG preview thumbnail (never copied from Autodesk). |
 | `/TransmissionData` | UTF-16LE XML (Phase 1 default) | Clean-room external reference manifest with XML-escaped document GUID. |
 

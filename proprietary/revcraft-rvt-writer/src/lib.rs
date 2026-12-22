@@ -12,6 +12,12 @@
 
 #![forbid(unsafe_code)]
 
+pub mod phase2;
+pub use phase2::{
+    FamilyTypeSpec, ParameterEntry, ParameterGroup, ParameterValue, PartAtomSpec, SolidPrimitive, decode_global_history,
+    decode_parameter_set, decode_partition_table, format_ms_dtyp_guid, format_revit_unique_id, parse_uuid_to_ms_dtyp, unpage_cfb_stream,
+};
+
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{Cursor, Write};
@@ -248,6 +254,10 @@ pub struct RvtWriter {
     pub elements: Vec<ElementSpec>,
     pub types: Vec<TypeSpec>,
     pub materials: Vec<MaterialSpec>,
+    pub worksets: Vec<String>,
+    pub history_episodes: Vec<String>,
+    pub parameters: Vec<ParameterEntry>,
+    pub part_atom: Option<PartAtomSpec>,
     pub include_preview: bool,
     pub include_transmission_data: bool,
 }
@@ -255,13 +265,19 @@ pub struct RvtWriter {
 impl RvtWriter {
     /// Start a new `.rvt` project container targeting `release` (e.g., `2024` or `2023`).
     pub fn new_project(release: u32, save_path: impl Into<String>) -> Self {
+        let info = BasicInfoSpec::new(release, DocumentKind::ProjectRvt, save_path);
+        let default_episode = info.guid.clone();
         Self {
             kind: DocumentKind::ProjectRvt,
-            info: BasicInfoSpec::new(release, DocumentKind::ProjectRvt, save_path),
+            info,
             levels: Vec::new(),
             elements: Vec::new(),
             types: Vec::new(),
             materials: Vec::new(),
+            worksets: vec!["Shared Levels & Grids".to_string(), "Workset1".to_string()],
+            history_episodes: vec![default_episode],
+            parameters: Vec::new(),
+            part_atom: None,
             include_preview: true,
             include_transmission_data: true,
         }
@@ -269,9 +285,16 @@ impl RvtWriter {
 
     /// Start a new `.rfa` family container targeting `release` (e.g., `2024`).
     pub fn new_family(release: u32, family_path: impl Into<String>, category: CategoryId, bounds: FeetBox) -> Self {
+        let path_str = family_path.into();
+        let info = BasicInfoSpec::new(release, DocumentKind::FamilyRfa, path_str.clone());
+        let default_episode = info.guid.clone();
+        let stem = path_str.rsplit(['/', '\\']).next().unwrap_or("RevCraftFamily").trim_end_matches(".rfa").to_string();
+        let width_m = ((bounds.max[0] - bounds.min[0]) * METERS_PER_FOOT).max(0.01);
+        let depth_m = ((bounds.max[1] - bounds.min[1]) * METERS_PER_FOOT).max(0.01);
+        let height_m = ((bounds.max[2] - bounds.min[2]) * METERS_PER_FOOT).max(0.01);
         let mut writer = Self {
             kind: DocumentKind::FamilyRfa,
-            info: BasicInfoSpec::new(release, DocumentKind::FamilyRfa, family_path),
+            info,
             levels: vec![LevelSpec { id: 1001, name: "Ref. Level".to_string(), elevation_feet: 0.0, building_story: false }],
             elements: vec![ElementSpec {
                 id: 2001,
@@ -282,6 +305,22 @@ impl RvtWriter {
             }],
             types: vec![TypeSpec { id: 1501, category }],
             materials: Vec::new(),
+            worksets: vec!["Family Geometry".to_string()],
+            history_episodes: vec![default_episode],
+            parameters: Vec::new(),
+            part_atom: Some(PartAtomSpec {
+                title: if stem.is_empty() { "RevCraftFamily".to_string() } else { stem },
+                category: format!("{category:?}"),
+                family_types: vec![FamilyTypeSpec {
+                    name: "Standard".to_string(),
+                    parameters: vec![
+                        ("Width".to_string(), "length".to_string(), format!("{width_m:.4} m")),
+                        ("Depth".to_string(), "length".to_string(), format!("{depth_m:.4} m")),
+                        ("Height".to_string(), "length".to_string(), format!("{height_m:.4} m")),
+                    ],
+                }],
+                solids: vec![SolidPrimitive::Extrusion { id: "body-1".to_string(), width_m, depth_m, height_m }],
+            }),
             include_preview: true,
             include_transmission_data: true,
         };
@@ -306,6 +345,30 @@ impl RvtWriter {
 
     pub fn add_material(&mut self, mat: MaterialSpec) -> &mut Self {
         self.materials.push(mat);
+        self
+    }
+
+    pub fn add_workset(&mut self, name: impl Into<String>) -> &mut Self {
+        let ws = name.into();
+        let trimmed = ws.trim();
+        if !self.worksets.iter().any(|existing| existing.trim() == trimmed) {
+            self.worksets.push(ws);
+        }
+        self
+    }
+
+    pub fn add_history_episode(&mut self, uuid: impl Into<String>) -> &mut Self {
+        self.history_episodes.push(uuid.into());
+        self
+    }
+
+    pub fn add_parameter(&mut self, param: ParameterEntry) -> &mut Self {
+        self.parameters.push(param);
+        self
+    }
+
+    pub fn with_part_atom(&mut self, spec: PartAtomSpec) -> &mut Self {
+        self.part_atom = Some(spec);
         self
     }
 
@@ -391,6 +454,31 @@ impl RvtWriter {
                 return Err(WriteError::InvalidBounds("material transparency out of 0..=1".to_string()));
             }
         }
+        for ep in &self.history_episodes {
+            let _ = phase2::parse_uuid_to_ms_dtyp(ep)?;
+        }
+        for ws in &self.worksets {
+            if ws.trim().is_empty() || ws.contains('\r') || ws.contains('\n') || ws.contains('\0') {
+                return Err(WriteError::InvalidField("workset", "must be non-empty without CR, LF, or NUL".to_string()));
+            }
+        }
+        for p in &self.parameters {
+            p.validate()?;
+            if !ids.contains(&p.element_id) {
+                return Err(WriteError::InvalidField("parameter.element_id", format!("references unknown element id {}", p.element_id)));
+            }
+            if let ParameterValue::ElementRef(target_id) = p.value
+                && !ids.contains(&target_id)
+            {
+                return Err(WriteError::InvalidField(
+                    "parameter.value",
+                    format!("ElementRef references unknown target element id {target_id}"),
+                ));
+            }
+        }
+        if let Some(ref pa) = self.part_atom {
+            pa.validate()?;
+        }
         Ok(())
     }
 
@@ -411,10 +499,26 @@ impl RvtWriter {
 
         file.create_storage("/Global")?;
         file.create_stream("/Global/ElemTable")?.write_all(&elem_table)?;
+        if !self.history_episodes.is_empty() {
+            let hist = paged(&phase2::encode_global_history(&self.history_episodes)?);
+            file.create_stream("/Global/History")?.write_all(&hist)?;
+        }
+        if !self.worksets.is_empty() {
+            let pt = paged(&phase2::encode_partition_table(self.kind, &self.worksets)?);
+            file.create_stream("/Global/PartitionTable")?.write_all(&pt)?;
+        }
+        if !self.parameters.is_empty() {
+            let ps = paged(&phase2::encode_parameter_set(&self.parameters)?);
+            file.create_stream("/Global/ParameterSet")?.write_all(&ps)?;
+        }
 
         file.create_storage("/Partitions")?;
         file.create_stream("/Partitions/21")?.write_all(&partition)?;
 
+        if let Some(ref pa) = self.part_atom {
+            let xml = phase2::encode_part_atom_xml(pa)?;
+            file.create_stream("/PartAtom")?.write_all(&xml)?;
+        }
         if self.include_preview {
             let preview = encode_clean_room_preview_png(16, 16)?;
             file.create_stream("/RevitPreview4.0")?.write_all(&preview)?;
@@ -815,7 +919,7 @@ fn encode_material_object(m: &MaterialSpec, wide: bool) -> Vec<u8> {
     b
 }
 
-fn gzip(data: &[u8]) -> Result<Vec<u8>, WriteError> {
+pub(crate) fn gzip(data: &[u8]) -> Result<Vec<u8>, WriteError> {
     let mut out = vec![0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0x0b];
     let mut deflate = DeflateEncoder::new(&mut out, Compression::fast());
     deflate.write_all(data)?;
@@ -892,7 +996,7 @@ fn encode_clean_room_preview_png(width: u32, height: u32) -> Result<Vec<u8>, Wri
     Ok(out)
 }
 
-fn xml_escape_attr(s: &str) -> String {
+pub(crate) fn xml_escape_attr(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -1101,5 +1205,328 @@ mod tests {
         assert_eq!(p.len(), PAGE_STORED * 2 + 123);
         assert_eq!(&p[PAGE_PAYLOAD..PAGE_STORED], &[0xa5; 16]);
         assert_eq!(&p[PAGE_STORED + PAGE_PAYLOAD..PAGE_STORED * 2], &[0xa5; 16]);
+    }
+
+    #[test]
+    fn phase2_history_guids_partition_table_parameter_set_and_rfa_part_atom_round_trip() {
+        let mut proj = RvtWriter::new_project(2024, "C:\\Projects\\Phase2Tower.rvt");
+        proj.add_workset("Architecture")
+            .add_workset("Structure")
+            .add_history_episode("12345678-9abc-4def-8123-456789abcdef")
+            .add_level(LevelSpec::from_meters(100, "Level 1", 0.0).unwrap())
+            .add_element(ElementSpec {
+                id: 400,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox::from_meters([0.0, 0.0, 0.0], [8.0, 0.25, 3.6]).unwrap(),
+                refs: vec![100],
+            })
+            .add_parameter(ParameterEntry {
+                element_id: 400,
+                name: "Fire Rating".to_string(),
+                group: ParameterGroup::IdentityData,
+                value: ParameterValue::Text("2HR".to_string()),
+                is_shared: true,
+                shared_guid: Some("a1b2c3d4-e5f6-4789-abcd-0123456789ef".to_string()),
+            })
+            .add_parameter(ParameterEntry {
+                element_id: 400,
+                name: "Unconnected Height".to_string(),
+                group: ParameterGroup::Dimensions,
+                value: ParameterValue::LengthMeters(3.6),
+                is_shared: false,
+                shared_guid: None,
+            })
+            .add_parameter(ParameterEntry {
+                element_id: 400,
+                name: "Area".to_string(),
+                group: ParameterGroup::Dimensions,
+                value: ParameterValue::AreaSqMeters(28.8),
+                is_shared: false,
+                shared_guid: None,
+            })
+            .add_parameter(ParameterEntry {
+                element_id: 400,
+                name: "Volume".to_string(),
+                group: ParameterGroup::Dimensions,
+                value: ParameterValue::VolumeCuMeters(7.2),
+                is_shared: false,
+                shared_guid: None,
+            })
+            .add_parameter(ParameterEntry {
+                element_id: 400,
+                name: "Structural".to_string(),
+                group: ParameterGroup::Structural,
+                value: ParameterValue::YesNo(true),
+                is_shared: false,
+                shared_guid: None,
+            })
+            .add_parameter(ParameterEntry {
+                element_id: 400,
+                name: "Base Constraint".to_string(),
+                group: ParameterGroup::Constraints,
+                value: ParameterValue::ElementRef(100),
+                is_shared: false,
+                shared_guid: None,
+            })
+            .add_parameter(ParameterEntry {
+                element_id: 400,
+                name: "Sequence".to_string(),
+                group: ParameterGroup::Other,
+                value: ParameterValue::Integer(42),
+                is_shared: false,
+                shared_guid: None,
+            })
+            .add_parameter(ParameterEntry {
+                element_id: 400,
+                name: "U-Value".to_string(),
+                group: ParameterGroup::Mechanical,
+                value: ParameterValue::Number(0.28),
+                is_shared: false,
+                shared_guid: None,
+            });
+
+        let bytes = proj.to_bytes().unwrap();
+        let mut rvt = Revit::from_bytes(bytes, Limits::default()).unwrap();
+
+        // 1. /Global/History MS-DTYP mixed-endian GUID round-trip + UniqueId synthesis
+        let hist_bytes = rvt.read_stream("Global/History").unwrap();
+        let guids = decode_global_history(&hist_bytes).unwrap();
+        assert_eq!(guids.len(), 2);
+        assert_eq!(guids[1], "12345678-9abc-4def-8123-456789abcdef");
+        assert_eq!(format_revit_unique_id(&guids[1], 400), "12345678-9abc-4def-8123-456789abcdef-00000190");
+        // Verify raw MS-DTYP byte order directly
+        let ms = parse_uuid_to_ms_dtyp("12345678-9abc-4def-8123-456789abcdef").unwrap();
+        assert_eq!(&ms[0..4], &[0x78, 0x56, 0x34, 0x12]); // Data1 LE
+        assert_eq!(&ms[4..6], &[0xbc, 0x9a]); // Data2 LE
+        assert_eq!(&ms[6..8], &[0xef, 0x4d]); // Data3 LE
+        assert_eq!(&ms[8..10], &[0x81, 0x23]); // Data4 BE
+        assert_eq!(format_ms_dtyp_guid(&ms), "12345678-9abc-4def-8123-456789abcdef");
+
+        // 2. /Global/PartitionTable worksets round-trip
+        let pt_bytes = rvt.read_stream("Global/PartitionTable").unwrap();
+        let ws = decode_partition_table(&pt_bytes).unwrap();
+        assert!(ws.contains(&"Shared Levels & Grids".to_string()));
+        assert!(ws.contains(&"Architecture".to_string()));
+        assert!(ws.contains(&"Structure".to_string()));
+
+        // 3. /Global/ParameterSet all 8 typed variants round-trip with SI-to-feet fidelity
+        let ps_bytes = rvt.read_stream("Global/ParameterSet").unwrap();
+        let decoded = decode_parameter_set(&ps_bytes).unwrap();
+        assert_eq!(decoded.len(), 8);
+        assert_eq!(decoded[0].name, "Fire Rating");
+        assert_eq!(decoded[0].shared_guid.as_deref(), Some("a1b2c3d4-e5f6-4789-abcd-0123456789ef"));
+        assert_eq!(decoded[0].value, ParameterValue::Text("2HR".to_string()));
+        match decoded[1].value {
+            ParameterValue::LengthMeters(m) => assert!((m - 3.6).abs() < 1e-9),
+            ref other => panic!("expected LengthMeters, got {other:?}"),
+        }
+        match decoded[2].value {
+            ParameterValue::AreaSqMeters(a) => assert!((a - 28.8).abs() < 1e-9),
+            ref other => panic!("expected AreaSqMeters, got {other:?}"),
+        }
+        match decoded[3].value {
+            ParameterValue::VolumeCuMeters(v) => assert!((v - 7.2).abs() < 1e-9),
+            ref other => panic!("expected VolumeCuMeters, got {other:?}"),
+        }
+        assert_eq!(decoded[4].value, ParameterValue::YesNo(true));
+        assert_eq!(decoded[5].value, ParameterValue::ElementRef(100));
+        assert_eq!(decoded[6].value, ParameterValue::Integer(42));
+        assert_eq!(decoded[7].value, ParameterValue::Number(0.28));
+
+        // 4. .rfa /PartAtom with all 4 solid primitives (Extrusion, Sweep, Revolve, Blend)
+        let bounds = FeetBox::from_meters([-0.6, -0.6, 0.0], [0.6, 0.6, 2.4]).unwrap();
+        let mut fam = RvtWriter::new_family(2024, "C:\\Families\\ParametricColumn.rfa", CategoryId::Column, bounds);
+        fam.with_part_atom(PartAtomSpec {
+            title: "ParametricColumn".to_string(),
+            category: "Structural Columns".to_string(),
+            family_types: vec![
+                FamilyTypeSpec {
+                    name: "300x300".to_string(),
+                    parameters: vec![("b".to_string(), "length".to_string(), "0.3000 m".to_string())],
+                },
+                FamilyTypeSpec {
+                    name: "450x450".to_string(),
+                    parameters: vec![("b".to_string(), "length".to_string(), "0.4500 m".to_string())],
+                },
+            ],
+            solids: vec![
+                SolidPrimitive::Extrusion { id: "shaft".to_string(), width_m: 0.3, depth_m: 0.3, height_m: 2.4 },
+                SolidPrimitive::Sweep { id: "collar".to_string(), radius_m: 0.05, length_m: 1.2 },
+                SolidPrimitive::Revolve { id: "cap".to_string(), radius_m: 0.25, height_m: 0.15, angle_deg: 360.0 },
+                SolidPrimitive::Blend { id: "pedestal".to_string(), bottom_width_m: 0.5, top_width_m: 0.3, height_m: 0.3 },
+            ],
+        });
+        let rfa_bytes = fam.to_bytes().unwrap();
+        let mut rfa = Revit::from_bytes(rfa_bytes, Limits::default()).unwrap();
+        let pa_xml = String::from_utf8(rfa.read_stream("PartAtom").unwrap()).unwrap();
+        assert!(pa_xml.contains("<title>ParametricColumn</title>"));
+        assert!(pa_xml.contains("<title>300x300</title>"));
+        assert!(pa_xml.contains("<title>450x450</title>"));
+        assert!(pa_xml.contains("displayName=\"b\""));
+        assert!(pa_xml.contains("<Extrusion id=\"shaft\""));
+        assert!(pa_xml.contains("<Sweep id=\"collar\""));
+        assert!(pa_xml.contains("<Revolve id=\"cap\""));
+        assert!(pa_xml.contains("<Blend id=\"pedestal\""));
+
+        // 5. Phase 2 validation rejections (orphan parameter element_id, bad UUID, invalid solid)
+        let mut bad_param = RvtWriter::new_project(2024, "bad_param.rvt");
+        bad_param.add_parameter(ParameterEntry {
+            element_id: 999, // not in project
+            name: "Mark".to_string(),
+            group: ParameterGroup::IdentityData,
+            value: ParameterValue::Text("W1".to_string()),
+            is_shared: false,
+            shared_guid: None,
+        });
+        assert!(matches!(bad_param.to_bytes(), Err(WriteError::InvalidField("parameter.element_id", _))));
+
+        let mut bad_uuid = RvtWriter::new_project(2024, "bad_uuid.rvt");
+        bad_uuid.add_history_episode("not-a-valid-uuid");
+        assert!(matches!(bad_uuid.to_bytes(), Err(WriteError::InvalidField("uuid", _))));
+
+        let bad_solid = SolidPrimitive::Revolve { id: "bad".to_string(), radius_m: 0.5, height_m: 1.0, angle_deg: 400.0 };
+        assert!(matches!(bad_solid.validate(), Err(WriteError::InvalidField("revolve.angle_deg", _))));
+    }
+
+    #[test]
+    fn phase2_multipage_cfb_stream_round_trip() {
+        let mut proj = RvtWriter::new_project(2024, "C:\\Projects\\MultiPagePhase2.rvt");
+        proj.add_level(LevelSpec::from_meters(100, "Level 1", 0.0).unwrap())
+            .add_element(ElementSpec {
+                id: 400,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox::from_meters([0.0, 0.0, 0.0], [5.0, 0.2, 3.0]).unwrap(),
+                refs: vec![100],
+            })
+            // Whitespace-only duplicate should be normalized & deduplicated.
+            .add_workset("  Architecture  ")
+            .add_workset("Architecture");
+
+        // Build high-entropy ASCII text parameters so compressed gzip size genuinely exceeds 32,768 bytes (PAGE_PAYLOAD).
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next_u8 = || -> u8 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            b'!' + ((state % 90) as u8)
+        };
+        for i in 0..80 {
+            let mut payload = String::with_capacity(700);
+            for _ in 0..700 {
+                payload.push(next_u8() as char);
+            }
+            proj.add_parameter(ParameterEntry {
+                element_id: 400,
+                name: format!("Payload_{i:03}"),
+                group: ParameterGroup::IdentityData,
+                value: ParameterValue::Text(payload),
+                is_shared: false,
+                shared_guid: None,
+            });
+        }
+
+        let bytes = proj.to_bytes().unwrap();
+        let mut rvt = Revit::from_bytes(bytes, Limits::default()).unwrap();
+        let ps_stream = rvt.read_stream("Global/ParameterSet").unwrap();
+        assert!(ps_stream.len() > PAGE_STORED, "expected multi-page CFB stream (> {PAGE_STORED} bytes), got {}", ps_stream.len());
+        let decoded = decode_parameter_set(&ps_stream).unwrap();
+        assert_eq!(decoded.len(), 80);
+        assert_eq!(decoded[0].name, "Payload_000");
+        assert_eq!(decoded[79].name, "Payload_079");
+
+        // Verify workset dedup worked.
+        let pt_stream = rvt.read_stream("Global/PartitionTable").unwrap();
+        let ws = decode_partition_table(&pt_stream).unwrap();
+        assert_eq!(ws.iter().filter(|w| w.as_str() == "Architecture").count(), 1);
+    }
+
+    #[test]
+    fn phase2_adversarial_malformed_inputs_rejected() {
+        // 1. Leading '+' sign in UUID must be rejected.
+        assert!(matches!(parse_uuid_to_ms_dtyp("+1234567-9abc-4def-8123-456789abcdef"), Err(WriteError::InvalidField("uuid", _))));
+
+        // 2. Dangling ElementRef target must be rejected in RvtWriter::validate().
+        let mut dangling = RvtWriter::new_project(2024, "dangling.rvt");
+        dangling
+            .add_level(LevelSpec::from_meters(100, "L1", 0.0).unwrap())
+            .add_element(ElementSpec {
+                id: 400,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox::from_meters([0.0, 0.0, 0.0], [2.0, 0.2, 3.0]).unwrap(),
+                refs: vec![100],
+            })
+            .add_parameter(ParameterEntry {
+                element_id: 400,
+                name: "Host".to_string(),
+                group: ParameterGroup::Constraints,
+                value: ParameterValue::ElementRef(999), // does not exist
+                is_shared: false,
+                shared_guid: None,
+            });
+        assert!(matches!(dangling.to_bytes(), Err(WriteError::InvalidField("parameter.value", _))));
+
+        // 3. Illegal XML 1.0 control char in PartAtom must be rejected.
+        let bad_atom =
+            PartAtomSpec { title: "Col\x07umn".to_string(), category: "Columns".to_string(), family_types: vec![], solids: vec![] };
+        assert!(matches!(bad_atom.validate(), Err(WriteError::InvalidField("part_atom.title", _))));
+
+        // 4. Corrupted gzip CRC32 trailer must be rejected.
+        let valid_gz = phase2::encode_global_history(&["12345678-9abc-4def-8123-456789abcdef".to_string()]).unwrap();
+        let mut bad_crc = valid_gz.clone();
+        let last = bad_crc.len() - 5;
+        bad_crc[last] ^= 0xff;
+        assert!(matches!(decode_global_history(&bad_crc), Err(WriteError::InvalidField("gzip", _))));
+
+        // 5. Trailing garbage byte after valid gzip member must be rejected.
+        let mut trailing_gz = valid_gz.clone();
+        trailing_gz.push(0x00);
+        assert!(matches!(decode_global_history(&trailing_gz), Err(WriteError::InvalidField("gzip", _))));
+
+        // 6. Non-0/1 boolean byte in RCPS stream must be rejected.
+        let mut bad_bool_raw = Vec::new();
+        bad_bool_raw.extend_from_slice(b"RCPS");
+        bad_bool_raw.extend_from_slice(&1u16.to_le_bytes());
+        bad_bool_raw.extend_from_slice(&1u32.to_le_bytes());
+        bad_bool_raw.extend_from_slice(&400u32.to_le_bytes()); // element_id
+        bad_bool_raw.push(1); // Dimensions
+        bad_bool_raw.push(2); // invalid bool byte for is_shared
+        bad_bool_raw.push(0); // has_guid
+        bad_bool_raw.extend_from_slice(&4u16.to_le_bytes());
+        bad_bool_raw.extend_from_slice(b"Mark");
+        bad_bool_raw.push(7); // YesNo
+        bad_bool_raw.push(1);
+        let bad_bool_gz = gzip(&bad_bool_raw).unwrap();
+        assert!(matches!(decode_parameter_set(&bad_bool_gz), Err(WriteError::InvalidField("ParameterSet", _))));
+
+        // 7. Trailing bytes after RCPS entries must be rejected.
+        let mut trailing_rcps_raw = bad_bool_raw.clone();
+        trailing_rcps_raw[15] = 0; // valid is_shared = false
+        trailing_rcps_raw.push(0x99); // trailing garbage
+        let trailing_rcps_gz = gzip(&trailing_rcps_raw).unwrap();
+        assert!(matches!(decode_parameter_set(&trailing_rcps_gz), Err(WriteError::InvalidField("ParameterSet", _))));
+
+        // 8. NaN float inside RCPS stream must be rejected via entry.validate().
+        let mut nan_raw = Vec::new();
+        nan_raw.extend_from_slice(b"RCPS");
+        nan_raw.extend_from_slice(&1u16.to_le_bytes());
+        nan_raw.extend_from_slice(&1u32.to_le_bytes());
+        nan_raw.extend_from_slice(&400u32.to_le_bytes());
+        nan_raw.push(1); // Dimensions
+        nan_raw.push(0); // is_shared
+        nan_raw.push(0); // has_guid
+        nan_raw.extend_from_slice(&1u16.to_le_bytes());
+        nan_raw.extend_from_slice(b"X");
+        nan_raw.push(3); // Number
+        nan_raw.extend_from_slice(&f64::NAN.to_le_bytes());
+        let nan_gz = gzip(&nan_raw).unwrap();
+        assert!(matches!(decode_parameter_set(&nan_gz), Err(WriteError::InvalidField("parameter.value", _))));
+
+        // 9. Truncated 16-byte page trailer in paged CFB stream must fail closed.
+        let truncated_paged = vec![0u8; PAGE_PAYLOAD + 4];
+        assert!(matches!(unpage_cfb_stream(&truncated_paged), Err(WriteError::InvalidField("paged_stream", _))));
+        assert!(matches!(decode_global_history(&truncated_paged), Err(WriteError::InvalidField("paged_stream", _))));
     }
 }

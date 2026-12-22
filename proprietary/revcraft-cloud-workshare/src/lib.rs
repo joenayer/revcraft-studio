@@ -9,6 +9,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod auth;
+pub mod server;
+pub mod sqlite_store;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -153,6 +157,7 @@ pub struct SyncOutcome {
 pub enum WorkshareError {
     ProjectNotFound(String),
     ProjectAlreadyExists(String),
+    Unauthenticated(String),
     Unauthorized { user: String, action: &'static str },
     WorksetNotFound(String),
     WorksetAlreadyExists(String),
@@ -170,6 +175,7 @@ impl fmt::Display for WorkshareError {
         match self {
             Self::ProjectNotFound(id) => write!(f, "project `{id}` not found"),
             Self::ProjectAlreadyExists(id) => write!(f, "project `{id}` already exists"),
+            Self::Unauthenticated(msg) => write!(f, "authentication required: {msg}"),
             Self::Unauthorized { user, action } => write!(f, "user `{user}` is not authorized to {action}"),
             Self::WorksetNotFound(w) => write!(f, "workset `{w}` not found"),
             Self::WorksetAlreadyExists(w) => write!(f, "workset `{w}` already exists"),
@@ -238,6 +244,14 @@ impl CentralHub {
     /// Create an in-memory central hub.
     pub fn new_in_memory() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn export_project(&self, project_id: &str) -> Result<&HostedProject, WorkshareError> {
+        self.projects.get(project_id).ok_or_else(|| WorkshareError::ProjectNotFound(project_id.to_string()))
+    }
+
+    pub(crate) fn import_project(&mut self, project: HostedProject) {
+        self.projects.insert(project.id.clone(), project);
     }
 
     /// Open or initialize a file-backed central hub on disk.
@@ -1078,5 +1092,266 @@ mod tests {
         hub.publish_snapshot("p4", "admin", "S3", "deleted", 560).unwrap();
         let d23 = hub.diff_snapshots("p4", "admin", "S2", "S3").unwrap();
         assert_eq!(d23.removed, vec!["wall-9"]);
+    }
+
+    #[test]
+    fn auth_jwt_hs256_and_api_key_security() {
+        use crate::auth::AuthConfig;
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+        // Reject weak secret (< 32 bytes).
+        assert!(matches!(AuthConfig::new(b"short-secret".to_vec()), Err(WorkshareError::InvalidInput(_))));
+
+        let secret = b"revcraft-studio-super-secret-32-bytes-key!!".to_vec();
+        let mut auth = AuthConfig::new(secret).unwrap();
+        let mut scoped = BTreeSet::new();
+        scoped.insert("proj-a".to_string());
+        auth.register_api_key("rc_live_secret_api_key_0001", "bot-ci", Some(scoped), Some(2000)).unwrap();
+
+        // Valid JWT round-trip + project scope check.
+        let jwt = auth.issue_jwt("alice", 600, 1000, Some(vec!["proj-a".to_string()])).unwrap();
+        let p = auth.verify_jwt(&jwt, 1200).unwrap();
+        assert_eq!(p.user, "alice");
+        assert!(p.check_project_scope("proj-a").is_ok());
+        assert!(matches!(p.check_project_scope("proj-b"), Err(WorkshareError::Unauthorized { .. })));
+
+        // Expired JWT rejected.
+        assert!(matches!(auth.verify_jwt(&jwt, 1600), Err(WorkshareError::Unauthenticated(_))));
+
+        // Forged alg:none JWT rejected.
+        let none_hdr = URL_SAFE_NO_PAD.encode(br#"{"alg":"none","typ":"JWT"}"#);
+        let claims = URL_SAFE_NO_PAD.encode(br#"{"sub":"admin","iss":"revcraft-cloud-workshare","iat":1000,"exp":9999}"#);
+        let forged = format!("{none_hdr}.{claims}.");
+        assert!(matches!(auth.verify_jwt(&forged, 1200), Err(WorkshareError::Unauthenticated(_))));
+
+        // Valid API key works, expires at 2000, and stops working when revoked.
+        let kp = auth.verify_api_key("rc_live_secret_api_key_0001", 1500).unwrap();
+        assert_eq!(kp.user, "bot-ci");
+        assert!(matches!(auth.verify_api_key("rc_live_secret_api_key_0001", 2000), Err(WorkshareError::Unauthenticated(_))));
+        assert!(auth.revoke_api_key("rc_live_secret_api_key_0001"));
+        assert!(matches!(auth.verify_api_key("rc_live_secret_api_key_0001", 1500), Err(WorkshareError::Unauthenticated(_))));
+    }
+
+    #[test]
+    fn sqlite_wal_multi_connection_concurrent_sync_and_lock_isolation() {
+        use crate::sqlite_store::SqliteWorkshareStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("workshare.sqlite3");
+        let store = SqliteWorkshareStore::open(&db_path).unwrap();
+        assert_eq!(store.journal_mode().unwrap().to_lowercase(), "wal");
+
+        store.create_project("tower-wal", "WAL Tower", "admin", &["Arch", "Struct", "MEP"], 1000).unwrap();
+        store.set_member_role("tower-wal", "admin", "alice", Role::Editor, 1001).unwrap();
+        store.set_member_role("tower-wal", "admin", "bob", Role::Editor, 1002).unwrap();
+        store.set_member_role("tower-wal", "admin", "carol", Role::Editor, 1003).unwrap();
+
+        // Spawn 3 concurrent threads opening independent SQLite connections to the same WAL DB.
+        let workers = [("alice", "Arch", "wall-a"), ("bob", "Struct", "col-b"), ("carol", "MEP", "duct-c")];
+        let mut handles = Vec::new();
+        for (user, ws, elem_id) in workers {
+            let p = db_path.clone();
+            handles.push(std::thread::spawn(move || {
+                let s = SqliteWorkshareStore::open(&p).unwrap();
+                s.borrow_workset("tower-wal", user, ws, 1010, 300).unwrap();
+                let op = DeltaOp::Upsert {
+                    id: elem_id.to_string(),
+                    category: "TestCat".to_string(),
+                    workset: ws.to_string(),
+                    properties: props(&[("owner", json!(user))]),
+                };
+                let empty_res = BTreeMap::new();
+                s.sync_delta(crate::sqlite_store::SyncDeltaInput {
+                    project_id: "tower-wal",
+                    actor: user,
+                    base_revision: 0,
+                    ops: vec![op],
+                    resolutions: &empty_res,
+                    message: format!("{user} sync"),
+                    now_s: 1020,
+                })
+                .unwrap();
+                s.release_workset("tower-wal", user, ws, false, 1030).unwrap();
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let (rev, elements) = store.read_live_model("tower-wal", "admin").unwrap();
+        assert_eq!(rev, 3);
+        assert_eq!(elements.len(), 3);
+        assert!(elements.contains_key("wall-a"));
+        assert!(elements.contains_key("col-b"));
+        assert!(elements.contains_key("duct-c"));
+
+        let events = store.list_audit_events("tower-wal", "admin", 50).unwrap();
+        assert!(events.len() >= 13);
+    }
+
+    #[tokio::test]
+    async fn http_and_websocket_sync_server_end_to_end() {
+        use crate::auth::AuthConfig;
+        use crate::server::{WorkshareEvent, WorkshareServerState, build_router};
+        use crate::sqlite_store::SqliteWorkshareStore;
+        use futures_util::StreamExt as _;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteWorkshareStore::open(dir.path().join("srv.sqlite3")).unwrap();
+        let mut auth = AuthConfig::new(b"revcraft-server-test-secret-key-32-bytes!!".to_vec()).unwrap();
+        auth.register_api_key("rc_test_editor_api_key_9999", "bob", None, None).unwrap();
+
+        let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let admin_jwt = auth.issue_jwt("admin", 3600, now_s, None).unwrap();
+
+        let state = WorkshareServerState::new(store, auth);
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        async fn http_req(
+            addr: std::net::SocketAddr,
+            method: &str,
+            path: &str,
+            auth_header: Option<(&str, &str)>,
+            body: Option<&str>,
+        ) -> (u16, String) {
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let body_bytes = body.unwrap_or("").as_bytes();
+            let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+            if let Some((k, v)) = auth_header {
+                req.push_str(&format!("{k}: {v}\r\n"));
+            }
+            if body.is_some() {
+                req.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", body_bytes.len()));
+            }
+            req.push_str("\r\n");
+            stream.write_all(req.as_bytes()).await.unwrap();
+            if body.is_some() {
+                stream.write_all(body_bytes).await.unwrap();
+            }
+            let mut resp = Vec::new();
+            stream.read_to_end(&mut resp).await.unwrap();
+            let text = String::from_utf8_lossy(&resp).into_owned();
+            let status: u16 = text.lines().next().unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
+            let body_out = text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+            (status, body_out)
+        }
+
+        // 1. Health check reports WAL mode.
+        let (st, body) = http_req(addr, "GET", "/healthz", None, None).await;
+        assert_eq!(st, 200);
+        assert!(body.to_lowercase().contains("wal"));
+
+        // 2. Unauthenticated request returns 401.
+        let (st, _) = http_req(addr, "GET", "/v1/projects/p1/model", None, None).await;
+        assert_eq!(st, 401);
+
+        // 3. Create project with Admin JWT and add Bob as Editor.
+        let bearer = format!("Bearer {admin_jwt}");
+        let (st, _) = http_req(
+            addr,
+            "POST",
+            "/v1/projects",
+            Some(("Authorization", &bearer)),
+            Some(r#"{"project_id":"p1","name":"Live Tower","initial_worksets":["Architecture"]}"#),
+        )
+        .await;
+        assert_eq!(st, 201);
+
+        let (st, _) =
+            http_req(addr, "POST", "/v1/projects/p1/members", Some(("Authorization", &bearer)), Some(r#"{"user":"bob","role":"editor"}"#))
+                .await;
+        assert_eq!(st, 204);
+
+        // 4. Connect real WebSocket client as Admin using JWT query token.
+        let ws_url = format!("ws://{addr}/v1/projects/p1/ws?token={admin_jwt}");
+        let (mut ws_stream, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+
+        // 5. Bob authenticates via X-API-Key, borrows Architecture, and syncs a wall delta.
+        let (st, _) = http_req(
+            addr,
+            "POST",
+            "/v1/projects/p1/worksets/Architecture/borrow",
+            Some(("X-API-Key", "rc_test_editor_api_key_9999")),
+            Some(r#"{"lease_ttl_s":300}"#),
+        )
+        .await;
+        assert_eq!(st, 200);
+
+        let (st, _) = http_req(
+            addr,
+            "POST",
+            "/v1/projects/p1/sync",
+            Some(("X-API-Key", "rc_test_editor_api_key_9999")),
+            Some(
+                r#"{"base_revision":0,"message":"Add W1","ops":[{"op":"upsert","id":"w1","category":"Wall","workset":"Architecture","properties":{"h":3.2}}]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(st, 200);
+
+        // 6. Verify Admin's WebSocket receives both workset_borrowed and delta_synced events live!
+        let msg1 = tokio::time::timeout(std::time::Duration::from_secs(3), ws_stream.next()).await.unwrap().unwrap().unwrap();
+        let ev1: WorkshareEvent = serde_json::from_str(msg1.to_text().unwrap()).unwrap();
+        assert_eq!(ev1.event_type, "workset_borrowed");
+        assert_eq!(ev1.actor, "bob");
+
+        let msg2 = tokio::time::timeout(std::time::Duration::from_secs(3), ws_stream.next()).await.unwrap().unwrap().unwrap();
+        let ev2: WorkshareEvent = serde_json::from_str(msg2.to_text().unwrap()).unwrap();
+        assert_eq!(ev2.event_type, "delta_synced");
+        assert_eq!(ev2.revision, Some(1));
+
+        // 7. Negative HTTP checks: 404 unknown project, 409 structured conflicts, 400 bad base_revision.
+        let (st, _) = http_req(addr, "GET", "/v1/projects/missing/model", Some(("Authorization", &bearer)), None).await;
+        assert_eq!(st, 404);
+
+        let (st, body) = http_req(
+            addr,
+            "POST",
+            "/v1/projects/p1/sync",
+            Some(("X-API-Key", "rc_test_editor_api_key_9999")),
+            Some(
+                r#"{"base_revision":0,"message":"Stale edit W1","ops":[{"op":"upsert","id":"w1","category":"Wall","workset":"Architecture","properties":{"h":4.0}}]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(st, 409);
+        assert!(body.contains("\"conflicts\""), "expected structured conflicts array in 409 body: {body}");
+
+        let (st, _) = http_req(
+            addr,
+            "POST",
+            "/v1/projects/p1/sync",
+            Some(("X-API-Key", "rc_test_editor_api_key_9999")),
+            Some(r#"{"base_revision":99,"message":"Future rev","ops":[]}"#),
+        )
+        .await;
+        assert_eq!(st, 400);
+
+        // 8. Verify Viewer cannot access live model (403) or upgrade WebSocket.
+        let (st, _) = http_req(
+            addr,
+            "POST",
+            "/v1/projects/p1/members",
+            Some(("Authorization", &bearer)),
+            Some(r#"{"user":"viewer1","role":"viewer"}"#),
+        )
+        .await;
+        assert_eq!(st, 204);
+        let viewer_auth = AuthConfig::new(b"revcraft-server-test-secret-key-32-bytes!!".to_vec()).unwrap();
+        let viewer_jwt = viewer_auth.issue_jwt("viewer1", 3600, now_s, None).unwrap();
+        let viewer_bearer = format!("Bearer {viewer_jwt}");
+        let (st, _) = http_req(addr, "GET", "/v1/projects/p1/model", Some(("Authorization", &viewer_bearer)), None).await;
+        assert_eq!(st, 403);
+        let ws_denied_url = format!("ws://{addr}/v1/projects/p1/ws?token={viewer_jwt}");
+        assert!(tokio_tungstenite::connect_async(&ws_denied_url).await.is_err());
+
+        server_task.abort();
     }
 }

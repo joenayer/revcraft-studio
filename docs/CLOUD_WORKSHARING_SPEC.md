@@ -2,7 +2,7 @@
 
 **Repository:** `joenayer/revcraft-studio` (Private & Proprietary)  
 **Crate:** `proprietary/revcraft-cloud-workshare`  
-**Status:** Phase 1 Core Engine Implemented & Verified (Multi-User Concurrency, Workset Locks, Conflict Resolution, Publish Snapshots, RBAC)
+**Status:** Phase 1 & Phase 2 Implemented & Verified (Multi-User Concurrency, Workset Locks, Conflict Resolution, Publish Snapshots, RBAC, SQLite WAL Multi-Process Store, Self-Hosted HTTP/WebSocket Sync Server with HS256 JWT & Hashed API Keys)
 
 ---
 
@@ -20,7 +20,7 @@
 |---|---|
 | **Central Model Hosting** | Hosts named BIM projects with monotonic `revision: u64`, SHA-256 content digests (`ring`), element map, and atomic JSON/WAL persistence on disk. |
 | **Worksets & Borrow/Release Locking** | Partitioned discipline worksets (e.g., `Architecture`, `Structure`, `MEP`, `Shared Levels & Grids`). Users explicitly **checkout/borrow** worksets (or individual elements) with expiring leases; conflicting borrows are rejected with the current owner & expiry; admins can force-relinquish stale locks. |
-| **Incremental Sync & Conflict Resolution** | Clients submit `SyncDelta` patches anchored to `base_revision`. Non-overlapping edits to different elements auto-merge cleanly; same-element concurrent edits trigger a structured `SyncConflict` requiring explicit resolution (`KeepTheirs`, `ForceMine`, or `MergeFields`) — never silent last-write-wins data loss. |
+| **Incremental Sync & Conflict Resolution** | Clients submit `SyncDelta` patches anchored to `base_revision`. Non-overlapping edits to different elements auto-merge cleanly; same-element concurrent edits trigger a structured `SyncConflict` requiring explicit resolution (`KeepTheirs`, `ForceMine`, or `MergeProperties`) — never silent last-write-wins data loss. |
 | **Version History & Publish Snapshots** | Every successful sync appends an immutable `RevisionEntry` (author, timestamp, parent revision, delta, SHA-256 digest). Team leads can tag **Publish Snapshots** (e.g., `DD-50%`, `IFC-Issue-01`) with frozen full-model state and checksums for downstream review or rollback. |
 | **Team Permissions (RBAC)** | Role-based access control per project: `Admin` (manage members, force-relinquish locks, publish, edit), `Editor` (borrow worksets, sync deltas), `Reviewer` (read, view history/snapshots, post issues), `Viewer` (read published snapshots only). |
 
@@ -28,7 +28,7 @@
 
 ## 3. Phased Delivery Roadmap
 
-### Phase 1 — Self-Hostable Core Engine & Persistence (Current Pass)
+### Phase 1 — Self-Hostable Core Engine & Persistence (Completed)
 - Pure-Rust `revcraft-cloud-workshare` crate (`#![forbid(unsafe_code)]`, `ring` SHA-256, `serde`/`serde_json`).
 - Full in-memory + atomic file-backed central store (`CentralHub`) implementing:
   - Project creation, member RBAC enforcement (`Admin`, `Editor`, `Reviewer`, `Viewer`).

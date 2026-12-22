@@ -1,0 +1,327 @@
+//! Multi-process SQLite WAL persistence backend for RevCraft Cloud Worksharing.
+//!
+//! All write mutations execute inside `BEGIN IMMEDIATE` transactions so concurrent
+//! processes and threads serialize cleanly without mid-transaction `SQLITE_BUSY` deadlocks,
+//! while delegating 100% of RBAC, workset lock-bypass, conflict resolution, and SHA-256
+//! snapshot validation to the core `CentralHub` engine.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    CentralHub, ConflictResolution, DeltaOp, ElementRecord, HostedProject, PublishSnapshot, Role, SnapshotDiff, SyncOutcome, WorksetLease,
+    WorkshareError,
+};
+
+#[derive(Debug, Clone)]
+pub struct SyncDeltaInput<'a> {
+    pub project_id: &'a str,
+    pub actor: &'a str,
+    pub base_revision: u64,
+    pub ops: Vec<DeltaOp>,
+    pub resolutions: &'a std::collections::BTreeMap<String, ConflictResolution>,
+    pub message: String,
+    pub now_s: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuditEvent {
+    pub seq: i64,
+    pub project_id: String,
+    pub actor: String,
+    pub event_type: String,
+    pub detail: String,
+    pub created_at_s: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct SqliteWorkshareStore {
+    db_path: PathBuf,
+}
+
+impl SqliteWorkshareStore {
+    /// Opens or creates a SQLite WAL database at `path` and ensures schema + WAL pragmas.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, WorkshareError> {
+        let db_path = path.as_ref().to_path_buf();
+        if let Some(parent) = db_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| WorkshareError::Persistence(format!("create_dir_all failed: {e}")))?;
+        }
+        let store = Self { db_path };
+        let conn = store.connect()?;
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(|e| WorkshareError::Persistence(format!("sqlite WAL pragma failed: {e}")))?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS projects (
+                project_id TEXT PRIMARY KEY,
+                version INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,
+                updated_at_s INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS audit_events (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id TEXT NOT NULL REFERENCES projects(project_id),
+                actor TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                detail TEXT NOT NULL,
+                created_at_s INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_audit_project_seq ON audit_events(project_id, seq);",
+        )
+        .map_err(|e| WorkshareError::Persistence(format!("sqlite schema init failed: {e}")))?;
+        Ok(store)
+    }
+
+    pub fn db_path(&self) -> &Path {
+        &self.db_path
+    }
+
+    fn connect(&self) -> Result<Connection, WorkshareError> {
+        let conn = Connection::open(&self.db_path).map_err(|e| WorkshareError::Persistence(format!("sqlite open failed: {e}")))?;
+        conn.busy_timeout(Duration::from_millis(5_000))
+            .map_err(|e| WorkshareError::Persistence(format!("sqlite busy_timeout failed: {e}")))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(|e| WorkshareError::Persistence(format!("sqlite synchronous pragma failed: {e}")))?;
+        conn.pragma_update(None, "foreign_keys", "ON")
+            .map_err(|e| WorkshareError::Persistence(format!("sqlite foreign_keys pragma failed: {e}")))?;
+        Ok(conn)
+    }
+
+    pub fn journal_mode(&self) -> Result<String, WorkshareError> {
+        let conn = self.connect()?;
+        conn.query_row("PRAGMA journal_mode;", [], |row| row.get::<_, String>(0))
+            .map_err(|e| WorkshareError::Persistence(format!("sqlite journal_mode query failed: {e}")))
+    }
+
+    pub fn create_project(
+        &self,
+        project_id: impl Into<String>,
+        name: impl Into<String>,
+        creator: impl Into<String>,
+        initial_worksets: &[&str],
+        now_s: u64,
+    ) -> Result<(), WorkshareError> {
+        let project_id = project_id.into();
+        let name = name.into();
+        let creator = creator.into();
+        let mut conn = self.connect()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| WorkshareError::Persistence(format!("begin immediate failed: {e}")))?;
+
+        let exists: Option<i64> = tx
+            .query_row("SELECT 1 FROM projects WHERE project_id = ?1", params![&project_id], |r| r.get(0))
+            .optional()
+            .map_err(|e| WorkshareError::Persistence(format!("project lookup failed: {e}")))?;
+        if exists.is_some() {
+            return Err(WorkshareError::ProjectAlreadyExists(project_id));
+        }
+
+        let mut hub = CentralHub::new_in_memory();
+        hub.create_project(&project_id, &name, &creator, now_s)?;
+        for ws in initial_worksets {
+            let trimmed = ws.trim();
+            if !trimmed.is_empty() && !hub.export_project(&project_id)?.worksets.contains_key(trimmed) {
+                hub.create_workset(&project_id, &creator, trimmed)?;
+            }
+        }
+        let project = hub.export_project(&project_id)?;
+        let json = serde_json::to_string(project).map_err(|e| WorkshareError::Persistence(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO projects(project_id, version, payload_json, updated_at_s) VALUES (?1, 1, ?2, ?3)",
+            params![&project_id, &json, now_s as i64],
+        )
+        .map_err(|e| WorkshareError::Persistence(format!("insert project failed: {e}")))?;
+        tx.execute(
+            "INSERT INTO audit_events(project_id, actor, event_type, detail, created_at_s) VALUES (?1, ?2, 'project_created', ?3, ?4)",
+            params![&project_id, &creator, &name, now_s as i64],
+        )
+        .map_err(|e| WorkshareError::Persistence(format!("insert audit failed: {e}")))?;
+        tx.commit().map_err(|e| WorkshareError::Persistence(format!("commit failed: {e}")))?;
+        Ok(())
+    }
+
+    fn mutate_project<T, F>(&self, project_id: &str, actor: &str, event_type: &str, now_s: u64, op: F) -> Result<T, WorkshareError>
+    where
+        F: FnOnce(&mut CentralHub) -> Result<(T, String), WorkshareError>,
+    {
+        let mut conn = self.connect()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| WorkshareError::Persistence(format!("begin immediate failed: {e}")))?;
+
+        let row: Option<(i64, String)> = tx
+            .query_row("SELECT version, payload_json FROM projects WHERE project_id = ?1", params![project_id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+            .map_err(|e| WorkshareError::Persistence(format!("select project failed: {e}")))?;
+        let (version, json) = row.ok_or_else(|| WorkshareError::ProjectNotFound(project_id.to_string()))?;
+        let project: HostedProject = serde_json::from_str(&json).map_err(|e| WorkshareError::Persistence(e.to_string()))?;
+
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        let (result, detail) = op(&mut hub)?;
+        let updated = hub.export_project(project_id)?;
+        let updated_json = serde_json::to_string(updated).map_err(|e| WorkshareError::Persistence(e.to_string()))?;
+
+        let affected = tx
+            .execute(
+                "UPDATE projects SET version = ?1, payload_json = ?2, updated_at_s = ?3 WHERE project_id = ?4 AND version = ?5",
+                params![version + 1, &updated_json, now_s as i64, project_id, version],
+            )
+            .map_err(|e| WorkshareError::Persistence(format!("update project failed: {e}")))?;
+        if affected != 1 {
+            return Err(WorkshareError::Persistence("optimistic version conflict".to_string()));
+        }
+        tx.execute(
+            "INSERT INTO audit_events(project_id, actor, event_type, detail, created_at_s) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![project_id, actor, event_type, &detail, now_s as i64],
+        )
+        .map_err(|e| WorkshareError::Persistence(format!("insert audit failed: {e}")))?;
+        tx.commit().map_err(|e| WorkshareError::Persistence(format!("commit failed: {e}")))?;
+        Ok(result)
+    }
+
+    pub fn set_member_role(
+        &self,
+        project_id: &str,
+        actor: &str,
+        target_user: impl Into<String>,
+        role: Role,
+        now_s: u64,
+    ) -> Result<(), WorkshareError> {
+        let target_user = target_user.into();
+        self.mutate_project(project_id, actor, "member_role_set", now_s, |hub| {
+            hub.set_member_role(project_id, actor, target_user.clone(), role)?;
+            Ok(((), format!("{target_user}:{role:?}")))
+        })
+    }
+
+    pub fn create_workset(&self, project_id: &str, actor: &str, workset_name: impl Into<String>, now_s: u64) -> Result<(), WorkshareError> {
+        let ws = workset_name.into();
+        self.mutate_project(project_id, actor, "workset_created", now_s, |hub| {
+            hub.create_workset(project_id, actor, ws.clone())?;
+            Ok(((), ws))
+        })
+    }
+
+    pub fn borrow_workset(
+        &self,
+        project_id: &str,
+        actor: &str,
+        workset: &str,
+        now_s: u64,
+        lease_ttl_s: u64,
+    ) -> Result<WorksetLease, WorkshareError> {
+        self.mutate_project(project_id, actor, "workset_borrowed", now_s, |hub| {
+            let lease = hub.borrow_workset(project_id, actor, workset, now_s, lease_ttl_s)?;
+            Ok((lease, format!("{workset}:ttl={lease_ttl_s}")))
+        })
+    }
+
+    pub fn release_workset(&self, project_id: &str, actor: &str, workset: &str, force: bool, now_s: u64) -> Result<(), WorkshareError> {
+        self.mutate_project(project_id, actor, "workset_released", now_s, |hub| {
+            hub.release_workset(project_id, actor, workset, force)?;
+            Ok(((), format!("{workset}:force={force}")))
+        })
+    }
+
+    pub fn sync_delta(&self, input: SyncDeltaInput<'_>) -> Result<SyncOutcome, WorkshareError> {
+        let SyncDeltaInput { project_id, actor, base_revision, ops, resolutions, message, now_s } = input;
+        self.mutate_project(project_id, actor, "delta_synced", now_s, |hub| {
+            let outcome = hub.sync_delta(project_id, actor, base_revision, message, ops, resolutions, now_s)?;
+            let detail = format!("rev={} applied={}", outcome.new_revision, outcome.applied_ops);
+            Ok((outcome, detail))
+        })
+    }
+
+    pub fn publish_snapshot(
+        &self,
+        project_id: &str,
+        actor: &str,
+        tag: impl Into<String>,
+        notes: impl Into<String>,
+        now_s: u64,
+    ) -> Result<PublishSnapshot, WorkshareError> {
+        let tag = tag.into();
+        let notes = notes.into();
+        self.mutate_project(project_id, actor, "snapshot_published", now_s, |hub| {
+            let snap = hub.publish_snapshot(project_id, actor, tag.clone(), notes, now_s)?;
+            Ok((snap, format!("tag={tag}")))
+        })
+    }
+
+    pub fn load_project(&self, project_id: &str) -> Result<HostedProject, WorkshareError> {
+        let conn = self.connect()?;
+        let json: Option<String> = conn
+            .query_row("SELECT payload_json FROM projects WHERE project_id = ?1", params![project_id], |r| r.get(0))
+            .optional()
+            .map_err(|e| WorkshareError::Persistence(format!("select project failed: {e}")))?;
+        let json = json.ok_or_else(|| WorkshareError::ProjectNotFound(project_id.to_string()))?;
+        serde_json::from_str(&json).map_err(|e| WorkshareError::Persistence(e.to_string()))
+    }
+
+    pub fn read_live_model(
+        &self,
+        project_id: &str,
+        actor: &str,
+    ) -> Result<(u64, std::collections::BTreeMap<String, ElementRecord>), WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        let (rev, elements) = hub.read_live_model(project_id, actor)?;
+        Ok((rev, elements.clone()))
+    }
+
+    pub fn read_snapshot(&self, project_id: &str, actor: &str, tag: &str) -> Result<PublishSnapshot, WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        Ok(hub.read_snapshot(project_id, actor, tag)?.clone())
+    }
+
+    pub fn diff_snapshots(&self, project_id: &str, actor: &str, from_tag: &str, to_tag: &str) -> Result<SnapshotDiff, WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        hub.diff_snapshots(project_id, actor, from_tag, to_tag)
+    }
+
+    pub fn list_audit_events(&self, project_id: &str, actor: &str, limit: usize) -> Result<Vec<AuditEvent>, WorkshareError> {
+        // Enforce project membership & read permission before returning audit trail.
+        let _ = self.read_live_model(project_id, actor)?;
+        let conn = self.connect()?;
+        let cap = limit.clamp(1, 500) as i64;
+        let mut stmt = conn
+            .prepare(
+                "SELECT seq, project_id, actor, event_type, detail, created_at_s
+                 FROM audit_events
+                 WHERE project_id = ?1
+                 ORDER BY seq ASC
+                 LIMIT ?2",
+            )
+            .map_err(|e| WorkshareError::Persistence(format!("prepare audit query failed: {e}")))?;
+        let rows = stmt
+            .query_map(params![project_id, cap], |r| {
+                Ok(AuditEvent {
+                    seq: r.get(0)?,
+                    project_id: r.get(1)?,
+                    actor: r.get(2)?,
+                    event_type: r.get(3)?,
+                    detail: r.get(4)?,
+                    created_at_s: r.get::<_, i64>(5)? as u64,
+                })
+            })
+            .map_err(|e| WorkshareError::Persistence(format!("query audit failed: {e}")))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| WorkshareError::Persistence(format!("read audit row failed: {e}")))?);
+        }
+        Ok(out)
+    }
+}
