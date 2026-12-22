@@ -5,6 +5,7 @@
 //! - `/Formats/Latest` (paged gzip class schema table)
 //! - `/Global/ElemTable` (paged global element ID table)
 //! - `/Global/FamilyGeometryCatalog` (paged gzip `RCFG` v1 3D family geometry catalog, Phase 8)
+//! - `/Global/AnnotationScheduleCatalog` (paged gzip `RCAS` v1 schedules, tags & dimensions, Phase 9)
 //! - `/Partitions/21+` (paged gzip partitions with 64-bit [2024+] or 32-bit [<=2023] records & native `GElement` 3D meshes)
 //! - `/RevitPreview4.0` (clean-room generated PNG thumbnail)
 //! - `/TransmissionData` (clean-room UTF-16LE XML manifest)
@@ -20,6 +21,7 @@ pub mod phase5;
 pub mod phase6;
 pub mod phase7;
 pub mod phase8;
+pub mod phase9;
 pub use phase2::{
     FamilyTypeSpec, ParameterEntry, ParameterGroup, ParameterValue, PartAtomSpec, SolidPrimitive, decode_global_history,
     decode_parameter_set, decode_partition_table, format_ms_dtyp_guid, format_revit_unique_id, parse_uuid_to_ms_dtyp, unpage_cfb_stream,
@@ -45,6 +47,12 @@ pub use phase7::{
 pub use phase8::{
     DirectGeometryElementSpec, FamilyGeometryCatalog, FamilyGeometrySymbolSpec, FamilyMeshPartSpec, NestedInstanceSpec,
     PlacedFamilyGeometrySpec, Transform3D, decode_family_geometry_catalog, encode_family_geometry_catalog,
+};
+pub use phase9::{
+    AnnotationScheduleCatalog, AnnotationTagSpec, DimensionKind, DimensionReferenceSpec, DimensionSegmentSpec, DimensionSpec,
+    EvaluatedSchedule, MAX_ANNOTATION_SCHEDULE_CATALOG_DECOMPRESSED_BYTES, ScheduleAggregate, ScheduleFieldSpec, ScheduleFilterOp,
+    ScheduleFilterSpec, ScheduleSortSpec, ScheduleSpec, TagLeaderStyle, TagOrientation, decode_annotation_schedule_catalog,
+    encode_annotation_schedule_catalog, tag_category_compatible_with_host, validate_annotation_schedule_catalog,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -122,6 +130,16 @@ pub enum CategoryId {
     Furniture,
     Casework,
     LightingFixture,
+    Schedule,
+    Dimension,
+    WallTag,
+    DoorTag,
+    WindowTag,
+    RoomTag,
+    FurnitureTag,
+    GenericModelTag,
+    DuctTag,
+    PipeTag,
     Custom(i64),
 }
 
@@ -172,6 +190,16 @@ impl CategoryId {
             Self::Furniture => -2_000_080,
             Self::Casework => -2_001_000,
             Self::LightingFixture => -2_001_120,
+            Self::Schedule => -2_000_573,
+            Self::Dimension => -2_000_260,
+            Self::WallTag => -2_005_011,
+            Self::DoorTag => -2_000_460,
+            Self::WindowTag => -2_000_450,
+            Self::RoomTag => -2_000_480,
+            Self::FurnitureTag => -2_005_006,
+            Self::GenericModelTag => -2_005_013,
+            Self::DuctTag => -2_008_003,
+            Self::PipeTag => -2_008_047,
             Self::Custom(id) => id,
         }
     }
@@ -222,6 +250,16 @@ impl CategoryId {
             -2_000_080 => Self::Furniture,
             -2_001_000 => Self::Casework,
             -2_001_120 => Self::LightingFixture,
+            -2_000_573 => Self::Schedule,
+            -2_000_260 => Self::Dimension,
+            -2_005_011 => Self::WallTag,
+            -2_000_460 => Self::DoorTag,
+            -2_000_450 => Self::WindowTag,
+            -2_000_480 => Self::RoomTag,
+            -2_005_006 => Self::FurnitureTag,
+            -2_005_013 => Self::GenericModelTag,
+            -2_008_003 => Self::DuctTag,
+            -2_008_047 => Self::PipeTag,
             other => Self::Custom(other),
         }
     }
@@ -424,6 +462,9 @@ pub struct RvtWriter {
     pub family_geometry_symbols: Vec<FamilyGeometrySymbolSpec>,
     pub placed_family_geometries: Vec<PlacedFamilyGeometrySpec>,
     pub direct_geometry_elements: Vec<DirectGeometryElementSpec>,
+    pub schedules: Vec<ScheduleSpec>,
+    pub annotation_tags: Vec<AnnotationTagSpec>,
+    pub dimensions: Vec<DimensionSpec>,
     pub class_tag_overrides: Vec<(u32, u16)>,
     pub partition_assignments: Vec<(u32, u32)>,
     hosted_opening_hosts: Vec<(u32, u32)>,
@@ -478,6 +519,9 @@ impl RvtWriter {
             family_geometry_symbols: Vec::new(),
             placed_family_geometries: Vec::new(),
             direct_geometry_elements: Vec::new(),
+            schedules: Vec::new(),
+            annotation_tags: Vec::new(),
+            dimensions: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -551,6 +595,9 @@ impl RvtWriter {
             family_geometry_symbols: Vec::new(),
             placed_family_geometries: Vec::new(),
             direct_geometry_elements: Vec::new(),
+            schedules: Vec::new(),
+            annotation_tags: Vec::new(),
+            dimensions: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -1145,6 +1192,7 @@ impl RvtWriter {
             &level_ids,
             &mat_ids,
         )?;
+        self.validate_phase9(&mut ids)?;
         let grid_ids: BTreeSet<u32> = self.grids.iter().map(|g| g.id).collect();
         let mut seen_part = BTreeSet::new();
         for &(eid, pid) in &self.partition_assignments {
@@ -1214,6 +1262,10 @@ impl RvtWriter {
             let fg_stream = paged(&phase8::encode_family_geometry_catalog(fg_cat)?);
             file.create_stream("/Global/FamilyGeometryCatalog")?.write_all(&fg_stream)?;
         }
+        if let Some(ref as_cat) = self.annotation_schedule_catalog() {
+            let as_stream = paged(&phase9::encode_annotation_schedule_catalog(as_cat)?);
+            file.create_stream("/Global/AnnotationScheduleCatalog")?.write_all(&as_stream)?;
+        }
 
         file.create_storage("/Partitions")?;
         for (pid, payload) in &partitions {
@@ -1263,6 +1315,9 @@ impl RvtWriter {
         ids.extend(self.family_geometry_symbols.iter().map(|s| s.symbol_id));
         ids.extend(self.placed_family_geometries.iter().map(|p| p.id));
         ids.extend(self.direct_geometry_elements.iter().map(|d| d.id));
+        ids.extend(self.schedules.iter().map(|s| s.id));
+        ids.extend(self.annotation_tags.iter().map(|t| t.id));
+        ids.extend(self.dimensions.iter().map(|d| d.id));
         // Pad with 5 deterministic non-colliding sentinel IDs so table record stride inference is unambiguous.
         let existing: BTreeSet<u32> = ids.iter().copied().collect();
         let mut added_sentinels = 0usize;
@@ -1543,6 +1598,53 @@ impl RvtWriter {
                     out.extend_from_slice(&encode_record32(&elem, &[], 100));
                     out.extend_from_slice(&[0x44; 5]);
                 }
+            }
+        }
+
+        // Phase 9: Schedules (`OST_Schedules`), Annotation Tags (`OST_*Tags`), and Dimensions (`OST_Dimensions`).
+        for s in &self.schedules {
+            let out = buckets.entry(s.partition_id.unwrap_or(21)).or_default();
+            let bbox = FeetBox::from_feet([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])?;
+            let elem = ElementSpec { id: s.id, category: CategoryId::Schedule, placed: false, bbox, refs: Vec::new() };
+            if wide {
+                out.extend_from_slice(&encode_record64(&elem, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&elem, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+            let sn = SymbolNameSpec { symbol_id: s.id, category: CategoryId::Schedule, name: s.name.clone() };
+            out.extend_from_slice(&phase4::encode_symbol_name_entry(&sn, wide));
+        }
+        for t in &self.annotation_tags {
+            let out = buckets.entry(t.partition_id.unwrap_or(21)).or_default();
+            let bbox = t.bounds_ft()?;
+            let mut refs = vec![u64::from(t.view_id), u64::from(t.host_element_id)];
+            refs.sort_unstable();
+            refs.dedup();
+            let elem = ElementSpec { id: t.id, category: t.tag_category, placed: true, bbox, refs };
+            if wide {
+                out.extend_from_slice(&encode_record64(&elem, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&elem, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for d in &self.dimensions {
+            let out = buckets.entry(d.partition_id.unwrap_or(21)).or_default();
+            let bbox = d.bounds_ft()?;
+            let mut refs = Vec::with_capacity(d.references.len() + 1);
+            refs.push(u64::from(d.view_id));
+            for r in &d.references {
+                refs.push(u64::from(r.element_id));
+            }
+            refs.sort_unstable();
+            refs.dedup();
+            let elem = ElementSpec { id: d.id, category: CategoryId::Dimension, placed: true, bbox, refs };
+            if wide {
+                out.extend_from_slice(&encode_record64(&elem, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&elem, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
             }
         }
 
@@ -6169,5 +6271,1031 @@ mod tests {
         }
         assert!(saw_existing_demo, "Phase 8 placed element 6001 missing Existing/New Construction phases");
         assert!(saw_new_only, "Phase 8 direct element 6002 missing New Construction phase");
+    }
+
+    #[test]
+    fn phase9_schedules_tags_and_dimensions_cross_release_roundtrip() {
+        for release in [2023u32, 2024, 2025, 2026] {
+            let mut w = RvtWriter::new_project(release, format!("C:\\Projects\\Phase9_{release}.rvt"));
+            w.add_level(LevelSpec::from_meters(100, "Level 1", 0.0).unwrap())
+                .add_material(MaterialSpec { id: 201, name: "Oak".into(), rgb: Some([160, 110, 60]), transparency: 0.0 })
+                .add_phase(PhaseSpec { id: 301, name: "Existing".into(), description: "".into() })
+                .unwrap()
+                .add_phase(PhaseSpec { id: 302, name: "New Construction".into(), description: "".into() })
+                .unwrap()
+                .add_grid(GridSpec {
+                    id: 401,
+                    label: "A".into(),
+                    curve: GridCurve::Straight { start_m: [0.0, 0.0], end_m: [0.0, 10.0] },
+                    bottom_m: 0.0,
+                    top_m: 4.0,
+                    start_bubble: false,
+                    end_bubble: true,
+                    partition_id: None,
+                })
+                .unwrap()
+                .add_grid(GridSpec {
+                    id: 402,
+                    label: "B".into(),
+                    curve: GridCurve::Straight { start_m: [4.0, 0.0], end_m: [4.0, 10.0] },
+                    bottom_m: 0.0,
+                    top_m: 4.0,
+                    start_bubble: false,
+                    end_bubble: true,
+                    partition_id: None,
+                })
+                .unwrap()
+                .add_grid(GridSpec {
+                    id: 403,
+                    label: "C".into(),
+                    curve: GridCurve::Straight { start_m: [8.0, 0.0], end_m: [8.0, 10.0] },
+                    bottom_m: 0.0,
+                    top_m: 4.0,
+                    start_bubble: false,
+                    end_bubble: true,
+                    partition_id: None,
+                })
+                .unwrap()
+                .add_view(ViewSpec {
+                    id: 501,
+                    name: "Level 1 Floor Plan".into(),
+                    kind: ViewKind::FloorPlan,
+                    discipline: ViewDiscipline::Architectural,
+                    level_id: Some(100),
+                    scale: 100,
+                    crop_box_m: Some(([-2.0, -2.0, 0.0], [12.0, 12.0, 4.0])),
+                    phase_id: Some(302),
+                })
+                .unwrap()
+                .add_type(TypeSpec { id: 601, category: CategoryId::Wall })
+                .add_element(ElementSpec {
+                    id: 701,
+                    category: CategoryId::Wall,
+                    placed: true,
+                    bbox: FeetBox::from_meters([0.0, 0.0, 0.0], [8.0, 0.2, 3.0]).unwrap(),
+                    refs: vec![100, 601],
+                })
+                .add_hosted_opening(HostedOpeningSpec {
+                    id: 801,
+                    kind: OpeningKind::Door,
+                    host_wall_id: 701,
+                    symbol_id: 851,
+                    type_name: "Single-Flush: 900 x 2100mm".into(),
+                    wall_start_m: [0.0, 0.1],
+                    wall_end_m: [8.0, 0.1],
+                    wall_base_z_m: 0.0,
+                    wall_thickness_m: 0.2,
+                    offset_along_wall_m: 2.0,
+                    width_m: 0.9,
+                    height_m: 2.1,
+                    sill_m: 0.0,
+                })
+                .unwrap()
+                .add_hosted_opening(HostedOpeningSpec {
+                    id: 802,
+                    kind: OpeningKind::Door,
+                    host_wall_id: 701,
+                    symbol_id: 852,
+                    type_name: "Single-Flush: 900 x 2100mm".into(),
+                    wall_start_m: [0.0, 0.1],
+                    wall_end_m: [8.0, 0.1],
+                    wall_base_z_m: 0.0,
+                    wall_thickness_m: 0.2,
+                    offset_along_wall_m: 5.0,
+                    width_m: 0.9,
+                    height_m: 2.1,
+                    sill_m: 0.0,
+                })
+                .unwrap()
+                .add_hosted_opening(HostedOpeningSpec {
+                    id: 803,
+                    kind: OpeningKind::Door,
+                    host_wall_id: 701,
+                    symbol_id: 853,
+                    type_name: "Double-Glass: 1800 x 2100mm".into(),
+                    wall_start_m: [0.0, 0.1],
+                    wall_end_m: [8.0, 0.1],
+                    wall_base_z_m: 0.0,
+                    wall_thickness_m: 0.2,
+                    offset_along_wall_m: 6.8,
+                    width_m: 1.8,
+                    height_m: 2.1,
+                    sill_m: 0.0,
+                })
+                .unwrap()
+                .add_element(ElementSpec {
+                    id: 901,
+                    category: CategoryId::Room,
+                    placed: true,
+                    bbox: FeetBox::from_meters([0.0, 0.2, 0.0], [4.0, 5.2, 3.0]).unwrap(),
+                    refs: vec![100],
+                })
+                .add_room_identity(901, "101", "Lobby")
+                .add_element(ElementSpec {
+                    id: 902,
+                    category: CategoryId::Room,
+                    placed: true,
+                    bbox: FeetBox::from_meters([4.0, 0.2, 0.0], [8.0, 5.2, 3.0]).unwrap(),
+                    refs: vec![100],
+                })
+                .add_room_identity(902, "102", "Conference")
+                .assign_element_phase(801, 302, None)
+                .unwrap()
+                .assign_element_phase(802, 302, None)
+                .unwrap()
+                .assign_element_phase(803, 302, None)
+                .unwrap()
+                .assign_element_phase(901, 301, None)
+                .unwrap()
+                .assign_element_phase(902, 302, None)
+                .unwrap()
+                .add_parameter(ParameterEntry {
+                    element_id: 801,
+                    name: "Fire Rating".into(),
+                    group: ParameterGroup::IdentityData,
+                    value: ParameterValue::Text("60 min".into()),
+                    is_shared: false,
+                    shared_guid: None,
+                })
+                .add_parameter(ParameterEntry {
+                    element_id: 802,
+                    name: "Fire Rating".into(),
+                    group: ParameterGroup::IdentityData,
+                    value: ParameterValue::Text("60 min".into()),
+                    is_shared: false,
+                    shared_guid: None,
+                })
+                .add_parameter(ParameterEntry {
+                    element_id: 803,
+                    name: "Fire Rating".into(),
+                    group: ParameterGroup::IdentityData,
+                    value: ParameterValue::Text("90 min".into()),
+                    is_shared: false,
+                    shared_guid: None,
+                })
+                .add_family_geometry_symbol(FamilyGeometrySymbolSpec {
+                    symbol_id: 1001,
+                    family_name: "Desk".into(),
+                    type_name: "1600x800".into(),
+                    category: CategoryId::Furniture,
+                    parts: vec![FamilyMeshPartSpec::box_m([0.0, 0.0, 0.0], [1.6, 0.8, 0.75], Some(201)).unwrap()],
+                    nested: Vec::new(),
+                    partition_id: None,
+                })
+                .add_placed_family_geometry(PlacedFamilyGeometrySpec {
+                    id: 1002,
+                    symbol_id: 1001,
+                    level_id: 100,
+                    transform: Transform3D::translate_m([1.0, 2.0, 0.0]),
+                    partition_id: None,
+                });
+
+            // 1. Grouped Door Schedule with grand totals
+            w.add_schedule(ScheduleSpec {
+                id: 1101,
+                name: "Door Schedule".into(),
+                target_category: CategoryId::Door,
+                fields: vec![
+                    ScheduleFieldSpec {
+                        key: "FamilyAndType".into(),
+                        heading: "Type".into(),
+                        aggregate: ScheduleAggregate::None,
+                        hidden: false,
+                        column_width_mm: Some(60.0),
+                    },
+                    ScheduleFieldSpec {
+                        key: "Fire Rating".into(),
+                        heading: "Fire Rating".into(),
+                        aggregate: ScheduleAggregate::None,
+                        hidden: false,
+                        column_width_mm: Some(30.0),
+                    },
+                    ScheduleFieldSpec {
+                        key: "Count".into(),
+                        heading: "Qty".into(),
+                        aggregate: ScheduleAggregate::Count,
+                        hidden: false,
+                        column_width_mm: Some(15.0),
+                    },
+                    ScheduleFieldSpec {
+                        key: "Length_m".into(),
+                        heading: "Total Width (m)".into(),
+                        aggregate: ScheduleAggregate::Sum,
+                        hidden: false,
+                        column_width_mm: Some(25.0),
+                    },
+                ],
+                filters: Vec::new(),
+                sort_by: vec![ScheduleSortSpec {
+                    field_key: "FamilyAndType".into(),
+                    ascending: true,
+                    show_header: false,
+                    show_footer: false,
+                    blank_line: false,
+                }],
+                itemize_every_instance: false,
+                show_grand_totals: true,
+                phase_id: Some(302),
+                partition_id: None,
+            })
+            .unwrap();
+
+            // 2. Itemized Room Schedule filtered by Area_m2 > 10
+            w.add_schedule(ScheduleSpec {
+                id: 1102,
+                name: "Room Schedule".into(),
+                target_category: CategoryId::Room,
+                fields: vec![
+                    ScheduleFieldSpec {
+                        key: "RoomNumber".into(),
+                        heading: "Number".into(),
+                        aggregate: ScheduleAggregate::None,
+                        hidden: false,
+                        column_width_mm: None,
+                    },
+                    ScheduleFieldSpec {
+                        key: "RoomName".into(),
+                        heading: "Name".into(),
+                        aggregate: ScheduleAggregate::None,
+                        hidden: false,
+                        column_width_mm: None,
+                    },
+                    ScheduleFieldSpec {
+                        key: "Area_m2".into(),
+                        heading: "Area (m2)".into(),
+                        aggregate: ScheduleAggregate::Sum,
+                        hidden: false,
+                        column_width_mm: None,
+                    },
+                ],
+                filters: vec![ScheduleFilterSpec { field_key: "Area_m2".into(), op: ScheduleFilterOp::GreaterThan, value: "10".into() }],
+                sort_by: vec![ScheduleSortSpec {
+                    field_key: "RoomNumber".into(),
+                    ascending: true,
+                    show_header: false,
+                    show_footer: false,
+                    blank_line: false,
+                }],
+                itemize_every_instance: true,
+                show_grand_totals: true,
+                phase_id: None,
+                partition_id: Some(22),
+            })
+            .unwrap();
+
+            // 3. Annotation Tags (DoorTag with AttachedEnd, RoomTag without leader, FurnitureTag with FreeEnd)
+            w.add_annotation_tag(AnnotationTagSpec {
+                id: 1201,
+                view_id: 501,
+                host_element_id: 801,
+                tag_category: CategoryId::DoorTag,
+                head_position_m: [2.0, -0.5, 0.0],
+                orientation: TagOrientation::Horizontal,
+                has_leader: true,
+                leader_style: TagLeaderStyle::AttachedEnd,
+                leader_elbow_m: Some([2.0, -0.2, 0.0]),
+                leader_end_m: None,
+                label_text: "D-101".into(),
+                partition_id: None,
+            })
+            .unwrap()
+            .add_annotation_tag(AnnotationTagSpec {
+                id: 1202,
+                view_id: 501,
+                host_element_id: 901,
+                tag_category: CategoryId::RoomTag,
+                head_position_m: [2.0, 2.7, 0.0],
+                orientation: TagOrientation::Horizontal,
+                has_leader: false,
+                leader_style: TagLeaderStyle::AttachedEnd,
+                leader_elbow_m: None,
+                leader_end_m: None,
+                label_text: "101 Lobby".into(),
+                partition_id: None,
+            })
+            .unwrap()
+            .add_annotation_tag(AnnotationTagSpec {
+                id: 1203,
+                view_id: 501,
+                host_element_id: 1002,
+                tag_category: CategoryId::FurnitureTag,
+                head_position_m: [3.2, 2.4, 0.0],
+                orientation: TagOrientation::Model,
+                has_leader: true,
+                leader_style: TagLeaderStyle::FreeEnd,
+                leader_elbow_m: Some([2.8, 2.4, 0.0]),
+                leader_end_m: Some([2.6, 2.4, 0.0]),
+                label_text: "F-01".into(),
+                partition_id: None,
+            })
+            .unwrap();
+
+            // 4. Dimensions: 3-grid 2-segment Aligned chain with EQ + SpotElevation
+            let chain_dim = DimensionSpec {
+                id: 1301,
+                view_id: 501,
+                kind: DimensionKind::Aligned,
+                dimension_line_origin_m: [0.0, 10.8, 0.0],
+                dimension_line_dir: [1.0, 0.0, 0.0],
+                references: vec![
+                    DimensionReferenceSpec { element_id: 401, point_m: [0.0, 10.0, 0.0] },
+                    DimensionReferenceSpec { element_id: 402, point_m: [4.0, 10.0, 0.0] },
+                    DimensionReferenceSpec { element_id: 403, point_m: [8.0, 10.0, 0.0] },
+                ],
+                segments: vec![
+                    DimensionSegmentSpec {
+                        value_override: None,
+                        prefix: "".into(),
+                        suffix: " m".into(),
+                        above: "BAY 1".into(),
+                        below: "".into(),
+                        equality_display: true,
+                    },
+                    DimensionSegmentSpec {
+                        value_override: None,
+                        prefix: "".into(),
+                        suffix: " m".into(),
+                        above: "BAY 2".into(),
+                        below: "".into(),
+                        equality_display: true,
+                    },
+                ],
+                measured_values: vec![4.0, 4.0],
+                locked: true,
+                partition_id: None,
+            };
+            let computed = DimensionSpec::compute_chain_distances_m(&chain_dim.references, chain_dim.dimension_line_dir).unwrap();
+            assert_eq!(computed.len(), 2);
+            assert!((computed[0] - 4.0).abs() < 1e-9 && (computed[1] - 4.0).abs() < 1e-9);
+            w.add_dimension(chain_dim)
+                .unwrap()
+                .add_dimension(DimensionSpec {
+                    id: 1302,
+                    view_id: 501,
+                    kind: DimensionKind::SpotElevation,
+                    dimension_line_origin_m: [2.0, 2.0, 0.0],
+                    dimension_line_dir: [1.0, 0.0, 0.0],
+                    references: vec![DimensionReferenceSpec { element_id: 100, point_m: [2.0, 2.0, 0.0] }],
+                    segments: vec![DimensionSegmentSpec {
+                        value_override: Some("+0.000".into()),
+                        prefix: "FFL ".into(),
+                        suffix: "".into(),
+                        above: "".into(),
+                        below: "".into(),
+                        equality_display: false,
+                    }],
+                    measured_values: vec![0.0],
+                    locked: false,
+                    partition_id: None,
+                })
+                .unwrap();
+
+            // Verify live schedule evaluation before serialization
+            let door_eval = w.evaluate_schedule(1101).unwrap();
+            assert_eq!(door_eval.headers, vec!["Type", "Fire Rating", "Qty", "Total Width (m)"]);
+            assert_eq!(door_eval.rows.len(), 2);
+            assert_eq!(door_eval.rows[0], vec!["Double-Glass: 1800 x 2100mm", "90 min", "1", "1.800"]);
+            assert_eq!(door_eval.rows[1], vec!["Single-Flush: 900 x 2100mm", "60 min", "2", "1.800"]);
+            let totals = door_eval.grand_totals.as_ref().unwrap();
+            assert_eq!(totals[2], "3");
+            assert_eq!(totals[3], "3.600");
+            let csv = door_eval.to_csv();
+            assert!(csv.contains("Type,Fire Rating,Qty,Total Width (m)"));
+            assert!(csv.contains("Grand Total (3),,3,3.600"));
+            let md = door_eval.to_markdown();
+            assert!(md.contains("| Type | Fire Rating | Qty | Total Width (m) |"));
+
+            let room_eval = w.evaluate_schedule(1102).unwrap();
+            assert_eq!(room_eval.rows.len(), 2);
+            assert_eq!(room_eval.rows[0][0], "101");
+            assert_eq!(room_eval.rows[0][1], "Lobby");
+            assert_eq!(room_eval.rows[1][0], "102");
+            assert_eq!(room_eval.grand_totals.as_ref().unwrap()[2], "40.000");
+
+            // Serialize & round-trip through bimcraft-rvt + RCAS decoder
+            let expected_cat = w.annotation_schedule_catalog().unwrap();
+            let bytes = w.to_bytes().unwrap();
+
+            let mut rvt = Revit::from_bytes(bytes.clone(), Limits::default()).unwrap();
+            let inv = rvt.inventory().unwrap();
+            let count_cat = |cat: CategoryId| inv.elements.iter().filter(|r| r.category == cat.as_i64()).count();
+            assert!(count_cat(CategoryId::Schedule) >= 2);
+            assert!(count_cat(CategoryId::DoorTag) >= 1);
+            assert!(count_cat(CategoryId::RoomTag) >= 1);
+            assert!(count_cat(CategoryId::FurnitureTag) >= 1);
+            assert!(count_cat(CategoryId::Dimension) >= 2);
+
+            let mut cfb_doc = cfb::CompoundFile::open(Cursor::new(&bytes)).unwrap();
+            let mut paged_buf = Vec::new();
+            std::io::Read::read_to_end(&mut cfb_doc.open_stream("/Global/AnnotationScheduleCatalog").unwrap(), &mut paged_buf).unwrap();
+            let decoded_cat = decode_annotation_schedule_catalog(&unpage_cfb_stream(&paged_buf).unwrap()).unwrap();
+            assert_eq!(decoded_cat, expected_cat);
+
+            let report = bimcraft_rvt::import(&bytes, &format!("Phase9_{release}.rvt")).unwrap();
+            assert!(!report.model.levels().is_empty());
+        }
+    }
+
+    #[test]
+    fn phase9_negative_and_adversarial_validation_tests() {
+        let mut w = RvtWriter::new_project(2025, "C:\\Projects\\Phase9Neg.rvt");
+        w.add_level(LevelSpec::from_meters(100, "Level 1", 0.0).unwrap())
+            .add_view(ViewSpec {
+                id: 501,
+                name: "Plan".into(),
+                kind: ViewKind::FloorPlan,
+                discipline: ViewDiscipline::Architectural,
+                level_id: Some(100),
+                scale: 100,
+                crop_box_m: None,
+                phase_id: None,
+            })
+            .unwrap()
+            .add_element(ElementSpec {
+                id: 701,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox::from_meters([0.0, 0.0, 0.0], [5.0, 0.2, 3.0]).unwrap(),
+                refs: vec![100],
+            });
+
+        // 1. Incompatible tag category (DoorTag on a Wall)
+        let mut bad_tag = w.clone();
+        bad_tag
+            .add_annotation_tag(AnnotationTagSpec {
+                id: 1201,
+                view_id: 501,
+                host_element_id: 701,
+                tag_category: CategoryId::DoorTag,
+                head_position_m: [1.0, 0.0, 0.0],
+                orientation: TagOrientation::Horizontal,
+                has_leader: false,
+                leader_style: TagLeaderStyle::AttachedEnd,
+                leader_elbow_m: None,
+                leader_end_m: None,
+                label_text: "D1".into(),
+                partition_id: None,
+            })
+            .unwrap();
+        assert!(bad_tag.validate().is_err());
+
+        // 2. FreeEnd missing leader_end_m
+        assert!(
+            AnnotationTagSpec {
+                id: 1202,
+                view_id: 501,
+                host_element_id: 701,
+                tag_category: CategoryId::WallTag,
+                head_position_m: [1.0, 0.0, 0.0],
+                orientation: TagOrientation::Horizontal,
+                has_leader: true,
+                leader_style: TagLeaderStyle::FreeEnd,
+                leader_elbow_m: None,
+                leader_end_m: None,
+                label_text: "W1".into(),
+                partition_id: None,
+            }
+            .validate()
+            .is_err()
+        );
+
+        // 3. has_leader == false with leader_elbow_m
+        assert!(
+            AnnotationTagSpec {
+                id: 1203,
+                view_id: 501,
+                host_element_id: 701,
+                tag_category: CategoryId::WallTag,
+                head_position_m: [1.0, 0.0, 0.0],
+                orientation: TagOrientation::Horizontal,
+                has_leader: false,
+                leader_style: TagLeaderStyle::AttachedEnd,
+                leader_elbow_m: Some([0.5, 0.0, 0.0]),
+                leader_end_m: None,
+                label_text: "W1".into(),
+                partition_id: None,
+            }
+            .validate()
+            .is_err()
+        );
+
+        // 4. Non-unit dimension_line_dir
+        assert!(
+            DimensionSpec {
+                id: 1301,
+                view_id: 501,
+                kind: DimensionKind::Aligned,
+                dimension_line_origin_m: [0.0, 0.0, 0.0],
+                dimension_line_dir: [2.0, 0.0, 0.0],
+                references: vec![
+                    DimensionReferenceSpec { element_id: 701, point_m: [0.0, 0.0, 0.0] },
+                    DimensionReferenceSpec { element_id: 701, point_m: [5.0, 0.0, 0.0] },
+                ],
+                segments: vec![DimensionSegmentSpec {
+                    value_override: None,
+                    prefix: "".into(),
+                    suffix: "".into(),
+                    above: "".into(),
+                    below: "".into(),
+                    equality_display: false,
+                }],
+                measured_values: vec![5.0],
+                locked: false,
+                partition_id: None,
+            }
+            .validate()
+            .is_err()
+        );
+
+        // 5. Angular dimension out of (0, 360]
+        assert!(
+            DimensionSpec {
+                id: 1302,
+                view_id: 501,
+                kind: DimensionKind::Angular,
+                dimension_line_origin_m: [0.0, 0.0, 0.0],
+                dimension_line_dir: [1.0, 0.0, 0.0],
+                references: vec![
+                    DimensionReferenceSpec { element_id: 701, point_m: [0.0, 0.0, 0.0] },
+                    DimensionReferenceSpec { element_id: 701, point_m: [1.0, 1.0, 0.0] },
+                ],
+                segments: vec![DimensionSegmentSpec {
+                    value_override: None,
+                    prefix: "".into(),
+                    suffix: "".into(),
+                    above: "".into(),
+                    below: "".into(),
+                    equality_display: false,
+                }],
+                measured_values: vec![400.0],
+                locked: false,
+                partition_id: None,
+            }
+            .validate()
+            .is_err()
+        );
+
+        // 6. Unknown view_id / unknown host / unknown phase_id
+        let mut bad_view = w.clone();
+        bad_view
+            .add_annotation_tag(AnnotationTagSpec {
+                id: 1204,
+                view_id: 9999,
+                host_element_id: 701,
+                tag_category: CategoryId::WallTag,
+                head_position_m: [1.0, 0.0, 0.0],
+                orientation: TagOrientation::Horizontal,
+                has_leader: false,
+                leader_style: TagLeaderStyle::AttachedEnd,
+                leader_elbow_m: None,
+                leader_end_m: None,
+                label_text: "W1".into(),
+                partition_id: None,
+            })
+            .unwrap();
+        assert!(bad_view.validate().is_err());
+
+        // 7. Adversarial RCAS decoder tests: bad magic, bad version, trailing bytes, gzip bomb
+        let valid_cat = AnnotationScheduleCatalog { schedules: Vec::new(), tags: Vec::new(), dimensions: Vec::new() };
+        let valid_gz = encode_annotation_schedule_catalog(&valid_cat).unwrap();
+        assert_eq!(decode_annotation_schedule_catalog(&valid_gz).unwrap(), valid_cat);
+
+        // Bad magic
+        let mut bad_magic = b"NOPE".to_vec();
+        bad_magic.extend_from_slice(&1u32.to_le_bytes());
+        assert!(decode_annotation_schedule_catalog(&gzip(&bad_magic).unwrap()).is_err());
+
+        // Bad version
+        let mut bad_ver = b"RCAS".to_vec();
+        bad_ver.extend_from_slice(&99u32.to_le_bytes());
+        assert!(decode_annotation_schedule_catalog(&gzip(&bad_ver).unwrap()).is_err());
+
+        // Trailing byte
+        let mut trailing = b"RCAS".to_vec();
+        trailing.extend_from_slice(&1u32.to_le_bytes());
+        trailing.extend_from_slice(&0u32.to_le_bytes()); // schedules
+        trailing.extend_from_slice(&0u32.to_le_bytes()); // tags
+        trailing.extend_from_slice(&0u32.to_le_bytes()); // dimensions
+        trailing.push(0xAA);
+        assert!(decode_annotation_schedule_catalog(&gzip(&trailing).unwrap()).is_err());
+
+        // Gzip bomb exceeding 16 MiB cap
+        let bomb = vec![0u8; MAX_ANNOTATION_SCHEDULE_CATALOG_DECOMPRESSED_BYTES + 1024];
+        let bomb_gz = gzip(&bomb).unwrap();
+        assert!(decode_annotation_schedule_catalog(&bomb_gz).is_err());
+
+        // 8. partition_id < 21 rejected on Schedule, AnnotationTag, and Dimension
+        assert!(
+            ScheduleSpec {
+                id: 1401,
+                name: "BadPart".into(),
+                target_category: CategoryId::Wall,
+                fields: vec![ScheduleFieldSpec {
+                    key: "ElementId".into(),
+                    heading: "Id".into(),
+                    aggregate: ScheduleAggregate::None,
+                    hidden: false,
+                    column_width_mm: None,
+                }],
+                filters: Vec::new(),
+                sort_by: Vec::new(),
+                itemize_every_instance: true,
+                show_grand_totals: false,
+                phase_id: None,
+                partition_id: Some(20),
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            AnnotationTagSpec {
+                id: 1402,
+                view_id: 501,
+                host_element_id: 701,
+                tag_category: CategoryId::WallTag,
+                head_position_m: [0.0, 0.0, 0.0],
+                orientation: TagOrientation::Horizontal,
+                has_leader: false,
+                leader_style: TagLeaderStyle::AttachedEnd,
+                leader_elbow_m: None,
+                leader_end_m: None,
+                label_text: "W1".into(),
+                partition_id: Some(19),
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            DimensionSpec {
+                id: 1403,
+                view_id: 501,
+                kind: DimensionKind::SpotElevation,
+                dimension_line_origin_m: [0.0, 0.0, 0.0],
+                dimension_line_dir: [1.0, 0.0, 0.0],
+                references: vec![DimensionReferenceSpec { element_id: 701, point_m: [0.0, 0.0, 0.0] }],
+                segments: vec![DimensionSegmentSpec {
+                    value_override: None,
+                    prefix: "".into(),
+                    suffix: "".into(),
+                    above: "".into(),
+                    below: "".into(),
+                    equality_display: false,
+                }],
+                measured_values: vec![-1.25],
+                locked: false,
+                partition_id: Some(5),
+            }
+            .validate()
+            .is_err()
+        );
+
+        // 9. Adversarial RCAS decoder tests: truncated, bad enum/bool/option tags, bad UTF-8, NaN float
+        // Truncated header
+        assert!(decode_annotation_schedule_catalog(&gzip(b"RCAS\x01\x00").unwrap()).is_err());
+
+        // Helper to build a single-tag RCAS stream for targeted corruption
+        let build_tag_rcas = |orient: u8, has_leader: u8, style: u8, elbow_opt: u8, label_bytes: &[u8], head_x: f64| -> Vec<u8> {
+            let mut b = b"RCAS".to_vec();
+            b.extend_from_slice(&1u32.to_le_bytes()); // version
+            b.extend_from_slice(&0u32.to_le_bytes()); // 0 schedules
+            b.extend_from_slice(&1u32.to_le_bytes()); // 1 tag
+            b.extend_from_slice(&1201u32.to_le_bytes()); // id
+            b.extend_from_slice(&501u32.to_le_bytes()); // view_id
+            b.extend_from_slice(&701u32.to_le_bytes()); // host_element_id
+            b.extend_from_slice(&CategoryId::WallTag.as_i64().to_le_bytes());
+            b.extend_from_slice(&head_x.to_le_bytes());
+            b.extend_from_slice(&0.0f64.to_le_bytes());
+            b.extend_from_slice(&0.0f64.to_le_bytes());
+            b.push(orient);
+            b.push(has_leader);
+            b.push(style);
+            b.push(elbow_opt); // leader_elbow_m option tag
+            b.push(0); // leader_end_m None
+            b.extend_from_slice(&(label_bytes.len() as u32).to_le_bytes());
+            b.extend_from_slice(label_bytes);
+            b.push(0); // partition_id None
+            b.extend_from_slice(&0u32.to_le_bytes()); // 0 dimensions
+            b
+        };
+        assert!(decode_annotation_schedule_catalog(&gzip(&build_tag_rcas(0, 0, 0, 0, b"W1", 1.0)).unwrap()).is_ok());
+        // Bad TagOrientation enum tag
+        assert!(decode_annotation_schedule_catalog(&gzip(&build_tag_rcas(99, 0, 0, 0, b"W1", 1.0)).unwrap()).is_err());
+        // Bad bool tag
+        assert!(decode_annotation_schedule_catalog(&gzip(&build_tag_rcas(0, 2, 0, 0, b"W1", 1.0)).unwrap()).is_err());
+        // Bad TagLeaderStyle enum tag
+        assert!(decode_annotation_schedule_catalog(&gzip(&build_tag_rcas(0, 0, 77, 0, b"W1", 1.0)).unwrap()).is_err());
+        // Bad Option tag
+        assert!(decode_annotation_schedule_catalog(&gzip(&build_tag_rcas(0, 0, 0, 2, b"W1", 1.0)).unwrap()).is_err());
+        // Invalid UTF-8 label bytes
+        assert!(decode_annotation_schedule_catalog(&gzip(&build_tag_rcas(0, 0, 0, 0, &[0xff, 0xfe], 1.0)).unwrap()).is_err());
+        // NaN float coordinate
+        assert!(decode_annotation_schedule_catalog(&gzip(&build_tag_rcas(0, 0, 0, 0, b"W1", f64::NAN)).unwrap()).is_err());
+
+        // Bad ScheduleAggregate & ScheduleFilterOp enum tags
+        let build_sched_rcas = |agg: u8, flt_op: u8| -> Vec<u8> {
+            let mut b = b"RCAS".to_vec();
+            b.extend_from_slice(&1u32.to_le_bytes());
+            b.extend_from_slice(&1u32.to_le_bytes()); // 1 schedule
+            b.extend_from_slice(&1501u32.to_le_bytes());
+            b.extend_from_slice(&1u32.to_le_bytes());
+            b.push(b'S');
+            b.extend_from_slice(&CategoryId::Wall.as_i64().to_le_bytes());
+            b.extend_from_slice(&1u32.to_le_bytes()); // 1 field
+            b.extend_from_slice(&9u32.to_le_bytes());
+            b.extend_from_slice(b"ElementId");
+            b.extend_from_slice(&2u32.to_le_bytes());
+            b.extend_from_slice(b"Id");
+            b.push(agg);
+            b.push(0); // hidden
+            b.push(0); // col_width None
+            b.extend_from_slice(&1u32.to_le_bytes()); // 1 filter
+            b.extend_from_slice(&9u32.to_le_bytes());
+            b.extend_from_slice(b"ElementId");
+            b.push(flt_op);
+            b.extend_from_slice(&1u32.to_le_bytes());
+            b.push(b'1');
+            b.extend_from_slice(&0u32.to_le_bytes()); // 0 sorts
+            b.push(1); // itemize
+            b.push(0); // grand_totals
+            b.push(0); // phase_id None
+            b.push(0); // partition_id None
+            b.extend_from_slice(&0u32.to_le_bytes()); // 0 tags
+            b.extend_from_slice(&0u32.to_le_bytes()); // 0 dims
+            b
+        };
+        assert!(decode_annotation_schedule_catalog(&gzip(&build_sched_rcas(0, 0)).unwrap()).is_ok());
+        assert!(decode_annotation_schedule_catalog(&gzip(&build_sched_rcas(99, 0)).unwrap()).is_err());
+        assert!(decode_annotation_schedule_catalog(&gzip(&build_sched_rcas(0, 99)).unwrap()).is_err());
+    }
+
+    #[test]
+    fn phase9_filter_ops_aggregates_all_dim_kinds_and_csv_md_escaping() {
+        let mut w = RvtWriter::new_project(2025, "C:\\Projects\\Phase9Full.rvt");
+        w.add_level(LevelSpec::from_meters(100, "Level 1", 0.0).unwrap())
+            .add_view(ViewSpec {
+                id: 501,
+                name: "Plan".into(),
+                kind: ViewKind::FloorPlan,
+                discipline: ViewDiscipline::Architectural,
+                level_id: Some(100),
+                scale: 100,
+                crop_box_m: None,
+                phase_id: None,
+            })
+            .unwrap()
+            .add_element(ElementSpec {
+                id: 701,
+                category: CategoryId::Room,
+                placed: true,
+                bbox: FeetBox::from_meters([0.0, 0.0, 0.0], [2.0, 5.0, 3.0]).unwrap(), // 10 m2
+                refs: vec![100],
+            })
+            .add_room_identity(701, "101", "A, \"Main\" | Hall")
+            .add_element(ElementSpec {
+                id: 702,
+                category: CategoryId::Room,
+                placed: true,
+                bbox: FeetBox::from_meters([2.0, 0.0, 0.0], [6.0, 5.0, 3.0]).unwrap(), // 20 m2
+                refs: vec![100],
+            })
+            .add_room_identity(702, "102", "=SUM(A1:A2)")
+            .add_element(ElementSpec {
+                id: 703,
+                category: CategoryId::Room,
+                placed: true,
+                bbox: FeetBox::from_meters([6.0, 0.0, 0.0], [12.0, 5.0, 3.0]).unwrap(), // 30 m2
+                refs: vec![100],
+            })
+            .add_room_identity(703, "103", "Storage")
+            .add_parameter(ParameterEntry {
+                element_id: 701,
+                name: "Zone".into(),
+                group: ParameterGroup::IdentityData,
+                value: ParameterValue::Text("North".into()),
+                is_shared: false,
+                shared_guid: None,
+            })
+            .add_parameter(ParameterEntry {
+                element_id: 702,
+                name: "Zone".into(),
+                group: ParameterGroup::IdentityData,
+                value: ParameterValue::Text("North".into()),
+                is_shared: false,
+                shared_guid: None,
+            });
+        // Note: 703 intentionally has NO "Zone" parameter (blank cell)
+
+        // 1. Numeric Equals ("10" == "10.000"), NotEquals, Contains, LessThan, GreaterOrEqual, LessOrEqual, blank-cell guard
+        let make_sched = |id: u32, name: &str, filters: Vec<ScheduleFilterSpec>| ScheduleSpec {
+            id,
+            name: name.into(),
+            target_category: CategoryId::Room,
+            fields: vec![
+                ScheduleFieldSpec {
+                    key: "ElementId".into(),
+                    heading: "Id".into(),
+                    aggregate: ScheduleAggregate::None,
+                    hidden: true,
+                    column_width_mm: None,
+                },
+                ScheduleFieldSpec {
+                    key: "Area_m2".into(),
+                    heading: "Area".into(),
+                    aggregate: ScheduleAggregate::Sum,
+                    hidden: false,
+                    column_width_mm: None,
+                },
+                ScheduleFieldSpec {
+                    key: "Zone".into(),
+                    heading: "Zone".into(),
+                    aggregate: ScheduleAggregate::None,
+                    hidden: false,
+                    column_width_mm: None,
+                },
+                ScheduleFieldSpec {
+                    key: "RoomName".into(),
+                    heading: "Name".into(),
+                    aggregate: ScheduleAggregate::None,
+                    hidden: false,
+                    column_width_mm: None,
+                },
+            ],
+            filters,
+            sort_by: vec![ScheduleSortSpec {
+                field_key: "Area_m2".into(),
+                ascending: true,
+                show_header: false,
+                show_footer: false,
+                blank_line: false,
+            }],
+            itemize_every_instance: true,
+            show_grand_totals: true,
+            phase_id: None,
+            partition_id: None,
+        };
+
+        w.add_schedule(make_sched(
+            2001,
+            "Eq10",
+            vec![ScheduleFilterSpec { field_key: "Area_m2".into(), op: ScheduleFilterOp::Equals, value: "10".into() }],
+        ))
+        .unwrap();
+        w.add_schedule(make_sched(
+            2002,
+            "Neq10",
+            vec![ScheduleFilterSpec { field_key: "Area_m2".into(), op: ScheduleFilterOp::NotEquals, value: "10".into() }],
+        ))
+        .unwrap();
+        w.add_schedule(make_sched(
+            2003,
+            "Contains",
+            vec![ScheduleFilterSpec { field_key: "RoomName".into(), op: ScheduleFilterOp::Contains, value: "hall".into() }],
+        ))
+        .unwrap();
+        w.add_schedule(make_sched(
+            2004,
+            "Gte20",
+            vec![ScheduleFilterSpec { field_key: "Area_m2".into(), op: ScheduleFilterOp::GreaterOrEqual, value: "20".into() }],
+        ))
+        .unwrap();
+        w.add_schedule(make_sched(
+            2005,
+            "Lte20",
+            vec![ScheduleFilterSpec { field_key: "Area_m2".into(), op: ScheduleFilterOp::LessOrEqual, value: "20".into() }],
+        ))
+        .unwrap();
+        w.add_schedule(make_sched(
+            2006,
+            "BlankLt",
+            vec![ScheduleFilterSpec { field_key: "Zone".into(), op: ScheduleFilterOp::LessThan, value: "Z".into() }],
+        ))
+        .unwrap();
+        w.add_schedule(make_sched(
+            2007,
+            "EmptySched",
+            vec![ScheduleFilterSpec { field_key: "Area_m2".into(), op: ScheduleFilterOp::GreaterThan, value: "999".into() }],
+        ))
+        .unwrap();
+
+        assert_eq!(w.evaluate_schedule(2001).unwrap().matched_element_count, 1);
+        assert_eq!(w.evaluate_schedule(2002).unwrap().matched_element_count, 2);
+        assert_eq!(w.evaluate_schedule(2003).unwrap().matched_element_count, 1);
+        assert_eq!(w.evaluate_schedule(2004).unwrap().matched_element_count, 2);
+        assert_eq!(w.evaluate_schedule(2005).unwrap().matched_element_count, 2);
+        // Blank "Zone" on room 703 MUST NOT match `Zone < "Z"`
+        assert_eq!(w.evaluate_schedule(2006).unwrap().matched_element_count, 2);
+
+        // First visible col is aggregated (`Area`), so `"Grand Total (N)"` must land in col 1 (`Zone`)!
+        let eq_eval = w.evaluate_schedule(2001).unwrap();
+        let eq_tot = eq_eval.grand_totals.as_ref().unwrap();
+        assert_eq!(eq_tot[0], "10.000");
+        assert_eq!(eq_tot[1], "Grand Total (1)");
+
+        // Empty schedule: Sum returns "" (not "0")
+        let empty_eval = w.evaluate_schedule(2007).unwrap();
+        assert_eq!(empty_eval.matched_element_count, 0);
+        assert_eq!(empty_eval.grand_totals.as_ref().unwrap()[0], "");
+        assert_eq!(empty_eval.grand_totals.as_ref().unwrap()[1], "Grand Total (0)");
+
+        // 2. Hidden field excluded from grouping + Min & Max aggregates + CSV formula guard + Markdown pipe escaping
+        w.add_schedule(ScheduleSpec {
+            id: 2008,
+            name: "Grouped | MinMax".into(),
+            target_category: CategoryId::Room,
+            fields: vec![
+                ScheduleFieldSpec {
+                    key: "ElementId".into(),
+                    heading: "Id".into(),
+                    aggregate: ScheduleAggregate::None,
+                    hidden: true,
+                    column_width_mm: None,
+                },
+                ScheduleFieldSpec {
+                    key: "Zone".into(),
+                    heading: "Zone".into(),
+                    aggregate: ScheduleAggregate::None,
+                    hidden: false,
+                    column_width_mm: None,
+                },
+                ScheduleFieldSpec {
+                    key: "Area_m2".into(),
+                    heading: "Min Area".into(),
+                    aggregate: ScheduleAggregate::Min,
+                    hidden: false,
+                    column_width_mm: None,
+                },
+                ScheduleFieldSpec {
+                    key: "Length_m".into(),
+                    heading: "Max Len".into(),
+                    aggregate: ScheduleAggregate::Max,
+                    hidden: false,
+                    column_width_mm: None,
+                },
+            ],
+            filters: vec![ScheduleFilterSpec { field_key: "Zone".into(), op: ScheduleFilterOp::Equals, value: "North".into() }],
+            sort_by: Vec::new(),
+            itemize_every_instance: false,
+            show_grand_totals: true,
+            phase_id: None,
+            partition_id: None,
+        })
+        .unwrap();
+        let grp_eval = w.evaluate_schedule(2008).unwrap();
+        // Both North rooms collapse into 1 row even though hidden ElementId differs!
+        assert_eq!(grp_eval.rows.len(), 1);
+        assert_eq!(grp_eval.rows[0], vec!["North", "10.000", "5.000"]);
+
+        // CSV quoting + formula injection neutralization + Markdown pipe escaping
+        let all_eval = w.evaluate_schedule(2005).unwrap();
+        let csv = all_eval.to_csv();
+        assert!(csv.contains("\"A, \"\"Main\"\" | Hall\""));
+        assert!(csv.contains("'=SUM(A1:A2)"));
+        let md = all_eval.to_markdown();
+        assert!(md.contains("A, \"Main\" \\| Hall"));
+
+        // 3. All 7 DimensionKind variants (Aligned, Linear, Angular, Radial, Diameter, ArcLength, negative SpotElevation)
+        let mk_seg = || DimensionSegmentSpec {
+            value_override: None,
+            prefix: "".into(),
+            suffix: "".into(),
+            above: "".into(),
+            below: "".into(),
+            equality_display: false,
+        };
+        let two_refs = vec![
+            DimensionReferenceSpec { element_id: 701, point_m: [0.0, 0.0, 0.0] },
+            DimensionReferenceSpec { element_id: 702, point_m: [2.0, 0.0, 0.0] },
+        ];
+        let one_ref = vec![DimensionReferenceSpec { element_id: 701, point_m: [0.0, 0.0, 0.0] }];
+        for (id, kind, refs, val) in [
+            (2101, DimensionKind::Aligned, two_refs.clone(), 2.0),
+            (2102, DimensionKind::Linear, two_refs.clone(), 2.0),
+            (2103, DimensionKind::Angular, two_refs.clone(), 90.0),
+            (2104, DimensionKind::Radial, one_ref.clone(), 1.5),
+            (2105, DimensionKind::Diameter, one_ref.clone(), 3.0),
+            (2106, DimensionKind::ArcLength, two_refs.clone(), 2.5),
+            (2107, DimensionKind::SpotElevation, one_ref.clone(), -1.25),
+        ] {
+            w.add_dimension(DimensionSpec {
+                id,
+                view_id: 501,
+                kind,
+                dimension_line_origin_m: [0.0, 0.0, 0.0],
+                dimension_line_dir: [1.0, 0.0, 0.0],
+                references: refs,
+                segments: vec![mk_seg()],
+                measured_values: vec![val],
+                locked: false,
+                partition_id: None,
+            })
+            .unwrap();
+        }
+        let bytes = w.to_bytes().unwrap();
+        let mut cfb_doc = cfb::CompoundFile::open(Cursor::new(&bytes)).unwrap();
+        let mut paged_buf = Vec::new();
+        std::io::Read::read_to_end(&mut cfb_doc.open_stream("/Global/AnnotationScheduleCatalog").unwrap(), &mut paged_buf).unwrap();
+        let decoded = decode_annotation_schedule_catalog(&unpage_cfb_stream(&paged_buf).unwrap()).unwrap();
+        assert_eq!(decoded.dimensions.len(), 7);
+        assert_eq!(decoded.dimensions[6].measured_values, vec![-1.25]);
     }
 }

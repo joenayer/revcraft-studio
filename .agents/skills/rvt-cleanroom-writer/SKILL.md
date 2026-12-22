@@ -51,6 +51,11 @@ description: Clean-room pure-Rust .rvt and .rfa binary container writer invarian
   - Emit schema classes `42..=47` (`GElement`, `GPolyMesh`, `FacetedTopology`, `Trf`, `GInstanceInfo`, `GInstance`) in `/Formats/Latest`.
   - Emit `KIND_SYMBOL` (`placed: false`) symbol records + `SymbolNameSpec` + BFS-ordered `GElement` trees (root index `2`, level 1 `GPolyMesh`/`GInstance`, level 2 `FacetedTopology`/`GInstanceInfo`) in `/Partitions/{pid}` (Revit 2024+ `wide`), with `Trf.m_3x3` stored column-major (`row r = [axes[0][r], axes[1][r], axes[2][r]]`) matching `bimcraft-rvt::graphics::drawn_by`.
   - Validate orthonormal `Transform3D` (`<= 1e-6`), non-degenerate mesh triangles, material IDs, acyclic nested symbols (`depth <= 8`), and exact transformed world bounding boxes matching `bimcraft-rvt::generic::fits`; persist losslessly in `/Global/FamilyGeometryCatalog` (`RCFG` v1, bounded 16 MiB gzip).
+- **Phase 9 Schedules, Annotation Tags & Dimensions**:
+  - Schedules (`OST_Schedules` `-2_000_573`): `ScheduleSpec` with `evaluate_schedule(id)` (built-in + custom `ParameterEntry` fields, phase filtering, numeric-aware sorting, `itemize_every_instance = false` grouping, `Sum`/`Min`/`Max`/`Count` aggregation, grand totals, RFC-4180 CSV & Markdown export).
+  - Annotation Tags (`OST_*Tags`): `AnnotationTagSpec` validating `tag_category_compatible_with_host()`, view & host element existence, and leader geometry (`has_leader`, `AttachedEnd`/`FreeEnd`, elbow/end points).
+  - Dimensions (`OST_Dimensions` `-2_000_260`): `DimensionSpec` validating kind-specific reference/segment/measured counts, unit `dimension_line_dir`, witness target IDs (elements, grids, levels), and `compute_chain_distances_m()`.
+  - Persist losslessly across Revit 2023–2026 in `/Global/AnnotationScheduleCatalog` (`RCAS` v1, bounded 16 MiB gzip, strict semantic validation on encode & decode).
 - **`/Global/GeometryTable` (`RCGM` v1) & `/Global/FamilyTypeCatalog`**: Encode 3D solids, closed sketch loops with voids, and triangulated B-Rep meshes in internal feet with bounded decoding; encode Revit `ParamName##TYPE##UNITS` Type Catalogs into both `/Global/FamilyTypeCatalog` and companion `.txt` RFC-4180 CSV files.
 - **Error Propagation & Durability**: Never swallow `flate2` write/finish errors. Write files atomically via same-directory unique temp file + `sync_all()` + `rename()`.
 
