@@ -13,9 +13,9 @@ pub mod materials;
 use adapter::{AdapterSummary, build_bim_model, populate_mep_elements, populate_stairs};
 use bimcraft_plugin_sdk::execute;
 use materials::apply_material_properties;
-use revcraft_bim::BimModel;
 use revcraft_bim::analysis::{
-    CodeComplianceReport, CodeSeverity, check_building_code, code_report_to_sarif, compute_qto, qto_to_csv, qto_to_markdown,
+    CodeComplianceReport, CodeSeverity, HeatFlowDirection, ThermalReport, check_building_code, code_report_to_sarif, compute_qto,
+    compute_thermal_properties, qto_to_csv, qto_to_markdown,
 };
 use revcraft_bim::bbs::{RoundingMode, bbs_to_csv, bbs_to_markdown, generate_bbs_for_model};
 use revcraft_bim::bem::{EnvelopePreset, analyze_model_bem, bem_report_to_markdown};
@@ -28,8 +28,9 @@ use revcraft_bim::structural_code::{
     BeamCodeRow, BeamDesignInput, DesignCode, StructuralCodeReport, check_beam_aci318, check_beam_ec2, check_tied_column,
     structural_report_to_markdown,
 };
+use revcraft_bim::{BimModel, Category, CompoundAssembly, CompoundLayer, LayerFunction};
 use revcraft_formats::fea::{FeaLoadOptions, fea_report_to_markdown, solve_saf_fea};
-use revcraft_formats::saf::extract_saf_model;
+use revcraft_formats::saf::{extract_saf_model, saf_to_csv_bundle, saf_to_markdown};
 use serde_json::{Value, json};
 
 fn fetch_category_if_present(counts: &Value, category: &str, limit: Option<usize>) -> Result<Vec<Value>, String> {
@@ -960,6 +961,439 @@ fn quantity_takeoff(params: &Value) -> Result<Value, String> {
     }))
 }
 
+struct SafExportParams {
+    snap_tol_m: f64,
+    support_type: &'static str,
+    include_surfaces: bool,
+    format: &'static str,
+}
+
+fn validate_saf_export_params(params: &Value) -> Result<SafExportParams, String> {
+    let snap_tol_m = parse_bounded_param(params, "snap_tol_m", 0.05, 0.001, 0.5, " m")?;
+    let support_type = match params.get("support_type") {
+        None | Some(Value::Null) => "fixed",
+        Some(v) => match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("fixed") => "fixed",
+            Some("pinned") => "pinned",
+            _ => return Err(format!("Invalid `support_type`: expected \"fixed\" or \"pinned\", got {v}")),
+        },
+    };
+    let include_surfaces = match params.get("include_surfaces") {
+        None | Some(Value::Null) => true,
+        Some(v) => v.as_bool().ok_or_else(|| format!("Invalid `include_surfaces`: expected boolean, got {v}"))?,
+    };
+    let format = match params.get("format") {
+        None | Some(Value::Null) => "markdown",
+        Some(v) => match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("markdown") => "markdown",
+            Some("csv_bundle") | Some("csv") => "csv_bundle",
+            _ => return Err(format!("Invalid `format`: expected \"markdown\" or \"csv_bundle\", got {v}")),
+        },
+    };
+    Ok(SafExportParams { snap_tol_m, support_type, include_surfaces, format })
+}
+
+#[inline(never)]
+fn saf_analytical_export(params: &Value) -> Result<Value, String> {
+    let cfg = validate_saf_export_params(params)?;
+    let (mut model, summary, _) = load_model_from_host(true, cfg.include_surfaces, cfg.include_surfaces, Some(0))?;
+    if !cfg.include_surfaces {
+        model.walls.clear();
+        model.floors.clear();
+        model.roofs.clear();
+    }
+    let mut saf = extract_saf_model(&model, cfg.snap_tol_m, cfg.support_type);
+    let host_materials = extract_host_materials(params);
+    let mat_summary = apply_material_properties(&mut saf, &host_materials, params, 1.0);
+
+    let (report_text, sheet_names) = if cfg.format == "csv_bundle" {
+        let bundle = saf_to_csv_bundle(&saf);
+        let names: Vec<String> = bundle.keys().cloned().collect();
+        let mut combined = String::new();
+        for (sheet, csv) in &bundle {
+            combined.push_str(&format!("### {sheet}\n{csv}\n"));
+        }
+        (combined, names)
+    } else {
+        let mut md = saf_to_markdown(&saf);
+        if !mat_summary.materials_applied.is_empty() {
+            md.push_str(&format!(
+                "\n- **Materials Resolved**: {} ({:.2} kN unfactored 1D self-weight)\n",
+                mat_summary.materials_applied.len(),
+                mat_summary.unfactored_self_weight_kn,
+            ));
+        }
+        (md, Vec::new())
+    };
+
+    Ok(json!({
+        "solver": "revcraft_saf_analytical_export",
+        "project": model.project_name,
+        "schema_version": saf.schema_version,
+        "units": saf.units,
+        "structural_mode": summary.structural_mode,
+        "include_surfaces": cfg.include_surfaces,
+        "snap_tolerance_m": saf.snap_tolerance_m,
+        "snapped_merges": saf.snapped_merges,
+        "support_type": cfg.support_type,
+        "counts": {
+            "point_connections": saf.point_connections.len(),
+            "materials": saf.materials.len(),
+            "cross_sections": saf.cross_sections.len(),
+            "curve_members": saf.curve_members.len(),
+            "surface_members": saf.surface_members.len(),
+            "point_supports": saf.point_supports.len(),
+            "load_cases": saf.load_cases.len(),
+        },
+        "materials": mat_summary,
+        "csv_sheets": sheet_names,
+        "report": {
+            "text": report_text,
+            "format": if cfg.format == "csv_bundle" { "csv" } else { "markdown" }
+        }
+    }))
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ThermalThresholds {
+    label: &'static str,
+    max_wall_u: f64,
+    max_roof_u: f64,
+    max_floor_u: f64,
+}
+
+fn thermal_preset_thresholds(preset: &str) -> Result<ThermalThresholds, String> {
+    match preset {
+        "ashrae90_1" => {
+            Ok(ThermalThresholds { label: "ASHRAE 90.1-2022 (CZ 4A)", max_wall_u: 0.365, max_roof_u: 0.182, max_floor_u: 0.216 })
+        }
+        "iecc2021" => Ok(ThermalThresholds { label: "IECC 2021 (CZ 4A)", max_wall_u: 0.340, max_roof_u: 0.170, max_floor_u: 0.210 }),
+        "nycecc2020" => Ok(ThermalThresholds { label: "NYCECC 2020", max_wall_u: 0.312, max_roof_u: 0.159, max_floor_u: 0.187 }),
+        "passive_house" => Ok(ThermalThresholds { label: "Passive House (PHI)", max_wall_u: 0.150, max_roof_u: 0.150, max_floor_u: 0.150 }),
+        other => {
+            Err(format!("Invalid `preset`: expected \"ashrae90_1\", \"iecc2021\", \"nycecc2020\", or \"passive_house\", got \"{other}\""))
+        }
+    }
+}
+
+struct ThermalEnvelopeParams {
+    thresholds: ThermalThresholds,
+    wall_insulation_mm: f64,
+    roof_insulation_mm: f64,
+    floor_insulation_mm: f64,
+    heat_flow: HeatFlowDirection,
+    custom_layers: Vec<CompoundLayer>,
+}
+
+fn validate_thermal_envelope_params(params: &Value) -> Result<ThermalEnvelopeParams, String> {
+    let preset_raw = match params.get("preset") {
+        None | Some(Value::Null) => "ashrae90_1".to_string(),
+        Some(v) => {
+            v.as_str().map(|s| s.trim().to_ascii_lowercase()).ok_or_else(|| format!("Invalid `preset`: expected string, got {v}"))?
+        }
+    };
+    let thresholds = thermal_preset_thresholds(&preset_raw)?;
+    let wall_insulation_mm = parse_bounded_param(params, "wall_insulation_mm", 100.0, 0.0, 500.0, " mm")?;
+    let roof_insulation_mm = parse_bounded_param(params, "roof_insulation_mm", 180.0, 0.0, 600.0, " mm")?;
+    let floor_insulation_mm = parse_bounded_param(params, "floor_insulation_mm", 160.0, 0.0, 400.0, " mm")?;
+    let heat_flow = match params.get("heat_flow") {
+        None | Some(Value::Null) => HeatFlowDirection::Horizontal,
+        Some(v) => match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("horizontal") => HeatFlowDirection::Horizontal,
+            Some("upward") => HeatFlowDirection::Upward,
+            Some("downward") => HeatFlowDirection::Downward,
+            _ => return Err(format!("Invalid `heat_flow`: expected \"horizontal\", \"upward\", or \"downward\", got {v}")),
+        },
+    };
+    let mut custom_layers = Vec::new();
+    if let Some(arr) = params.get("custom_layers")
+        && !arr.is_null()
+    {
+        let items = arr.as_array().ok_or_else(|| "Invalid `custom_layers`: expected JSON array".to_string())?;
+        if items.len() > 24 {
+            return Err(format!("Invalid `custom_layers`: too many layers ({} > 24)", items.len()));
+        }
+        for (i, item) in items.iter().enumerate() {
+            let material = item.get("material").and_then(Value::as_str).unwrap_or("Layer").trim().to_string();
+            let thickness_mm = item
+                .get("thickness_mm")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && *v > 0.0 && *v <= 2000.0)
+                .ok_or_else(|| format!("Invalid `custom_layers[{i}].thickness_mm`: expected finite number in (0, 2000]"))?;
+            let thickness_m = thickness_mm / 1000.0;
+            let r_value = if let Some(r) = item.get("r_value").and_then(Value::as_f64) {
+                if !r.is_finite() || r < 0.0 || r > 50.0 {
+                    return Err(format!("Invalid `custom_layers[{i}].r_value`: expected finite number in 0..=50"));
+                }
+                r
+            } else {
+                let lambda = item
+                    .get("lambda_w_mk")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite() && *v >= 0.005 && *v <= 500.0)
+                    .ok_or_else(|| format!("Invalid `custom_layers[{i}]`: supply finite `r_value` or `lambda_w_mk` in 0.005..=500"))?;
+                thickness_m / lambda
+            };
+            custom_layers.push(CompoundLayer { function: LayerFunction::Structure, material, thickness_m, r_value, unit_cost_per_m2: 0.0 });
+        }
+    }
+    Ok(ThermalEnvelopeParams { thresholds, wall_insulation_mm, roof_insulation_mm, floor_insulation_mm, heat_flow, custom_layers })
+}
+
+struct EvaluatedAssembly {
+    kind: &'static str,
+    count: usize,
+    direction: HeatFlowDirection,
+    target_u: f64,
+    passed: bool,
+    report: ThermalReport,
+}
+
+fn evaluate_model_thermal_envelope(model: &BimModel, cfg: &ThermalEnvelopeParams) -> Vec<EvaluatedAssembly> {
+    let mut out = Vec::new();
+    if !model.walls.is_empty() {
+        let avg_t = model.walls.values().map(|w| w.thickness_m).sum::<f64>() / model.walls.len() as f64;
+        let ins_m = cfg.wall_insulation_mm / 1000.0;
+        let core_m = (avg_t - ins_m - 0.025).max(0.05);
+        let asm = CompoundAssembly {
+            name: format!("Exterior Wall (avg {:.0} mm + {:.0} mm insul.)", avg_t * 1000.0, cfg.wall_insulation_mm),
+            category: Category::Walls,
+            fire_rating: String::new(),
+            layers: vec![
+                CompoundLayer {
+                    function: LayerFunction::Finish1,
+                    material: "Exterior Cladding".into(),
+                    thickness_m: 0.0125,
+                    r_value: 0.0125 / 0.50,
+                    unit_cost_per_m2: 0.0,
+                },
+                CompoundLayer {
+                    function: LayerFunction::ThermalAir,
+                    material: "Mineral Wool Insulation".into(),
+                    thickness_m: ins_m,
+                    r_value: ins_m / 0.035,
+                    unit_cost_per_m2: 0.0,
+                },
+                CompoundLayer {
+                    function: LayerFunction::Structure,
+                    material: "Structural Core (Concrete/Masonry)".into(),
+                    thickness_m: core_m,
+                    r_value: core_m / 1.40,
+                    unit_cost_per_m2: 0.0,
+                },
+                CompoundLayer {
+                    function: LayerFunction::Finish2,
+                    material: "Interior Gypsum".into(),
+                    thickness_m: 0.0125,
+                    r_value: 0.0125 / 0.25,
+                    unit_cost_per_m2: 0.0,
+                },
+            ],
+        };
+        let rep = compute_thermal_properties(&asm, HeatFlowDirection::Horizontal);
+        let passed = rep.u_value_w_m2k <= cfg.thresholds.max_wall_u + 1e-9;
+        out.push(EvaluatedAssembly {
+            kind: "Wall",
+            count: model.walls.len(),
+            direction: HeatFlowDirection::Horizontal,
+            target_u: cfg.thresholds.max_wall_u,
+            passed,
+            report: rep,
+        });
+    }
+    if !model.roofs.is_empty() {
+        let avg_t = model.roofs.values().map(|r| r.thickness_m).sum::<f64>() / model.roofs.len() as f64;
+        let ins_m = cfg.roof_insulation_mm / 1000.0;
+        let deck_m = (avg_t - ins_m).max(0.05);
+        let asm = CompoundAssembly {
+            name: format!("Roof Assembly (avg {:.0} mm + {:.0} mm PIR)", avg_t * 1000.0, cfg.roof_insulation_mm),
+            category: Category::Roofs,
+            fire_rating: String::new(),
+            layers: vec![
+                CompoundLayer {
+                    function: LayerFunction::Membrane,
+                    material: "Roofing Membrane".into(),
+                    thickness_m: 0.005,
+                    r_value: 0.005 / 0.20,
+                    unit_cost_per_m2: 0.0,
+                },
+                CompoundLayer {
+                    function: LayerFunction::ThermalAir,
+                    material: "PIR Rigid Insulation".into(),
+                    thickness_m: ins_m,
+                    r_value: ins_m / 0.032,
+                    unit_cost_per_m2: 0.0,
+                },
+                CompoundLayer {
+                    function: LayerFunction::Structure,
+                    material: "Structural Roof Deck".into(),
+                    thickness_m: deck_m,
+                    r_value: deck_m / 1.40,
+                    unit_cost_per_m2: 0.0,
+                },
+            ],
+        };
+        let rep = compute_thermal_properties(&asm, HeatFlowDirection::Upward);
+        let passed = rep.u_value_w_m2k <= cfg.thresholds.max_roof_u + 1e-9;
+        out.push(EvaluatedAssembly {
+            kind: "Roof",
+            count: model.roofs.len(),
+            direction: HeatFlowDirection::Upward,
+            target_u: cfg.thresholds.max_roof_u,
+            passed,
+            report: rep,
+        });
+    }
+    if !model.floors.is_empty() {
+        let avg_t = model.floors.values().map(|f| f.thickness_m).sum::<f64>() / model.floors.len() as f64;
+        let ins_m = cfg.floor_insulation_mm / 1000.0;
+        let slab_m = (avg_t - ins_m).max(0.10);
+        let asm = CompoundAssembly {
+            name: format!("Floor Assembly (avg {:.0} mm + {:.0} mm insul.)", avg_t * 1000.0, cfg.floor_insulation_mm),
+            category: Category::Floors,
+            fire_rating: String::new(),
+            layers: vec![
+                CompoundLayer {
+                    function: LayerFunction::Finish1,
+                    material: "Floor Finish / Screed".into(),
+                    thickness_m: 0.03,
+                    r_value: 0.03 / 1.15,
+                    unit_cost_per_m2: 0.0,
+                },
+                CompoundLayer {
+                    function: LayerFunction::Structure,
+                    material: "Concrete Slab".into(),
+                    thickness_m: slab_m,
+                    r_value: slab_m / 1.65,
+                    unit_cost_per_m2: 0.0,
+                },
+                CompoundLayer {
+                    function: LayerFunction::ThermalAir,
+                    material: "Under-Slab Insulation".into(),
+                    thickness_m: ins_m,
+                    r_value: ins_m / 0.035,
+                    unit_cost_per_m2: 0.0,
+                },
+            ],
+        };
+        let rep = compute_thermal_properties(&asm, HeatFlowDirection::Downward);
+        let passed = rep.u_value_w_m2k <= cfg.thresholds.max_floor_u + 1e-9;
+        out.push(EvaluatedAssembly {
+            kind: "Floor",
+            count: model.floors.len(),
+            direction: HeatFlowDirection::Downward,
+            target_u: cfg.thresholds.max_floor_u,
+            passed,
+            report: rep,
+        });
+    }
+    if !cfg.custom_layers.is_empty() {
+        let target_u = match cfg.heat_flow {
+            HeatFlowDirection::Horizontal => cfg.thresholds.max_wall_u,
+            HeatFlowDirection::Upward => cfg.thresholds.max_roof_u,
+            HeatFlowDirection::Downward => cfg.thresholds.max_floor_u,
+        };
+        let asm = CompoundAssembly {
+            name: format!("Custom Assembly ({} layers)", cfg.custom_layers.len()),
+            category: Category::Walls,
+            fire_rating: String::new(),
+            layers: cfg.custom_layers.clone(),
+        };
+        let rep = compute_thermal_properties(&asm, cfg.heat_flow);
+        let passed = rep.u_value_w_m2k <= target_u + 1e-9;
+        out.push(EvaluatedAssembly { kind: "Custom", count: 1, direction: cfg.heat_flow, target_u, passed, report: rep });
+    }
+    out
+}
+
+#[inline(never)]
+fn thermal_envelope_check(params: &Value) -> Result<Value, String> {
+    let cfg = validate_thermal_envelope_params(params)?;
+    let inspect = execute("inspect", &json!({ "brief": true }))?;
+    let counts = inspect.get("counts").unwrap_or(&Value::Null);
+    let levels = fetch_category_if_present(counts, "level", None)?;
+    let walls = fetch_category_if_present(counts, "wall", None)?;
+    let floors = fetch_category_if_present(counts, "floor", None)?;
+    let roofs = fetch_category_if_present(counts, "roof", None)?;
+    let (model, _) = build_bim_model(&inspect, &levels, &walls, &[], &[], &floors, &roofs, &[], &[], &[], &[], false);
+
+    let evaluated = evaluate_model_thermal_envelope(&model, &cfg);
+    let passed_count = evaluated.iter().filter(|e| e.passed).count();
+    let failed_count = evaluated.len() - passed_count;
+
+    let mut md = format!(
+        "# RevCraft ISO 6946 Thermal Envelope Audit — {}\n\n\
+         - **Target Code**: `{}` (max U: Wall {:.3} | Roof {:.3} | Floor {:.3} W/m²K)\n\
+         - **Assumed Insulation**: Wall {:.0} mm (λ=0.035) | Roof {:.0} mm (λ=0.032) | Floor {:.0} mm (λ=0.035)\n\
+         - **Summary**: **{} PASS** | **{} FAIL**\n",
+        escape_md_cell(&model.project_name),
+        cfg.thresholds.label,
+        cfg.thresholds.max_wall_u,
+        cfg.thresholds.max_roof_u,
+        cfg.thresholds.max_floor_u,
+        cfg.wall_insulation_mm,
+        cfg.roof_insulation_mm,
+        cfg.floor_insulation_mm,
+        passed_count,
+        failed_count,
+    );
+    if evaluated.is_empty() {
+        md.push_str("\n_No walls, roofs, floors, or custom_layers provided._\n");
+    } else {
+        md.push_str(
+            "\n| Assembly | Elements | Flow | Thickness (mm) | R_total (m²K/W) | R-IP | U-Value (W/m²K) | Max U | Status |\n\
+             |---|---:|---|---:|---:|---:|---:|---:|---|\n",
+        );
+        for e in &evaluated {
+            md.push_str(&format!(
+                "| {} | {} | {:?} | {:.0} | {:.2} | R-{:.1} | {:.3} | {:.3} | **{}** |\n",
+                escape_md_cell(&e.report.assembly_name),
+                e.count,
+                e.direction,
+                e.report.total_thickness_m * 1000.0,
+                e.report.r_total_m2kw,
+                e.report.r_total_ip,
+                e.report.u_value_w_m2k,
+                e.target_u,
+                if e.passed { "PASS" } else { "FAIL" },
+            ));
+        }
+    }
+
+    let assemblies_json: Vec<Value> = evaluated
+        .iter()
+        .map(|e| {
+            json!({
+                "kind": e.kind,
+                "element_count": e.count,
+                "heat_flow": e.direction,
+                "target_max_u_w_m2k": e.target_u,
+                "passed": e.passed,
+                "report": e.report,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "solver": "revcraft_thermal_envelope_iso6946",
+        "project": model.project_name,
+        "code_preset": cfg.thresholds.label,
+        "assumptions": {
+            "wall_insulation_mm": cfg.wall_insulation_mm,
+            "roof_insulation_mm": cfg.roof_insulation_mm,
+            "floor_insulation_mm": cfg.floor_insulation_mm,
+        },
+        "passed_count": passed_count,
+        "failed_count": failed_count,
+        "all_pass": failed_count == 0,
+        "assemblies": assemblies_json,
+        "report": {
+            "text": md,
+            "format": "markdown"
+        }
+    }))
+}
+
 #[inline(never)]
 fn engineering_audit(params: &Value) -> Result<Value, String> {
     // Skip room daylight fetch in the combined 6-solver audit so large models stay comfortably within wasmi's 20M fuel budget
@@ -1290,8 +1724,8 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
 #[allow(unsafe_code)]
 mod wasm_exports {
     use super::{
-        bem_daylight, code_compliance, engineering_audit, fea_check, mep_network_analysis, quantity_takeoff, rebar_schedule, schedule_4d5d,
-        structural_code_check,
+        bem_daylight, code_compliance, engineering_audit, fea_check, mep_network_analysis, quantity_takeoff, rebar_schedule,
+        saf_analytical_export, schedule_4d5d, structural_code_check, thermal_envelope_check,
     };
 
     bimcraft_plugin_sdk::export! {
@@ -1303,6 +1737,8 @@ mod wasm_exports {
         "mep_network_analysis" => mep_network_analysis,
         "code_compliance" => code_compliance,
         "quantity_takeoff" => quantity_takeoff,
+        "saf_analytical_export" => saf_analytical_export,
+        "thermal_envelope_check" => thermal_envelope_check,
         "engineering_audit" => engineering_audit,
     }
 }
@@ -1703,5 +2139,96 @@ mod tests {
         let md = qto_to_markdown(&qto_base);
         assert!(md.contains("CSI MasterFormat QTO"));
         assert!(md.contains("AACE Class 5"));
+    }
+
+    #[test]
+    fn validate_saf_and_thermal_params_enforce_bounds() {
+        let saf = validate_saf_export_params(&json!({})).unwrap();
+        assert!((saf.snap_tol_m - 0.05).abs() < 1e-9);
+        assert_eq!(saf.support_type, "fixed");
+        assert!(saf.include_surfaces);
+        assert_eq!(saf.format, "markdown");
+
+        let saf_csv = validate_saf_export_params(&json!({
+            "snap_tol_m": 0.02,
+            "support_type": "pinned",
+            "include_surfaces": false,
+            "format": "csv_bundle"
+        }))
+        .unwrap();
+        assert!((saf_csv.snap_tol_m - 0.02).abs() < 1e-9);
+        assert_eq!(saf_csv.support_type, "pinned");
+        assert!(!saf_csv.include_surfaces);
+        assert_eq!(saf_csv.format, "csv_bundle");
+
+        assert!(validate_saf_export_params(&json!({ "snap_tol_m": 0.0 })).is_err());
+        assert!(validate_saf_export_params(&json!({ "support_type": "roller" })).is_err());
+        assert!(validate_saf_export_params(&json!({ "format": "xlsx" })).is_err());
+
+        let th = validate_thermal_envelope_params(&json!({
+            "preset": "passive_house",
+            "wall_insulation_mm": 240.0,
+            "heat_flow": "upward",
+            "custom_layers": [
+                { "material": "PIR", "thickness_mm": 200.0, "lambda_w_mk": 0.022 },
+                { "material": "Concrete", "thickness_mm": 150.0, "r_value": 0.1 }
+            ]
+        }))
+        .unwrap();
+        assert!((th.thresholds.max_wall_u - 0.150).abs() < 1e-9);
+        assert_eq!(th.custom_layers.len(), 2);
+
+        assert!(validate_thermal_envelope_params(&json!({ "preset": "unknown" })).is_err());
+        assert!(validate_thermal_envelope_params(&json!({ "wall_insulation_mm": -5.0 })).is_err());
+        assert!(validate_thermal_envelope_params(&json!({ "custom_layers": [{ "thickness_mm": 0.0, "lambda_w_mk": 0.035 }] })).is_err());
+    }
+
+    #[test]
+    fn saf_export_and_thermal_envelope_produce_deterministic_reports() {
+        let inspect = json!({ "name": "SafThermalTest", "units": "mm" });
+        let levels = vec![
+            json!({ "guid": "lvl-1", "name": "Level 1", "elevation": 0.0 }),
+            json!({ "guid": "lvl-2", "name": "Level 2", "elevation": 3200.0 }),
+        ];
+        let walls = vec![json!({
+            "guid": "w-1", "name": "ExtWall", "level": "lvl-1",
+            "start": [0.0, 0.0], "end": [6000.0, 0.0], "height": 3200.0, "thickness": 250.0
+        })];
+        let floors = vec![json!({
+            "id": 1, "level": "lvl-1", "thickness": 200.0,
+            "boundary": [[0.0, 0.0], [6000.0, 0.0], [6000.0, 4000.0], [0.0, 4000.0]]
+        })];
+        let roofs = vec![json!({
+            "id": 2, "level": "lvl-2", "thickness": 240.0,
+            "boundary": [[0.0, 0.0], [6000.0, 0.0], [6000.0, 4000.0], [0.0, 4000.0]]
+        })];
+        let columns = vec![json!({
+            "id": 3, "level": "lvl-1", "top_level": "lvl-2", "location": [0.0, 0.0], "width": 350.0, "depth": 350.0
+        })];
+        let (model, _) = build_bim_model(&inspect, &levels, &walls, &[], &[], &floors, &roofs, &[], &columns, &[], &[], true);
+
+        let saf = extract_saf_model(&model, 0.05, "fixed");
+        assert!(!saf.point_connections.is_empty());
+        assert!(!saf.curve_members.is_empty());
+        let bundle = saf_to_csv_bundle(&saf);
+        assert!(bundle.contains_key("StructuralPointConnection.csv"));
+        assert!(bundle.contains_key("StructuralCurveMember.csv"));
+        let saf_md = saf_to_markdown(&saf);
+        assert!(saf_md.contains("Structural Analytical Format"));
+
+        let cfg_ashrae = validate_thermal_envelope_params(&json!({ "preset": "ashrae90_1" })).unwrap();
+        let eval_ashrae = evaluate_model_thermal_envelope(&model, &cfg_ashrae);
+        assert_eq!(eval_ashrae.len(), 3, "wall, roof, and floor assemblies evaluated");
+        assert!(eval_ashrae.iter().all(|e| e.passed), "default insulation should pass ASHRAE 90.1");
+
+        let cfg_phi_uninsulated = validate_thermal_envelope_params(&json!({
+            "preset": "passive_house",
+            "wall_insulation_mm": 20.0,
+            "roof_insulation_mm": 20.0,
+            "floor_insulation_mm": 20.0
+        }))
+        .unwrap();
+        let eval_phi = evaluate_model_thermal_envelope(&model, &cfg_phi_uninsulated);
+        assert!(eval_phi.iter().all(|e| !e.passed), "20 mm insulation must fail Passive House");
     }
 }

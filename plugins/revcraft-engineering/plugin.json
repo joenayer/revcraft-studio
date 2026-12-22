@@ -2,7 +2,7 @@
   "id": "revcraft-engineering",
   "version": "0.1.0",
   "name": "RevCraft Engineering",
-  "description": "Pure-Rust 3D FEA, BS 8666 Rebar, EC2/ACI 318-19, MEP Hydraulics/HVAC, IBC/ADA Code + SARIF, CSI QTO, BEM/Daylight, and 4D/5D CPM.",
+  "description": "Pure-Rust 3D FEA, SAF Export, BS 8666 Rebar, EC2/ACI, MEP, IBC/ADA Code + SARIF, CSI QTO, ISO 6946 Thermal, BEM/Daylight, and 4D/5D CPM.",
   "abi": 2,
   "module": "revcraft_engineering.wasm",
   "author": "RevCraft Studio",
@@ -266,12 +266,103 @@
       }
     },
     {
+      "id": "saf_analytical_export",
+      "label": "SAF Analytical Export",
+      "description": "Extract a Structural Analysis Format (SAF) analytical model (1D/2D members, nodes, supports, loads) as Markdown or multi-sheet CSV.",
+      "tab": "RevCraft",
+      "panel": "Structural",
+      "order": 9,
+      "ui": "both",
+      "params": {
+        "type": "object",
+        "properties": {
+          "snap_tol_m": {
+            "type": "number",
+            "minimum": 0.001,
+            "maximum": 0.5,
+            "description": "Analytical node snapping tolerance in meters (0.001..0.5, default 0.05)."
+          },
+          "support_type": {
+            "type": "string",
+            "enum": ["fixed", "pinned"],
+            "description": "Base support restraint type for foundations/columns: fixed or pinned (default fixed)."
+          },
+          "include_surfaces": {
+            "type": "boolean",
+            "description": "Include 2D surface shells (walls/floors/roofs) in SAF export (default true)."
+          },
+          "format": {
+            "type": "string",
+            "enum": ["markdown", "csv_bundle"],
+            "description": "Output format: markdown summary or multi-sheet SAF CSV bundle (default markdown)."
+          },
+          "grade": {
+            "type": "string",
+            "description": "Optional structural material grade override (e.g., C30/37, S355, C24)."
+          },
+          "density_kg_m3": {
+            "type": "number",
+            "minimum": 50.0,
+            "maximum": 25000.0,
+            "description": "Optional material density override in kg/m3 (50..25000)."
+          }
+        }
+      }
+    },
+    {
+      "id": "thermal_envelope_check",
+      "label": "ISO 6946 Thermal Envelope",
+      "description": "Compute ISO 6946 assembly R-value/U-value (SI & IP) for walls, roofs, floors, or custom layers against ASHRAE 90.1 / IECC / Passive House.",
+      "tab": "RevCraft",
+      "panel": "Energy & Env",
+      "order": 10,
+      "ui": "both",
+      "params": {
+        "type": "object",
+        "properties": {
+          "preset": {
+            "type": "string",
+            "enum": ["ashrae90_1", "iecc2021", "nycecc2020", "passive_house"],
+            "description": "Target energy code U-value threshold preset (default ashrae90_1)."
+          },
+          "wall_insulation_mm": {
+            "type": "number",
+            "minimum": 0.0,
+            "maximum": 500.0,
+            "description": "Assumed wall cavity/continuous insulation thickness in mm (lambda=0.035 W/mK, default 100)."
+          },
+          "roof_insulation_mm": {
+            "type": "number",
+            "minimum": 0.0,
+            "maximum": 600.0,
+            "description": "Assumed roof insulation thickness in mm (lambda=0.032 W/mK, default 180)."
+          },
+          "floor_insulation_mm": {
+            "type": "number",
+            "minimum": 0.0,
+            "maximum": 400.0,
+            "description": "Assumed floor insulation thickness in mm (lambda=0.035 W/mK, default 160)."
+          },
+          "heat_flow": {
+            "type": "string",
+            "enum": ["horizontal", "upward", "downward"],
+            "description": "Heat-flow direction for custom_layers ISO 6946 check (default horizontal)."
+          },
+          "custom_layers": {
+            "type": "array",
+            "maxItems": 24,
+            "description": "Optional custom layer stack (up to 24 layers) [{material, thickness_mm, lambda_w_mk|r_value}] to evaluate alongside model assemblies."
+          }
+        }
+      }
+    },
+    {
       "id": "engineering_audit",
       "label": "Full Engineering Audit",
       "description": "Run all 8 RevCraft solvers (FEA, Rebar, EC2, MEP, IBC Code, CSI QTO, BEM/Daylight, 4D/5D CPM) in one executive Markdown report.",
       "tab": "RevCraft",
       "panel": "Executive",
-      "order": 9,
+      "order": 11,
       "ui": "both",
       "params": {
         "type": "object",
