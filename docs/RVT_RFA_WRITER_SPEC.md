@@ -2,7 +2,7 @@
 
 **Repository:** `joenayer/revcraft-studio` (Private & Proprietary)  
 **Crate:** `proprietary/revcraft-rvt-writer`  
-**Status:** Phase 1, Phase 2 & Phase 3 Core Implemented & Verified (Full end-to-end `bimcraft-rvt::import` parametric Walls, Compound WallTypes, Rooms, Materials, `document_atom()`, `GeometryTable`, and `FamilyTypeCatalog`)
+**Status:** Phase 1–4 Implemented & Verified (Full end-to-end `bimcraft-rvt::import` multi-discipline buildings: compound Walls, hosted Doors/Windows with named symbols, sketched Floors with voids, Ceilings, `ProfileRoof` Footprint Roofs, Architectural & Structural Columns, Structural Framing Beams, Isolated Foundations, Rooms, Materials, Multi-Partition Sharding `/Partitions/21+`, `document_atom()`, `GeometryTable`, and `FamilyTypeCatalog`)
 
 ---
 
@@ -28,7 +28,7 @@ A Revit `.rvt` project or `.rfa` family file is an **MS-CFB (OLE2 Compound File 
 | `/Global/ParameterSet` | Paged gzip (`RCPS` v1 typed binary) | Clean-room typed built-in & shared parameter table with SI-to-internal-feet conversion (Phase 2). |
 | `/Global/GeometryTable` | Paged gzip (`RCGM` v1 typed binary) | Clean-room 3D solids (`Extrusion`/`Sweep`/`Revolve`/`Blend`), closed sketch loops with voids, and triangulated B-Rep meshes in internal feet (Phase 3). |
 | `/Global/FamilyTypeCatalog` | Paged gzip UTF-8 RFC-4180 CSV | Revit `ParamName##TYPE##UNITS` Family Type Catalog (also exportable as companion `.txt`) (Phase 3). |
-| `/Partitions/21` | Paged 44-byte header + gzip member(s) | Serialized element frames, `CellList` element-data blocks (native `BoundedLine`/`BoundedArc` wall curves, `WallOrientation`, release-accurate `VerticalRegionsStructure` 29B/37B/41B compound layers, `ROOM_NUMBER`/`ROOM_NAME`), level records, type/material objects (`0x47`/`0x27` aligned). |
+| `/Partitions/21+` | Paged 44-byte header + gzip member(s) | Multi-partition sharded element streams (`/Partitions/21`, `/Partitions/22`, ...): element frames, `OST_SketchLines` (`refs`/`refs2`), `CellList` element-data blocks (native `BoundedLine`/`BoundedArc` wall & sketch curves, `WallOrientation`, release-accurate `VerticalRegionsStructure` 29B/37B/41B compound layers, `ROOM_NUMBER`/`ROOM_NAME`), symbol name entries (64-bit/32-bit), level records, type/material objects (`0x47`/`0x27` aligned). |
 | `/PartAtom` | UTF-8 Atom XML (`.rfa` families, Phase 2/3) | Family title, `<updated>`, `<A:product-version>`, OmniClass `<category term="..."/>`, `<A:part>` types, `<A:param>` parameters, and parametric solids. |
 | `/ProjectInformation` | Single-entry DEFLATE ZIP (`.rvt` projects, Phase 3) | Clean-room ZIP wrapping project Atom XML readable by `bimcraft-rvt::Revit::document_atom()`. |
 | `/RevitPreview4.0` | Clean-room PNG stream (Phase 1 default) | Clean-room generated minimal PNG preview thumbnail (never copied from Autodesk). |
@@ -44,10 +44,14 @@ A Revit `.rvt` project or `.rfa` family file is an **MS-CFB (OLE2 Compound File 
   - `-2_000_023` Door
   - `-2_000_014` Window
   - `-2_000_032` Floor
-  - `-2_000_035` Roof
-  - `-2_000_100` Column
+  - `-2_000_038` Ceiling
+  - `-2_000_035` Roof (`ProfileRoof` class tag `21`)
+  - `-2_000_045` SketchLines (`OST_SketchLines`)
+  - `-2_000_100` Architectural Column
+  - `-2_001_330` Structural Column (`OST_StructuralColumns`)
+  - `-2_001_320` Structural Framing / Beam (`OST_StructuralFraming`)
+  - `-2_001_300` Structural Foundation (`OST_StructuralFoundation`)
   - `-2_000_160` Room
-  - `-2_001_320` Structural Framing (Beam)
   - `-2_008_000` Duct
   - `-2_008_044` Pipe
   - `-2_000_151` Generic Model (`.rfa` family default)
@@ -56,22 +60,21 @@ A Revit `.rvt` project or `.rfa` family file is an **MS-CFB (OLE2 Compound File 
 
 ## 3. Phased Delivery Roadmap
 
-### Phase 1 — Valid Minimal `.rvt` & `.rfa` Containers (Current Pass)
+### Phase 1 — Valid Minimal `.rvt` & `.rfa` Containers (Completed)
 - Pure-Rust `revcraft-rvt-writer` crate (`#![forbid(unsafe_code)]`, zero Autodesk assets).
-- Writes spec-compliant MS-CFB containers for both **`.rvt` projects** and **`.rfa` families** (supporting both 2024+ 64-bit and <=2023 32-bit `ElementId` encodings).
-- Serializes `BasicFileInfo`, `Formats/Latest`, `Global/ElemTable`, `Partitions/21`, clean-room `/RevitPreview4.0` PNG, and `/TransmissionData` UTF-16LE XML with Levels (elevations + names + Building Story flag), placed elements (Walls, Floors, Roofs, Columns, Beams, Doors, Windows, Rooms, Ducts, Pipes, Generic Family Symbols), Types, and Materials (with RGB shading & transparency).
-- **Verification:** Round-trips byte-for-byte through `bimcraft-rvt` (`Revit::open`, `BasicFileInfo::parse`, `inventory`, `import`) AND live `bimcraft-cli info` + `cfb` container validator.
+- Writes spec-compliant MS-CFB containers for both **`.rvt` projects** and **`.rfa` families** (supporting both 2024+ 64-bit and <=2023 32-bit `ElementId` encodings) with `/BasicFileInfo`, `/Formats/Latest`, `/Global/ElemTable`, `/Partitions/21`, `/RevitPreview4.0`, and `/TransmissionData`.
 
-### Phase 2 — Rich Parameters, Hosted Openings & Sketches
-- Full built-in and shared parameter tables (`ParameterSet` serialization with SI/Imperial storage types).
-- Wall centerline curves (`LocationCurve`), hosted Door/Window wall references, Floor/Roof closed sketch loops, and Room boundary metadata.
-- Direct `revcraft_bim::BimModel -> .rvt / .rfa` exporter wiring.
+### Phase 2 — History, Worksets, Typed Parameters & `.rfa` PartAtom (Completed)
+- `/Global/History` (MS-DTYP mixed-endian GUIDs), `/Global/PartitionTable`, `/Global/ParameterSet` (`RCPS` v1 with SI-to-feet conversion), and `/PartAtom` XML with parametric solids (`Extrusion`, `Sweep`, `Revolve`, `Blend`).
 
-### Phase 3 — Solid Geometry, Previews & Multi-Release Parity
-- B-Rep / extrusion solid graphics streams (`GElement`, `GRep`, `GExtrusion`) for `.rfa` family geometry and `.rvt` custom forms.
-- Enhanced vector/3D rendered `/RevitPreview4.0` thumbnails and richer `/TransmissionData` external link entries.
-- Multi-partition sharding (`Partitions/0..N`) and workshared central-file metadata (`Worksharing: Central`, `Central Model Path`, `Unique Document Increments`).
+### Phase 3 — Native Wall Geometry, Compound Types, Rooms, GeometryTable & Type Catalogs (Completed)
+- Native `/Partitions/21` `CellList` element-data blocks (`BoundedLine`/`BoundedArc` wall curves, `WallOrientation`, release-accurate 29B/37B/41B `VerticalRegionsStructure` compound layers, `OST_Materials`, `ROOM_NUMBER`/`ROOM_NAME`).
+- `/Global/GeometryTable` (`RCGM` v1), `/Global/FamilyTypeCatalog` + atomic `.txt` CSV export, `/ProjectInformation` ZIP Atom, and OmniClass `/PartAtom` metadata.
 
-### Phase 4 — External Validator & Interoperability Hardening
-- Fuzz & property tests across release years `2020..=2026`, large element counts, and Unicode/non-ASCII names.
-- External OLE2/CFB structural validator checks and real-world BIM interoperability test suite.
+### Phase 4 — Multi-Discipline Hosted Openings, Sketched Slabs/Roofs, Structural & Multi-Partition Sharding (Completed)
+- Hosted Doors and Windows with wall-aligned opening boxes and 64-bit/32-bit partition symbol-name entries.
+- Sketched Floors (with interior void loops), Ceilings, and Footprint Roofs (`ProfileRoof` class tag `21`) via `OST_SketchLines` (`refs`/`refs2`).
+- Architectural & Structural Columns, Structural Framing Beams, Isolated Foundations, and multi-partition sharding (`/Partitions/21+`) with automatic sketch-line partition inheritance.
+
+### Phase 5 — MEP Runs, Curtain Walls, Sloped Roofs, Stairs/Railings & Direct `BimModel` Exporter (Next)
+- Native Duct/Pipe MEP run streams, curtain wall mullions/panels, sloped/extruded roofs, stairs/railings, and a direct `revcraft_bim::BimModel -> .rvt / .rfa` exporter.

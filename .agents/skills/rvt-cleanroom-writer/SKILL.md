@@ -28,6 +28,11 @@ description: Clean-room pure-Rust .rvt and .rfa binary container writer invarian
   - Open element data blocks with `CellList` header (`ff ff ff ff` + `CELL_LIST_TAG` (16) + `01 00 00 00` + id).
   - Emit release-accurate `VerticalRegionsStructure` compound layer records (`29B` <=2023, `37B` 2024–2025, `41B` 2026+) after framed UTF-16LE type names, plus `OST_Materials` (`-2_000_700`) records and `0x47`/`0x27`-aligned material objects so `bimcraft-rvt::import` resolves real compound types and material names.
   - Emit native `BoundedLine`/`BoundedArc` wall curves + `WallOrientation` (`WALL_FLIP_ANCHOR`), and `ROOM_NUMBER` (`-1006901`) / `ROOM_NAME` (`-1006900`) room identity blocks.
+- **Native `/Partitions/21+` Architectural & Structural Streams (Phase 4)**:
+  - Hosted Doors (`OST_Doors`) and Windows (`OST_Windows`): emit placed opening frame with `refs: [host_wall_id, symbol_id]`, matching family symbol frame, and partition symbol-name entry (`u64 id + u32 len + UTF-16LE + i64 cat` for 2024+, `1u32 + u32 id + u32 len + UTF-16LE` for <=2023).
+  - Native Floors (`OST_Floors`), Ceilings (`OST_Ceilings`, `-2_000_038`), and Footprint Roofs (`OST_Roofs` with `ProfileRoof` class tag `21`): emit closed outer + void `OST_SketchLines` (`-2_000_045`) with `refs: [level_id]` and `refs2: [owner_id]` (no separator between `refs` and `refs2`; `refs` MUST be non-empty in 64-bit mode so `list_at` parses `refs2`), plus `CellList` `BoundedLine` curve blocks.
+  - Architectural/Structural Columns (`OST_Columns`, `OST_StructuralColumns` `-2_001_330`), Structural Framing Beams (`OST_StructuralFraming` `-2_001_320`, axis-aligned with `width <= length/3 && depth < length`), and Isolated Foundations (`OST_StructuralFoundation` `-2_001_300`).
+  - Multi-partition sharding (`/Partitions/21`, `/Partitions/22`, ...) via `assign_partition(element_id, pid)` with `pid >= 21`.
 - **`/Global/GeometryTable` (`RCGM` v1) & `/Global/FamilyTypeCatalog`**: Encode 3D solids, closed sketch loops with voids, and triangulated B-Rep meshes in internal feet with bounded decoding; encode Revit `ParamName##TYPE##UNITS` Type Catalogs into both `/Global/FamilyTypeCatalog` and companion `.txt` RFC-4180 CSV files.
 - **Error Propagation & Durability**: Never swallow `flate2` write/finish errors. Write files atomically via same-directory unique temp file + `sync_all()` + `rename()`.
 

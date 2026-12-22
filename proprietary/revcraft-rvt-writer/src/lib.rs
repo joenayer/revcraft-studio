@@ -14,6 +14,7 @@
 
 pub mod phase2;
 pub mod phase3;
+pub mod phase4;
 pub use phase2::{
     FamilyTypeSpec, ParameterEntry, ParameterGroup, ParameterValue, PartAtomSpec, SolidPrimitive, decode_global_history,
     decode_parameter_set, decode_partition_table, format_ms_dtyp_guid, format_revit_unique_id, parse_uuid_to_ms_dtyp, unpage_cfb_stream,
@@ -23,8 +24,11 @@ pub use phase3::{
     TypeCatalogColumn, TypeCatalogParamType, TypeCatalogRow, WallCurve, WallGeometrySpec, WallOrientationSpec, decode_geometry_table,
     decode_type_catalog_csv, decode_type_catalog_stream, encode_geometry_table, encode_project_information_zip, encode_type_catalog_stream,
 };
+pub use phase4::{
+    BeamSpec, ColumnSpec, FoundationSpec, HostedOpeningSpec, OpeningKind, SketchLineSpec, SketchedSlabSpec, SlabKind, SymbolNameSpec,
+};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{Cursor, Write};
 use std::path::Path;
@@ -60,10 +64,14 @@ pub enum CategoryId {
     Door,
     Window,
     Floor,
+    Ceiling,
     Roof,
+    SketchLines,
     Column,
+    StructuralColumn,
     Room,
     Beam,
+    StructuralFoundation,
     Duct,
     Pipe,
     Material,
@@ -79,10 +87,14 @@ impl CategoryId {
             Self::Door => -2_000_023,
             Self::Window => -2_000_014,
             Self::Floor => -2_000_032,
+            Self::Ceiling => -2_000_038,
             Self::Roof => -2_000_035,
+            Self::SketchLines => -2_000_045,
             Self::Column => -2_000_100,
+            Self::StructuralColumn => -2_001_330,
             Self::Room => -2_000_160,
             Self::Beam => -2_001_320,
+            Self::StructuralFoundation => -2_001_300,
             Self::Duct => -2_008_000,
             Self::Pipe => -2_008_044,
             Self::Material => -2_000_700,
@@ -273,6 +285,13 @@ pub struct RvtWriter {
     pub geometry_entries: Vec<GeometryEntry>,
     pub family_type_catalog: Option<FamilyTypeCatalog>,
     pub project_atom: Option<ProjectAtomSpec>,
+    pub symbol_names: Vec<SymbolNameSpec>,
+    pub sketch_lines: Vec<SketchLineSpec>,
+    pub class_tag_overrides: Vec<(u32, u16)>,
+    pub partition_assignments: Vec<(u32, u32)>,
+    hosted_opening_hosts: Vec<(u32, u32)>,
+    required_level_refs: Vec<(u32, u32)>,
+    required_type_refs: Vec<(u32, u32)>,
     pub include_preview: bool,
     pub include_transmission_data: bool,
 }
@@ -306,6 +325,13 @@ impl RvtWriter {
                 product_version: release.to_string(),
                 categories: vec!["Revit Project".to_string()],
             }),
+            symbol_names: Vec::new(),
+            sketch_lines: Vec::new(),
+            class_tag_overrides: Vec::new(),
+            partition_assignments: Vec::new(),
+            hosted_opening_hosts: Vec::new(),
+            required_level_refs: Vec::new(),
+            required_type_refs: Vec::new(),
             include_preview: true,
             include_transmission_data: true,
         }
@@ -358,6 +384,13 @@ impl RvtWriter {
             geometry_entries: Vec::new(),
             family_type_catalog: None,
             project_atom: None,
+            symbol_names: Vec::new(),
+            sketch_lines: Vec::new(),
+            class_tag_overrides: Vec::new(),
+            partition_assignments: Vec::new(),
+            hosted_opening_hosts: Vec::new(),
+            required_level_refs: Vec::new(),
+            required_type_refs: Vec::new(),
             include_preview: true,
             include_transmission_data: true,
         };
@@ -446,6 +479,143 @@ impl RvtWriter {
         self
     }
 
+    pub fn add_symbol_name(&mut self, spec: SymbolNameSpec) -> &mut Self {
+        self.symbol_names.push(spec);
+        self
+    }
+
+    pub fn add_sketch_line(&mut self, spec: SketchLineSpec) -> &mut Self {
+        self.sketch_lines.push(spec);
+        self
+    }
+
+    /// Assign an element or sketch line to a specific partition stream (`/Partitions/<partition_id>`, `>= 21`).
+    pub fn assign_partition(&mut self, element_id: u32, partition_id: u32) -> &mut Self {
+        self.partition_assignments.push((element_id, partition_id));
+        self
+    }
+
+    /// Add a hosted Door or Window along a straight wall, creating its unplaced family symbol
+    /// (if not already present), partition name entry, and placed opening element record.
+    pub fn add_hosted_opening(&mut self, spec: HostedOpeningSpec) -> Result<&mut Self, WriteError> {
+        let (placed_box, symbol_box) = spec.validate_and_boxes()?;
+        let cat = spec.kind.category();
+        if let Some(existing) = self.elements.iter().find(|e| e.id == spec.symbol_id) {
+            if existing.placed || existing.category != cat {
+                return Err(WriteError::InvalidField(
+                    "opening.symbol_id",
+                    format!("id {} already exists with incompatible placement or category", spec.symbol_id),
+                ));
+            }
+        } else {
+            self.elements.push(ElementSpec { id: spec.symbol_id, category: cat, placed: false, bbox: symbol_box, refs: Vec::new() });
+        }
+        if let Some(existing) = self.symbol_names.iter().find(|s| s.symbol_id == spec.symbol_id) {
+            if existing.category != cat || existing.name != spec.type_name {
+                return Err(WriteError::InvalidField(
+                    "opening.symbol_id",
+                    format!("symbol {} already registered as '{}' ({:?})", spec.symbol_id, existing.name, existing.category),
+                ));
+            }
+        } else {
+            self.symbol_names.push(SymbolNameSpec { symbol_id: spec.symbol_id, category: cat, name: spec.type_name });
+        }
+        self.elements.push(ElementSpec {
+            id: spec.id,
+            category: cat,
+            placed: true,
+            bbox: placed_box,
+            refs: vec![u64::from(spec.host_wall_id), u64::from(spec.symbol_id)],
+        });
+        self.hosted_opening_hosts.push((spec.id, spec.host_wall_id));
+        Ok(self)
+    }
+
+    /// Add a sketched Floor, Ceiling, or Footprint Roof with closed outer + void `OST_SketchLines`.
+    pub fn add_sketched_slab(&mut self, spec: SketchedSlabSpec) -> Result<&mut Self, WriteError> {
+        let (slab_box, lines) = spec.validate_and_build()?;
+        let cat = spec.kind.category();
+        self.elements.push(ElementSpec {
+            id: spec.id,
+            category: cat,
+            placed: true,
+            bbox: slab_box,
+            refs: vec![u64::from(spec.level_id), u64::from(spec.type_id)],
+        });
+        self.required_level_refs.push((spec.id, spec.level_id));
+        self.required_type_refs.push((spec.id, spec.type_id));
+        if spec.kind == SlabKind::ProfileRoof {
+            self.class_tag_overrides.push((spec.id, phase4::PROFILE_ROOF_TAG));
+        }
+        self.sketch_lines.extend(lines);
+        Ok(self)
+    }
+
+    /// Add an Architectural or Structural Column with optional named family symbol.
+    pub fn add_column(&mut self, spec: ColumnSpec) -> Result<&mut Self, WriteError> {
+        let (placed_box, symbol_box) = spec.validate_and_boxes()?;
+        let cat = if spec.structural { CategoryId::StructuralColumn } else { CategoryId::Column };
+        let mut refs = vec![u64::from(spec.base_level_id)];
+        self.required_level_refs.push((spec.id, spec.base_level_id));
+        if let Some(top) = spec.top_level_id {
+            refs.push(u64::from(top));
+            self.required_level_refs.push((spec.id, top));
+        }
+        if let (Some(sid), Some(sbox), Some(name)) = (spec.symbol_id, symbol_box, spec.type_name) {
+            if let Some(existing) = self.elements.iter().find(|e| e.id == sid) {
+                if existing.placed || existing.category != cat {
+                    return Err(WriteError::InvalidField(
+                        "column.symbol_id",
+                        format!("id {sid} already exists with incompatible placement or category"),
+                    ));
+                }
+            } else {
+                self.elements.push(ElementSpec { id: sid, category: cat, placed: false, bbox: sbox, refs: Vec::new() });
+            }
+            if let Some(existing) = self.symbol_names.iter().find(|s| s.symbol_id == sid) {
+                if existing.category != cat || existing.name != name {
+                    return Err(WriteError::InvalidField(
+                        "column.symbol_id",
+                        format!("symbol {sid} already registered as '{}' ({:?})", existing.name, existing.category),
+                    ));
+                }
+            } else {
+                self.symbol_names.push(SymbolNameSpec { symbol_id: sid, category: cat, name });
+            }
+            refs.push(u64::from(sid));
+        }
+        self.elements.push(ElementSpec { id: spec.id, category: cat, placed: true, bbox: placed_box, refs });
+        Ok(self)
+    }
+
+    /// Add a horizontal axis-aligned structural framing beam (`OST_StructuralFraming`).
+    pub fn add_beam(&mut self, spec: BeamSpec) -> Result<&mut Self, WriteError> {
+        let bbox = spec.validate_and_box()?;
+        self.elements.push(ElementSpec {
+            id: spec.id,
+            category: CategoryId::Beam,
+            placed: true,
+            bbox,
+            refs: vec![u64::from(spec.level_id)],
+        });
+        self.required_level_refs.push((spec.id, spec.level_id));
+        Ok(self)
+    }
+
+    /// Add an isolated structural foundation footing (`OST_StructuralFoundation`).
+    pub fn add_foundation(&mut self, spec: FoundationSpec) -> Result<&mut Self, WriteError> {
+        let bbox = spec.validate_and_box()?;
+        self.elements.push(ElementSpec {
+            id: spec.id,
+            category: CategoryId::StructuralFoundation,
+            placed: true,
+            bbox,
+            refs: vec![u64::from(spec.level_id)],
+        });
+        self.required_level_refs.push((spec.id, spec.level_id));
+        Ok(self)
+    }
+
     pub fn with_worksharing(&mut self, central_path: impl Into<String>, username: impl Into<String>) -> &mut Self {
         self.info.worksharing = "Central".to_string();
         self.info.central_model_path = central_path.into();
@@ -527,6 +697,11 @@ impl RvtWriter {
             if !m.transparency.is_finite() || !(0.0..=1.0).contains(&m.transparency) {
                 return Err(WriteError::InvalidBounds("material transparency out of 0..=1".to_string()));
             }
+        }
+        for sl in &self.sketch_lines {
+            check_id(sl.id)?;
+            sl.validate()?;
+            let _ = FeetBox::from_feet(sl.bbox.min, sl.bbox.max)?;
         }
         for ep in &self.history_episodes {
             let _ = phase2::parse_uuid_to_ms_dtyp(ep)?;
@@ -616,6 +791,72 @@ impl RvtWriter {
         if let Some(ref patom) = self.project_atom {
             patom.validate()?;
         }
+        let mut seen_sym_names = BTreeSet::new();
+        for sn in &self.symbol_names {
+            sn.validate()?;
+            if !elem_ids.contains(&sn.symbol_id) {
+                return Err(WriteError::InvalidField("symbol_name.symbol_id", format!("references unknown element id {}", sn.symbol_id)));
+            }
+            if !seen_sym_names.insert(sn.symbol_id) {
+                return Err(WriteError::DuplicateElementId(sn.symbol_id));
+            }
+        }
+        let level_ids: BTreeSet<u32> = self.levels.iter().map(|l| l.id).collect();
+        let sketch_ids: BTreeSet<u32> = self.sketch_lines.iter().map(|sl| sl.id).collect();
+        for sl in &self.sketch_lines {
+            if !elem_ids.contains(&sl.owner_id) {
+                return Err(WriteError::InvalidField(
+                    "sketch_line.owner_id",
+                    format!("references unknown owner element id {}", sl.owner_id),
+                ));
+            }
+            if !level_ids.contains(&sl.level_id) {
+                return Err(WriteError::InvalidField("sketch_line.level_id", format!("references unknown level id {}", sl.level_id)));
+            }
+        }
+        for &(opening_id, host_wall_id) in &self.hosted_opening_hosts {
+            let is_wall = self.elements.iter().any(|e| e.id == host_wall_id && e.category == CategoryId::Wall && e.placed);
+            if !is_wall {
+                return Err(WriteError::InvalidField(
+                    "opening.host_wall_id",
+                    format!("opening {opening_id} references unknown or non-wall host_wall_id {host_wall_id}"),
+                ));
+            }
+        }
+        for &(eid, lid) in &self.required_level_refs {
+            if !level_ids.contains(&lid) {
+                return Err(WriteError::InvalidField("element.level_id", format!("element {eid} references unknown level id {lid}")));
+            }
+        }
+        for &(eid, tid) in &self.required_type_refs {
+            if !type_ids.contains(&tid) {
+                return Err(WriteError::InvalidField("element.type_id", format!("element {eid} references unknown type id {tid}")));
+            }
+        }
+        let mut seen_tags = BTreeSet::new();
+        for &(eid, _) in &self.class_tag_overrides {
+            if !elem_ids.contains(&eid) {
+                return Err(WriteError::InvalidField("class_tag_override", format!("references unknown element id {eid}")));
+            }
+            if !seen_tags.insert(eid) {
+                return Err(WriteError::DuplicateElementId(eid));
+            }
+        }
+        let mut seen_part = BTreeSet::new();
+        for &(eid, pid) in &self.partition_assignments {
+            if !elem_ids.contains(&eid) && !sketch_ids.contains(&eid) {
+                return Err(WriteError::InvalidField(
+                    "partition_assignment",
+                    format!("id {eid} is not a shardable element or sketch line (levels, types, and materials live in partition 21)"),
+                ));
+            }
+            if pid < 21 {
+                return Err(WriteError::InvalidField("partition_assignment", format!("partition id {pid} must be >= 21")));
+            }
+            if !seen_part.insert(eid) {
+                return Err(WriteError::DuplicateElementId(eid));
+            }
+        }
         Ok(())
     }
 
@@ -625,8 +866,7 @@ impl RvtWriter {
         let basic = encode_basic_file_info(&self.info);
         let formats = paged(&gzip(&encode_schema())?);
         let elem_table = paged(&encode_global(&self.encode_element_table())?);
-        let partition_raw = self.encode_partition_payload();
-        let partition = paged(&encode_partition(&[&partition_raw])?);
+        let partitions = self.encode_partitions()?;
 
         let mut file = cfb::CompoundFile::create(Cursor::new(Vec::new()))?;
         file.create_stream("/BasicFileInfo")?.write_all(&basic)?;
@@ -658,7 +898,9 @@ impl RvtWriter {
         }
 
         file.create_storage("/Partitions")?;
-        file.create_stream("/Partitions/21")?.write_all(&partition)?;
+        for (pid, payload) in &partitions {
+            file.create_stream(format!("/Partitions/{pid}"))?.write_all(payload)?;
+        }
 
         if let Some(ref pa) = self.part_atom {
             let xml = phase2::encode_part_atom_xml(pa)?;
@@ -695,6 +937,7 @@ impl RvtWriter {
         ids.extend(self.levels.iter().map(|l| l.id));
         ids.extend(self.types.iter().map(|t| t.id));
         ids.extend(self.materials.iter().map(|m| m.id));
+        ids.extend(self.sketch_lines.iter().map(|sl| sl.id));
         // Pad with 5 deterministic non-colliding sentinel IDs so table record stride inference is unambiguous.
         let existing: BTreeSet<u32> = ids.iter().copied().collect();
         let mut added_sentinels = 0usize;
@@ -729,34 +972,63 @@ impl RvtWriter {
         out
     }
 
-    fn encode_partition_payload(&self) -> Vec<u8> {
+    fn encode_partitions(&self) -> Result<Vec<(u32, Vec<u8>)>, WriteError> {
         let wide = self.is_wide();
-        let mut out = Vec::new();
-        if wide {
-            for e in &self.elements {
-                out.extend_from_slice(&encode_record64(e));
-            }
-            for l in &self.levels {
-                out.extend_from_slice(&encode_level64(l));
-            }
-            for t in &self.types {
-                out.extend_from_slice(&encode_type64(t));
-            }
-        } else {
-            for e in &self.elements {
-                out.extend_from_slice(&encode_record32(e));
+        let part_map: BTreeMap<u32, u32> = self.partition_assignments.iter().copied().collect();
+        let tag_map: BTreeMap<u32, u16> = self.class_tag_overrides.iter().copied().collect();
+        let part_of = |id: u32| part_map.get(&id).copied().unwrap_or(21);
+        let sketch_part_of = |sl: &SketchLineSpec| part_map.get(&sl.id).or_else(|| part_map.get(&sl.owner_id)).copied().unwrap_or(21);
+
+        let mut buckets: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
+        buckets.entry(21).or_default();
+
+        for e in &self.elements {
+            let out = buckets.entry(part_of(e.id)).or_default();
+            let class_tag = tag_map.get(&e.id).copied().unwrap_or(100);
+            if wide {
+                out.extend_from_slice(&encode_record64(e, &[], class_tag));
+            } else {
+                out.extend_from_slice(&encode_record32(e, &[], class_tag));
                 out.extend_from_slice(&[0x44; 5]);
             }
-            for l in &self.levels {
+        }
+        for sl in &self.sketch_lines {
+            let out = buckets.entry(sketch_part_of(sl)).or_default();
+            let elem = ElementSpec {
+                id: sl.id,
+                category: CategoryId::SketchLines,
+                placed: true,
+                bbox: sl.bbox,
+                refs: vec![u64::from(sl.level_id)],
+            };
+            let refs2 = [u64::from(sl.owner_id)];
+            if wide {
+                out.extend_from_slice(&encode_record64(&elem, &refs2, 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&elem, &refs2, 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for l in &self.levels {
+            let out = buckets.entry(21).or_default();
+            if wide {
+                out.extend_from_slice(&encode_level64(l));
+            } else {
                 out.extend_from_slice(&encode_level32(l));
                 out.extend_from_slice(&[0x44; 3]);
             }
-            for t in &self.types {
+        }
+        for t in &self.types {
+            let out = buckets.entry(21).or_default();
+            if wide {
+                out.extend_from_slice(&encode_type64(t));
+            } else {
                 out.extend_from_slice(&encode_type32(t));
                 out.extend_from_slice(&[0x44; 3]);
             }
         }
         for m in &self.materials {
+            let out = buckets.entry(21).or_default();
             let mat_type = TypeSpec { id: m.id, category: CategoryId::Material };
             if wide {
                 out.extend_from_slice(&encode_type64(&mat_type));
@@ -766,21 +1038,32 @@ impl RvtWriter {
             }
         }
         for m in &self.materials {
-            out.extend_from_slice(&encode_material_object(m, wide));
+            buckets.entry(21).or_default().extend_from_slice(&encode_material_object(m, wide));
         }
         for ct in &self.compound_types {
-            out.extend_from_slice(&phase3::encode_compound_type_data(ct, self.info.release));
+            buckets.entry(21).or_default().extend_from_slice(&phase3::encode_compound_type_data(ct, self.info.release));
         }
         for wg in &self.wall_geometries {
-            out.extend_from_slice(&phase3::encode_wall_geometry_data(wg, self.info.release));
+            buckets.entry(part_of(wg.element_id)).or_default().extend_from_slice(&phase3::encode_wall_geometry_data(wg, self.info.release));
+        }
+        for sl in &self.sketch_lines {
+            buckets.entry(sketch_part_of(sl)).or_default().extend_from_slice(&phase4::encode_sketch_line_data(sl, wide));
         }
         for ri in &self.room_identities {
-            out.extend_from_slice(&phase3::encode_room_identity_data(ri, wide));
+            buckets.entry(part_of(ri.element_id)).or_default().extend_from_slice(&phase3::encode_room_identity_data(ri, wide));
+        }
+        for sn in &self.symbol_names {
+            buckets.entry(part_of(sn.symbol_id)).or_default().extend_from_slice(&phase4::encode_symbol_name_entry(sn, wide));
         }
         for l in &self.levels {
-            out.extend_from_slice(&encode_level_name_block(l, wide));
+            buckets.entry(21).or_default().extend_from_slice(&encode_level_name_block(l, wide));
         }
-        out
+
+        let mut encoded = Vec::with_capacity(buckets.len());
+        for (pid, raw) in buckets {
+            encoded.push((pid, paged(&encode_partition(&[&raw])?)));
+        }
+        Ok(encoded)
     }
 }
 
@@ -870,7 +1153,7 @@ fn encode_bbox(b: &[f64; 6]) -> Vec<u8> {
     b.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
-fn encode_refs(refs: &[u64], wide: bool) -> Vec<u8> {
+fn encode_refs_pair(refs: &[u64], refs2: &[u64], wide: bool) -> Vec<u8> {
     let mut f = Vec::new();
     f.extend_from_slice(&(refs.len() as u32).to_le_bytes());
     for v in refs {
@@ -880,13 +1163,25 @@ fn encode_refs(refs: &[u64], wide: bool) -> Vec<u8> {
             f.extend_from_slice(&(*v as u32).to_le_bytes());
         }
     }
-    if !refs.is_empty() || !wide {
+    if !refs2.is_empty() {
+        f.extend_from_slice(&(refs2.len() as u32).to_le_bytes());
+        for v in refs2 {
+            if wide {
+                f.extend_from_slice(&v.to_le_bytes());
+            } else {
+                f.extend_from_slice(&(*v as u32).to_le_bytes());
+            }
+        }
+        f.extend_from_slice(&0u32.to_le_bytes());
+    } else if !refs.is_empty() || !wide {
+        // In 64-bit (2024+) mode, `bimcraft-rvt::records::list_at` stops when `refs` is empty,
+        // so empty `refs` + empty `refs2` omits the second zero count (4 bytes total instead of 8).
         f.extend_from_slice(&0u32.to_le_bytes());
     }
     f
 }
 
-fn encode_frame64(raw_id: u64, category: i64, placed: bool, bbox: [f64; 6], refs: &[u64]) -> Vec<u8> {
+fn encode_frame64(raw_id: u64, category: i64, placed: bool, bbox: [f64; 6], refs: &[u64], refs2: &[u64], class_tag: u16) -> Vec<u8> {
     let mut f = Vec::new();
     f.extend_from_slice(&raw_id.to_le_bytes());
     f.extend_from_slice(&0x8cu32.to_le_bytes());
@@ -901,16 +1196,16 @@ fn encode_frame64(raw_id: u64, category: i64, placed: bool, bbox: [f64; 6], refs
     f.extend_from_slice(&[0xff; 8]);
     f.extend_from_slice(&(if placed { KIND_PLACED } else { KIND_SYMBOL }).to_le_bytes());
     f.extend_from_slice(&0u32.to_le_bytes());
-    f.extend_from_slice(&100u16.to_le_bytes());
+    f.extend_from_slice(&class_tag.to_le_bytes());
     f.extend_from_slice(&[0xff; 4]);
     f.extend_from_slice(&marker());
     f.extend_from_slice(&encode_bbox(&bbox));
-    f.extend_from_slice(&encode_refs(refs, true));
+    f.extend_from_slice(&encode_refs_pair(refs, refs2, true));
     f
 }
 
-fn encode_record64(e: &ElementSpec) -> Vec<u8> {
-    let mut f = encode_frame64(e.id.into(), e.category.as_i64(), e.placed, e.bbox.to_array(), &e.refs);
+fn encode_record64(e: &ElementSpec, refs2: &[u64], class_tag: u16) -> Vec<u8> {
+    let mut f = encode_frame64(e.id.into(), e.category.as_i64(), e.placed, e.bbox.to_array(), &e.refs, refs2, class_tag);
     let size = f.len() as u32;
     f[8..12].copy_from_slice(&size.to_le_bytes());
     f.extend_from_slice(&[0; 8]);
@@ -920,7 +1215,7 @@ fn encode_record64(e: &ElementSpec) -> Vec<u8> {
 }
 
 fn encode_level64(l: &LevelSpec) -> Vec<u8> {
-    let mut f = encode_frame64(l.id.into(), CategoryId::Level.as_i64(), true, [0.0; 6], &[]);
+    let mut f = encode_frame64(l.id.into(), CategoryId::Level.as_i64(), true, [0.0; 6], &[], &[], 100);
     f.truncate(0x50);
     f.extend_from_slice(&marker()[2..]);
     f.extend_from_slice(&2u16.to_le_bytes());
@@ -935,7 +1230,7 @@ fn encode_level64(l: &LevelSpec) -> Vec<u8> {
 
 fn encode_type64(t: &TypeSpec) -> Vec<u8> {
     let kind_word = if t.category == CategoryId::Material { KIND_MATERIAL } else { KIND_TYPE };
-    let mut f = encode_frame64(t.id.into(), t.category.as_i64(), true, [0.0; 6], &[]);
+    let mut f = encode_frame64(t.id.into(), t.category.as_i64(), true, [0.0; 6], &[], &[], 100);
     f.truncate(0x50);
     f[0x42..0x46].copy_from_slice(&kind_word.to_le_bytes());
     f.extend_from_slice(&marker()[2..]);
@@ -950,7 +1245,7 @@ fn encode_type64(t: &TypeSpec) -> Vec<u8> {
     f
 }
 
-fn encode_record32(e: &ElementSpec) -> Vec<u8> {
+fn encode_record32(e: &ElementSpec, refs2: &[u64], class_tag: u16) -> Vec<u8> {
     let mut f = Vec::new();
     f.extend_from_slice(&e.id.to_le_bytes());
     f.extend_from_slice(&0u32.to_le_bytes());
@@ -962,11 +1257,11 @@ fn encode_record32(e: &ElementSpec) -> Vec<u8> {
     f.extend_from_slice(&[0xff; 4]);
     f.extend_from_slice(&(if e.placed { KIND_PLACED } else { KIND_SYMBOL }).to_le_bytes());
     f.extend_from_slice(&0u32.to_le_bytes());
-    f.extend_from_slice(&100u16.to_le_bytes());
+    f.extend_from_slice(&class_tag.to_le_bytes());
     f.extend_from_slice(&[0xff; 4]);
     f.extend_from_slice(&marker());
     f.extend_from_slice(&encode_bbox(&e.bbox.to_array()));
-    f.extend_from_slice(&encode_refs(&e.refs, false));
+    f.extend_from_slice(&encode_refs_pair(&e.refs, refs2, false));
     let size = f.len() as u32;
     f[4..8].copy_from_slice(&size.to_le_bytes());
     f
@@ -2065,5 +2360,572 @@ mod tests {
         let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(entries.len(), 1);
         assert_eq!(decode_type_catalog_csv(&std::fs::read_to_string(&txt_path).unwrap()).unwrap(), cat);
+    }
+
+    #[test]
+    fn phase4_multi_discipline_building_roundtrips_through_bimcraft_import() {
+        for year in [2023u32, 2024u32, 2026u32] {
+            let mut proj = RvtWriter::new_project(year, format!("C:\\Projects\\Phase4_{year}.rvt"));
+            proj.add_level(LevelSpec::from_meters(100, "Level 1", 0.0).unwrap())
+                .add_level(LevelSpec::from_meters(101, "Level 2", 3.6).unwrap())
+                .add_material(MaterialSpec {
+                    id: 300,
+                    name: "Concrete Cast-in-Place".to_string(),
+                    rgb: Some([180, 180, 175]),
+                    transparency: 0.0,
+                })
+                .add_material(MaterialSpec {
+                    id: 301,
+                    name: "Gypsum Ceiling Board".to_string(),
+                    rgb: Some([242, 242, 240]),
+                    transparency: 0.0,
+                })
+                .add_material(MaterialSpec {
+                    id: 302,
+                    name: "Standing Seam Metal".to_string(),
+                    rgb: Some([120, 128, 136]),
+                    transparency: 0.0,
+                })
+                .add_compound_type(
+                    200,
+                    CategoryId::Wall,
+                    "Exterior Wall 250mm",
+                    vec![CompoundLayerSpec { width_m: 0.25, function: LayerFunction::Structure, material_id: Some(300) }],
+                )
+                .add_compound_type(
+                    201,
+                    CategoryId::Floor,
+                    "Concrete Slab 200mm",
+                    vec![CompoundLayerSpec { width_m: 0.20, function: LayerFunction::Structure, material_id: Some(300) }],
+                )
+                .add_compound_type(
+                    202,
+                    CategoryId::Ceiling,
+                    "GWB Ceiling 50mm",
+                    vec![CompoundLayerSpec { width_m: 0.05, function: LayerFunction::Finish1, material_id: Some(301) }],
+                )
+                .add_compound_type(
+                    203,
+                    CategoryId::Roof,
+                    "Metal Roof 300mm",
+                    vec![CompoundLayerSpec { width_m: 0.30, function: LayerFunction::Structure, material_id: Some(302) }],
+                );
+
+            let wall_specs = [
+                (400u32, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [-0.125, -0.125, 0.0], [10.125, 0.125, 3.6]),
+                (401u32, [10.0, 0.0, 0.0], [10.0, 8.0, 0.0], [9.875, -0.125, 0.0], [10.125, 8.125, 3.6]),
+                (402u32, [10.0, 8.0, 0.0], [0.0, 8.0, 0.0], [-0.125, 7.875, 0.0], [10.125, 8.125, 3.6]),
+                (403u32, [0.0, 8.0, 0.0], [0.0, 0.0, 0.0], [-0.125, -0.125, 0.0], [0.125, 8.125, 3.6]),
+            ];
+            for (id, start, end, bmin, bmax) in wall_specs {
+                proj.add_element(ElementSpec {
+                    id,
+                    category: CategoryId::Wall,
+                    placed: true,
+                    bbox: FeetBox::from_meters(bmin, bmax).unwrap(),
+                    refs: vec![100, 101, 200],
+                })
+                .add_wall_geometry(id, WallCurve::Line { start_m: start, end_m: end }, WallOrientationSpec::default());
+            }
+
+            proj.add_hosted_opening(HostedOpeningSpec {
+                id: 500,
+                kind: OpeningKind::Door,
+                host_wall_id: 400,
+                symbol_id: 501,
+                type_name: "915 x 2134mm Entry".to_string(),
+                wall_start_m: [0.0, 0.0],
+                wall_end_m: [10.0, 0.0],
+                wall_base_z_m: 0.0,
+                wall_thickness_m: 0.25,
+                offset_along_wall_m: 3.0,
+                width_m: 0.915,
+                height_m: 2.134,
+                sill_m: 0.0,
+            })
+            .unwrap()
+            .add_hosted_opening(HostedOpeningSpec {
+                id: 510,
+                kind: OpeningKind::Window,
+                host_wall_id: 401,
+                symbol_id: 511,
+                type_name: "1200 x 1500mm Fixed".to_string(),
+                wall_start_m: [10.0, 0.0],
+                wall_end_m: [10.0, 8.0],
+                wall_base_z_m: 0.0,
+                wall_thickness_m: 0.25,
+                offset_along_wall_m: 4.0,
+                width_m: 1.2,
+                height_m: 1.5,
+                sill_m: 0.9,
+            })
+            .unwrap()
+            .add_sketched_slab(SketchedSlabSpec {
+                id: 600,
+                kind: SlabKind::Floor,
+                level_id: 100,
+                level_elevation_m: 0.0,
+                type_id: 201,
+                thickness_m: 0.20,
+                offset_m: 0.0,
+                outer_m: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0]],
+                voids_m: vec![vec![[4.0, 3.0], [6.0, 3.0], [6.0, 5.0], [4.0, 5.0]]],
+                sketch_line_start_id: 610,
+            })
+            .unwrap()
+            .add_sketched_slab(SketchedSlabSpec {
+                id: 630,
+                kind: SlabKind::Ceiling,
+                level_id: 100,
+                level_elevation_m: 0.0,
+                type_id: 202,
+                thickness_m: 0.05,
+                offset_m: 2.8,
+                outer_m: vec![[0.2, 0.2], [9.8, 0.2], [9.8, 7.8], [0.2, 7.8]],
+                voids_m: vec![],
+                sketch_line_start_id: 640,
+            })
+            .unwrap()
+            .add_sketched_slab(SketchedSlabSpec {
+                id: 660,
+                kind: SlabKind::ProfileRoof,
+                level_id: 101,
+                level_elevation_m: 3.6,
+                type_id: 203,
+                thickness_m: 0.30,
+                offset_m: 0.0,
+                outer_m: vec![[-0.5, -0.5], [10.5, -0.5], [10.5, 8.5], [-0.5, 8.5]],
+                voids_m: vec![],
+                sketch_line_start_id: 670,
+            })
+            .unwrap()
+            .add_column(ColumnSpec {
+                id: 700,
+                structural: false,
+                base_level_id: 100,
+                base_level_elevation_m: 0.0,
+                top_level_id: Some(101),
+                center_m: [2.0, 4.0],
+                width_m: 0.40,
+                depth_m: 0.40,
+                height_m: 3.6,
+                base_offset_m: 0.0,
+                symbol_id: Some(701),
+                type_name: Some("400 x 400mm Concrete".to_string()),
+            })
+            .unwrap()
+            .add_column(ColumnSpec {
+                id: 710,
+                structural: true,
+                base_level_id: 100,
+                base_level_elevation_m: 0.0,
+                top_level_id: Some(101),
+                center_m: [8.0, 4.0],
+                width_m: 0.30,
+                depth_m: 0.30,
+                height_m: 3.6,
+                base_offset_m: 0.0,
+                symbol_id: Some(711),
+                type_name: Some("W310x97 Steel".to_string()),
+            })
+            .unwrap()
+            .add_beam(BeamSpec {
+                id: 720,
+                level_id: 101,
+                start_m: [2.0, 4.0],
+                end_m: [8.0, 4.0],
+                width_m: 0.25,
+                depth_m: 0.45,
+                top_z_m: 3.6,
+            })
+            .unwrap()
+            .add_foundation(FoundationSpec {
+                id: 730,
+                level_id: 100,
+                center_m: [8.0, 4.0],
+                width_m: 1.5,
+                depth_m: 1.5,
+                thickness_m: 0.5,
+                top_z_m: 0.0,
+            })
+            .unwrap()
+            // Shard structural elements AND Ceiling 630 into /Partitions/22;
+            // Ceiling 630's sketch lines (640..643) must automatically inherit /Partitions/22.
+            .assign_partition(630, 22)
+            .assign_partition(710, 22)
+            .assign_partition(711, 22)
+            .assign_partition(720, 22)
+            .assign_partition(730, 22);
+
+            let bytes = proj.to_bytes().unwrap();
+
+            // Verify both /Partitions/21 and /Partitions/22 exist AND that sharded IDs live exclusively in /Partitions/22
+            let mut rvt = Revit::from_bytes(bytes.clone(), Limits::default()).unwrap();
+            let p21_raw = rvt.read_stream("Partitions/21").expect("missing /Partitions/21");
+            let p22_raw = rvt.read_stream("Partitions/22").expect("missing /Partitions/22");
+            let p21_bytes = bimcraft_rvt::gzip::inflate_members(&p21_raw, 16 * 1024 * 1024).unwrap().bytes;
+            let p22_bytes = bimcraft_rvt::gzip::inflate_members(&p22_raw, 16 * 1024 * 1024).unwrap().bytes;
+            let wide = year >= 2024;
+            let has_record = |buf: &[u8], id: u32, cat: CategoryId| -> bool {
+                let cat_le = cat.as_i64().to_le_bytes();
+                if wide {
+                    let id_le = u64::from(id).to_le_bytes();
+                    let tag_le = PARENTS_TAG.wrapping_sub(12).to_le_bytes();
+                    buf.windows(26).any(|w| w[0..8] == id_le && w[12..14] == tag_le && w[14..18] == [0, 0, 0, 0] && w[18..26] == cat_le)
+                } else {
+                    let id_le = id.to_le_bytes();
+                    let hdr_le = HEADER_TAG.to_le_bytes();
+                    buf.windows(22).any(|w| w[0..4] == id_le && w[8..10] == hdr_le && w[10..14] == [0, 0, 0, 0] && w[14..22] == cat_le)
+                }
+            };
+            for (sharded_id, cat) in [
+                (630u32, CategoryId::Ceiling),
+                (640, CategoryId::SketchLines),
+                (641, CategoryId::SketchLines),
+                (642, CategoryId::SketchLines),
+                (643, CategoryId::SketchLines),
+                (710, CategoryId::StructuralColumn),
+                (711, CategoryId::StructuralColumn),
+                (720, CategoryId::Beam),
+                (730, CategoryId::StructuralFoundation),
+            ] {
+                assert!(has_record(&p22_bytes, sharded_id, cat), "year {year}: expected id {sharded_id} ({cat:?}) in /Partitions/22");
+                assert!(
+                    !has_record(&p21_bytes, sharded_id, cat),
+                    "year {year}: id {sharded_id} ({cat:?}) must not be duplicated in /Partitions/21"
+                );
+            }
+            // Spot-check that non-sharded elements (Wall 200, Floor 600, Floor sketch 610, Arch Column 700) stayed in /Partitions/21
+            for (default_id, cat) in
+                [(200u32, CategoryId::Wall), (600, CategoryId::Floor), (610, CategoryId::SketchLines), (700, CategoryId::Column)]
+            {
+                assert!(has_record(&p21_bytes, default_id, cat), "year {year}: expected id {default_id} ({cat:?}) in /Partitions/21");
+                assert!(!has_record(&p22_bytes, default_id, cat), "year {year}: id {default_id} ({cat:?}) must not be in /Partitions/22");
+            }
+
+            let imported = bimcraft_rvt::import(&bytes, &format!("Phase4_{year}.rvt")).unwrap();
+            let elems = &imported.model.elements;
+
+            let levels = elems.values().filter(|e| matches!(e, bimcraft_core::model::Element::Level(_))).count();
+            let walls = elems.values().filter(|e| matches!(e, bimcraft_core::model::Element::Wall(_))).count();
+            let doors: Vec<_> = elems
+                .values()
+                .filter_map(|e| match e {
+                    bimcraft_core::model::Element::Door(d) => Some(d),
+                    _ => None,
+                })
+                .collect();
+            let windows: Vec<_> = elems
+                .values()
+                .filter_map(|e| match e {
+                    bimcraft_core::model::Element::Window(w) => Some(w),
+                    _ => None,
+                })
+                .collect();
+            let floors: Vec<_> = elems
+                .values()
+                .filter_map(|e| match e {
+                    bimcraft_core::model::Element::Floor(f) => Some(f),
+                    _ => None,
+                })
+                .collect();
+            let ceilings: Vec<_> = elems
+                .values()
+                .filter_map(|e| match e {
+                    bimcraft_core::model::Element::Ceiling(c) => Some(c),
+                    _ => None,
+                })
+                .collect();
+            let roofs: Vec<_> = elems
+                .values()
+                .filter_map(|e| match e {
+                    bimcraft_core::model::Element::Roof(r) => Some(r),
+                    _ => None,
+                })
+                .collect();
+            let arch_cols: Vec<_> = elems
+                .values()
+                .filter_map(|e| match e {
+                    bimcraft_core::model::Element::Column(c) => Some(c),
+                    _ => None,
+                })
+                .collect();
+            let struct_cols: Vec<_> = elems
+                .values()
+                .filter_map(|e| match e {
+                    bimcraft_core::model::Element::StructuralColumn(c) => Some(c),
+                    _ => None,
+                })
+                .collect();
+            let beams: Vec<_> = elems
+                .values()
+                .filter_map(|e| match e {
+                    bimcraft_core::model::Element::Beam(b) => Some(b),
+                    _ => None,
+                })
+                .collect();
+            let footings: Vec<_> = elems
+                .values()
+                .filter_map(|e| match e {
+                    bimcraft_core::model::Element::Footing(f) => Some(f),
+                    _ => None,
+                })
+                .collect();
+
+            assert_eq!(levels, 2, "year {year}: levels, skipped={:?}", imported.skipped);
+            assert_eq!(walls, 4, "year {year}: walls, skipped={:?}", imported.skipped);
+            assert_eq!(doors.len(), 1, "year {year}: doors, skipped={:?}", imported.skipped);
+            assert_eq!(windows.len(), 1, "year {year}: windows, skipped={:?}", imported.skipped);
+            assert_eq!(floors.len(), 1, "year {year}: floors, skipped={:?}", imported.skipped);
+            assert_eq!(ceilings.len(), 1, "year {year}: ceilings, skipped={:?}", imported.skipped);
+            assert_eq!(roofs.len(), 1, "year {year}: roofs, skipped={:?}", imported.skipped);
+            assert_eq!(arch_cols.len(), 1, "year {year}: arch columns, skipped={:?}", imported.skipped);
+            assert_eq!(struct_cols.len(), 1, "year {year}: struct columns, skipped={:?}", imported.skipped);
+            assert_eq!(beams.len(), 1, "year {year}: beams, skipped={:?}", imported.skipped);
+            assert_eq!(footings.len(), 1, "year {year}: footings, skipped={:?}", imported.skipped);
+
+            // Hosted Door & Window: type name, offset, sill, and imported opening type dimensions
+            assert_eq!(doors[0].type_name, "915 x 2134mm Entry", "year {year}: door type_name");
+            assert!((doors[0].offset - 3000.0).abs() < 50.0, "year {year}: door offset {}", doors[0].offset);
+            let door_ty = imported.model.types.door.get("915 x 2134mm Entry").expect("door type");
+            assert!((door_ty.width - 915.0).abs() < 20.0, "year {year}: door width {}", door_ty.width);
+            assert!((door_ty.height - 2134.0).abs() < 20.0, "year {year}: door height {}", door_ty.height);
+
+            assert_eq!(windows[0].type_name, "1200 x 1500mm Fixed", "year {year}: window type_name");
+            assert!((windows[0].offset - 4000.0).abs() < 50.0, "year {year}: window offset {}", windows[0].offset);
+            assert!((windows[0].sill - 900.0).abs() < 50.0, "year {year}: window sill {}", windows[0].sill);
+            let win_ty = imported.model.types.window.get("1200 x 1500mm Fixed").expect("window type");
+            assert!((win_ty.width - 1200.0).abs() < 20.0, "year {year}: win width {}", win_ty.width);
+            assert!((win_ty.height - 1500.0).abs() < 20.0, "year {year}: win height {}", win_ty.height);
+
+            // Floor outer loop (10m x 8m) + interior void (4..6m x 3..5m)
+            let bbox_2d = |pts: &[bimcraft_core::geom::P2]| -> (f64, f64, f64, f64) {
+                let min_x = pts.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+                let max_x = pts.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+                let min_y = pts.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+                let max_y = pts.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+                (min_x, max_x, min_y, max_y)
+            };
+            assert_eq!(floors[0].boundary.len(), 4, "year {year}: floor outer loop");
+            let (fx0, fx1, fy0, fy1) = bbox_2d(&floors[0].boundary);
+            assert!((fx0 - 0.0).abs() < 5.0 && (fx1 - 10_000.0).abs() < 5.0 && (fy0 - 0.0).abs() < 5.0 && (fy1 - 8000.0).abs() < 5.0);
+            assert_eq!(floors[0].openings.len(), 1, "year {year}: floor void loop");
+            let (vx0, vx1, vy0, vy1) = bbox_2d(&floors[0].openings[0]);
+            assert!((vx0 - 4000.0).abs() < 5.0 && (vx1 - 6000.0).abs() < 5.0 && (vy0 - 3000.0).abs() < 5.0 && (vy1 - 5000.0).abs() < 5.0);
+
+            // Ceiling boundary (0.2..9.8m x 0.2..7.8m) and Roof footprint (-0.5..10.5m x -0.5..8.5m)
+            assert_eq!(ceilings[0].boundary.len(), 4, "year {year}: ceiling boundary");
+            let (cx0, cx1, cy0, cy1) = bbox_2d(&ceilings[0].boundary);
+            assert!((cx0 - 200.0).abs() < 5.0 && (cx1 - 9800.0).abs() < 5.0 && (cy0 - 200.0).abs() < 5.0 && (cy1 - 7800.0).abs() < 5.0);
+
+            assert_eq!(roofs[0].boundary.len(), 4, "year {year}: roof footprint");
+            let (rx0, rx1, ry0, ry1) = bbox_2d(&roofs[0].boundary);
+            assert!((rx0 - -500.0).abs() < 5.0 && (rx1 - 10_500.0).abs() < 5.0 && (ry0 - -500.0).abs() < 5.0 && (ry1 - 8500.0).abs() < 5.0);
+
+            // Columns: type name + exact center coordinates (2m, 4m) and (8m, 4m)
+            assert_eq!(arch_cols[0].type_name, "400 x 400mm Concrete", "year {year}: arch col type");
+            assert!((arch_cols[0].at.0 - 2000.0).abs() < 5.0 && (arch_cols[0].at.1 - 4000.0).abs() < 5.0);
+            assert_eq!(struct_cols[0].type_name, "W310x97 Steel", "year {year}: struct col type");
+            assert!((struct_cols[0].at.0 - 8000.0).abs() < 5.0 && (struct_cols[0].at.1 - 4000.0).abs() < 5.0);
+
+            // Beam: 6.0m span along X from (2000, 4000) to (8000, 4000)
+            let beam_len = (beams[0].end.0 - beams[0].start.0).hypot(beams[0].end.1 - beams[0].start.1);
+            assert!((beam_len - 6000.0).abs() < 10.0, "year {year}: beam length {beam_len}");
+            assert!((beams[0].start.1 - 4000.0).abs() < 10.0 && (beams[0].end.1 - 4000.0).abs() < 10.0);
+
+            // Footing: center (8000, 4000) and thickness 500mm
+            assert!((footings[0].at.0 - 8000.0).abs() < 5.0 && (footings[0].at.1 - 4000.0).abs() < 5.0);
+            assert!((footings[0].height - 500.0).abs() < 50.0, "year {year}: footing thickness {}", footings[0].height);
+        }
+    }
+
+    #[test]
+    fn phase4_negative_validation_rejects_malformed_specs() {
+        let bad_opening = HostedOpeningSpec {
+            id: 500,
+            kind: OpeningKind::Door,
+            host_wall_id: 400,
+            symbol_id: 501,
+            type_name: "Door".to_string(),
+            wall_start_m: [0.0, 0.0],
+            wall_end_m: [1.0, 0.0],
+            wall_base_z_m: 0.0,
+            wall_thickness_m: 0.2,
+            offset_along_wall_m: 0.5,
+            width_m: 1.5,
+            height_m: 2.1,
+            sill_m: 0.0,
+        };
+        assert!(matches!(bad_opening.validate_and_boxes(), Err(WriteError::InvalidField("opening", _))));
+
+        let past_end = HostedOpeningSpec { wall_end_m: [5.0, 0.0], offset_along_wall_m: 4.8, width_m: 1.0, ..bad_opening.clone() };
+        assert!(matches!(past_end.validate_and_boxes(), Err(WriteError::InvalidField("opening.offset_along_wall_m", _))));
+
+        // Opening wall_thickness_m / sill_m exceeding MAX_REVIT_FEET rejected
+        let huge_thick = HostedOpeningSpec {
+            wall_end_m: [5.0, 0.0],
+            width_m: 1.0,
+            offset_along_wall_m: 2.5,
+            wall_thickness_m: 100_000.0,
+            ..bad_opening.clone()
+        };
+        assert!(matches!(huge_thick.validate_and_boxes(), Err(WriteError::InvalidField("opening.wall_thickness_m", _))));
+        let huge_sill =
+            HostedOpeningSpec { wall_end_m: [5.0, 0.0], width_m: 1.0, offset_along_wall_m: 2.5, sill_m: 100_000.0, ..bad_opening.clone() };
+        assert!(matches!(huge_sill.validate_and_boxes(), Err(WriteError::InvalidField("opening.sill_m", _))));
+
+        // Degenerate zero-area slab loop, void outside outer loop, out-of-range thickness, and sketch ID collision
+        let bad_slab = SketchedSlabSpec {
+            id: 600,
+            kind: SlabKind::Floor,
+            level_id: 100,
+            level_elevation_m: 0.0,
+            type_id: 201,
+            thickness_m: 0.2,
+            offset_m: 0.0,
+            outer_m: vec![[0.0, 0.0], [2.0, 0.0], [4.0, 0.0]],
+            voids_m: vec![],
+            sketch_line_start_id: 610,
+        };
+        assert!(matches!(bad_slab.validate_and_build(), Err(WriteError::InvalidField("slab.outer_m", _))));
+
+        let void_outside = SketchedSlabSpec {
+            outer_m: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0]],
+            voids_m: vec![vec![[20.0, 20.0], [22.0, 20.0], [22.0, 22.0], [20.0, 22.0]]],
+            ..bad_slab.clone()
+        };
+        assert!(matches!(void_outside.validate_and_build(), Err(WriteError::InvalidField("slab.voids_m", _))));
+
+        let bad_thick_slab =
+            SketchedSlabSpec { outer_m: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0]], thickness_m: 25.0, ..bad_slab.clone() };
+        assert!(matches!(bad_thick_slab.validate_and_build(), Err(WriteError::InvalidField("slab.thickness_m", _))));
+
+        let colliding_sketch_id = SketchedSlabSpec {
+            outer_m: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0]],
+            sketch_line_start_id: 599, // overlaps slab id 600
+            ..bad_slab
+        };
+        assert!(matches!(colliding_sketch_id.validate_and_build(), Err(WriteError::DuplicateElementId(600))));
+
+        // Beam aspect ratio, diagonal span, id == level_id, and negative MAX_REVIT_FEET bound
+        let stubby_beam =
+            BeamSpec { id: 720, level_id: 101, start_m: [0.0, 0.0], end_m: [1.0, 0.0], width_m: 0.5, depth_m: 0.4, top_z_m: 3.0 };
+        assert!(matches!(stubby_beam.validate_and_box(), Err(WriteError::InvalidField("beam", _))));
+        let diag_beam = BeamSpec { end_m: [6.0, 6.0], width_m: 0.25, ..stubby_beam.clone() };
+        assert!(matches!(diag_beam.validate_and_box(), Err(WriteError::InvalidField("beam", _))));
+        let same_id_beam = BeamSpec { id: 101, end_m: [6.0, 0.0], width_m: 0.25, ..stubby_beam.clone() };
+        assert!(matches!(same_id_beam.validate_and_box(), Err(WriteError::InvalidField("beam", _))));
+        let neg_oob_beam = BeamSpec { start_m: [0.0, -76_200.0], end_m: [6.0, -76_200.0], width_m: 0.5, depth_m: 0.4, ..stubby_beam };
+        assert!(matches!(neg_oob_beam.validate_and_box(), Err(WriteError::InvalidField("beam.bbox", _))));
+
+        // Column mismatched symbol/name, top_level == base_level, symbol_id == id, and MAX_REVIT_FEET box
+        let bad_col = ColumnSpec {
+            id: 700,
+            structural: true,
+            base_level_id: 100,
+            base_level_elevation_m: 0.0,
+            top_level_id: None,
+            center_m: [1.0, 1.0],
+            width_m: 0.3,
+            depth_m: 0.3,
+            height_m: 3.0,
+            base_offset_m: 0.0,
+            symbol_id: Some(701),
+            type_name: None,
+        };
+        assert!(matches!(bad_col.validate_and_boxes(), Err(WriteError::InvalidField("column", _))));
+        let same_levels_col = ColumnSpec { top_level_id: Some(100), symbol_id: None, ..bad_col.clone() };
+        assert!(matches!(same_levels_col.validate_and_boxes(), Err(WriteError::InvalidField("column.top_level_id", _))));
+        let self_sym_col = ColumnSpec { symbol_id: Some(700), type_name: Some("C1".to_string()), ..bad_col.clone() };
+        assert!(matches!(self_sym_col.validate_and_boxes(), Err(WriteError::InvalidField("column.symbol_id", _))));
+        let oob_col = ColumnSpec { center_m: [76_199.0, 0.0], width_m: 10.0, symbol_id: None, ..bad_col };
+        assert!(matches!(oob_col.validate_and_boxes(), Err(WriteError::InvalidField("column.bbox", _))));
+
+        // Foundation negative validations (dims, id == level_id, MAX_REVIT_FEET)
+        let bad_footing =
+            FoundationSpec { id: 730, level_id: 100, center_m: [1.0, 1.0], width_m: 0.0, depth_m: 1.5, thickness_m: 0.5, top_z_m: 0.0 };
+        assert!(matches!(bad_footing.validate_and_box(), Err(WriteError::InvalidField("foundation", _))));
+        let self_lvl_footing = FoundationSpec { id: 100, width_m: 1.5, ..bad_footing.clone() };
+        assert!(matches!(self_lvl_footing.validate_and_box(), Err(WriteError::InvalidField("foundation", _))));
+        let oob_footing = FoundationSpec { center_m: [-76_199.5, 0.0], width_m: 4.0, ..bad_footing };
+        assert!(matches!(oob_footing.validate_and_box(), Err(WriteError::InvalidField("foundation.bbox", _))));
+
+        // Writer-level referential integrity, symbol collision, and partition sharding guards
+        let mut dangling = RvtWriter::new_project(2026, "C:\\Projects\\Dangling.rvt");
+        dangling.add_level(LevelSpec::from_meters(100, "L1", 0.0).unwrap());
+        dangling
+            .add_hosted_opening(HostedOpeningSpec {
+                id: 500,
+                kind: OpeningKind::Door,
+                host_wall_id: 999, // does not exist
+                symbol_id: 501,
+                type_name: "Door A".to_string(),
+                wall_start_m: [0.0, 0.0],
+                wall_end_m: [5.0, 0.0],
+                wall_base_z_m: 0.0,
+                wall_thickness_m: 0.25,
+                offset_along_wall_m: 2.5,
+                width_m: 0.9,
+                height_m: 2.1,
+                sill_m: 0.0,
+            })
+            .unwrap();
+        assert!(matches!(dangling.validate(), Err(WriteError::InvalidField("opening.host_wall_id", _))));
+
+        // Conflicting symbol_id reuse (same symbol_id with different type_name) rejected immediately
+        let sym_conflict = dangling.add_hosted_opening(HostedOpeningSpec {
+            id: 502,
+            kind: OpeningKind::Door,
+            host_wall_id: 999,
+            symbol_id: 501,
+            type_name: "Door B (Conflict)".to_string(),
+            wall_start_m: [0.0, 0.0],
+            wall_end_m: [5.0, 0.0],
+            wall_base_z_m: 0.0,
+            wall_thickness_m: 0.25,
+            offset_along_wall_m: 2.5,
+            width_m: 0.9,
+            height_m: 2.1,
+            sill_m: 0.0,
+        });
+        assert!(matches!(sym_conflict, Err(WriteError::InvalidField("opening.symbol_id", _))));
+
+        // Partition ID < 21 AND non-shardable level ID AND unknown ID rejected
+        let mut bad_part = RvtWriter::new_project(2026, "C:\\Projects\\BadPart.rvt");
+        bad_part
+            .add_level(LevelSpec::from_meters(100, "L1", 0.0).unwrap())
+            .add_element(ElementSpec {
+                id: 400,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox::from_meters([0.0, 0.0, 0.0], [5.0, 0.2, 3.0]).unwrap(),
+                refs: vec![100],
+            })
+            .assign_partition(400, 20);
+        assert!(matches!(bad_part.validate(), Err(WriteError::InvalidField("partition_assignment", _))));
+
+        let mut level_part = RvtWriter::new_project(2026, "C:\\Projects\\LevelPart.rvt");
+        level_part.add_level(LevelSpec::from_meters(100, "L1", 0.0).unwrap()).assign_partition(100, 22);
+        assert!(matches!(level_part.validate(), Err(WriteError::InvalidField("partition_assignment", _))));
+
+        // SketchLine referencing unknown level_id rejected
+        let mut bad_sl = RvtWriter::new_project(2026, "C:\\Projects\\BadSL.rvt");
+        bad_sl
+            .add_level(LevelSpec::from_meters(100, "L1", 0.0).unwrap())
+            .add_element(ElementSpec {
+                id: 600,
+                category: CategoryId::Floor,
+                placed: true,
+                bbox: FeetBox::from_meters([0.0, 0.0, -0.2], [5.0, 5.0, 0.0]).unwrap(),
+                refs: vec![100],
+            })
+            .add_sketch_line(SketchLineSpec {
+                id: 610,
+                owner_id: 600,
+                level_id: 999, // unknown level
+                bbox: FeetBox::from_meters([0.0, 0.0, 0.0], [5.0, 0.0, 0.0]).unwrap(),
+                curve: WallCurve::Line { start_m: [0.0, 0.0, 0.0], end_m: [5.0, 0.0, 0.0] },
+            });
+        assert!(matches!(bad_sl.validate(), Err(WriteError::InvalidField("sketch_line.level_id", _))));
     }
 }

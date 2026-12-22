@@ -22,7 +22,7 @@ const CURVE_TAG: [u8; 4] = [0x04, 0x00, 0x08, 0x01];
 const WALL_FLIP_ANCHOR: [u8; 8] = [0xff, 0xff, 0xff, 0xff, 0x01, 0x00, 0x00, 0x00];
 const ROOM_NUMBER_PARAM: i64 = -1_006_901;
 const ROOM_NAME_PARAM: i64 = -1_006_900;
-const MAX_REVIT_FEET: f64 = 2.5e5;
+pub(crate) const MAX_REVIT_FEET: f64 = 2.5e5;
 const MAX_COMPOUND_LAYERS: usize = 32;
 const MAX_MESH_VERTICES: usize = 100_000;
 const MAX_MESH_TRIANGLES: usize = 200_000;
@@ -217,7 +217,7 @@ impl RoomIdentitySpec {
 }
 
 /// Encodes the `CellList` element-data header (`ff ff ff ff` + `CELL_LIST_TAG` + `01 00 00 00` + id + 4B pad if 32-bit).
-fn encode_element_data_header(element_id: u32, wide: bool) -> Vec<u8> {
+pub(crate) fn encode_element_data_header(element_id: u32, wide: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(18);
     out.extend_from_slice(&[0xff, 0xff, 0xff, 0xff]);
     out.extend_from_slice(&CELL_LIST_TAG.to_le_bytes());
@@ -281,19 +281,10 @@ pub(crate) fn encode_compound_type_data(spec: &CompoundTypeData, release: u32) -
     out
 }
 
-/// Encodes a `WallGeometrySpec` block into `/Partitions/21` bytes readable by `bimcraft-rvt`.
-pub(crate) fn encode_wall_geometry_data(spec: &WallGeometrySpec, release: u32) -> Vec<u8> {
-    let wide = release >= 2024;
-    let mut out = encode_element_data_header(spec.element_id, wide);
-    // Wall orientation anchor + fields
-    out.extend_from_slice(&WALL_FLIP_ANCHOR);
-    out.extend_from_slice(&spec.orientation.location_line.to_le_bytes());
-    if release >= 2021 {
-        out.extend_from_slice(&0u32.to_le_bytes());
-    }
-    out.extend_from_slice(&[u8::from(spec.orientation.flip), 0, 0, 0]);
-    // Location curve record (BoundedLine or BoundedArc)
-    match spec.curve {
+/// Encodes a native Revit `BoundedLine` or `BoundedArc` curve record.
+pub(crate) fn encode_wall_curve(curve: &WallCurve) -> Vec<u8> {
+    let mut out = Vec::new();
+    match *curve {
         WallCurve::Line { start_m, end_m } => {
             let s = [start_m[0] / METERS_PER_FOOT, start_m[1] / METERS_PER_FOOT, start_m[2] / METERS_PER_FOOT];
             let e = [end_m[0] / METERS_PER_FOOT, end_m[1] / METERS_PER_FOOT, end_m[2] / METERS_PER_FOOT];
@@ -321,6 +312,22 @@ pub(crate) fn encode_wall_geometry_data(spec: &WallGeometrySpec, release: u32) -
             }
         }
     }
+    out
+}
+
+/// Encodes a `WallGeometrySpec` block into `/Partitions/21` bytes readable by `bimcraft-rvt`.
+pub(crate) fn encode_wall_geometry_data(spec: &WallGeometrySpec, release: u32) -> Vec<u8> {
+    let wide = release >= 2024;
+    let mut out = encode_element_data_header(spec.element_id, wide);
+    // Wall orientation anchor + fields
+    out.extend_from_slice(&WALL_FLIP_ANCHOR);
+    out.extend_from_slice(&spec.orientation.location_line.to_le_bytes());
+    if release >= 2021 {
+        out.extend_from_slice(&0u32.to_le_bytes());
+    }
+    out.extend_from_slice(&[u8::from(spec.orientation.flip), 0, 0, 0]);
+    // Location curve record (BoundedLine or BoundedArc)
+    out.extend_from_slice(&encode_wall_curve(&spec.curve));
     out
 }
 
@@ -358,7 +365,7 @@ pub enum GeometryBody {
     TriMesh { vertices_m: Vec<[f64; 3]>, triangles: Vec<[u32; 3]> },
 }
 
-fn check_coord_meters(v: f64, field: &'static str) -> Result<(), WriteError> {
+pub(crate) fn check_coord_meters(v: f64, field: &'static str) -> Result<(), WriteError> {
     if !v.is_finite() {
         return Err(WriteError::InvalidField(field, "coordinate must be finite".to_string()));
     }
