@@ -7,6 +7,7 @@
 //! - `/Global/FamilyGeometryCatalog` (paged gzip `RCFG` v1 3D family geometry catalog, Phase 8)
 //! - `/Global/AnnotationScheduleCatalog` (paged gzip `RCAS` v1 schedules, tags & dimensions, Phase 9)
 //! - `/Global/SiteRebarLinkCatalog` (paged gzip `RCSR` v1 rebar, site toposurface, design options, coordinates & links, Phase 10)
+//! - `/Global/DetailRevisionCatalog` (paged gzip `RCDR` v1 view templates, filters, filled regions, detail lines, keynotes & revisions, Phase 11)
 //! - `/Partitions/21+` (paged gzip partitions with 64-bit [2024+] or 32-bit [<=2023] records & native `GElement` 3D meshes)
 //! - `/RevitPreview4.0` (clean-room generated PNG thumbnail)
 //! - `/TransmissionData` (clean-room UTF-16LE XML manifest)
@@ -16,6 +17,7 @@
 #![forbid(unsafe_code)]
 
 pub mod phase10;
+pub mod phase11;
 pub mod phase2;
 pub mod phase3;
 pub mod phase4;
@@ -61,6 +63,13 @@ pub use phase10::{
     MAX_SITE_REBAR_LINK_CATALOG_DECOMPRESSED_BYTES, ProjectCoordinatesSpec, RebarBarTypeSpec, RebarHookSpec, RebarLayoutRule, RebarSpec,
     RvtLinkSpec, SiteRebarLinkCatalog, ToposurfaceSpec, compute_pad_cut_fill_m3, decode_site_rebar_link_catalog,
     encode_site_rebar_link_catalog, rebar_host_category_supported, validate_site_rebar_link_catalog,
+};
+pub use phase11::{
+    CategoryGraphicOverrideSpec, DetailLevel, DetailLineSpec, DetailLineStyle, DetailRevisionCatalog, EffectiveElementGraphics,
+    FillPatternKind, FilledRegionSpec, GraphicOverrideSpec, KeynoteEntrySpec, KeynoteNumbering, KeynoteTagSpec,
+    MAX_DETAIL_REVISION_CATALOG_DECOMPRESSED_BYTES, RevisionCloudSpec, RevisionNumberType, RevisionSpec, SheetRevisionRow,
+    SheetRevisionSchedule, ViewFilterRuleOp, ViewFilterRuleSpec, ViewFilterSpec, ViewTemplateSpec, VisualStyle,
+    decode_detail_revision_catalog, encode_detail_revision_catalog, validate_detail_revision_catalog,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -156,6 +165,14 @@ pub enum CategoryId {
     ProjectBasePoint,
     SharedBasePoint,
     RvtLink,
+    DetailLine,
+    FilledRegion,
+    MaskingRegion,
+    DetailComponent,
+    KeynoteTag,
+    Revision,
+    RevisionCloud,
+    RevisionCloudTag,
     Custom(i64),
 }
 
@@ -224,6 +241,14 @@ impl CategoryId {
             Self::ProjectBasePoint => -2_001_271,
             Self::SharedBasePoint => -2_001_272,
             Self::RvtLink => -2_001_352,
+            Self::DetailLine => -2_000_051,
+            Self::FilledRegion => -2_000_190,
+            Self::MaskingRegion => -2_000_194,
+            Self::DetailComponent => -2_002_000,
+            Self::KeynoteTag => -2_005_029,
+            Self::Revision => -2_006_070,
+            Self::RevisionCloud => -2_006_060,
+            Self::RevisionCloudTag => -2_006_080,
             Self::Custom(id) => id,
         }
     }
@@ -292,6 +317,14 @@ impl CategoryId {
             -2_001_271 => Self::ProjectBasePoint,
             -2_001_272 => Self::SharedBasePoint,
             -2_001_352 => Self::RvtLink,
+            -2_000_051 => Self::DetailLine,
+            -2_000_190 => Self::FilledRegion,
+            -2_000_194 => Self::MaskingRegion,
+            -2_002_000 => Self::DetailComponent,
+            -2_005_029 => Self::KeynoteTag,
+            -2_006_070 => Self::Revision,
+            -2_006_060 => Self::RevisionCloud,
+            -2_006_080 => Self::RevisionCloudTag,
             other => Self::Custom(other),
         }
     }
@@ -506,6 +539,14 @@ pub struct RvtWriter {
     pub element_design_options: Vec<ElementDesignOptionSpec>,
     pub project_coordinates: Option<ProjectCoordinatesSpec>,
     pub rvt_links: Vec<RvtLinkSpec>,
+    pub view_filters: Vec<ViewFilterSpec>,
+    pub view_templates: Vec<ViewTemplateSpec>,
+    pub filled_regions: Vec<FilledRegionSpec>,
+    pub detail_lines: Vec<DetailLineSpec>,
+    pub keynote_entries: Vec<KeynoteEntrySpec>,
+    pub keynote_tags: Vec<KeynoteTagSpec>,
+    pub revisions: Vec<RevisionSpec>,
+    pub revision_clouds: Vec<RevisionCloudSpec>,
     pub class_tag_overrides: Vec<(u32, u16)>,
     pub partition_assignments: Vec<(u32, u32)>,
     hosted_opening_hosts: Vec<(u32, u32)>,
@@ -572,6 +613,14 @@ impl RvtWriter {
             element_design_options: Vec::new(),
             project_coordinates: None,
             rvt_links: Vec::new(),
+            view_filters: Vec::new(),
+            view_templates: Vec::new(),
+            filled_regions: Vec::new(),
+            detail_lines: Vec::new(),
+            keynote_entries: Vec::new(),
+            keynote_tags: Vec::new(),
+            revisions: Vec::new(),
+            revision_clouds: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -657,6 +706,14 @@ impl RvtWriter {
             element_design_options: Vec::new(),
             project_coordinates: None,
             rvt_links: Vec::new(),
+            view_filters: Vec::new(),
+            view_templates: Vec::new(),
+            filled_regions: Vec::new(),
+            detail_lines: Vec::new(),
+            keynote_entries: Vec::new(),
+            keynote_tags: Vec::new(),
+            revisions: Vec::new(),
+            revision_clouds: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -1253,6 +1310,7 @@ impl RvtWriter {
         )?;
         self.validate_phase9(&mut ids)?;
         self.validate_phase10(&mut ids)?;
+        self.validate_phase11(&mut ids)?;
         let grid_ids: BTreeSet<u32> = self.grids.iter().map(|g| g.id).collect();
         let mut seen_part = BTreeSet::new();
         for &(eid, pid) in &self.partition_assignments {
@@ -1330,6 +1388,10 @@ impl RvtWriter {
             let srl_stream = paged(&phase10::encode_site_rebar_link_catalog(srl_cat)?);
             file.create_stream("/Global/SiteRebarLinkCatalog")?.write_all(&srl_stream)?;
         }
+        if let Some(ref dr_cat) = self.detail_revision_catalog() {
+            let dr_stream = paged(&phase11::encode_detail_revision_catalog(dr_cat)?);
+            file.create_stream("/Global/DetailRevisionCatalog")?.write_all(&dr_stream)?;
+        }
 
         file.create_storage("/Partitions")?;
         for (pid, payload) in &partitions {
@@ -1395,6 +1457,18 @@ impl RvtWriter {
         for lk in &self.rvt_links {
             ids.push(lk.id);
             ids.push(lk.link_type_id);
+        }
+        ids.extend(self.view_filters.iter().map(|f| f.id));
+        ids.extend(self.view_templates.iter().map(|t| t.id));
+        ids.extend(self.filled_regions.iter().map(|fr| fr.id));
+        ids.extend(self.detail_lines.iter().map(|dl| dl.id));
+        ids.extend(self.keynote_tags.iter().map(|kt| kt.id));
+        ids.extend(self.revisions.iter().map(|r| r.id));
+        for rc in &self.revision_clouds {
+            ids.push(rc.id);
+            if let Some(tid) = rc.tag_id {
+                ids.push(tid);
+            }
         }
         // Pad with 5 deterministic non-colliding sentinel IDs so table record stride inference is unambiguous.
         let existing: BTreeSet<u32> = ids.iter().copied().collect();
@@ -1892,6 +1966,97 @@ impl RvtWriter {
             } else {
                 out.extend_from_slice(&encode_record32(&inst_el, &[], 100));
                 out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+
+        // Phase 11: 2D Filled/Masking Regions, Detail Lines, Keynote Tags, Revisions & Revision Clouds/Tags.
+        for fr in &self.filled_regions {
+            let part = fr.partition_id.unwrap_or(21);
+            let out = buckets.entry(part).or_default();
+            let el =
+                ElementSpec { id: fr.id, category: fr.category(), placed: true, bbox: fr.bounds_ft()?, refs: vec![u64::from(fr.view_id)] };
+            if wide {
+                out.extend_from_slice(&encode_record64(&el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&el, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for dl in &self.detail_lines {
+            let part = dl.partition_id.unwrap_or(21);
+            let out = buckets.entry(part).or_default();
+            let el = ElementSpec {
+                id: dl.id,
+                category: CategoryId::DetailLine,
+                placed: true,
+                bbox: dl.bounds_ft()?,
+                refs: vec![u64::from(dl.view_id)],
+            };
+            if wide {
+                out.extend_from_slice(&encode_record64(&el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&el, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for kt in &self.keynote_tags {
+            let part = kt.partition_id.unwrap_or(21);
+            let out = buckets.entry(part).or_default();
+            let mut refs = vec![u64::from(kt.view_id)];
+            if let Some(hid) = kt.host_element_id {
+                refs.push(u64::from(hid));
+            }
+            refs.sort_unstable();
+            refs.dedup();
+            let el = ElementSpec { id: kt.id, category: CategoryId::KeynoteTag, placed: true, bbox: kt.bounds_ft()?, refs };
+            if wide {
+                out.extend_from_slice(&encode_record64(&el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&el, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for rev in &self.revisions {
+            let out = buckets.entry(21).or_default();
+            let el = ElementSpec {
+                id: rev.id,
+                category: CategoryId::Revision,
+                placed: false,
+                bbox: FeetBox::from_feet([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])?,
+                refs: Vec::new(),
+            };
+            if wide {
+                out.extend_from_slice(&encode_record64(&el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&el, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for rc in &self.revision_clouds {
+            let part = rc.partition_id.unwrap_or(21);
+            let out = buckets.entry(part).or_default();
+            let mut refs = vec![u64::from(rc.revision_id), u64::from(rc.view_or_sheet_id)];
+            refs.sort_unstable();
+            refs.dedup();
+            let bbox = rc.bounds_ft()?;
+            let el = ElementSpec { id: rc.id, category: CategoryId::RevisionCloud, placed: true, bbox, refs };
+            if wide {
+                out.extend_from_slice(&encode_record64(&el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&el, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+            if let Some(tid) = rc.tag_id {
+                let mut trefs = vec![u64::from(rc.id), u64::from(rc.view_or_sheet_id)];
+                trefs.sort_unstable();
+                trefs.dedup();
+                let tel = ElementSpec { id: tid, category: CategoryId::RevisionCloudTag, placed: true, bbox, refs: trefs };
+                if wide {
+                    out.extend_from_slice(&encode_record64(&tel, &[], 100));
+                } else {
+                    out.extend_from_slice(&encode_record32(&tel, &[], 100));
+                    out.extend_from_slice(&[0x44; 5]);
+                }
             }
         }
 
@@ -7957,5 +8122,613 @@ mod tests {
         // 16 MiB + 1 byte gzip bomb rejected
         let bomb = vec![0u8; MAX_SITE_REBAR_LINK_CATALOG_DECOMPRESSED_BYTES + 1024];
         assert!(decode_site_rebar_link_catalog(&gzip(&bomb).unwrap()).is_err());
+    }
+
+    #[test]
+    fn phase11_templates_filters_detailing_keynotes_revisions_cross_release_roundtrip() {
+        for release in [2023u32, 2025] {
+            let mut w = RvtWriter::new_project(release, "C:\\Projects\\Phase11.rvt");
+            w.add_level(LevelSpec { id: 101, name: "Level 1".into(), elevation_feet: 0.0, building_story: true });
+            w.add_element(ElementSpec {
+                id: 501,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox::from_meters([0.0, 0.0, 0.0], [6.0, 0.2, 3.0]).unwrap(),
+                refs: vec![101],
+            });
+            w.add_parameter(ParameterEntry {
+                element_id: 501,
+                name: "Fire Rating".into(),
+                group: ParameterGroup::IdentityData,
+                is_shared: false,
+                shared_guid: None,
+                value: ParameterValue::Text("2-Hour".into()),
+            });
+            w.add_view(ViewSpec {
+                id: 401,
+                name: "L1 Fire Plan".into(),
+                kind: ViewKind::FloorPlan,
+                discipline: ViewDiscipline::Architectural,
+                scale: 100,
+                level_id: Some(101),
+                phase_id: None,
+                crop_box_m: None,
+            })
+            .expect("add view");
+            w.add_sheet(SheetSpec {
+                id: 402,
+                sheet_number: "A101".into(),
+                sheet_name: "First Floor Plan".into(),
+                title_block_name: "Arch D".into(),
+                width_mm: 841.0,
+                height_mm: 594.0,
+                viewports: vec![ViewportPlacementSpec {
+                    id: 403,
+                    view_id: 401,
+                    detail_number: "1".into(),
+                    title_on_sheet: "L1 Fire Plan".into(),
+                    center_mm: [400.0, 300.0],
+                }],
+            })
+            .expect("add sheet");
+
+            // 1. View Filters (all rule ops, AND/OR, multi-filter precedence) + View Template + Live Graphic Override Evaluation
+            w.add_parameter(ParameterEntry {
+                element_id: 501,
+                name: "STC Rating".into(),
+                group: ParameterGroup::IdentityData,
+                is_shared: false,
+                shared_guid: None,
+                value: ParameterValue::Integer(55),
+            });
+            // Lower-priority filter hides, halftones, and sets 50% transparency using OR + Contains/LessThan
+            w.add_view_filter(ViewFilterSpec {
+                id: 1100,
+                name: "Acoustic or Low STC Walls".into(),
+                categories: vec![CategoryId::Wall],
+                rules: vec![
+                    ViewFilterRuleSpec { field_name: "STC Rating".into(), op: ViewFilterRuleOp::LessThan, value: "40".into() },
+                    ViewFilterRuleSpec { field_name: "Fire Rating".into(), op: ViewFilterRuleOp::Contains, value: "hour".into() },
+                ],
+                match_all: false,
+                overrides: GraphicOverrideSpec {
+                    visible: Some(false),
+                    halftone: Some(true),
+                    transparency_pct: Some(50),
+                    projection_line_color: Some([10, 10, 10]),
+                    projection_line_weight: Some(2),
+                    cut_line_color: None,
+                    cut_line_weight: None,
+                    surface_fill_pattern: Some("Gypsum".into()),
+                    cut_fill_pattern: None,
+                },
+            });
+            // Higher-priority filter matches AND across Equals, GreaterThan, NotEquals (on unset param) and
+            // explicitly re-enables visible=true, clears halftone=false, resets transparency=0.
+            w.add_view_filter(ViewFilterSpec {
+                id: 1101,
+                name: "2-Hour Fire Walls".into(),
+                categories: vec![CategoryId::Wall],
+                rules: vec![
+                    ViewFilterRuleSpec { field_name: "Fire Rating".into(), op: ViewFilterRuleOp::Equals, value: " 2-hour ".into() },
+                    ViewFilterRuleSpec { field_name: "STC Rating".into(), op: ViewFilterRuleOp::GreaterThan, value: "50".into() },
+                    ViewFilterRuleSpec { field_name: "Demolished Note".into(), op: ViewFilterRuleOp::NotEquals, value: "Demo".into() },
+                ],
+                match_all: true,
+                overrides: GraphicOverrideSpec {
+                    visible: Some(true),
+                    halftone: Some(false),
+                    transparency_pct: Some(0),
+                    projection_line_color: Some([220, 20, 20]),
+                    projection_line_weight: Some(6),
+                    cut_line_color: Some([200, 0, 0]),
+                    cut_line_weight: Some(8),
+                    surface_fill_pattern: None,
+                    cut_fill_pattern: Some("Solid Fill".into()),
+                },
+            });
+            w.add_view_template(ViewTemplateSpec {
+                id: 1102,
+                name: "Arch Fire Plan Template".into(),
+                scale: 100,
+                detail_level: DetailLevel::Fine,
+                visual_style: VisualStyle::HiddenLine,
+                category_overrides: vec![CategoryGraphicOverrideSpec {
+                    category: CategoryId::Wall,
+                    overrides: GraphicOverrideSpec { halftone: Some(true), projection_line_weight: Some(3), ..Default::default() },
+                }],
+                filter_ids: vec![1101, 1100], // 1101 has higher precedence than 1100
+                applied_view_ids: vec![401],
+            });
+            let eff = w.resolve_element_graphics_in_view(401, 501).unwrap();
+            assert_eq!(eff.template_id, Some(1102));
+            assert_eq!(eff.detail_level, Some(DetailLevel::Fine));
+            assert_eq!(eff.matched_filter_ids, vec![1101, 1100]);
+            assert_eq!(eff.overrides.visible, Some(true)); // 1101 overrides 1100's Some(false)
+            assert_eq!(eff.overrides.halftone, Some(false)); // 1101 clears 1100's Some(true)
+            assert_eq!(eff.overrides.transparency_pct, Some(0)); // 1101 resets 1100's Some(50)
+            assert_eq!(eff.overrides.cut_line_color, Some([200, 0, 0]));
+            assert_eq!(eff.overrides.projection_line_weight, Some(6)); // 1101 overrides category weight 3 & 1100 weight 2
+            assert_eq!(eff.overrides.surface_fill_pattern.as_deref(), Some("Gypsum")); // inherited from 1100 where 1101 is None
+
+            // 2. Filled Region (with void) + Masking Region + Detail Line
+            let fr = FilledRegionSpec {
+                id: 1110,
+                view_id: 401,
+                name: "Concrete Hatch".into(),
+                is_masking: false,
+                pattern_kind: FillPatternKind::Drafting,
+                pattern_name: "Diagonal Crosshatch".into(),
+                foreground_color: [80, 80, 80],
+                background_opaque: true,
+                outer_loop_xy_m: vec![[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]],
+                void_loops_xy_m: vec![vec![[1.0, 1.0], [2.0, 1.0], [2.0, 2.0], [1.0, 2.0]]],
+                partition_id: Some(21),
+            };
+            assert!((fr.net_area_m2() - 11.0).abs() < 1e-9);
+            w.add_filled_region(fr);
+
+            w.add_filled_region(FilledRegionSpec {
+                id: 1111,
+                view_id: 401,
+                name: "Masking Box".into(),
+                is_masking: true,
+                pattern_kind: FillPatternKind::Solid,
+                pattern_name: "Solid Fill".into(),
+                foreground_color: [255, 255, 255],
+                background_opaque: true,
+                outer_loop_xy_m: vec![[5.0, 0.0], [6.0, 0.0], [6.0, 1.0], [5.0, 1.0]],
+                void_loops_xy_m: Vec::new(),
+                partition_id: Some(21),
+            });
+
+            let dl = DetailLineSpec {
+                id: 1112,
+                view_id: 401,
+                start_xy_m: [0.0, 0.0],
+                end_xy_m: [3.0, 4.0],
+                style: DetailLineStyle::WideLines,
+                line_weight: Some(5),
+                color: Some([0, 0, 0]),
+                partition_id: Some(21),
+            };
+            assert!((dl.length_m() - 5.0).abs() < 1e-9);
+            w.add_detail_line(dl);
+
+            // 3. Hierarchical Keynotes + Keynote Tag
+            w.add_keynote_entry(KeynoteEntrySpec { key: "03 00 00".into(), text: "Concrete".into(), parent_key: None });
+            w.add_keynote_entry(KeynoteEntrySpec {
+                key: "03 30 00".into(),
+                text: "Cast-in-Place Concrete".into(),
+                parent_key: Some("03 00 00".into()),
+            });
+            w.add_keynote_tag(KeynoteTagSpec {
+                id: 1120,
+                view_id: 401,
+                host_element_id: Some(501),
+                keynote_key: "03 30 00".into(),
+                head_xy_m: [2.0, 1.5],
+                leader_end_xy_m: Some([1.0, 0.2]),
+                numbering: KeynoteNumbering::ByKeynote,
+                partition_id: Some(21),
+            });
+
+            // 4. Revisions + Revision Clouds (on View AND directly on Sheet) + Sheet Revision Schedule
+            w.add_revision(RevisionSpec {
+                id: 1130,
+                sequence_number: 1,
+                revision_number: "1".into(),
+                date: "2026-12-01".into(),
+                description: "Permit Issue".into(),
+                issued_to: "DOB".into(),
+                issued_by: "JM".into(),
+                issued: true,
+                number_type: RevisionNumberType::Numeric,
+            });
+            w.add_revision(RevisionSpec {
+                id: 1131,
+                sequence_number: 2,
+                revision_number: "2".into(),
+                date: "2026-12-22".into(),
+                description: " =Addendum | Fire Wall".into(),
+                issued_to: "GC".into(),
+                issued_by: "JM".into(),
+                issued: false,
+                number_type: RevisionNumberType::Numeric,
+            });
+            w.add_revision_cloud(RevisionCloudSpec {
+                id: 1132,
+                revision_id: 1130,
+                view_or_sheet_id: 401, // on view placed on sheet 402
+                boundary_xy_m: vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]],
+                mark: Some("R1-A".into()),
+                comments: Some("Lobby update".into()),
+                tag_id: Some(1133),
+                partition_id: Some(21),
+            });
+            w.add_revision_cloud(RevisionCloudSpec {
+                id: 1134,
+                revision_id: 1131,
+                view_or_sheet_id: 402, // directly on sheet 402
+                boundary_xy_m: vec![[10.0, 10.0], [20.0, 10.0], [20.0, 20.0], [10.0, 20.0]],
+                mark: None,
+                comments: None,
+                tag_id: None,
+                partition_id: Some(21),
+            });
+
+            let sched = w.sheet_revision_schedule(402).unwrap();
+            assert_eq!(sched.rows.len(), 2);
+            assert_eq!(sched.rows[0].sequence_number, 1);
+            assert_eq!(sched.rows[1].sequence_number, 2);
+            let md = sched.to_markdown();
+            assert!(md.contains("\\| Fire Wall"));
+            let csv = sched.to_csv();
+            assert!(csv.contains("' =Addendum | Fire Wall"));
+
+            let bytes = w.to_bytes().unwrap();
+            let mut revit = Revit::from_bytes(bytes.clone(), Limits::default()).unwrap();
+            let inv = revit.inventory().unwrap();
+            let inv_ids: BTreeSet<u32> = inv.elements.iter().map(|e| e.id).collect();
+            for expected_id in [1110u32, 1111, 1112, 1120, 1130, 1132, 1133, 1134] {
+                assert!(inv_ids.contains(&expected_id), "release {release}: missing Phase 11 id {expected_id}");
+            }
+            assert!(inv.elements.iter().any(|e| e.id == 1110 && e.category == CategoryId::FilledRegion.as_i64()));
+            assert!(inv.elements.iter().any(|e| e.id == 1111 && e.category == CategoryId::MaskingRegion.as_i64()));
+            assert!(inv.elements.iter().any(|e| e.id == 1112 && e.category == CategoryId::DetailLine.as_i64()));
+            assert!(inv.elements.iter().any(|e| e.id == 1120 && e.category == CategoryId::KeynoteTag.as_i64()));
+            assert!(inv.elements.iter().any(|e| e.id == 1130 && e.category == CategoryId::Revision.as_i64()));
+            assert!(inv.elements.iter().any(|e| e.id == 1132 && e.category == CategoryId::RevisionCloud.as_i64()));
+            assert!(inv.elements.iter().any(|e| e.id == 1133 && e.category == CategoryId::RevisionCloudTag.as_i64()));
+
+            // Verify lossless /Global/DetailRevisionCatalog (RCDR v1) round-trip
+            let mut cfb_doc = cfb::CompoundFile::open(Cursor::new(&bytes)).unwrap();
+            let mut paged_buf = Vec::new();
+            std::io::Read::read_to_end(&mut cfb_doc.open_stream("/Global/DetailRevisionCatalog").unwrap(), &mut paged_buf).unwrap();
+            let decoded = decode_detail_revision_catalog(&unpage_cfb_stream(&paged_buf).unwrap()).unwrap();
+            assert_eq!(decoded, w.detail_revision_catalog().unwrap());
+        }
+    }
+
+    #[test]
+    fn phase11_negative_and_adversarial_rcdr_validation_tests() {
+        // 1. GraphicOverrideSpec transparency > 100, line_weight outside 1..=16, ASCII control chars rejected
+        assert!(GraphicOverrideSpec { transparency_pct: Some(101), ..Default::default() }.validate().is_err());
+        assert!(GraphicOverrideSpec { projection_line_weight: Some(0), ..Default::default() }.validate().is_err());
+        assert!(GraphicOverrideSpec { cut_line_weight: Some(17), ..Default::default() }.validate().is_err());
+        assert!(GraphicOverrideSpec { cut_fill_pattern: Some("Bad\x1b[31m".into()), ..Default::default() }.validate().is_err());
+        assert!(GraphicOverrideSpec { surface_fill_pattern: Some("Tab\tChar".into()), ..Default::default() }.validate().is_err());
+        assert!(GraphicOverrideSpec { surface_fill_pattern: Some("Del\x7fChar".into()), ..Default::default() }.validate().is_err());
+
+        // Duplicate CategoryId in ViewFilterSpec rejected
+        assert!(
+            ViewFilterSpec {
+                id: 1105,
+                name: "DupCat".into(),
+                categories: vec![CategoryId::Wall, CategoryId::Wall],
+                rules: vec![ViewFilterRuleSpec { field_name: "Fire Rating".into(), op: ViewFilterRuleOp::Equals, value: "1".into() }],
+                match_all: true,
+                overrides: GraphicOverrideSpec::default(),
+            }
+            .validate()
+            .is_err()
+        );
+
+        // 2. FilledRegion geometry: void outside outer loop, self-intersecting bowtie, figure-8 vertex-touching,
+        //    concave L-shape void chord crossing outside, and overlapping pairwise void loops all rejected.
+        let make_fr = |outer: Vec<[f64; 2]>, voids: Vec<Vec<[f64; 2]>>| FilledRegionSpec {
+            id: 1110,
+            view_id: 401,
+            name: "Region".into(),
+            is_masking: false,
+            pattern_kind: FillPatternKind::Solid,
+            pattern_name: "Solid".into(),
+            foreground_color: [0, 0, 0],
+            background_opaque: true,
+            outer_loop_xy_m: outer,
+            void_loops_xy_m: voids,
+            partition_id: None,
+        };
+        assert!(
+            make_fr(vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]], vec![vec![[1.5, 1.5], [3.0, 1.5], [3.0, 3.0], [1.5, 3.0]]])
+                .validate()
+                .is_err()
+        );
+        // Bowtie self-intersecting outer loop
+        assert!(make_fr(vec![[0.0, 0.0], [2.0, 2.0], [2.0, 0.0], [0.0, 2.0]], Vec::new()).validate().is_err());
+        // Figure-8 vertex-touching loop (shared vertex (1,1) on non-adjacent edges)
+        assert!(make_fr(vec![[0.0, 0.0], [2.0, 0.0], [1.0, 1.0], [2.0, 2.0], [0.0, 2.0], [1.0, 1.0]], Vec::new()).validate().is_err());
+        // Concave L-shape where all void vertices are inside, but void chord crosses the notch outside
+        let l_outer = vec![[0.0, 0.0], [4.0, 0.0], [4.0, 1.0], [1.0, 1.0], [1.0, 4.0], [0.0, 4.0]];
+        let notch_crossing_void = vec![[0.5, 3.5], [3.5, 0.5], [0.5, 0.5]];
+        assert!(make_fr(l_outer, vec![notch_crossing_void]).validate().is_err());
+        // Overlapping pairwise void loops
+        let sq = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let v1 = vec![[1.0, 1.0], [5.0, 1.0], [5.0, 5.0], [1.0, 5.0]];
+        let v2 = vec![[4.0, 4.0], [8.0, 4.0], [8.0, 8.0], [4.0, 8.0]];
+        assert!(make_fr(sq, vec![v1, v2]).validate().is_err());
+
+        // 3. Zero-length DetailLine, invalid line_weight (0/17), and partition_id < 21 rejected
+        let zero_dl = DetailLineSpec {
+            id: 1112,
+            view_id: 401,
+            start_xy_m: [1.0, 1.0],
+            end_xy_m: [1.0, 1.0],
+            style: DetailLineStyle::ThinLines,
+            line_weight: None,
+            color: None,
+            partition_id: None,
+        };
+        assert!(zero_dl.validate().is_err());
+        assert!(DetailLineSpec { end_xy_m: [2.0, 1.0], partition_id: Some(20), ..zero_dl }.validate().is_err());
+        assert!(DetailLineSpec { end_xy_m: [2.0, 1.0], line_weight: Some(0), ..zero_dl }.validate().is_err());
+        assert!(DetailLineSpec { end_xy_m: [2.0, 1.0], line_weight: Some(17), ..zero_dl }.validate().is_err());
+
+        // 4. Keynote cycle, self-parent, duplicate key, unknown keynote_key, unknown filter_id, multi-template view,
+        //    duplicate revision sequence_number, and unknown revision_id / view_or_sheet_id rejected
+        let cyclic_keynotes = DetailRevisionCatalog {
+            keynote_entries: vec![
+                KeynoteEntrySpec { key: "A".into(), text: "A".into(), parent_key: Some("B".into()) },
+                KeynoteEntrySpec { key: "B".into(), text: "B".into(), parent_key: Some("A".into()) },
+            ],
+            ..Default::default()
+        };
+        assert!(validate_detail_revision_catalog(&cyclic_keynotes).is_err());
+        assert!(KeynoteEntrySpec { key: "SELF".into(), text: "Self".into(), parent_key: Some("SELF".into()) }.validate().is_err());
+        assert!(
+            validate_detail_revision_catalog(&DetailRevisionCatalog {
+                keynote_entries: vec![
+                    KeynoteEntrySpec { key: "03".into(), text: "A".into(), parent_key: None },
+                    KeynoteEntrySpec { key: "03".into(), text: "B".into(), parent_key: None },
+                ],
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            validate_detail_revision_catalog(&DetailRevisionCatalog {
+                keynote_tags: vec![KeynoteTagSpec {
+                    id: 1120,
+                    view_id: 401,
+                    host_element_id: None,
+                    keynote_key: "MISSING".into(),
+                    head_xy_m: [0.0, 0.0],
+                    leader_end_xy_m: None,
+                    numbering: KeynoteNumbering::ByKeynote,
+                    partition_id: None,
+                }],
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            validate_detail_revision_catalog(&DetailRevisionCatalog {
+                view_templates: vec![ViewTemplateSpec {
+                    id: 1102,
+                    name: "BadFilterRef".into(),
+                    scale: 100,
+                    detail_level: DetailLevel::Fine,
+                    visual_style: VisualStyle::HiddenLine,
+                    category_overrides: Vec::new(),
+                    filter_ids: vec![9999],
+                    applied_view_ids: vec![401],
+                }],
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            validate_detail_revision_catalog(&DetailRevisionCatalog {
+                view_templates: vec![
+                    ViewTemplateSpec {
+                        id: 1102,
+                        name: "T1".into(),
+                        scale: 100,
+                        detail_level: DetailLevel::Coarse,
+                        visual_style: VisualStyle::Wireframe,
+                        category_overrides: Vec::new(),
+                        filter_ids: Vec::new(),
+                        applied_view_ids: vec![401],
+                    },
+                    ViewTemplateSpec {
+                        id: 1103,
+                        name: "T2".into(),
+                        scale: 50,
+                        detail_level: DetailLevel::Medium,
+                        visual_style: VisualStyle::Shaded,
+                        category_overrides: Vec::new(),
+                        filter_ids: Vec::new(),
+                        applied_view_ids: vec![401],
+                    },
+                ],
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            validate_detail_revision_catalog(&DetailRevisionCatalog {
+                revision_clouds: vec![RevisionCloudSpec {
+                    id: 1132,
+                    revision_id: 9999,
+                    view_or_sheet_id: 401,
+                    boundary_xy_m: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+                    mark: None,
+                    comments: None,
+                    tag_id: None,
+                    partition_id: None,
+                }],
+                ..Default::default()
+            })
+            .is_err()
+        );
+        // Unknown view_or_sheet_id rejected on RvtWriter::to_bytes()
+        let mut bad_cloud_writer = RvtWriter::new_project(2025, "BadCloud.rvt");
+        bad_cloud_writer.add_level(LevelSpec { id: 101, name: "L1".into(), elevation_feet: 0.0, building_story: true });
+        bad_cloud_writer.add_revision(RevisionSpec {
+            id: 1130,
+            sequence_number: 1,
+            revision_number: "1".into(),
+            date: "2026-12-22".into(),
+            description: "R1".into(),
+            issued_to: "".into(),
+            issued_by: "".into(),
+            issued: false,
+            number_type: RevisionNumberType::Numeric,
+        });
+        bad_cloud_writer.add_revision_cloud(RevisionCloudSpec {
+            id: 1132,
+            revision_id: 1130,
+            view_or_sheet_id: 8888, // unknown view/sheet
+            boundary_xy_m: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+            mark: None,
+            comments: None,
+            tag_id: None,
+            partition_id: None,
+        });
+        assert!(bad_cloud_writer.to_bytes().is_err());
+
+        let dup_rev_seq = DetailRevisionCatalog {
+            revisions: vec![
+                RevisionSpec {
+                    id: 1130,
+                    sequence_number: 1,
+                    revision_number: "1".into(),
+                    date: "2026-12-01".into(),
+                    description: "A".into(),
+                    issued_to: "".into(),
+                    issued_by: "".into(),
+                    issued: false,
+                    number_type: RevisionNumberType::Numeric,
+                },
+                RevisionSpec {
+                    id: 1131,
+                    sequence_number: 1,
+                    revision_number: "2".into(),
+                    date: "2026-12-02".into(),
+                    description: "B".into(),
+                    issued_to: "".into(),
+                    issued_by: "".into(),
+                    issued: false,
+                    number_type: RevisionNumberType::Numeric,
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(validate_detail_revision_catalog(&dup_rev_seq).is_err());
+
+        // 5. Adversarial RCDR decoder checks: bad magic, bad version, truncated, trailing byte, bad bool/enum/Option/UTF-8, NaN, 16 MiB bomb
+        assert!(decode_detail_revision_catalog(&gzip(b"NOPE\x01\x00\x00\x00").unwrap()).is_err());
+        assert!(decode_detail_revision_catalog(&gzip(b"RCDR\x02\x00\x00\x00").unwrap()).is_err());
+        assert!(decode_detail_revision_catalog(&gzip(b"RCDR\x01\x00").unwrap()).is_err());
+
+        let valid_cat = DetailRevisionCatalog {
+            view_templates: vec![ViewTemplateSpec {
+                id: 1102,
+                name: "VT1".into(),
+                scale: 100,
+                detail_level: DetailLevel::Fine,
+                visual_style: VisualStyle::HiddenLine,
+                category_overrides: Vec::new(),
+                filter_ids: Vec::new(),
+                applied_view_ids: vec![401],
+            }],
+            filled_regions: vec![make_fr(vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]], Vec::new())],
+            detail_lines: vec![DetailLineSpec {
+                id: 1112,
+                view_id: 401,
+                start_xy_m: [0.0, 0.0],
+                end_xy_m: [2.0, 0.0],
+                style: DetailLineStyle::Centerline,
+                line_weight: Some(3),
+                color: None,
+                partition_id: None,
+            }],
+            keynote_entries: vec![KeynoteEntrySpec { key: "K1".into(), text: "Concrete".into(), parent_key: None }],
+            keynote_tags: vec![KeynoteTagSpec {
+                id: 1120,
+                view_id: 401,
+                host_element_id: None,
+                keynote_key: "K1".into(),
+                head_xy_m: [1.0, 1.0],
+                leader_end_xy_m: None,
+                numbering: KeynoteNumbering::BySheet,
+                partition_id: None,
+            }],
+            revisions: vec![RevisionSpec {
+                id: 1130,
+                sequence_number: 1,
+                revision_number: "REV1".into(),
+                date: "2026-12-22".into(),
+                description: "Issue".into(),
+                issued_to: "".into(),
+                issued_by: "".into(),
+                issued: true,
+                number_type: RevisionNumberType::Alphanumeric,
+            }],
+            ..Default::default()
+        };
+        let valid_gz = encode_detail_revision_catalog(&valid_cat).unwrap();
+        let mut raw = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&valid_gz[..]), &mut raw).unwrap();
+
+        let mut trailing = raw.clone();
+        trailing.push(0xFF);
+        assert!(decode_detail_revision_catalog(&gzip(&trailing).unwrap()).is_err());
+
+        let rev_pos = raw.windows(4).position(|w| w == b"REV1").unwrap();
+        let mut bad_utf8 = raw.clone();
+        bad_utf8[rev_pos] = 0xFF;
+        assert!(decode_detail_revision_catalog(&gzip(&bad_utf8).unwrap()).is_err());
+
+        // Corrupt DetailLevel & VisualStyle right after "VT1" + scale(4B)
+        let vt_pos = raw.windows(3).position(|w| w == b"VT1").unwrap();
+        let mut bad_dl = raw.clone();
+        bad_dl[vt_pos + 3 + 4] = 99;
+        assert!(decode_detail_revision_catalog(&gzip(&bad_dl).unwrap()).is_err());
+        let mut bad_vs = raw.clone();
+        bad_vs[vt_pos + 3 + 5] = 99;
+        assert!(decode_detail_revision_catalog(&gzip(&bad_vs).unwrap()).is_err());
+
+        // Corrupt is_masking (bool_strict) & FillPatternKind right after "Region"
+        let fr_pos = raw.windows(6).position(|w| w == b"Region").unwrap();
+        let mut bad_bool = raw.clone();
+        bad_bool[fr_pos + 6] = 2;
+        assert!(decode_detail_revision_catalog(&gzip(&bad_bool).unwrap()).is_err());
+        let mut bad_fpk = raw.clone();
+        bad_fpk[fr_pos + 7] = 99;
+        assert!(decode_detail_revision_catalog(&gzip(&bad_fpk).unwrap()).is_err());
+
+        // Corrupt KeynoteNumbering right after "K1" tag head_xy_m(16B) + leader_end None(1B)
+        let kt_pos = raw.windows(2).rposition(|w| w == b"K1").unwrap();
+        let mut bad_kn = raw.clone();
+        bad_kn[kt_pos + 2 + 16 + 1] = 99;
+        assert!(decode_detail_revision_catalog(&gzip(&bad_kn).unwrap()).is_err());
+
+        // Corrupt Revision issued (bool_strict) & RevisionNumberType right after "Issue" + issued_to(4B len=0) + issued_by(4B len=0)
+        let issue_pos = raw.windows(5).position(|w| w == b"Issue").unwrap();
+        let mut bad_issued = raw.clone();
+        bad_issued[issue_pos + 5 + 8] = 2;
+        assert!(decode_detail_revision_catalog(&gzip(&bad_issued).unwrap()).is_err());
+        let mut bad_rnt = raw.clone();
+        bad_rnt[issue_pos + 5 + 9] = 99;
+        assert!(decode_detail_revision_catalog(&gzip(&bad_rnt).unwrap()).is_err());
+
+        // Corrupt DetailLine NaN coordinate, style tag, and Option tag on a minimal catalog
+        let min_cat = DetailRevisionCatalog { detail_lines: valid_cat.detail_lines, ..Default::default() };
+        let min_gz = encode_detail_revision_catalog(&min_cat).unwrap();
+        let mut min_raw = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&min_gz[..]), &mut min_raw).unwrap();
+        let mut bad_nan = min_raw.clone();
+        bad_nan[32..40].copy_from_slice(&f64::NAN.to_le_bytes());
+        assert!(decode_detail_revision_catalog(&gzip(&bad_nan).unwrap()).is_err());
+        let mut bad_style = min_raw.clone();
+        bad_style[64] = 99;
+        assert!(decode_detail_revision_catalog(&gzip(&bad_style).unwrap()).is_err());
+        let mut bad_opt = min_raw;
+        bad_opt[65] = 2;
+        assert!(decode_detail_revision_catalog(&gzip(&bad_opt).unwrap()).is_err());
+
+        let bomb = vec![0u8; MAX_DETAIL_REVISION_CATALOG_DECOMPRESSED_BYTES + 1024];
+        assert!(decode_detail_revision_catalog(&gzip(&bomb).unwrap()).is_err());
     }
 }
