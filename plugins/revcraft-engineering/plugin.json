@@ -2,7 +2,7 @@
   "id": "revcraft-engineering",
   "version": "0.1.0",
   "name": "RevCraft Engineering",
-  "description": "Pure-Rust 3D Direct-Stiffness FEA, ISO 13790/52016 BEM & BRE Split-Flux Daylight, and 4D/5D CPM/EVM scheduling powered by RevCraft.",
+  "description": "Pure-Rust 3D Direct-Stiffness FEA, BS 8666:2020 Bar Bending Schedule, ISO 13790/52016 BEM & BRE Split-Flux Daylight, and 4D/5D CPM/EVM scheduling powered by RevCraft.",
   "abi": 2,
   "module": "revcraft_engineering.wasm",
   "author": "RevCraft Studio",
@@ -97,12 +97,40 @@
       }
     },
     {
+      "id": "rebar_schedule",
+      "label": "BS 8666 Rebar Schedule",
+      "description": "Generate a BS 8666:2020 Bar Bending Schedule (cut lengths, mandrel bends, shape codes, Table 2 warnings, and diameter mass summary) from the active structural model.",
+      "tab": "RevCraft",
+      "panel": "Structural",
+      "order": 4,
+      "ui": "both",
+      "params": {
+        "type": "object",
+        "properties": {
+          "rounding": {
+            "type": "string",
+            "enum": ["ceil25", "nearest25"],
+            "description": "BS 8666 cut-length rounding mode to 25 mm increments (default ceil25)."
+          },
+          "strict_bs8666": {
+            "type": "boolean",
+            "description": "Enforce BS 8666:2020 Table 2 minimum end-projection checks (default true)."
+          },
+          "format": {
+            "type": "string",
+            "enum": ["markdown", "csv"],
+            "description": "Report output format (default markdown)."
+          }
+        }
+      }
+    },
+    {
       "id": "engineering_audit",
       "label": "Full Engineering Audit",
-      "description": "Run all 3 RevCraft analytical solvers (3D FEA + ISO 13790 BEM & Daylight + 4D/5D CPM/EVM) in one pass and generate an executive Markdown report.",
+      "description": "Run all 4 RevCraft analytical solvers (3D FEA + BS 8666 Rebar BBS + ISO 13790 BEM & Daylight + 4D/5D CPM/EVM) in one pass and generate an executive Markdown report.",
       "tab": "RevCraft",
       "panel": "Executive",
-      "order": 4,
+      "order": 5,
       "ui": "both",
       "params": {
         "type": "object",

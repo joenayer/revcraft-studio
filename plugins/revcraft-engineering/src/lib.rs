@@ -1,5 +1,5 @@
 //! RevCraft Studio WASM Plugin: wires RevCraft's core analytical solvers
-//! (3D Direct-Stiffness FEA, ISO 13790/52016 BEM + BRE Daylight, 4D/5D CPM/EVM)
+//! (3D Direct-Stiffness FEA, BS 8666:2020 Bar Bending Schedule, ISO 13790/52016 BEM + BRE Daylight, 4D/5D CPM/EVM)
 //! into BIMCraft via `bimcraft-plugin-sdk` without modifying upstream `crates/core`.
 
 #![deny(unsafe_code)]
@@ -13,38 +13,49 @@ use adapter::{AdapterSummary, build_bim_model};
 use bimcraft_plugin_sdk::execute;
 use materials::apply_material_properties;
 use revcraft_bim::BimModel;
+use revcraft_bim::bbs::{RoundingMode, bbs_to_csv, bbs_to_markdown, generate_bbs_for_model};
 use revcraft_bim::bem::{EnvelopePreset, analyze_model_bem, bem_report_to_markdown};
 use revcraft_bim::schedule4d::{schedule_report_to_markdown, synthesize_schedule_from_model};
 use revcraft_formats::fea::{FeaLoadOptions, fea_report_to_markdown, solve_saf_fea};
 use revcraft_formats::saf::extract_saf_model;
 use serde_json::{Value, json};
 
-fn fetch_category_if_present(counts: &Value, category: &str) -> Result<Vec<Value>, String> {
+fn fetch_category_if_present(counts: &Value, category: &str, limit: Option<usize>) -> Result<Vec<Value>, String> {
     let n = counts.get(category).and_then(Value::as_u64).unwrap_or(0);
     if n == 0 {
         return Ok(Vec::new());
     }
-    let mut resp = execute("elements", &json!({ "category": category }))?;
+    let req = match limit {
+        Some(lim) if (n as usize) > lim => json!({ "category": category, "limit": lim }),
+        _ => json!({ "category": category }),
+    };
+    let mut resp = execute("elements", &req)?;
     Ok(resp.get_mut("elements").and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default())
 }
 
 /// Fetches only the minimal required BIMCraft categories (respecting wasmi's 20M fuel budget)
 /// and converts them to a `revcraft_bim::BimModel`.
-fn load_model_from_host(need_structural: bool, need_envelope: bool, include_floors: bool) -> Result<(BimModel, AdapterSummary), String> {
+fn load_model_from_host(
+    need_structural: bool,
+    need_envelope: bool,
+    include_floors: bool,
+    room_limit: Option<usize>,
+) -> Result<(BimModel, AdapterSummary, usize), String> {
     let inspect = execute("inspect", &json!({ "brief": true }))?;
     let counts = inspect.get("counts").unwrap_or(&Value::Null);
+    let host_room_count = counts.get("room").and_then(Value::as_u64).unwrap_or(0) as usize;
 
     // Fetch levels so element level/top_level GUIDs resolve accurately on multi-story models
-    let levels = fetch_category_if_present(counts, "level")?;
-    let walls = fetch_category_if_present(counts, "wall")?;
-    let floors = if include_floors { fetch_category_if_present(counts, "floor")? } else { Vec::new() };
+    let levels = fetch_category_if_present(counts, "level", None)?;
+    let walls = fetch_category_if_present(counts, "wall", None)?;
+    let floors = if include_floors { fetch_category_if_present(counts, "floor", None)? } else { Vec::new() };
 
     let (doors, windows, roofs, rooms) = if need_envelope {
         (
             Vec::new(), // Doors are not required for BEM, Daylight, or 4D/5D CPM (saves wasmi JSON fuel)
-            fetch_category_if_present(counts, "window")?,
-            fetch_category_if_present(counts, "roof")?,
-            fetch_category_if_present(counts, "room")?,
+            fetch_category_if_present(counts, "window", None)?,
+            fetch_category_if_present(counts, "roof", None)?,
+            if room_limit == Some(0) { Vec::new() } else { fetch_category_if_present(counts, "room", room_limit)? },
         )
     } else {
         (Vec::new(), Vec::new(), Vec::new(), Vec::new())
@@ -52,15 +63,17 @@ fn load_model_from_host(need_structural: bool, need_envelope: bool, include_floo
 
     let (columns, beams, footings) = if need_structural {
         (
-            fetch_category_if_present(counts, "column")?,
-            fetch_category_if_present(counts, "beam")?,
-            fetch_category_if_present(counts, "footing")?,
+            fetch_category_if_present(counts, "column", None)?,
+            fetch_category_if_present(counts, "beam", None)?,
+            fetch_category_if_present(counts, "footing", None)?,
         )
     } else {
         (Vec::new(), Vec::new(), Vec::new())
     };
 
-    Ok(build_bim_model(&inspect, &levels, &walls, &doors, &windows, &floors, &roofs, &rooms, &columns, &beams, &footings, need_structural))
+    let (model, summary) =
+        build_bim_model(&inspect, &levels, &walls, &doors, &windows, &floors, &roofs, &rooms, &columns, &beams, &footings, need_structural);
+    Ok((model, summary, host_room_count))
 }
 
 fn parse_preset(params: &Value) -> EnvelopePreset {
@@ -101,7 +114,7 @@ fn extract_host_materials(params: &Value) -> Value {
 
 fn fea_check(params: &Value) -> Result<Value, String> {
     // Omit floor plate shell triangulation for 1D frame FEA so solves stay well inside wasmi's 20M fuel budget
-    let (model, summary) = load_model_from_host(true, false, false)?;
+    let (model, summary, _) = load_model_from_host(true, false, false, Some(0))?;
     let mut saf = extract_saf_model(&model, 0.05, "Fixed");
     let beam_udl = parse_non_neg_param(params, "beam_udl_kn_m", 25.0)?;
     let lateral_x = parse_non_neg_param(params, "lateral_x_kn", 25.0)?;
@@ -134,8 +147,14 @@ fn fea_check(params: &Value) -> Result<Value, String> {
     ));
     for m in &mat_report.materials_applied {
         md.push_str(&format!(
-            "- **{}** (`{}`): grade `{}`, ρ = {:.1} kg/m³, E = {:.0} MPa _(source: {})_\n",
-            m.name, m.mat_type, m.grade, m.density_kg_m3, m.e_modulus_mpa, m.source
+            "- **{}** (`{}`): grade `{}`, ρ = {:.1} kg/m³, E = {:.0} MPa, G = {:.0} MPa _(source: {})_\n",
+            m.name, m.mat_type, m.grade, m.density_kg_m3, m.e_modulus_mpa, m.g_modulus_mpa, m.source
+        ));
+    }
+    if !mat_report.unknown_grades.is_empty() {
+        md.push_str(&format!(
+            "- **Note:** Unrecognized structural grades preserved verbatim with default stiffness: `{}`\n",
+            mat_report.unknown_grades.join("`, `")
         ));
     }
 
@@ -158,6 +177,7 @@ fn fea_check(params: &Value) -> Result<Value, String> {
         "unfactored_self_weight_kn": mat_report.unfactored_self_weight_kn,
         "factored_self_weight_kn": mat_report.factored_self_weight_kn,
         "materials_applied": mat_report.materials_applied,
+        "unknown_grades": mat_report.unknown_grades,
         "report": {
             "text": md,
             "format": "markdown"
@@ -166,7 +186,7 @@ fn fea_check(params: &Value) -> Result<Value, String> {
 }
 
 fn bem_daylight(params: &Value) -> Result<Value, String> {
-    let (model, summary) = load_model_from_host(false, true, true)?;
+    let (model, summary, _) = load_model_from_host(false, true, true, None)?;
     let preset = parse_preset(params);
     let rep = analyze_model_bem(&model, preset);
     let md = bem_report_to_markdown(&rep);
@@ -197,7 +217,7 @@ fn bem_daylight(params: &Value) -> Result<Value, String> {
 }
 
 fn schedule_4d5d(params: &Value) -> Result<Value, String> {
-    let (model, summary) = load_model_from_host(true, true, true)?;
+    let (model, summary, _) = load_model_from_host(true, true, true, Some(0))?;
     let cci = parse_pos_param(params, "cci", 1.0)?;
     let rep = synthesize_schedule_from_model(&model, cci).map_err(|e| format!("4D/5D CPM synthesis failed: {e}"))?;
     let md = schedule_report_to_markdown(&rep);
@@ -224,8 +244,82 @@ fn schedule_4d5d(params: &Value) -> Result<Value, String> {
     }))
 }
 
+fn parse_rounding_mode(params: &Value) -> Result<RoundingMode, String> {
+    match params.get("rounding") {
+        None | Some(Value::Null) => Ok(RoundingMode::Ceil25),
+        Some(v) => match v.as_str() {
+            Some(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "ceil" | "ceil25" | "ceil_25mm" => Ok(RoundingMode::Ceil25),
+                "nearest" | "nearest25" | "nearest_25mm" => Ok(RoundingMode::Nearest25),
+                other => Err(format!("invalid parameter `rounding`: expected ceil25|nearest25, got `{other}`")),
+            },
+            None => Err("invalid parameter `rounding`: expected string".into()),
+        },
+    }
+}
+
+fn validate_rebar_params(params: &Value) -> Result<(RoundingMode, bool, &'static str), String> {
+    let rounding = parse_rounding_mode(params)?;
+    let strict_bs8666 = match params.get("strict_bs8666") {
+        None | Some(Value::Null) => true,
+        Some(v) => v.as_bool().ok_or_else(|| "invalid parameter `strict_bs8666`: expected boolean".to_string())?,
+    };
+    if strict_bs8666 && rounding == RoundingMode::Nearest25 {
+        return Err(
+            "BS 8666:2020 Clause 7.2 requires rounding cut lengths up to 25 mm (`ceil25`) when `strict_bs8666` is true; pass `strict_bs8666: false` to use `nearest25`".into(),
+        );
+    }
+    let fmt = match params.get("format") {
+        None | Some(Value::Null) => "markdown",
+        Some(v) => match v.as_str() {
+            Some(s) if s.eq_ignore_ascii_case("markdown") => "markdown",
+            Some(s) if s.eq_ignore_ascii_case("csv") => "csv",
+            _ => return Err("invalid parameter `format`: expected `markdown` or `csv`".into()),
+        },
+    };
+    Ok((rounding, strict_bs8666, fmt))
+}
+
+fn format_daylight_rooms_summary(screened: usize, host_total: usize) -> String {
+    if host_total > screened {
+        format!("{screened} (sampled {screened} of {host_total} host rooms for WASM fuel budget; run `bem_daylight` for all rooms)")
+    } else {
+        format!("{screened}")
+    }
+}
+
+fn rebar_schedule(params: &Value) -> Result<Value, String> {
+    let (rounding, strict_bs8666, fmt) = validate_rebar_params(params)?;
+    let (model, summary, _) = load_model_from_host(true, false, true, Some(0))?;
+
+    let bbs = generate_bbs_for_model(&model, rounding, strict_bs8666);
+    let warnings_count: usize = bbs.rows.iter().map(|r| r.warnings.len()).sum();
+    let report_text = if fmt == "csv" { bbs_to_csv(&bbs) } else { bbs_to_markdown(&bbs) };
+
+    Ok(json!({
+        "solver": "revcraft_bs8666_bbs",
+        "project": model.project_name,
+        "structural_mode": summary.structural_mode,
+        "standard": bbs.standard,
+        "rounding_mode": format!("{:?}", bbs.rounding_mode),
+        "strict_bs8666": strict_bs8666,
+        "bar_mark_count": bbs.rows.len(),
+        "grand_total_mass_kg": (bbs.grand_total_mass_kg * 100.0).round() / 100.0,
+        "summary_by_diameter_kg": bbs.summary_by_diameter,
+        "warnings_count": warnings_count,
+        "report": {
+            "text": report_text,
+            "format": fmt
+        }
+    }))
+}
+
 fn engineering_audit(params: &Value) -> Result<Value, String> {
-    let (mut model, summary) = load_model_from_host(true, true, true)?;
+    // Cap rooms at 2 in the combined 4-solver audit so large models stay comfortably within wasmi's 20M fuel budget
+    // (run `bem_daylight` individually for an uncapped room-by-room daylight table).
+    let (mut model, summary, host_room_count) = load_model_from_host(true, true, true, Some(2))?;
+    let rooms_sampled = model.rooms.len();
+    let rooms_truncated = host_room_count > rooms_sampled;
     let preset = parse_preset(params);
     let cci = parse_pos_param(params, "cci", 1.0)?;
 
@@ -235,7 +329,11 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
     // 2. 4D/5D CPM/EVM (uses floors & roofs before we clear them)
     let sched = synthesize_schedule_from_model(&model, cci).map_err(|e| format!("4D/5D CPM synthesis failed: {e}"))?;
 
-    // 3. 3D FEA (1D frame solve in combined audit; clear surface shells in-place to stay well under 20M wasmi fuel)
+    // 3. BS 8666:2020 Bar Bending Schedule (uses walls, floors, columns, beams, footings before clearing shells)
+    let bbs = generate_bbs_for_model(&model, RoundingMode::Ceil25, true);
+    let bbs_warnings: usize = bbs.rows.iter().map(|r| r.warnings.len()).sum();
+
+    // 4. 3D FEA (1D frame solve in combined audit; clear surface shells in-place to stay well under 20M wasmi fuel)
     model.walls.clear();
     model.floors.clear();
     model.roofs.clear();
@@ -273,6 +371,7 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
                     "unfactored_self_weight_kn": mat_report.unfactored_self_weight_kn,
                     "factored_self_weight_kn": mat_report.factored_self_weight_kn,
                     "materials_applied": mat_report.materials_applied,
+                    "unknown_grades": mat_report.unknown_grades,
                 }),
             )
         }
@@ -301,12 +400,13 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
          | **3D FEA** (`{}`) | Nodes / Members / Supports | {} / {} / {} |\n\
          | **3D FEA** | Max Displacement / Stability | {} |\n\
          | **3D FEA** | 1D Self-Weight (Unfactored / ×{:.2}) | {:.2} kN / {:.2} kN |\n\
+         | **BS 8666:2020 Rebar** | Bar Marks / Total Mass / Warnings | {} / {:.1} kg / {} |\n\
          | **BEM ({:?})** | Site EUI | {:.2} kWh/m²·yr ({:.2} kBtu/ft²·yr) |\n\
          | **BEM** | Envelope Compliance / WWR | {} / {:.1}% |\n\
          | **BRE Daylight** | Screened Rooms | {} |\n\
          | **4D/5D CPM** | Duration / Budget | {:.1} days / ${:.2} |\n\
          | **4D/5D CPM** | Critical Path | `{}` |\n\n\
-         _Run `fea_check`, `bem_daylight`, or `schedule_4d5d` individually for full member-by-member, monthly, and activity tables._",
+         _Run `fea_check`, `rebar_schedule`, `bem_daylight`, or `schedule_4d5d` individually for full member-by-member, bar-mark, monthly, and activity tables._",
         model.project_name,
         summary.structural_mode,
         fea_nodes,
@@ -316,12 +416,15 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
         mat_report.self_weight_factor,
         mat_report.unfactored_self_weight_kn,
         mat_report.factored_self_weight_kn,
+        bbs.rows.len(),
+        bbs.grand_total_mass_kg,
+        bbs_warnings,
         preset,
         bem.site_eui_kwh_m2_yr,
         bem.site_eui_kbtu_ft2_yr,
         if bem.envelope.all_pass { "PASS" } else { "FAIL" },
         bem.envelope.wwr_pct,
-        bem.daylight_rooms.len(),
+        format_daylight_rooms_summary(bem.daylight_rooms.len(), host_room_count),
         sched.project_duration_days,
         sched.total_budget_usd,
         sched.critical_path.join(" -> "),
@@ -332,11 +435,20 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
         "project": model.project_name,
         "structural_mode": summary.structural_mode,
         "fea": fea_json,
+        "rebar_schedule": {
+            "standard": bbs.standard,
+            "bar_mark_count": bbs.rows.len(),
+            "grand_total_mass_kg": (bbs.grand_total_mass_kg * 100.0).round() / 100.0,
+            "warnings_count": bbs_warnings,
+        },
         "bem": {
             "site_eui_kwh_m2_yr": (bem.site_eui_kwh_m2_yr * 100.0).round() / 100.0,
             "site_eui_kbtu_ft2_yr": (bem.site_eui_kbtu_ft2_yr * 100.0).round() / 100.0,
             "envelope_all_pass": bem.envelope.all_pass,
             "daylight_rooms": bem.daylight_rooms.len(),
+            "rooms_total": host_room_count,
+            "rooms_sampled": rooms_sampled,
+            "rooms_truncated": rooms_truncated,
         },
         "schedule_4d5d": {
             "total_duration_days": sched.project_duration_days,
@@ -352,12 +464,13 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
 
 #[allow(unsafe_code)]
 mod wasm_exports {
-    use super::{bem_daylight, engineering_audit, fea_check, schedule_4d5d};
+    use super::{bem_daylight, engineering_audit, fea_check, rebar_schedule, schedule_4d5d};
 
     bimcraft_plugin_sdk::export! {
         "fea_check" => fea_check,
         "bem_daylight" => bem_daylight,
         "schedule_4d5d" => schedule_4d5d,
+        "rebar_schedule" => rebar_schedule,
         "engineering_audit" => engineering_audit,
     }
 }
@@ -418,5 +531,46 @@ mod tests {
         let sched = synthesize_schedule_from_model(&model, 1.0).unwrap_or_else(|e| unreachable!("CPM failed: {e}"));
         assert!(sched.project_duration_days > 0.0);
         assert!(sched.total_budget_usd > 0.0);
+
+        let bbs = generate_bbs_for_model(&model, RoundingMode::Ceil25, true);
+        assert!(!bbs.rows.is_empty(), "BBS should emit bar marks for columns/beams/slabs");
+        assert!(bbs.grand_total_mass_kg > 0.0);
+        assert!(bbs_to_markdown(&bbs).contains("BS 8666"));
+        assert!(bbs_to_csv(&bbs).contains("BarMark"));
+    }
+
+    #[test]
+    fn parse_rounding_mode_validates_inputs() {
+        assert_eq!(parse_rounding_mode(&json!({})).unwrap(), RoundingMode::Ceil25);
+        assert_eq!(parse_rounding_mode(&json!({"rounding": "ceil25"})).unwrap(), RoundingMode::Ceil25);
+        assert_eq!(parse_rounding_mode(&json!({"rounding": "nearest25"})).unwrap(), RoundingMode::Nearest25);
+        assert_eq!(parse_rounding_mode(&json!({"rounding": "nearest"})).unwrap(), RoundingMode::Nearest25);
+        assert!(parse_rounding_mode(&json!({"rounding": "bogus"})).is_err());
+        assert!(parse_rounding_mode(&json!({"rounding": 25})).is_err());
+    }
+
+    #[test]
+    fn validate_rebar_params_enforces_bs8666_clause_7_2_and_format() {
+        // Default: Ceil25, strict=true, markdown
+        assert_eq!(validate_rebar_params(&json!({})).unwrap(), (RoundingMode::Ceil25, true, "markdown"));
+        // Strict BS 8666:2020 rejects nearest25
+        let err = validate_rebar_params(&json!({"rounding": "nearest25", "strict_bs8666": true})).unwrap_err();
+        assert!(err.contains("Clause 7.2"), "{err}");
+        // Non-strict allows nearest25 + csv
+        assert_eq!(
+            validate_rebar_params(&json!({"rounding": "nearest25", "strict_bs8666": false, "format": "csv"})).unwrap(),
+            (RoundingMode::Nearest25, false, "csv")
+        );
+        // Invalid format or non-bool strict rejected
+        assert!(validate_rebar_params(&json!({"format": "xml"})).is_err());
+        assert!(validate_rebar_params(&json!({"strict_bs8666": "yes"})).is_err());
+    }
+
+    #[test]
+    fn format_daylight_rooms_summary_flags_truncation_explicitly() {
+        assert_eq!(format_daylight_rooms_summary(2, 2), "2");
+        let trunc = format_daylight_rooms_summary(2, 6);
+        assert!(trunc.contains("sampled 2 of 6 host rooms"), "{trunc}");
+        assert!(trunc.contains("bem_daylight"), "{trunc}");
     }
 }

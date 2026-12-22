@@ -74,7 +74,7 @@ assert conv.get("triangles", 0) >= 500, f"Too few 3D GLB triangles: {conv}"
 print(f"OK: bimcraft-cli convert produced GLB ({conv['elements']} elements, {conv['triangles']} triangles).")
 EOF
 
-echo ">> [5/6] Running 8/8 live bimcraft-cli plugin command matrix..."
+echo ">> [5/6] Running 10/10 live bimcraft-cli plugin command matrix..."
 export BIMCRAFT_PLUGINS="$STUDIO_ROOT/plugins"
 for MODEL_LABEL in "sample:--sample" "ifc:$IFC_OUT"; do
   LABEL="${MODEL_LABEL%%:*}"
@@ -83,6 +83,7 @@ for MODEL_LABEL in "sample:--sample" "ifc:$IFC_OUT"; do
     'plugin:revcraft-engineering:fea_check {}' \
     'plugin:revcraft-engineering:bem_daylight {"preset":"nycecc2020"}' \
     'plugin:revcraft-engineering:schedule_4d5d {"cci":1.0}' \
+    'plugin:revcraft-engineering:rebar_schedule {"rounding":"ceil25","strict_bs8666":true}' \
     'plugin:revcraft-engineering:engineering_audit {"preset":"nycecc2020","cci":1.0}'; do
     CNAME=$(echo "$CMD" | awk '{print $1}')
     OUT="$("$CLI" run $ARG --cmd "$CMD" 2>&1)"
@@ -92,7 +93,7 @@ for MODEL_LABEL in "sample:--sample" "ifc:$IFC_OUT"; do
     fi
   done
 done
-echo "OK: 8/8 live bimcraft-cli plugin commands PASS."
+echo "OK: 10/10 live bimcraft-cli plugin commands PASS."
 
 echo ">> [6/6] Running live bimcraft-cli MCP stdio discovery & execution smoke..."
 python3 - "$CLI" "$IFC_OUT" "$BIMCRAFT_PLUGINS" << 'EOF'
@@ -116,15 +117,16 @@ proc.stdin.flush()
 
 lc = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_commands", "arguments": {"query": "revcraft-engineering"}}})
 lc_text = lc["result"]["content"][0]["text"]
-for cid in ["fea_check", "bem_daylight", "schedule_4d5d", "engineering_audit"]:
+for cid in ["fea_check", "bem_daylight", "schedule_4d5d", "rebar_schedule", "engineering_audit"]:
     assert f"plugin:revcraft-engineering:{cid}" in lc_text, f"Missing {cid} in MCP list_commands"
 
 ex = rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "execute", "arguments": {"command": "plugin:revcraft-engineering:engineering_audit", "params": {"preset": "nycecc2020", "cci": 1.0}}}})
 assert not ex["result"].get("isError"), ex
 assert "revcraft_engineering_audit" in ex["result"]["content"][0]["text"]
+assert "rebar_schedule" in ex["result"]["content"][0]["text"]
 proc.terminate()
 proc.wait(timeout=5)
-print("OK: live bimcraft-cli MCP discovered all 4 commands & executed engineering_audit.")
+print("OK: live bimcraft-cli MCP discovered all 5 commands & executed engineering_audit.")
 EOF
 
 echo "ALL 6/6 REVCRAFT-STUDIO PLUGIN & IFC ROUND-TRIP GUARDRAILS PASSED."

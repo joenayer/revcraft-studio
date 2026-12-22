@@ -1,6 +1,6 @@
 //! Material-driven structural property and self-weight resolver for RevCraft 3D FEA.
 //!
-//! Maps BIMCraft host material physical properties (`density`, `mass_per_m2`, `grade`)
+//! Maps BIMCraft host material physical properties (`density`, `grade` / `parameters.grade`)
 //! and optional plugin `material_overrides` onto `SafMaterial` entries before running
 //! `solve_saf_fea`, grounded in EN 1992-1-1 (concrete), EN 1993-1-1 (steel), and
 //! EN 338 / EN 14080 (timber).
@@ -18,6 +18,7 @@ struct GradeSpec {
     quality: &'static str,
     default_density_kg_m3: f64,
     e_modulus_mpa: f64,
+    g_modulus_mpa: f64,
     poisson: f64,
     thermal_expansion_per_k: f64,
 }
@@ -29,12 +30,14 @@ pub struct ResolvedMaterialInfo {
     pub grade: String,
     pub density_kg_m3: f64,
     pub e_modulus_mpa: f64,
+    pub g_modulus_mpa: f64,
     pub source: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct MaterialResolutionReport {
     pub materials_applied: Vec<ResolvedMaterialInfo>,
+    pub unknown_grades: Vec<String>,
     pub unfactored_self_weight_kn: f64,
     pub factored_self_weight_kn: f64,
     pub self_weight_factor: f64,
@@ -43,12 +46,13 @@ pub struct MaterialResolutionReport {
 fn lookup_grade_spec(grade: &str) -> Option<GradeSpec> {
     let norm = grade.trim().to_ascii_uppercase().replace(' ', "");
     match norm.as_str() {
-        // EN 1992-1-1 Table 3.1 (Normal-weight reinforced concrete)
+        // EN 1992-1-1 Table 3.1 (Normal-weight reinforced concrete; isotropic G = E / (2*(1+ν)))
         "C20/25" => Some(GradeSpec {
             mat_type: "Concrete",
             quality: "C20/25",
             default_density_kg_m3: 2500.0,
             e_modulus_mpa: 30_000.0,
+            g_modulus_mpa: 12_500.0,
             poisson: 0.2,
             thermal_expansion_per_k: 1.0e-5,
         }),
@@ -57,6 +61,7 @@ fn lookup_grade_spec(grade: &str) -> Option<GradeSpec> {
             quality: "C25/30",
             default_density_kg_m3: 2500.0,
             e_modulus_mpa: 31_000.0,
+            g_modulus_mpa: 12_916.67,
             poisson: 0.2,
             thermal_expansion_per_k: 1.0e-5,
         }),
@@ -65,6 +70,7 @@ fn lookup_grade_spec(grade: &str) -> Option<GradeSpec> {
             quality: "C30/37",
             default_density_kg_m3: 2500.0,
             e_modulus_mpa: 33_000.0,
+            g_modulus_mpa: 13_750.0,
             poisson: 0.2,
             thermal_expansion_per_k: 1.0e-5,
         }),
@@ -73,6 +79,7 @@ fn lookup_grade_spec(grade: &str) -> Option<GradeSpec> {
             quality: "C35/45",
             default_density_kg_m3: 2500.0,
             e_modulus_mpa: 34_000.0,
+            g_modulus_mpa: 14_166.67,
             poisson: 0.2,
             thermal_expansion_per_k: 1.0e-5,
         }),
@@ -81,6 +88,7 @@ fn lookup_grade_spec(grade: &str) -> Option<GradeSpec> {
             quality: "C40/50",
             default_density_kg_m3: 2500.0,
             e_modulus_mpa: 35_000.0,
+            g_modulus_mpa: 14_583.33,
             poisson: 0.2,
             thermal_expansion_per_k: 1.0e-5,
         }),
@@ -89,15 +97,17 @@ fn lookup_grade_spec(grade: &str) -> Option<GradeSpec> {
             quality: "C50/60",
             default_density_kg_m3: 2500.0,
             e_modulus_mpa: 37_000.0,
+            g_modulus_mpa: 15_416.67,
             poisson: 0.2,
             thermal_expansion_per_k: 1.0e-5,
         }),
-        // EN 1993-1-1 (Structural steel)
+        // EN 1993-1-1 §3.2.6 (Structural steel; isotropic G = E / (2*(1+0.3)))
         "S235" => Some(GradeSpec {
             mat_type: "Steel",
             quality: "S235",
             default_density_kg_m3: 7850.0,
             e_modulus_mpa: 210_000.0,
+            g_modulus_mpa: 80_769.23,
             poisson: 0.3,
             thermal_expansion_per_k: 1.2e-5,
         }),
@@ -106,6 +116,7 @@ fn lookup_grade_spec(grade: &str) -> Option<GradeSpec> {
             quality: "S275",
             default_density_kg_m3: 7850.0,
             e_modulus_mpa: 210_000.0,
+            g_modulus_mpa: 80_769.23,
             poisson: 0.3,
             thermal_expansion_per_k: 1.2e-5,
         }),
@@ -114,6 +125,7 @@ fn lookup_grade_spec(grade: &str) -> Option<GradeSpec> {
             quality: "S355",
             default_density_kg_m3: 7850.0,
             e_modulus_mpa: 210_000.0,
+            g_modulus_mpa: 80_769.23,
             poisson: 0.3,
             thermal_expansion_per_k: 1.2e-5,
         }),
@@ -122,6 +134,7 @@ fn lookup_grade_spec(grade: &str) -> Option<GradeSpec> {
             quality: "S420",
             default_density_kg_m3: 7850.0,
             e_modulus_mpa: 210_000.0,
+            g_modulus_mpa: 80_769.23,
             poisson: 0.3,
             thermal_expansion_per_k: 1.2e-5,
         }),
@@ -130,15 +143,17 @@ fn lookup_grade_spec(grade: &str) -> Option<GradeSpec> {
             quality: "S460",
             default_density_kg_m3: 7850.0,
             e_modulus_mpa: 210_000.0,
+            g_modulus_mpa: 80_769.23,
             poisson: 0.3,
             thermal_expansion_per_k: 1.2e-5,
         }),
-        // EN 338 / EN 14080 (Structural softwood & glulam timber)
+        // EN 338 Table 1 / EN 14080 Table 4 (Orthotropic timber: explicit G_mean, not isotropic E/2(1+ν))
         "C16" => Some(GradeSpec {
             mat_type: "Timber",
             quality: "C16",
             default_density_kg_m3: 370.0,
             e_modulus_mpa: 8_000.0,
+            g_modulus_mpa: 500.0,
             poisson: 0.35,
             thermal_expansion_per_k: 0.5e-5,
         }),
@@ -147,6 +162,7 @@ fn lookup_grade_spec(grade: &str) -> Option<GradeSpec> {
             quality: "C24",
             default_density_kg_m3: 420.0,
             e_modulus_mpa: 11_000.0,
+            g_modulus_mpa: 690.0,
             poisson: 0.35,
             thermal_expansion_per_k: 0.5e-5,
         }),
@@ -155,6 +171,7 @@ fn lookup_grade_spec(grade: &str) -> Option<GradeSpec> {
             quality: "GL24h",
             default_density_kg_m3: 420.0,
             e_modulus_mpa: 11_500.0,
+            g_modulus_mpa: 650.0,
             poisson: 0.35,
             thermal_expansion_per_k: 0.5e-5,
         }),
@@ -163,6 +180,7 @@ fn lookup_grade_spec(grade: &str) -> Option<GradeSpec> {
             quality: "GL28h",
             default_density_kg_m3: 460.0,
             e_modulus_mpa: 12_600.0,
+            g_modulus_mpa: 650.0,
             poisson: 0.35,
             thermal_expansion_per_k: 0.5e-5,
         }),
@@ -188,7 +206,7 @@ fn infer_mat_type_from_name(name: &str) -> Option<&'static str> {
     }
 }
 
-fn apply_spec_to_material(mat: &mut SafMaterial, grade: Option<&str>, density: Option<f64>) -> bool {
+fn apply_spec_to_material(mat: &mut SafMaterial, grade: Option<&str>, density: Option<f64>, unknown_grades: &mut Vec<String>) -> bool {
     let mut changed = false;
     if let Some(g) = grade {
         let trimmed = g.trim();
@@ -198,7 +216,7 @@ fn apply_spec_to_material(mat: &mut SafMaterial, grade: Option<&str>, density: O
                 mat.quality = spec.quality.into();
                 mat.e_modulus_mpa = spec.e_modulus_mpa;
                 mat.poisson = spec.poisson;
-                mat.g_modulus_mpa = spec.e_modulus_mpa / (2.0 * (1.0 + spec.poisson));
+                mat.g_modulus_mpa = spec.g_modulus_mpa;
                 mat.thermal_expansion_per_k = spec.thermal_expansion_per_k;
                 if density.is_none() {
                     mat.unit_mass_kg_m3 = spec.default_density_kg_m3;
@@ -206,6 +224,9 @@ fn apply_spec_to_material(mat: &mut SafMaterial, grade: Option<&str>, density: O
                 changed = true;
             } else {
                 mat.quality = trimmed.to_string();
+                if !unknown_grades.iter().any(|u| u.eq_ignore_ascii_case(trimmed)) {
+                    unknown_grades.push(trimmed.to_string());
+                }
                 changed = true;
             }
         }
@@ -230,7 +251,7 @@ fn ensure_material_for_type(saf: &mut SafModel, sources: &mut Vec<&'static str>,
             quality: "C24".into(),
             unit_mass_kg_m3: 420.0,
             e_modulus_mpa: 11_000.0,
-            g_modulus_mpa: 11_000.0 / 2.7,
+            g_modulus_mpa: 690.0,
             poisson: 0.35,
             thermal_expansion_per_k: 0.5e-5,
         };
@@ -269,6 +290,7 @@ pub fn apply_material_properties(
 ) -> MaterialResolutionReport {
     let swf = if self_weight_factor.is_finite() && self_weight_factor >= 0.0 { self_weight_factor } else { 0.0 };
     let mut sources: Vec<&'static str> = vec!["default_saf"; saf.materials.len()];
+    let mut unknown_grades: Vec<String> = Vec::new();
 
     // 1. Apply host BIMCraft materials:
     //    - Object map shape: `{ "materials": { name: { density, grade, parameters } } }` or `{ name: { ... } }`
@@ -309,7 +331,7 @@ pub fn apply_material_properties(
         };
 
         if let Some(idx) = ensure_material_for_type(saf, &mut sources, target_type, name)
-            && apply_spec_to_material(&mut saf.materials[idx], grade, density)
+            && apply_spec_to_material(&mut saf.materials[idx], grade, density, &mut unknown_grades)
         {
             sources[idx] = "host_material";
             let mat_name = saf.materials[idx].name.clone();
@@ -346,7 +368,7 @@ pub fn apply_material_properties(
                 .or(if saf.materials.is_empty() { None } else { Some(0) })
         };
         if let Some(idx) = target_idx
-            && apply_spec_to_material(&mut saf.materials[idx], param_grade, param_density)
+            && apply_spec_to_material(&mut saf.materials[idx], param_grade, param_density, &mut unknown_grades)
         {
             sources[idx] = "param_override";
             let mat_name = saf.materials[idx].name.clone();
@@ -354,8 +376,11 @@ pub fn apply_material_properties(
         }
     }
 
-    // 3. Apply explicit `material_overrides` array if provided
+    // 3. Apply explicit `material_overrides` array if provided (order-independent cross-section rebinding)
     if let Some(arr) = params.get("material_overrides").and_then(Value::as_array) {
+        let mut ov_concrete_name: Option<String> = None;
+        let mut ov_steel_name: Option<String> = None;
+        let mut ov_timber_name: Option<String> = None;
         for item in arr {
             let density = valid_density(item.get("density_kg_m3").or_else(|| item.get("density")));
             let grade = item.get("grade").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
@@ -371,19 +396,32 @@ pub fn apply_material_properties(
                     inferred.and_then(|mt| ensure_material_for_type(saf, &mut sources, mt, by_name.unwrap_or(mt)))
                 });
             if let Some(idx) = target_idx
-                && apply_spec_to_material(&mut saf.materials[idx], grade, density)
+                && apply_spec_to_material(&mut saf.materials[idx], grade, density, &mut unknown_grades)
             {
                 sources[idx] = "param_override";
                 let mat_name = saf.materials[idx].name.clone();
-                if saf.materials[idx].mat_type.eq_ignore_ascii_case("Steel")
-                    && saf.cross_sections.iter().any(|cs| cs.material.starts_with("CONC"))
-                    && arr.len() > 1
-                {
-                    rebind_beam_cross_sections(saf, &mat_name);
-                } else {
-                    rebind_all_cross_sections(saf, &mat_name);
+                if saf.materials[idx].mat_type.eq_ignore_ascii_case("Concrete") {
+                    ov_concrete_name = Some(mat_name);
+                } else if saf.materials[idx].mat_type.eq_ignore_ascii_case("Steel") {
+                    ov_steel_name = Some(mat_name);
+                } else if saf.materials[idx].mat_type.eq_ignore_ascii_case("Timber") {
+                    ov_timber_name = Some(mat_name);
                 }
             }
+        }
+        if let Some(c_name) = &ov_concrete_name {
+            rebind_all_cross_sections(saf, c_name);
+        }
+        if let Some(s_name) = &ov_steel_name {
+            if ov_concrete_name.is_some() {
+                rebind_beam_cross_sections(saf, s_name);
+            } else {
+                rebind_all_cross_sections(saf, s_name);
+            }
+        } else if let Some(t_name) = &ov_timber_name
+            && ov_concrete_name.is_none()
+        {
+            rebind_all_cross_sections(saf, t_name);
         }
     }
 
@@ -411,12 +449,14 @@ pub fn apply_material_properties(
             grade: m.quality.clone(),
             density_kg_m3: (m.unit_mass_kg_m3 * 100.0).round() / 100.0,
             e_modulus_mpa: (m.e_modulus_mpa * 100.0).round() / 100.0,
+            g_modulus_mpa: (m.g_modulus_mpa * 100.0).round() / 100.0,
             source: src,
         })
         .collect();
 
     MaterialResolutionReport {
         materials_applied,
+        unknown_grades,
         unfactored_self_weight_kn: (unfactored_kn * 1000.0).round() / 1000.0,
         factored_self_weight_kn: (factored_kn * 1000.0).round() / 1000.0,
         self_weight_factor: swf,
@@ -622,5 +662,50 @@ mod tests {
         let rep = apply_material_properties(&mut saf, &hostile, &json!({ "density_kg_m3": 0.0 }), 1.35);
         assert!((saf.materials[0].unit_mass_kg_m3 - default_rho).abs() < 1e-6);
         assert_eq!(rep.materials_applied[0].source, "default_saf");
+    }
+
+    #[test]
+    fn timber_uses_en338_en14080_orthotropic_shear_modulus_and_unknown_grades_reported() {
+        let mut saf = sample_frame_saf();
+        let rep = apply_material_properties(&mut saf, &json!({}), &json!({ "grade": "GL24h" }), 1.35);
+        let tm = rep.materials_applied.iter().find(|m| m.mat_type == "Timber").unwrap();
+        assert!((tm.g_modulus_mpa - 650.0).abs() < 1e-6, "EN 14080 GL24h G_mean must be 650 MPa: {}", tm.g_modulus_mpa);
+        assert!(rep.unknown_grades.is_empty());
+
+        let mut saf_c24 = sample_frame_saf();
+        let rep_c24 = apply_material_properties(&mut saf_c24, &json!({}), &json!({ "grade": "C24" }), 1.35);
+        let tm_c24 = rep_c24.materials_applied.iter().find(|m| m.mat_type == "Timber").unwrap();
+        assert!((tm_c24.g_modulus_mpa - 690.0).abs() < 1e-6, "EN 338 C24 G_mean must be 690 MPa: {}", tm_c24.g_modulus_mpa);
+
+        let mut saf_unk = sample_frame_saf();
+        let rep_unk = apply_material_properties(&mut saf_unk, &json!({}), &json!({ "grade": "CUSTOM-X99" }), 1.35);
+        assert_eq!(rep_unk.unknown_grades, vec!["CUSTOM-X99".to_string()]);
+    }
+
+    #[test]
+    fn material_overrides_multi_entry_rebinding_is_order_independent() {
+        let mut saf_a = sample_frame_saf();
+        let params_a = json!({
+            "material_overrides": [
+                { "name": "Concrete", "grade": "C35/45" },
+                { "name": "Steel", "grade": "S355" }
+            ]
+        });
+        let rep_a = apply_material_properties(&mut saf_a, &json!({}), &params_a, 1.35);
+
+        let mut saf_b = sample_frame_saf();
+        let params_b = json!({
+            "material_overrides": [
+                { "name": "Steel", "grade": "S355" },
+                { "name": "Concrete", "grade": "C35/45" }
+            ]
+        });
+        let rep_b = apply_material_properties(&mut saf_b, &json!({}), &params_b, 1.35);
+
+        assert_eq!(
+            saf_a.cross_sections.iter().map(|c| (&c.name, &c.material)).collect::<Vec<_>>(),
+            saf_b.cross_sections.iter().map(|c| (&c.name, &c.material)).collect::<Vec<_>>()
+        );
+        assert!((rep_a.unfactored_self_weight_kn - rep_b.unfactored_self_weight_kn).abs() < 1e-6);
     }
 }
