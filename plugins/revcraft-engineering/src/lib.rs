@@ -6,9 +6,12 @@
 
 #[forbid(unsafe_code)]
 pub mod adapter;
+#[forbid(unsafe_code)]
+pub mod materials;
 
 use adapter::{AdapterSummary, build_bim_model};
 use bimcraft_plugin_sdk::execute;
+use materials::apply_material_properties;
 use revcraft_bim::BimModel;
 use revcraft_bim::bem::{EnvelopePreset, analyze_model_bem, bem_report_to_markdown};
 use revcraft_bim::schedule4d::{schedule_report_to_markdown, synthesize_schedule_from_model};
@@ -22,38 +25,26 @@ fn fetch_category_if_present(counts: &Value, category: &str) -> Result<Vec<Value
         return Ok(Vec::new());
     }
     let mut resp = execute("elements", &json!({ "category": category }))?;
-    Ok(resp
-        .get_mut("elements")
-        .and_then(Value::as_array_mut)
-        .map(std::mem::take)
-        .unwrap_or_default())
+    Ok(resp.get_mut("elements").and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default())
 }
 
 /// Fetches only the minimal required BIMCraft categories (respecting wasmi's 20M fuel budget)
 /// and converts them to a `revcraft_bim::BimModel`.
-fn load_model_from_host(
-    need_structural: bool,
-    need_envelope: bool,
-    include_floors: bool,
-) -> Result<(BimModel, AdapterSummary), String> {
+fn load_model_from_host(need_structural: bool, need_envelope: bool, include_floors: bool) -> Result<(BimModel, AdapterSummary), String> {
     let inspect = execute("inspect", &json!({ "brief": true }))?;
     let counts = inspect.get("counts").unwrap_or(&Value::Null);
 
     // Fetch levels so element level/top_level GUIDs resolve accurately on multi-story models
-    let levels = fetch_category_if_present(&counts, "level")?;
-    let walls = fetch_category_if_present(&counts, "wall")?;
-    let floors = if include_floors {
-        fetch_category_if_present(&counts, "floor")?
-    } else {
-        Vec::new()
-    };
+    let levels = fetch_category_if_present(counts, "level")?;
+    let walls = fetch_category_if_present(counts, "wall")?;
+    let floors = if include_floors { fetch_category_if_present(counts, "floor")? } else { Vec::new() };
 
     let (doors, windows, roofs, rooms) = if need_envelope {
         (
             Vec::new(), // Doors are not required for BEM, Daylight, or 4D/5D CPM (saves wasmi JSON fuel)
-            fetch_category_if_present(&counts, "window")?,
-            fetch_category_if_present(&counts, "roof")?,
-            fetch_category_if_present(&counts, "room")?,
+            fetch_category_if_present(counts, "window")?,
+            fetch_category_if_present(counts, "roof")?,
+            fetch_category_if_present(counts, "room")?,
         )
     } else {
         (Vec::new(), Vec::new(), Vec::new(), Vec::new())
@@ -61,38 +52,19 @@ fn load_model_from_host(
 
     let (columns, beams, footings) = if need_structural {
         (
-            fetch_category_if_present(&counts, "column")?,
-            fetch_category_if_present(&counts, "beam")?,
-            fetch_category_if_present(&counts, "footing")?,
+            fetch_category_if_present(counts, "column")?,
+            fetch_category_if_present(counts, "beam")?,
+            fetch_category_if_present(counts, "footing")?,
         )
     } else {
         (Vec::new(), Vec::new(), Vec::new())
     };
 
-    Ok(build_bim_model(
-        &inspect,
-        &levels,
-        &walls,
-        &doors,
-        &windows,
-        &floors,
-        &roofs,
-        &rooms,
-        &columns,
-        &beams,
-        &footings,
-        need_structural,
-    ))
+    Ok(build_bim_model(&inspect, &levels, &walls, &doors, &windows, &floors, &roofs, &rooms, &columns, &beams, &footings, need_structural))
 }
 
 fn parse_preset(params: &Value) -> EnvelopePreset {
-    match params
-        .get("preset")
-        .and_then(Value::as_str)
-        .unwrap_or("nycecc2020")
-        .to_ascii_lowercase()
-        .as_str()
-    {
+    match params.get("preset").and_then(Value::as_str).unwrap_or("nycecc2020").to_ascii_lowercase().as_str() {
         "ashrae901" | "ashrae" => EnvelopePreset::Ashrae901Zone4A,
         _ => EnvelopePreset::Nycecc2020Zone4A,
     }
@@ -118,25 +90,31 @@ fn parse_pos_param(params: &Value, key: &str, default: f64) -> Result<f64, Strin
     }
 }
 
+/// Resolves host material definitions supplied in `params["host_materials"]` or
+/// `params["materials"]`. We intentionally avoid calling full `inspect {}` or
+/// `assets {"kind": "materials"}` inside the WASM sandbox because their full-project
+/// JSON payloads exceed wasmi's 20M fuel budget on multi-element models, and
+/// `upstream/main`'s `assets` output does not yet carry `density` or `grade`.
+fn extract_host_materials(params: &Value) -> Value {
+    params.get("host_materials").or_else(|| params.get("materials")).cloned().unwrap_or(Value::Null)
+}
+
 fn fea_check(params: &Value) -> Result<Value, String> {
     // Omit floor plate shell triangulation for 1D frame FEA so solves stay well inside wasmi's 20M fuel budget
     let (model, summary) = load_model_from_host(true, false, false)?;
-    let saf = extract_saf_model(&model, 0.05, "Fixed");
+    let mut saf = extract_saf_model(&model, 0.05, "Fixed");
     let beam_udl = parse_non_neg_param(params, "beam_udl_kn_m", 25.0)?;
     let lateral_x = parse_non_neg_param(params, "lateral_x_kn", 25.0)?;
+    let self_weight_factor = parse_non_neg_param(params, "self_weight_factor", 1.35)?;
+    let host_materials = extract_host_materials(params);
+    let mat_report = apply_material_properties(&mut saf, &host_materials, params, self_weight_factor);
     // Auto-disable iterative P-Delta on >14-node frames unless explicitly requested so wasmi stays well under 20M fuel
-    let p_delta = params
-        .get("p_delta")
-        .and_then(Value::as_bool)
-        .unwrap_or(saf.point_connections.len() <= 14);
-    let modal_modes = params
-        .get("modal_modes")
-        .and_then(Value::as_u64)
-        .map_or(0, |n| (n as usize).min(3));
+    let p_delta = params.get("p_delta").and_then(Value::as_bool).unwrap_or(saf.point_connections.len() <= 14);
+    let modal_modes = params.get("modal_modes").and_then(Value::as_u64).map_or(0, |n| (n as usize).min(3));
 
     let opts = FeaLoadOptions {
         beam_udl_kn_m: beam_udl,
-        self_weight_factor: 1.35,
+        self_weight_factor,
         slab_pressure_kpa: 0.0,
         nodal_loads: Vec::new(),
         p_delta,
@@ -147,18 +125,23 @@ fn fea_check(params: &Value) -> Result<Value, String> {
     };
 
     let rep = solve_saf_fea(&saf, &opts).map_err(|e| format!("FEA solver failed: {e}"))?;
-    let md = fea_report_to_markdown(&rep);
+    let mut md = fea_report_to_markdown(&rep);
+    md.push_str(&format!(
+        "\n\n### Structural Materials & Self-Weight\n- **Unfactored 1D Self-Weight:** {:.2} kN\n- **Factored Self-Weight (×{:.2}):** {:.2} kN\n",
+        mat_report.unfactored_self_weight_kn,
+        mat_report.self_weight_factor,
+        mat_report.factored_self_weight_kn,
+    ));
+    for m in &mat_report.materials_applied {
+        md.push_str(&format!(
+            "- **{}** (`{}`): grade `{}`, ρ = {:.1} kg/m³, E = {:.0} MPa _(source: {})_\n",
+            m.name, m.mat_type, m.grade, m.density_kg_m3, m.e_modulus_mpa, m.source
+        ));
+    }
 
     let fundamental_hz = rep.modes.first().map(|m| m.freq_hz);
-    let max_drift_ratio = rep
-        .story_drifts
-        .iter()
-        .map(|s| s.drift_ratio)
-        .fold(0.0_f64, f64::max);
-    let drift_pass = rep
-        .story_drifts
-        .iter()
-        .all(|s| s.drift_ratio <= s.allowable_ratio);
+    let max_drift_ratio = rep.story_drifts.iter().map(|s| s.drift_ratio).fold(0.0_f64, f64::max);
+    let drift_pass = rep.story_drifts.iter().all(|s| s.drift_ratio <= s.allowable_ratio);
 
     Ok(json!({
         "solver": "revcraft_3d_fea",
@@ -172,6 +155,9 @@ fn fea_check(params: &Value) -> Result<Value, String> {
         "max_story_drift_ratio": (max_drift_ratio * 100_000.0).round() / 100_000.0,
         "story_drift_pass": drift_pass,
         "p_delta": rep.p_delta,
+        "unfactored_self_weight_kn": mat_report.unfactored_self_weight_kn,
+        "factored_self_weight_kn": mat_report.factored_self_weight_kn,
+        "materials_applied": mat_report.materials_applied,
         "report": {
             "text": md,
             "format": "markdown"
@@ -213,8 +199,7 @@ fn bem_daylight(params: &Value) -> Result<Value, String> {
 fn schedule_4d5d(params: &Value) -> Result<Value, String> {
     let (model, summary) = load_model_from_host(true, true, true)?;
     let cci = parse_pos_param(params, "cci", 1.0)?;
-    let rep = synthesize_schedule_from_model(&model, cci)
-        .map_err(|e| format!("4D/5D CPM synthesis failed: {e}"))?;
+    let rep = synthesize_schedule_from_model(&model, cci).map_err(|e| format!("4D/5D CPM synthesis failed: {e}"))?;
     let md = schedule_report_to_markdown(&rep);
 
     Ok(json!({
@@ -248,17 +233,19 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
     let bem = analyze_model_bem(&model, preset);
 
     // 2. 4D/5D CPM/EVM (uses floors & roofs before we clear them)
-    let sched = synthesize_schedule_from_model(&model, cci)
-        .map_err(|e| format!("4D/5D CPM synthesis failed: {e}"))?;
+    let sched = synthesize_schedule_from_model(&model, cci).map_err(|e| format!("4D/5D CPM synthesis failed: {e}"))?;
 
     // 3. 3D FEA (1D frame solve in combined audit; clear surface shells in-place to stay well under 20M wasmi fuel)
     model.walls.clear();
     model.floors.clear();
     model.roofs.clear();
-    let saf = extract_saf_model(&model, 0.05, "Fixed");
+    let mut saf = extract_saf_model(&model, 0.05, "Fixed");
+    let self_weight_factor = parse_non_neg_param(params, "self_weight_factor", 1.35)?;
+    let host_materials = extract_host_materials(params);
+    let mat_report = apply_material_properties(&mut saf, &host_materials, params, self_weight_factor);
     let fea_opts = FeaLoadOptions {
         beam_udl_kn_m: 25.0,
-        self_weight_factor: 1.35,
+        self_weight_factor,
         p_delta: false,
         p_delta_max_iters: 1,
         modal_modes: 0,
@@ -270,10 +257,7 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
     let (fea_nodes, fea_members, fea_supports, fea_disp_str, fea_json) = match fea_res {
         Ok(fea) => {
             let disp_mm = (fea.max_displacement_mm * 1000.0).round() / 1000.0;
-            let freq_hz = fea
-                .modes
-                .first()
-                .map(|m| (m.freq_hz * 1000.0).round() / 1000.0);
+            let freq_hz = fea.modes.first().map(|m| (m.freq_hz * 1000.0).round() / 1000.0);
             (
                 fea.node_count,
                 fea.members.len(),
@@ -286,6 +270,9 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
                     "supports": fea.reactions.len(),
                     "max_displacement_mm": disp_mm,
                     "fundamental_freq_hz": freq_hz,
+                    "unfactored_self_weight_kn": mat_report.unfactored_self_weight_kn,
+                    "factored_self_weight_kn": mat_report.factored_self_weight_kn,
+                    "materials_applied": mat_report.materials_applied,
                 }),
             )
         }
@@ -313,6 +300,7 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
          |---|---|---|\n\
          | **3D FEA** (`{}`) | Nodes / Members / Supports | {} / {} / {} |\n\
          | **3D FEA** | Max Displacement / Stability | {} |\n\
+         | **3D FEA** | 1D Self-Weight (Unfactored / ×{:.2}) | {:.2} kN / {:.2} kN |\n\
          | **BEM ({:?})** | Site EUI | {:.2} kWh/m²·yr ({:.2} kBtu/ft²·yr) |\n\
          | **BEM** | Envelope Compliance / WWR | {} / {:.1}% |\n\
          | **BRE Daylight** | Screened Rooms | {} |\n\
@@ -325,6 +313,9 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
         fea_members,
         fea_supports,
         fea_disp_str,
+        mat_report.self_weight_factor,
+        mat_report.unfactored_self_weight_kn,
+        mat_report.factored_self_weight_kn,
         preset,
         bem.site_eui_kwh_m2_yr,
         bem.site_eui_kbtu_ft2_yr,
@@ -411,24 +402,20 @@ mod tests {
             "area_m2": 70.0, "perimeter_m": 34.0, "point": [5000.0, 3500.0], "unbounded_height": 2700.0
         })];
 
-        let (model, summary) = build_bim_model(
-            &inspect, &levels, &walls, &[], &windows, &floors, &roofs, &rooms, &[], &[], &[], true,
-        );
+        let (model, summary) = build_bim_model(&inspect, &levels, &walls, &[], &windows, &floors, &roofs, &rooms, &[], &[], &[], true);
         assert_eq!(summary.structural_mode, "bearing_wall_equivalent");
         assert_eq!(model.walls.len(), 4);
         assert_eq!(model.columns.len(), 4);
         assert_eq!(model.beams.len(), 4);
 
         let saf = extract_saf_model(&model, 0.05, "Fixed");
-        let fea = solve_saf_fea(&saf, &FeaLoadOptions::default())
-            .unwrap_or_else(|e| unreachable!("FEA failed: {e}"));
+        let fea = solve_saf_fea(&saf, &FeaLoadOptions::default()).unwrap_or_else(|e| unreachable!("FEA failed: {e}"));
         assert!(fea.node_count >= 8);
 
         let bem = analyze_model_bem(&model, EnvelopePreset::Nycecc2020Zone4A);
         assert!(bem.site_eui_kwh_m2_yr > 0.0);
 
-        let sched = synthesize_schedule_from_model(&model, 1.0)
-            .unwrap_or_else(|e| unreachable!("CPM failed: {e}"));
+        let sched = synthesize_schedule_from_model(&model, 1.0).unwrap_or_else(|e| unreachable!("CPM failed: {e}"));
         assert!(sched.project_duration_days > 0.0);
         assert!(sched.total_budget_usd > 0.0);
     }

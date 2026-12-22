@@ -1,10 +1,7 @@
 //! Thin, pure-Rust adapter converting BIMCraft host JSON (`inspect` + `elements`)
 //! into a `revcraft_bim::BimModel` in SI meters.
 
-use revcraft_bim::{
-    BimModel, Door, Floor, Foundation, Level, Roof, Room, StructuralBeam, StructuralColumn, Wall,
-    Window,
-};
+use revcraft_bim::{BimModel, Door, Floor, Foundation, Level, Roof, Room, StructuralBeam, StructuralColumn, Wall, Window};
 use revcraft_geom::{Vec2, Vec3, WallCurve};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -39,10 +36,7 @@ pub fn unit_to_meters(unit: &str) -> f64 {
 }
 
 fn f64_field(v: &Value, key: &str, default: f64) -> f64 {
-    v.get(key)
-        .and_then(Value::as_f64)
-        .filter(|x| x.is_finite())
-        .unwrap_or(default)
+    v.get(key).and_then(Value::as_f64).filter(|x| x.is_finite()).unwrap_or(default)
 }
 
 fn str_field<'a>(v: &'a Value, key: &str, default: &'a str) -> &'a str {
@@ -53,26 +47,15 @@ fn vec2_field(v: &Value, key: &str, scale: f64) -> Option<Vec2> {
     let arr = v.get(key)?.as_array()?;
     let x = arr.first()?.as_f64()?;
     let y = arr.get(1)?.as_f64()?;
-    if x.is_finite() && y.is_finite() {
-        Some(Vec2::new(x * scale, y * scale))
-    } else {
-        None
-    }
+    if x.is_finite() && y.is_finite() { Some(Vec2::new(x * scale, y * scale)) } else { None }
 }
 
 fn vec3_field(v: &Value, key: &str, scale: f64, fallback_z_m: f64) -> Option<Vec3> {
     let arr = v.get(key)?.as_array()?;
     let x = arr.first()?.as_f64()?;
     let y = arr.get(1)?.as_f64()?;
-    let z = arr
-        .get(2)
-        .and_then(Value::as_f64)
-        .map_or(fallback_z_m, |zv| zv * scale);
-    if x.is_finite() && y.is_finite() && z.is_finite() {
-        Some(Vec3::new(x * scale, y * scale, z))
-    } else {
-        None
-    }
+    let z = arr.get(2).and_then(Value::as_f64).map_or(fallback_z_m, |zv| zv * scale);
+    if x.is_finite() && y.is_finite() && z.is_finite() { Some(Vec3::new(x * scale, y * scale, z)) } else { None }
 }
 
 fn polygon_field(v: &Value, key: &str, scale: f64) -> Vec<Vec2> {
@@ -84,11 +67,7 @@ fn polygon_field(v: &Value, key: &str, scale: f64) -> Vec<Vec2> {
             let p = pt.as_array()?;
             let x = p.first()?.as_f64()?;
             let y = p.get(1)?.as_f64()?;
-            if x.is_finite() && y.is_finite() {
-                Some(Vec2::new(x * scale, y * scale))
-            } else {
-                None
-            }
+            if x.is_finite() && y.is_finite() { Some(Vec2::new(x * scale, y * scale)) } else { None }
         })
         .collect()
 }
@@ -141,47 +120,26 @@ pub fn build_bim_model(
             level_guid_to_name.insert(guid.to_string(), name.clone());
         }
         let id = model.alloc_id();
-        model.levels.insert(
-            name.clone(),
-            Level {
-                id,
-                name,
-                elevation_m: elev_m,
-            },
-        );
+        model.levels.insert(name.clone(), Level { id, name, elevation_m: elev_m });
     }
 
     // Fallback to inspect.levels if `elements {"category":"level"}` was empty
-    if model.levels.is_empty() {
-        if let Some(arr) = inspect.get("levels").and_then(Value::as_array) {
-            for (idx, lv) in arr.iter().enumerate() {
-                let name = str_field(lv, "name", "Level 1").to_string();
-                let elev_m = f64_field(lv, "elevation", 0.0) * scale;
-                if idx == 0 {
-                    default_level.clone_from(&name);
-                }
-                let id = model.alloc_id();
-                model.levels.insert(
-                    name.clone(),
-                    Level {
-                        id,
-                        name,
-                        elevation_m: elev_m,
-                    },
-                );
+    if model.levels.is_empty()
+        && let Some(arr) = inspect.get("levels").and_then(Value::as_array)
+    {
+        for (idx, lv) in arr.iter().enumerate() {
+            let name = str_field(lv, "name", "Level 1").to_string();
+            let elev_m = f64_field(lv, "elevation", 0.0) * scale;
+            if idx == 0 {
+                default_level.clone_from(&name);
             }
+            let id = model.alloc_id();
+            model.levels.insert(name.clone(), Level { id, name, elevation_m: elev_m });
         }
     }
     if model.levels.is_empty() {
         let id = model.alloc_id();
-        model.levels.insert(
-            default_level.clone(),
-            Level {
-                id,
-                name: default_level.clone(),
-                elevation_m: 0.0,
-            },
-        );
+        model.levels.insert(default_level.clone(), Level { id, name: default_level.clone(), elevation_m: 0.0 });
     }
 
     let level_names: std::collections::BTreeSet<String> = model.levels.keys().cloned().collect();
@@ -211,20 +169,12 @@ pub fn build_bim_model(
             wall_guid_to_name.insert(guid.to_string(), name.clone());
         }
         let level = resolve_level(w, "level");
-        let top_level = w
-            .get("top_level")
-            .and_then(Value::as_str)
-            .and_then(|g| level_guid_to_name.get(g).cloned());
+        let top_level = w.get("top_level").and_then(Value::as_str).and_then(|g| level_guid_to_name.get(g).cloned());
         let height_m = (f64_field(w, "height", 3000.0) * scale).max(0.1);
         let thickness_m = (f64_field(w, "thickness", 200.0) * scale).max(0.05);
         let wall_type = str_field(w, "type", "Basic Wall");
-        let is_curtain = w
-            .get("curtain_wall")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let assembly_type = if wall_type.to_ascii_lowercase().contains("exterior")
-            || thickness_m >= 0.22
-        {
+        let is_curtain = w.get("curtain_wall").and_then(Value::as_bool).unwrap_or(false);
+        let assembly_type = if wall_type.to_ascii_lowercase().contains("exterior") || thickness_m >= 0.22 {
             "Ext_Brick_300".to_string()
         } else {
             "Int_Partition_120".to_string()
@@ -276,10 +226,7 @@ pub fn build_bim_model(
                 width_m: (f64_field(d, "width", 900.0) * scale).max(0.3),
                 height_m: (f64_field(d, "height", 2100.0) * scale).max(0.5),
                 sill_m: (f64_field(d, "sill", 0.0) * scale).max(0.0),
-                swing_left: d
-                    .get("flip_hand")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                swing_left: d.get("flip_hand").and_then(Value::as_bool).unwrap_or(false),
                 fire_rating: String::new(),
                 family_type: str_field(d, "type", "Single Door").to_string(),
                 phase: "New Construction".into(),
@@ -413,18 +360,13 @@ pub fn build_bim_model(
 
     // Columns
     for (idx, col) in columns.iter().enumerate() {
-        let pos = vec2_field(col, "at", scale)
-            .or_else(|| vec2_field(col, "position", scale))
-            .or_else(|| vec2_field(col, "point", scale));
+        let pos = vec2_field(col, "at", scale).or_else(|| vec2_field(col, "position", scale)).or_else(|| vec2_field(col, "point", scale));
         let Some(position) = pos else {
             continue;
         };
         let name = elem_name(col, "Col", idx);
         let base_level = resolve_level(col, "level");
-        let top_level = col
-            .get("top_level")
-            .and_then(Value::as_str)
-            .and_then(|g| level_guid_to_name.get(g).cloned());
+        let top_level = col.get("top_level").and_then(Value::as_str).and_then(|g| level_guid_to_name.get(g).cloned());
         let height_m = (f64_field(col, "height", 3000.0) * scale).max(0.5);
         let width_m = (f64_field(col, "width", 400.0) * scale).max(0.1);
         let depth_m = (f64_field(col, "depth", 400.0) * scale).max(0.1);
@@ -452,28 +394,21 @@ pub fn build_bim_model(
     for (idx, bm) in beams.iter().enumerate() {
         let level = resolve_level(bm, "level");
         let lvl_z = model.levels.get(&level).map_or(3.0, |l| l.elevation_m);
-        let axis_pts = bm
-            .get("axis")
-            .and_then(Value::as_array)
-            .filter(|a| a.len() >= 2)
-            .and_then(|a| {
-                let p0 = a[0].as_array()?;
-                let p1 = a[1].as_array()?;
-                let x0 = p0.first()?.as_f64()?;
-                let y0 = p0.get(1)?.as_f64()?;
-                let z0 = p0.get(2).and_then(Value::as_f64).map_or(lvl_z, |z| z * scale);
-                let x1 = p1.first()?.as_f64()?;
-                let y1 = p1.get(1)?.as_f64()?;
-                let z1 = p1.get(2).and_then(Value::as_f64).map_or(lvl_z, |z| z * scale);
-                if [x0, y0, z0, x1, y1, z1].iter().all(|v| v.is_finite()) {
-                    Some((
-                        Vec3::new(x0 * scale, y0 * scale, z0),
-                        Vec3::new(x1 * scale, y1 * scale, z1),
-                    ))
-                } else {
-                    None
-                }
-            });
+        let axis_pts = bm.get("axis").and_then(Value::as_array).filter(|a| a.len() >= 2).and_then(|a| {
+            let p0 = a[0].as_array()?;
+            let p1 = a[1].as_array()?;
+            let x0 = p0.first()?.as_f64()?;
+            let y0 = p0.get(1)?.as_f64()?;
+            let z0 = p0.get(2).and_then(Value::as_f64).map_or(lvl_z, |z| z * scale);
+            let x1 = p1.first()?.as_f64()?;
+            let y1 = p1.get(1)?.as_f64()?;
+            let z1 = p1.get(2).and_then(Value::as_f64).map_or(lvl_z, |z| z * scale);
+            if [x0, y0, z0, x1, y1, z1].iter().all(|v| v.is_finite()) {
+                Some((Vec3::new(x0 * scale, y0 * scale, z0), Vec3::new(x1 * scale, y1 * scale, z1)))
+            } else {
+                None
+            }
+        });
         let (start, end) = if let Some((s, e)) = axis_pts {
             (s, e)
         } else {
@@ -510,9 +445,7 @@ pub fn build_bim_model(
 
     // Footings
     for (idx, ftg) in footings.iter().enumerate() {
-        let pos = vec2_field(ftg, "at", scale)
-            .or_else(|| vec2_field(ftg, "position", scale))
-            .or_else(|| vec2_field(ftg, "point", scale));
+        let pos = vec2_field(ftg, "at", scale).or_else(|| vec2_field(ftg, "position", scale)).or_else(|| vec2_field(ftg, "point", scale));
         let Some(position) = pos else {
             continue;
         };
@@ -554,18 +487,13 @@ pub fn build_bim_model(
     if synthesize_bearing_frame && model.columns.is_empty() && !model.walls.is_empty() {
         structural_mode = "bearing_wall_equivalent";
         let mut corners: BTreeMap<(i64, i64), (Vec2, String, f64)> = BTreeMap::new();
-        let wall_snapshot: Vec<(Vec2, Vec2, String, f64, f64)> = model
-            .walls
-            .values()
-            .map(|w| (w.start, w.end, w.level.clone(), w.height_m, w.thickness_m))
-            .collect();
+        let wall_snapshot: Vec<(Vec2, Vec2, String, f64, f64)> =
+            model.walls.values().map(|w| (w.start, w.end, w.level.clone(), w.height_m, w.thickness_m)).collect();
 
         for &(s, e, ref lvl, h, _) in &wall_snapshot {
             for p in [s, e] {
                 let key = ((p.x * 100.0).round() as i64, (p.y * 100.0).round() as i64);
-                corners
-                    .entry(key)
-                    .or_insert_with(|| (p, lvl.clone(), h));
+                corners.entry(key).or_insert_with(|| (p, lvl.clone(), h));
             }
         }
         // Create equivalent bearing posts + pad footings at each unique wall junction

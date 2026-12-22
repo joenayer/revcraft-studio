@@ -28,6 +28,30 @@
             "type": "number",
             "description": "Lateral base shear in +X in kN (default 25.0)."
           },
+          "self_weight_factor": {
+            "type": "number",
+            "description": "Load factor applied to material-driven self-weight (default 1.35)."
+          },
+          "grade": {
+            "type": "string",
+            "description": "Optional structural grade override (e.g. C30/37, S355, C24, GL24h)."
+          },
+          "density_kg_m3": {
+            "type": "number",
+            "description": "Optional structural material density override in kg/m³."
+          },
+          "material_overrides": {
+            "type": "array",
+            "description": "Optional list of per-material overrides ({ name?, grade?, density_kg_m3? })."
+          },
+          "host_materials": {
+            "type": "object",
+            "description": "Optional host material library map (e.g. from inspect.materials) with density/grade."
+          },
+          "modal_modes": {
+            "type": "integer",
+            "description": "Number of vibration modes to compute (0 to 3, default 0)."
+          },
           "p_delta": {
             "type": "boolean",
             "description": "Enable iterative P-Delta second-order analysis (default true)."
@@ -91,6 +115,26 @@
           "cci": {
             "type": "number",
             "description": "Construction Cost Index multiplier (default 1.0)."
+          },
+          "self_weight_factor": {
+            "type": "number",
+            "description": "Load factor applied to material-driven self-weight (default 1.35)."
+          },
+          "grade": {
+            "type": "string",
+            "description": "Optional structural grade override (e.g. C30/37, S355, C24, GL24h)."
+          },
+          "density_kg_m3": {
+            "type": "number",
+            "description": "Optional structural material density override in kg/m³."
+          },
+          "material_overrides": {
+            "type": "array",
+            "description": "Optional list of per-material overrides ({ name?, grade?, density_kg_m3? })."
+          },
+          "host_materials": {
+            "type": "object",
+            "description": "Optional host material library map (e.g. from inspect.materials) with density/grade."
           }
         }
       }
