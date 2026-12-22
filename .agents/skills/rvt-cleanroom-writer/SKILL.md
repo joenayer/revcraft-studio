@@ -23,7 +23,12 @@ description: Clean-room pure-Rust .rvt and .rfa binary container writer invarian
 - **`/Global/History`**: Encode canonical UUIDs into 16-byte Microsoft mixed-endian GUIDs per [MS-DTYP §2.3.4.2] (`Data1` u32 LE, `Data2` u16 LE, `Data3` u16 LE, `Data4[0..8]` BE) prefixed with `EPIS`, gzip-compressed.
 - **`/Global/PartitionTable`**: Emit `Workset: <name>` (`.rvt`) or `Partition: <name>` (`.rfa`) lines, rejecting CR/LF/NUL, gzip-compressed.
 - **`/Global/ParameterSet`**: Validate finite values, SI-to-internal-feet conversion (`1 ft = 0.3048 m`, `sq ft`, `cu ft`), and canonical UUIDs for shared parameters.
-- **`/PartAtom` (`.rfa`) & `/TransmissionData`**: Escape all XML attributes/text (`&`, `<`, `>`, `"`, `'`). Validate positive finite solid dimensions (`Extrusion`, `Sweep`, `Revolve` in `(0, 360]`, `Blend`).
+- **`/PartAtom` (`.rfa`), `/ProjectInformation` (`.rvt`), & `/TransmissionData`**: Escape all XML attributes/text (`&`, `<`, `>`, `"`, `'`). Validate positive finite solid dimensions (`Extrusion`, `Sweep`, `Revolve` in `(0, 360]`, `Blend`), dotted numeric OmniClass terms, and valid DEFLATE ZIP framing for `/ProjectInformation` so `bimcraft-rvt::Revit::document_atom()` round-trips both `.rfa` and `.rvt`.
+- **Native `/Partitions/21` Geometry & Type Data (Phase 3)**:
+  - Open element data blocks with `CellList` header (`ff ff ff ff` + `CELL_LIST_TAG` (16) + `01 00 00 00` + id).
+  - Emit release-accurate `VerticalRegionsStructure` compound layer records (`29B` <=2023, `37B` 2024–2025, `41B` 2026+) after framed UTF-16LE type names, plus `OST_Materials` (`-2_000_700`) records and `0x47`/`0x27`-aligned material objects so `bimcraft-rvt::import` resolves real compound types and material names.
+  - Emit native `BoundedLine`/`BoundedArc` wall curves + `WallOrientation` (`WALL_FLIP_ANCHOR`), and `ROOM_NUMBER` (`-1006901`) / `ROOM_NAME` (`-1006900`) room identity blocks.
+- **`/Global/GeometryTable` (`RCGM` v1) & `/Global/FamilyTypeCatalog`**: Encode 3D solids, closed sketch loops with voids, and triangulated B-Rep meshes in internal feet with bounded decoding; encode Revit `ParamName##TYPE##UNITS` Type Catalogs into both `/Global/FamilyTypeCatalog` and companion `.txt` RFC-4180 CSV files.
 - **Error Propagation & Durability**: Never swallow `flate2` write/finish errors. Write files atomically via same-directory unique temp file + `sync_all()` + `rename()`.
 
 ## Verification Bar

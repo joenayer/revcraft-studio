@@ -13,9 +13,15 @@
 #![forbid(unsafe_code)]
 
 pub mod phase2;
+pub mod phase3;
 pub use phase2::{
     FamilyTypeSpec, ParameterEntry, ParameterGroup, ParameterValue, PartAtomSpec, SolidPrimitive, decode_global_history,
     decode_parameter_set, decode_partition_table, format_ms_dtyp_guid, format_revit_unique_id, parse_uuid_to_ms_dtyp, unpage_cfb_stream,
+};
+pub use phase3::{
+    CompoundLayerSpec, CompoundTypeData, FamilyTypeCatalog, GeometryBody, GeometryEntry, LayerFunction, ProjectAtomSpec, RoomIdentitySpec,
+    TypeCatalogColumn, TypeCatalogParamType, TypeCatalogRow, WallCurve, WallGeometrySpec, WallOrientationSpec, decode_geometry_table,
+    decode_type_catalog_csv, decode_type_catalog_stream, encode_geometry_table, encode_project_information_zip, encode_type_catalog_stream,
 };
 
 use std::collections::BTreeSet;
@@ -44,6 +50,7 @@ const MATERIAL_TAG: u16 = 18;
 const KIND_PLACED: u32 = 0xffff_ef7f;
 const KIND_SYMBOL: u32 = 0xffff_8000;
 const KIND_TYPE: u32 = 0xffff_8080;
+const KIND_MATERIAL: u32 = 0xffff_8020;
 
 /// Built-in Revit category IDs (signed 64-bit).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +66,7 @@ pub enum CategoryId {
     Beam,
     Duct,
     Pipe,
+    Material,
     GenericModel,
     Custom(i64),
 }
@@ -77,6 +85,7 @@ impl CategoryId {
             Self::Beam => -2_001_320,
             Self::Duct => -2_008_000,
             Self::Pipe => -2_008_044,
+            Self::Material => -2_000_700,
             Self::GenericModel => -2_000_151,
             Self::Custom(id) => id,
         }
@@ -258,6 +267,12 @@ pub struct RvtWriter {
     pub history_episodes: Vec<String>,
     pub parameters: Vec<ParameterEntry>,
     pub part_atom: Option<PartAtomSpec>,
+    pub compound_types: Vec<CompoundTypeData>,
+    pub wall_geometries: Vec<WallGeometrySpec>,
+    pub room_identities: Vec<RoomIdentitySpec>,
+    pub geometry_entries: Vec<GeometryEntry>,
+    pub family_type_catalog: Option<FamilyTypeCatalog>,
+    pub project_atom: Option<ProjectAtomSpec>,
     pub include_preview: bool,
     pub include_transmission_data: bool,
 }
@@ -265,8 +280,10 @@ pub struct RvtWriter {
 impl RvtWriter {
     /// Start a new `.rvt` project container targeting `release` (e.g., `2024` or `2023`).
     pub fn new_project(release: u32, save_path: impl Into<String>) -> Self {
-        let info = BasicInfoSpec::new(release, DocumentKind::ProjectRvt, save_path);
+        let path_str = save_path.into();
+        let info = BasicInfoSpec::new(release, DocumentKind::ProjectRvt, path_str.clone());
         let default_episode = info.guid.clone();
+        let stem = path_str.rsplit(['/', '\\']).next().unwrap_or("RevCraftProject").trim_end_matches(".rvt").to_string();
         Self {
             kind: DocumentKind::ProjectRvt,
             info,
@@ -278,6 +295,17 @@ impl RvtWriter {
             history_episodes: vec![default_episode],
             parameters: Vec::new(),
             part_atom: None,
+            compound_types: Vec::new(),
+            wall_geometries: Vec::new(),
+            room_identities: Vec::new(),
+            geometry_entries: Vec::new(),
+            family_type_catalog: None,
+            project_atom: Some(ProjectAtomSpec {
+                title: if stem.is_empty() { "RevCraftProject".to_string() } else { stem },
+                updated: "2026-12-22T00:00:00Z".to_string(),
+                product_version: release.to_string(),
+                categories: vec!["Revit Project".to_string()],
+            }),
             include_preview: true,
             include_transmission_data: true,
         }
@@ -311,6 +339,9 @@ impl RvtWriter {
             part_atom: Some(PartAtomSpec {
                 title: if stem.is_empty() { "RevCraftFamily".to_string() } else { stem },
                 category: format!("{category:?}"),
+                updated: Some("2026-12-22T00:00:00Z".to_string()),
+                product_version: Some(release.to_string()),
+                omniclass: None,
                 family_types: vec![FamilyTypeSpec {
                     name: "Standard".to_string(),
                     parameters: vec![
@@ -321,6 +352,12 @@ impl RvtWriter {
                 }],
                 solids: vec![SolidPrimitive::Extrusion { id: "body-1".to_string(), width_m, depth_m, height_m }],
             }),
+            compound_types: Vec::new(),
+            wall_geometries: Vec::new(),
+            room_identities: Vec::new(),
+            geometry_entries: Vec::new(),
+            family_type_catalog: None,
+            project_atom: None,
             include_preview: true,
             include_transmission_data: true,
         };
@@ -369,6 +406,43 @@ impl RvtWriter {
 
     pub fn with_part_atom(&mut self, spec: PartAtomSpec) -> &mut Self {
         self.part_atom = Some(spec);
+        self
+    }
+
+    pub fn add_compound_type(
+        &mut self,
+        id: u32,
+        category: CategoryId,
+        name: impl Into<String>,
+        layers: Vec<CompoundLayerSpec>,
+    ) -> &mut Self {
+        self.types.push(TypeSpec { id, category });
+        self.compound_types.push(CompoundTypeData { type_id: id, name: name.into(), layers });
+        self
+    }
+
+    pub fn add_wall_geometry(&mut self, element_id: u32, curve: WallCurve, orientation: WallOrientationSpec) -> &mut Self {
+        self.wall_geometries.push(WallGeometrySpec { element_id, curve, orientation });
+        self
+    }
+
+    pub fn add_room_identity(&mut self, element_id: u32, number: impl Into<String>, name: impl Into<String>) -> &mut Self {
+        self.room_identities.push(RoomIdentitySpec { element_id, number: number.into(), name: name.into() });
+        self
+    }
+
+    pub fn add_geometry_entry(&mut self, entry: GeometryEntry) -> &mut Self {
+        self.geometry_entries.push(entry);
+        self
+    }
+
+    pub fn with_family_type_catalog(&mut self, catalog: FamilyTypeCatalog) -> &mut Self {
+        self.family_type_catalog = Some(catalog);
+        self
+    }
+
+    pub fn with_project_atom(&mut self, spec: ProjectAtomSpec) -> &mut Self {
+        self.project_atom = Some(spec);
         self
     }
 
@@ -479,6 +553,69 @@ impl RvtWriter {
         if let Some(ref pa) = self.part_atom {
             pa.validate()?;
         }
+        let type_ids: BTreeSet<u32> = self.types.iter().map(|t| t.id).collect();
+        let mat_ids: BTreeSet<u32> = self.materials.iter().map(|m| m.id).collect();
+        let elem_ids: BTreeSet<u32> = self.elements.iter().map(|e| e.id).collect();
+        let mut seen_compound = BTreeSet::new();
+        for ct in &self.compound_types {
+            ct.validate()?;
+            if !type_ids.contains(&ct.type_id) {
+                return Err(WriteError::InvalidField("compound_type.type_id", format!("references unknown type id {}", ct.type_id)));
+            }
+            if !seen_compound.insert(ct.type_id) {
+                return Err(WriteError::DuplicateElementId(ct.type_id));
+            }
+            for layer in &ct.layers {
+                if let Some(mid) = layer.material_id
+                    && !mat_ids.contains(&mid)
+                {
+                    return Err(WriteError::InvalidField("layer.material_id", format!("references unknown material id {mid}")));
+                }
+            }
+        }
+        let mut seen_wall_geom = BTreeSet::new();
+        for wg in &self.wall_geometries {
+            wg.validate()?;
+            if !elem_ids.contains(&wg.element_id) {
+                return Err(WriteError::InvalidField(
+                    "wall_geometry.element_id",
+                    format!("references unknown element id {}", wg.element_id),
+                ));
+            }
+            if !seen_wall_geom.insert(wg.element_id) {
+                return Err(WriteError::DuplicateElementId(wg.element_id));
+            }
+        }
+        let mut seen_rooms = BTreeSet::new();
+        for ri in &self.room_identities {
+            ri.validate()?;
+            if !elem_ids.contains(&ri.element_id) {
+                return Err(WriteError::InvalidField(
+                    "room_identity.element_id",
+                    format!("references unknown element id {}", ri.element_id),
+                ));
+            }
+            if !seen_rooms.insert(ri.element_id) {
+                return Err(WriteError::DuplicateElementId(ri.element_id));
+            }
+        }
+        for ge in &self.geometry_entries {
+            ge.validate()?;
+            if !ids.contains(&ge.element_id) {
+                return Err(WriteError::InvalidField("geometry.element_id", format!("references unknown element id {}", ge.element_id)));
+            }
+            if let Some(mid) = ge.material_id
+                && !mat_ids.contains(&mid)
+            {
+                return Err(WriteError::InvalidField("geometry.material_id", format!("references unknown material id {mid}")));
+            }
+        }
+        if let Some(ref cat) = self.family_type_catalog {
+            cat.validate()?;
+        }
+        if let Some(ref patom) = self.project_atom {
+            patom.validate()?;
+        }
         Ok(())
     }
 
@@ -511,6 +648,14 @@ impl RvtWriter {
             let ps = paged(&phase2::encode_parameter_set(&self.parameters)?);
             file.create_stream("/Global/ParameterSet")?.write_all(&ps)?;
         }
+        if !self.geometry_entries.is_empty() {
+            let gt = paged(&phase3::encode_geometry_table(&self.geometry_entries)?);
+            file.create_stream("/Global/GeometryTable")?.write_all(&gt)?;
+        }
+        if let Some(ref catalog) = self.family_type_catalog {
+            let cat_stream = paged(&phase3::encode_type_catalog_stream(catalog)?);
+            file.create_stream("/Global/FamilyTypeCatalog")?.write_all(&cat_stream)?;
+        }
 
         file.create_storage("/Partitions")?;
         file.create_stream("/Partitions/21")?.write_all(&partition)?;
@@ -518,6 +663,11 @@ impl RvtWriter {
         if let Some(ref pa) = self.part_atom {
             let xml = phase2::encode_part_atom_xml(pa)?;
             file.create_stream("/PartAtom")?.write_all(&xml)?;
+        }
+        if let Some(ref patom) = self.project_atom {
+            let xml = patom.to_xml()?;
+            let zip_bytes = phase3::encode_project_information_zip(&xml)?;
+            file.create_stream("/ProjectInformation")?.write_all(&zip_bytes)?;
         }
         if self.include_preview {
             let preview = encode_clean_room_preview_png(16, 16)?;
@@ -536,33 +686,7 @@ impl RvtWriter {
     /// (temp file in same directory + `sync_all` + `rename`).
     pub fn write_to_path(&self, path: &Path) -> Result<usize, WriteError> {
         let bytes = self.to_bytes()?;
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("revcraft");
-        let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
-        let tmp_path = match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
-            _ => std::path::PathBuf::from(tmp_name),
-        };
-        let write_res = (|| -> std::io::Result<()> {
-            let mut f = std::fs::File::create(&tmp_path)?;
-            f.write_all(&bytes)?;
-            f.sync_all()?;
-            Ok(())
-        })();
-        if let Err(err) = write_res {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(WriteError::Io(err));
-        }
-        if let Err(err) = std::fs::rename(&tmp_path, path) {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(WriteError::Io(err));
-        }
-        Ok(bytes.len())
+        write_bytes_atomically(path, &bytes)
     }
 
     fn encode_element_table(&self) -> Vec<u8> {
@@ -633,7 +757,25 @@ impl RvtWriter {
             }
         }
         for m in &self.materials {
+            let mat_type = TypeSpec { id: m.id, category: CategoryId::Material };
+            if wide {
+                out.extend_from_slice(&encode_type64(&mat_type));
+            } else {
+                out.extend_from_slice(&encode_type32(&mat_type));
+                out.extend_from_slice(&[0x44; 3]);
+            }
+        }
+        for m in &self.materials {
             out.extend_from_slice(&encode_material_object(m, wide));
+        }
+        for ct in &self.compound_types {
+            out.extend_from_slice(&phase3::encode_compound_type_data(ct, self.info.release));
+        }
+        for wg in &self.wall_geometries {
+            out.extend_from_slice(&phase3::encode_wall_geometry_data(wg, self.info.release));
+        }
+        for ri in &self.room_identities {
+            out.extend_from_slice(&phase3::encode_room_identity_data(ri, wide));
         }
         for l in &self.levels {
             out.extend_from_slice(&encode_level_name_block(l, wide));
@@ -642,7 +784,7 @@ impl RvtWriter {
     }
 }
 
-fn wide_utf16(text: &str) -> Vec<u8> {
+pub(crate) fn wide_utf16(text: &str) -> Vec<u8> {
     text.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }
 
@@ -792,9 +934,10 @@ fn encode_level64(l: &LevelSpec) -> Vec<u8> {
 }
 
 fn encode_type64(t: &TypeSpec) -> Vec<u8> {
+    let kind_word = if t.category == CategoryId::Material { KIND_MATERIAL } else { KIND_TYPE };
     let mut f = encode_frame64(t.id.into(), t.category.as_i64(), true, [0.0; 6], &[]);
     f.truncate(0x50);
-    f[0x42..0x46].copy_from_slice(&KIND_TYPE.to_le_bytes());
+    f[0x42..0x46].copy_from_slice(&kind_word.to_le_bytes());
     f.extend_from_slice(&marker()[2..]);
     f.extend_from_slice(&2u32.to_le_bytes());
     f.extend_from_slice(&0u64.to_le_bytes());
@@ -847,6 +990,7 @@ fn encode_level32(l: &LevelSpec) -> Vec<u8> {
 }
 
 fn encode_type32(t: &TypeSpec) -> Vec<u8> {
+    let kind_word = if t.category == CategoryId::Material { KIND_MATERIAL } else { KIND_TYPE };
     let mut f = Vec::new();
     f.extend_from_slice(&t.id.to_le_bytes());
     f.extend_from_slice(&66u32.to_le_bytes());
@@ -856,7 +1000,7 @@ fn encode_type32(t: &TypeSpec) -> Vec<u8> {
     f.extend_from_slice(&[0; 8]);
     f.extend_from_slice(&u32::MAX.to_le_bytes());
     f.extend_from_slice(&[0xff; 4]);
-    f.extend_from_slice(&KIND_TYPE.to_le_bytes());
+    f.extend_from_slice(&kind_word.to_le_bytes());
     f.extend_from_slice(&[0; 10]);
     f.extend_from_slice(&marker()[2..]);
     f.extend_from_slice(&2u32.to_le_bytes());
@@ -901,11 +1045,16 @@ fn encode_level_name_block(l: &LevelSpec, wide: bool) -> Vec<u8> {
 }
 
 fn encode_material_object(m: &MaterialSpec, wide: bool) -> Vec<u8> {
-    let mut b = vec![0x11; 4];
+    let mut b = vec![1, 0, 0, 0];
     if wide {
         b.extend_from_slice(&u64::from(m.id).to_le_bytes());
+        // TAG_AFTER_ID_64 = 0x47 bytes past id_at (id itself is 8 bytes -> 0x47 - 8 = 63 bytes)
+        b.extend_from_slice(&[0u8; 0x47 - 8]);
     } else {
         b.extend_from_slice(&m.id.to_le_bytes());
+        // TAG_AFTER_ID_32 = 0x27 bytes past id_at, ending with [0, 0, 0, 0xff, 0xff, 0xff, 0xff]
+        b.extend_from_slice(&[0u8; 0x27 - 4 - 7]);
+        b.extend_from_slice(&[0, 0, 0, 0xff, 0xff, 0xff, 0xff]);
     }
     b.extend_from_slice(&MATERIAL_TAG.to_le_bytes());
     b.extend_from_slice(&0u32.to_le_bytes());
@@ -1024,6 +1173,36 @@ fn encode_transmission_data(guid: &str, kind: DocumentKind) -> Vec<u8> {
     let mut out = vec![0xff, 0xfe]; // UTF-16LE BOM
     out.extend_from_slice(&wide_utf16(&xml));
     out
+}
+
+pub(crate) fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> Result<usize, WriteError> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("revcraft");
+    let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
+    let tmp_path = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
+        _ => std::path::PathBuf::from(tmp_name),
+    };
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(WriteError::Io(err));
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(WriteError::Io(err));
+    }
+    Ok(bytes.len())
 }
 
 #[cfg(test)]
@@ -1340,6 +1519,9 @@ mod tests {
         fam.with_part_atom(PartAtomSpec {
             title: "ParametricColumn".to_string(),
             category: "Structural Columns".to_string(),
+            updated: Some("2026-12-22T00:00:00Z".to_string()),
+            product_version: Some("2024".to_string()),
+            omniclass: Some("23.15.10.11".to_string()),
             family_types: vec![
                 FamilyTypeSpec {
                     name: "300x300".to_string(),
@@ -1469,8 +1651,15 @@ mod tests {
         assert!(matches!(dangling.to_bytes(), Err(WriteError::InvalidField("parameter.value", _))));
 
         // 3. Illegal XML 1.0 control char in PartAtom must be rejected.
-        let bad_atom =
-            PartAtomSpec { title: "Col\x07umn".to_string(), category: "Columns".to_string(), family_types: vec![], solids: vec![] };
+        let bad_atom = PartAtomSpec {
+            title: "Col\x07umn".to_string(),
+            category: "Columns".to_string(),
+            updated: None,
+            product_version: None,
+            omniclass: None,
+            family_types: vec![],
+            solids: vec![],
+        };
         assert!(matches!(bad_atom.validate(), Err(WriteError::InvalidField("part_atom.title", _))));
 
         // 4. Corrupted gzip CRC32 trailer must be rejected.
@@ -1528,5 +1717,353 @@ mod tests {
         let truncated_paged = vec![0u8; PAGE_PAYLOAD + 4];
         assert!(matches!(unpage_cfb_stream(&truncated_paged), Err(WriteError::InvalidField("paged_stream", _))));
         assert!(matches!(decode_global_history(&truncated_paged), Err(WriteError::InvalidField("paged_stream", _))));
+    }
+
+    #[test]
+    fn phase3_native_geometry_compound_walls_rooms_and_full_bimcraft_import() {
+        for release in [2023u32, 2024, 2026] {
+            let mut proj = RvtWriter::new_project(release, format!("C:\\Projects\\Studio_{release}.rvt"));
+            proj.add_level(LevelSpec::from_meters(100, "Level 1", 0.0).unwrap())
+                .add_level(LevelSpec::from_meters(101, "Level 2", 3.6).unwrap())
+                .add_material(MaterialSpec {
+                    id: 300,
+                    name: "Cast-in-Place Concrete".to_string(),
+                    rgb: Some([170, 175, 180]),
+                    transparency: 0.0,
+                })
+                .add_material(MaterialSpec { id: 301, name: "Rigid Insulation".to_string(), rgb: Some([230, 190, 120]), transparency: 0.0 })
+                .add_material(MaterialSpec {
+                    id: 302,
+                    name: "Gypsum Wall Board".to_string(),
+                    rgb: Some([245, 245, 240]),
+                    transparency: 0.0,
+                })
+                .add_compound_type(
+                    200,
+                    CategoryId::Wall,
+                    "Exterior - Insulated Concrete 300mm",
+                    vec![
+                        CompoundLayerSpec { width_m: 0.20, material_id: Some(300), function: LayerFunction::Structure },
+                        CompoundLayerSpec { width_m: 0.08, material_id: Some(301), function: LayerFunction::Thermal },
+                        CompoundLayerSpec { width_m: 0.02, material_id: Some(302), function: LayerFunction::Finish1 },
+                    ],
+                );
+
+            // 4 enclosed straight walls forming a 6m x 4m room + 1 curved arc wall outside
+            let wall_specs = [
+                (400u32, [0.0, 0.0, 0.0], [6.0, 0.0, 0.0], [-0.15, -0.15, 0.0], [6.15, 0.15, 3.6]),
+                (401u32, [6.0, 0.0, 0.0], [6.0, 4.0, 0.0], [5.85, -0.15, 0.0], [6.15, 4.15, 3.6]),
+                (402u32, [6.0, 4.0, 0.0], [0.0, 4.0, 0.0], [-0.15, 3.85, 0.0], [6.15, 4.15, 3.6]),
+                (403u32, [0.0, 4.0, 0.0], [0.0, 0.0, 0.0], [-0.15, -0.15, 0.0], [0.15, 4.15, 3.6]),
+            ];
+            for (id, start, end, bmin, bmax) in wall_specs {
+                proj.add_element(ElementSpec {
+                    id,
+                    category: CategoryId::Wall,
+                    placed: true,
+                    bbox: FeetBox::from_meters(bmin, bmax).unwrap(),
+                    refs: vec![100, 101, 200],
+                })
+                .add_wall_geometry(id, WallCurve::Line { start_m: start, end_m: end }, WallOrientationSpec::default());
+            }
+            // Curved arc wall (90-degree quarter-circle of radius 2.0m centered at (10, 0, 0))
+            proj.add_element(ElementSpec {
+                id: 404,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox::from_meters([9.85, -0.15, 0.0], [12.15, 2.15, 3.6]).unwrap(),
+                refs: vec![100, 101, 200],
+            })
+            .add_wall_geometry(
+                404,
+                WallCurve::Arc {
+                    centre_m: [10.0, 0.0, 0.0],
+                    radius_m: 2.0,
+                    start_angle_rad: 0.0,
+                    end_angle_rad: std::f64::consts::FRAC_PI_2,
+                    ccw: true,
+                },
+                WallOrientationSpec { location_line: 0, flip: false },
+            )
+            // Room inside the 6m x 4m enclosure
+            .add_element(ElementSpec {
+                id: 500,
+                category: CategoryId::Room,
+                placed: true,
+                bbox: FeetBox::from_meters([0.15, 0.15, 0.0], [5.85, 3.85, 3.6]).unwrap(),
+                refs: vec![100],
+            })
+            .add_room_identity(500, "101", "Living Studio");
+
+            let bytes = proj.to_bytes().unwrap();
+
+            // 1. Verify /ProjectInformation ZIP Atom entry via bimcraft-rvt
+            let mut rvt = Revit::from_bytes(bytes.clone(), Limits::default()).unwrap();
+            let atom = rvt.document_atom().unwrap().expect("expected /ProjectInformation Atom");
+            assert_eq!(atom.title.as_deref(), Some(format!("Studio_{release}").as_str()));
+            assert_eq!(atom.product_version.as_deref(), Some(release.to_string().as_str()));
+            assert_eq!(atom.categories, vec!["Revit Project".to_string()]);
+
+            // 2. Full end-to-end bimcraft_rvt::import() through Model::check!
+            let imported = bimcraft_rvt::import(&bytes, &format!("Studio_{release}.rvt")).unwrap();
+            let walls: Vec<_> = imported
+                .model
+                .elements
+                .values()
+                .filter_map(|e| match e {
+                    bimcraft_core::model::Element::Wall(w) => Some(w),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(walls.len(), 5, "release {release}: expected 5 imported walls (4 straight + 1 arc), skipped={:?}", imported.skipped);
+            let wall_type = imported
+                .model
+                .types
+                .wall
+                .get("Exterior - Insulated Concrete 300mm")
+                .expect("compound wall type should be imported by name");
+            assert_eq!(wall_type.layers.len(), 3);
+            assert!((wall_type.layers[0].thickness - 200.0).abs() < 0.01);
+            assert_eq!(wall_type.layers[0].material, "Cast-in-Place Concrete");
+            assert!((wall_type.layers[1].thickness - 80.0).abs() < 0.01);
+            assert_eq!(wall_type.layers[1].material, "Rigid Insulation");
+            assert!((wall_type.layers[2].thickness - 20.0).abs() < 0.01);
+            assert_eq!(wall_type.layers[2].material, "Gypsum Wall Board");
+
+            // Verify curved wall arc angle (~90 deg)
+            assert!(walls.iter().any(|w| (w.arc - 90.0).abs() < 0.01), "expected 90-deg curved wall");
+
+            // Verify enclosed room imported with exact ROOM_NUMBER and ROOM_NAME
+            let rooms: Vec<_> = imported
+                .model
+                .elements
+                .values()
+                .filter_map(|e| match e {
+                    bimcraft_core::model::Element::Room(r) => Some(r),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(rooms.len(), 1, "release {release}: expected 1 imported room, skipped={:?}", imported.skipped);
+            assert_eq!(rooms[0].number, "101");
+            assert_eq!(rooms[0].name, "Living Studio");
+        }
+    }
+
+    #[test]
+    fn phase3_family_type_catalog_and_omniclass_partatom_round_trip() {
+        let bounds = FeetBox::from_meters([-0.45, -0.05, 0.0], [0.45, 0.05, 2.10]).unwrap();
+        let mut fam = RvtWriter::new_family(2024, "C:\\Families\\SingleFlushDoor.rfa", CategoryId::Door, bounds);
+        let catalog = FamilyTypeCatalog {
+            columns: vec![
+                TypeCatalogColumn::new("Width", TypeCatalogParamType::Length, Some("MILLIMETERS")),
+                TypeCatalogColumn::new("Height", TypeCatalogParamType::Length, Some("MILLIMETERS")),
+                TypeCatalogColumn::new("Fire Rating", TypeCatalogParamType::Other, None),
+            ],
+            rows: vec![
+                TypeCatalogRow {
+                    type_name: "0915 x 2134mm".to_string(),
+                    values: vec!["915".to_string(), "2134".to_string(), "60 min".to_string()],
+                },
+                TypeCatalogRow {
+                    type_name: "1000 x 2134mm, \"Heavy Duty\"".to_string(),
+                    values: vec!["1000".to_string(), "2134".to_string(), "90 min, UL".to_string()],
+                },
+            ],
+        };
+        fam.with_part_atom(PartAtomSpec {
+            title: "SingleFlushDoor".to_string(),
+            category: "Doors".to_string(),
+            updated: Some("2026-12-22T07:30:00Z".to_string()),
+            product_version: Some("2024".to_string()),
+            omniclass: Some("23.30.10.11.11".to_string()),
+            family_types: vec![FamilyTypeSpec {
+                name: "0915 x 2134mm".to_string(),
+                parameters: vec![("Width".to_string(), "length".to_string(), "0.9150 m".to_string())],
+            }],
+            solids: vec![SolidPrimitive::Extrusion { id: "leaf".to_string(), width_m: 0.915, depth_m: 0.045, height_m: 2.134 }],
+        })
+        .with_family_type_catalog(catalog.clone());
+
+        let bytes = fam.to_bytes().unwrap();
+        let mut rfa = Revit::from_bytes(bytes, Limits::default()).unwrap();
+
+        // 1. Verify /PartAtom parses through bimcraft-rvt::Revit::document_atom() including OmniClass
+        let atom = rfa.document_atom().unwrap().expect("expected /PartAtom");
+        assert_eq!(atom.title.as_deref(), Some("SingleFlushDoor"));
+        assert_eq!(atom.updated.as_deref(), Some("2026-12-22T07:30:00Z"));
+        assert_eq!(atom.product_version.as_deref(), Some("2024"));
+        assert_eq!(atom.omniclass.as_deref(), Some("23.30.10.11.11"));
+        assert!(atom.categories.contains(&"Doors".to_string()));
+
+        // 2. Verify /Global/FamilyTypeCatalog embedded stream round-trip
+        let cat_stream = rfa.read_stream("Global/FamilyTypeCatalog").unwrap();
+        let decoded = decode_type_catalog_stream(&cat_stream).unwrap();
+        assert_eq!(decoded, catalog);
+
+        // 3. Verify companion .txt file write & RFC-4180 CSV round-trip
+        let dir = tempfile::tempdir().unwrap();
+        let txt_path = dir.path().join("SingleFlushDoor.txt");
+        let written = catalog.write_txt_to_path(&txt_path).unwrap();
+        assert!(written > 0);
+        let csv_text = std::fs::read_to_string(&txt_path).unwrap();
+        assert!(csv_text.starts_with(",Width##LENGTH##MILLIMETERS,Height##LENGTH##MILLIMETERS,Fire Rating##OTHER##\r\n"));
+        assert_eq!(decode_type_catalog_csv(&csv_text).unwrap(), catalog);
+    }
+
+    #[test]
+    fn phase3_geometry_table_and_negative_validations() {
+        let mut proj = RvtWriter::new_project(2024, "C:\\Projects\\GeomTable.rvt");
+        proj.add_level(LevelSpec::from_meters(100, "Level 1", 0.0).unwrap())
+            .add_material(MaterialSpec {
+                id: 300,
+                name: "Architectural Concrete".to_string(),
+                rgb: Some([180, 180, 180]),
+                transparency: 0.0,
+            })
+            .add_element(ElementSpec {
+                id: 400,
+                category: CategoryId::Floor,
+                placed: true,
+                bbox: FeetBox::from_meters([0.0, 0.0, -0.2], [6.0, 4.0, 0.0]).unwrap(),
+                refs: vec![100],
+            })
+            .add_element(ElementSpec {
+                id: 401,
+                category: CategoryId::GenericModel,
+                placed: true,
+                bbox: FeetBox::from_meters([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]).unwrap(),
+                refs: vec![100],
+            })
+            .add_geometry_entry(GeometryEntry {
+                element_id: 400,
+                material_id: Some(300),
+                body: GeometryBody::SketchLoop {
+                    elevation_m: 0.0,
+                    outer_m: vec![[0.0, 0.0], [6.0, 0.0], [6.0, 4.0], [0.0, 4.0]],
+                    voids_m: vec![vec![[2.0, 1.0], [3.0, 1.0], [3.0, 2.0], [2.0, 2.0]]],
+                },
+            })
+            .add_geometry_entry(GeometryEntry {
+                element_id: 401,
+                material_id: None,
+                body: GeometryBody::TriMesh {
+                    vertices_m: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                    triangles: vec![[0, 1, 2], [0, 1, 3], [1, 2, 3], [2, 0, 3]],
+                },
+            })
+            .add_geometry_entry(GeometryEntry {
+                element_id: 401,
+                material_id: Some(300),
+                body: GeometryBody::Solid(SolidPrimitive::Extrusion {
+                    id: "block-1".to_string(),
+                    width_m: 1.0,
+                    depth_m: 1.0,
+                    height_m: 1.0,
+                }),
+            });
+
+        let bytes = proj.to_bytes().unwrap();
+        let mut rvt = Revit::from_bytes(bytes, Limits::default()).unwrap();
+        let gt_stream = rvt.read_stream("Global/GeometryTable").unwrap();
+        let decoded = decode_geometry_table(&gt_stream).unwrap();
+        assert_eq!(decoded.len(), 3);
+        assert_eq!(decoded[0].element_id, 400);
+        assert_eq!(decoded[0].material_id, Some(300));
+        match &decoded[0].body {
+            GeometryBody::SketchLoop { elevation_m, outer_m, voids_m } => {
+                assert!(elevation_m.abs() < 1e-9);
+                assert_eq!(outer_m.len(), 4);
+                assert_eq!(voids_m.len(), 1);
+                assert!((outer_m[2][0] - 6.0).abs() < 1e-9);
+            }
+            other => panic!("expected SketchLoop, got {other:?}"),
+        }
+        match &decoded[1].body {
+            GeometryBody::TriMesh { vertices_m, triangles } => {
+                assert_eq!(vertices_m.len(), 4);
+                assert_eq!(triangles.len(), 4);
+                assert!((vertices_m[3][2] - 1.0).abs() < 1e-9);
+            }
+            other => panic!("expected TriMesh, got {other:?}"),
+        }
+
+        // Negative validations
+        let bad_mesh = GeometryBody::TriMesh {
+            vertices_m: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            triangles: vec![[0, 1, 1]], // degenerate repeated vertex
+        };
+        assert!(matches!(bad_mesh.validate(), Err(WriteError::InvalidField("mesh.triangles", _))));
+
+        let oob_mesh =
+            GeometryBody::TriMesh { vertices_m: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], triangles: vec![[0, 1, 9]] };
+        assert!(matches!(oob_mesh.validate(), Err(WriteError::InvalidField("mesh.triangles", _))));
+
+        let bad_oc = PartAtomSpec {
+            title: "Bad".to_string(),
+            category: "Doors".to_string(),
+            updated: None,
+            product_version: None,
+            omniclass: Some("not-omniclass".to_string()),
+            family_types: vec![],
+            solids: vec![],
+        };
+        assert!(matches!(bad_oc.validate(), Err(WriteError::InvalidField("part_atom.omniclass", _))));
+        for malformed_oc in [".", "..", "23.", ".30", "23..30"] {
+            let mut spec = bad_oc.clone();
+            spec.omniclass = Some(malformed_oc.to_string());
+            assert!(
+                matches!(spec.validate(), Err(WriteError::InvalidField("part_atom.omniclass", _))),
+                "expected OmniClass `{malformed_oc}` to be rejected"
+            );
+        }
+
+        // Huge coordinates that would overflow feet conversion must be rejected in validate()
+        let huge_sketch =
+            GeometryBody::SketchLoop { elevation_m: 0.0, outer_m: vec![[0.0, 0.0], [f64::MAX, 0.0], [1.0, 1.0]], voids_m: vec![] };
+        assert!(matches!(huge_sketch.validate(), Err(WriteError::InvalidField("sketch.outer_m", _))));
+        let huge_mesh =
+            GeometryBody::TriMesh { vertices_m: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1e9, 0.0]], triangles: vec![[0, 1, 2]] };
+        assert!(matches!(huge_mesh.validate(), Err(WriteError::InvalidField("mesh.vertices_m", _))));
+
+        // Truncated GeometryTable declaring huge vertex count must fail fast without pre-allocating
+        let mut crafted = Vec::new();
+        crafted.extend_from_slice(b"RCGM");
+        crafted.extend_from_slice(&1u16.to_le_bytes());
+        crafted.extend_from_slice(&1u32.to_le_bytes());
+        crafted.extend_from_slice(&401u32.to_le_bytes());
+        crafted.push(0); // no material
+        crafted.push(3); // TriMesh
+        crafted.extend_from_slice(&100_000u32.to_le_bytes()); // declared 100k vertices, 0 bytes follow
+        let crafted_gz = gzip(&crafted).unwrap();
+        assert!(matches!(decode_geometry_table(&crafted_gz), Err(WriteError::InvalidField("GeometryTable", _))));
+
+        // Strict RFC-4180 CSV quoting negative checks
+        assert!(matches!(
+            decode_type_catalog_csv(",Width##BOGUS##MM\r\nT1,900\r\n"),
+            Err(WriteError::InvalidField("FamilyTypeCatalog", _))
+        ));
+        for bad_csv in [
+            ",Width##LENGTH##MILLIMETERS\r\n\"foo\"bar,900\r\n",
+            ",Width##LENGTH##MILLIMETERS\r\nfoo\"bar,900\r\n",
+            ",Width##LENGTH##MILLIMETERS\r\n\"unterminated,900\r\n",
+        ] {
+            assert!(
+                matches!(decode_type_catalog_csv(bad_csv), Err(WriteError::InvalidField("FamilyTypeCatalog", _))),
+                "expected malformed CSV `{bad_csv}` to be rejected"
+            );
+        }
+
+        // Atomic .txt overwrite leaves no temp files behind
+        let dir = tempfile::tempdir().unwrap();
+        let txt_path = dir.path().join("AtomicDoor.txt");
+        std::fs::write(&txt_path, "stale content").unwrap();
+        let cat = FamilyTypeCatalog {
+            columns: vec![TypeCatalogColumn::new("Width", TypeCatalogParamType::Length, Some("MILLIMETERS"))],
+            rows: vec![TypeCatalogRow { type_name: "T1".to_string(), values: vec!["900".to_string()] }],
+        };
+        cat.write_txt_to_path(&txt_path).unwrap();
+        let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(decode_type_catalog_csv(&std::fs::read_to_string(&txt_path).unwrap()).unwrap(), cat);
     }
 }

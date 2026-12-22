@@ -10,5 +10,6 @@ cfb = "0.17"
 flate2 = "1"
 
 [dev-dependencies]
+bimcraft-core = { path = "../../crates/core" }
 bimcraft-rvt = { path = "../../crates/rvt" }
 tempfile = "3"

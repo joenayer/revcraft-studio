@@ -1515,6 +1515,7 @@ dependencies = [
 name = "revcraft-rvt-writer"
 version = "0.1.0"
 dependencies = [
+ "bimcraft-core",
  "bimcraft-rvt",
  "cfb",
  "flate2",

@@ -2,7 +2,7 @@
 
 **Repository:** `joenayer/revcraft-studio` (Private & Proprietary)  
 **Crate:** `proprietary/revcraft-rvt-writer`  
-**Status:** Phase 1 & Phase 2 Core Implemented & Verified (Round-trips through `bimcraft-rvt` & `rvt-binary-forensics` decoders)
+**Status:** Phase 1, Phase 2 & Phase 3 Core Implemented & Verified (Full end-to-end `bimcraft-rvt::import` parametric Walls, Compound WallTypes, Rooms, Materials, `document_atom()`, `GeometryTable`, and `FamilyTypeCatalog`)
 
 ---
 
@@ -26,8 +26,11 @@ A Revit `.rvt` project or `.rfa` family file is an **MS-CFB (OLE2 Compound File 
 | `/Global/History` | Paged gzip (`EPIS` + 16B MS-DTYP GUID) | Episode history GUIDs ([MS-DTYP §2.3.4.2] mixed-endian) for Revit `UniqueId` synthesis (Phase 2). |
 | `/Global/PartitionTable` | Paged gzip (`Workset:` / `Partition:`) | Workset (`.rvt`) and partition (`.rfa`) directory (Phase 2). |
 | `/Global/ParameterSet` | Paged gzip (`RCPS` v1 typed binary) | Clean-room typed built-in & shared parameter table with SI-to-internal-feet conversion (Phase 2). |
-| `/Partitions/21` | Paged 44-byte header + gzip member(s) | Serialized element frames (bounding boxes in feet, category IDs, reference lists), level records + elevation confirmation + name blocks, type/material objects, and geometry/parameter blocks. |
-| `/PartAtom` | UTF-8 Atom XML (`.rfa` families, Phase 2) | Family title, category, `<A:part>` types, `<A:param>` parameters, and `<Extrusion>`/`<Sweep>`/`<Revolve>`/`<Blend>` solids. |
+| `/Global/GeometryTable` | Paged gzip (`RCGM` v1 typed binary) | Clean-room 3D solids (`Extrusion`/`Sweep`/`Revolve`/`Blend`), closed sketch loops with voids, and triangulated B-Rep meshes in internal feet (Phase 3). |
+| `/Global/FamilyTypeCatalog` | Paged gzip UTF-8 RFC-4180 CSV | Revit `ParamName##TYPE##UNITS` Family Type Catalog (also exportable as companion `.txt`) (Phase 3). |
+| `/Partitions/21` | Paged 44-byte header + gzip member(s) | Serialized element frames, `CellList` element-data blocks (native `BoundedLine`/`BoundedArc` wall curves, `WallOrientation`, release-accurate `VerticalRegionsStructure` 29B/37B/41B compound layers, `ROOM_NUMBER`/`ROOM_NAME`), level records, type/material objects (`0x47`/`0x27` aligned). |
+| `/PartAtom` | UTF-8 Atom XML (`.rfa` families, Phase 2/3) | Family title, `<updated>`, `<A:product-version>`, OmniClass `<category term="..."/>`, `<A:part>` types, `<A:param>` parameters, and parametric solids. |
+| `/ProjectInformation` | Single-entry DEFLATE ZIP (`.rvt` projects, Phase 3) | Clean-room ZIP wrapping project Atom XML readable by `bimcraft-rvt::Revit::document_atom()`. |
 | `/RevitPreview4.0` | Clean-room PNG stream (Phase 1 default) | Clean-room generated minimal PNG preview thumbnail (never copied from Autodesk). |
 | `/TransmissionData` | UTF-16LE XML (Phase 1 default) | Clean-room external reference manifest with XML-escaped document GUID. |
 

@@ -143,7 +143,7 @@ pub enum SolidPrimitive {
     Blend { id: String, bottom_width_m: f64, top_width_m: f64, height_m: f64 },
 }
 
-fn check_xml10_text(s: &str, field: &'static str) -> Result<(), WriteError> {
+pub(crate) fn check_xml10_text(s: &str, field: &'static str) -> Result<(), WriteError> {
     if s.chars().any(is_illegal_xml10_char) {
         return Err(WriteError::InvalidField(field, "contains illegal XML 1.0 control character".to_string()));
     }
@@ -214,6 +214,9 @@ pub struct FamilyTypeSpec {
 pub struct PartAtomSpec {
     pub title: String,
     pub category: String,
+    pub updated: Option<String>,
+    pub product_version: Option<String>,
+    pub omniclass: Option<String>,
     pub family_types: Vec<FamilyTypeSpec>,
     pub solids: Vec<SolidPrimitive>,
 }
@@ -228,6 +231,23 @@ impl PartAtomSpec {
             return Err(WriteError::EmptyField("part_atom.category"));
         }
         check_xml10_text(&self.category, "part_atom.category")?;
+        if let Some(ref updated) = self.updated {
+            if updated.trim().is_empty() {
+                return Err(WriteError::EmptyField("part_atom.updated"));
+            }
+            check_xml10_text(updated, "part_atom.updated")?;
+        }
+        if let Some(ref pv) = self.product_version {
+            if pv.trim().is_empty() {
+                return Err(WriteError::EmptyField("part_atom.product_version"));
+            }
+            check_xml10_text(pv, "part_atom.product_version")?;
+        }
+        if let Some(ref oc) = self.omniclass
+            && (!oc.contains('.') || !oc.split('.').all(|seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit())))
+        {
+            return Err(WriteError::InvalidField("part_atom.omniclass", "must be a dotted numeric OmniClass code".to_string()));
+        }
         for ft in &self.family_types {
             if ft.name.trim().is_empty() {
                 return Err(WriteError::EmptyField("family_type.name"));
@@ -547,7 +567,16 @@ pub fn encode_part_atom_xml(spec: &PartAtomSpec) -> Result<Vec<u8>, WriteError> 
     xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n");
     xml.push_str("<entry xmlns=\"http://www.w3.org/2005/Atom\" xmlns:A=\"urn:revcraft:partatom\">\r\n");
     xml.push_str(&format!("  <title>{title}</title>\r\n"));
-    xml.push_str(&format!("  <category>{category}</category>\r\n"));
+    if let Some(ref updated) = spec.updated {
+        xml.push_str(&format!("  <updated>{}</updated>\r\n", xml_escape_attr(updated)));
+    }
+    if let Some(ref pv) = spec.product_version {
+        xml.push_str(&format!("  <A:product-version>{}</A:product-version>\r\n", xml_escape_attr(pv)));
+    }
+    if let Some(ref oc) = spec.omniclass {
+        xml.push_str(&format!("  <category term=\"{}\"/>\r\n", xml_escape_attr(oc)));
+    }
+    xml.push_str(&format!("  <category term=\"{category}\">{category}</category>\r\n"));
     for ft in &spec.family_types {
         let ft_name = xml_escape_attr(&ft.name);
         xml.push_str("  <A:part>\r\n");
@@ -618,7 +647,7 @@ fn inflate_single_gzip_strict(raw_gz: &[u8]) -> Result<Vec<u8>, WriteError> {
     Ok(out)
 }
 
-fn inflate_gzip_bounded(stream: &[u8]) -> Result<Vec<u8>, WriteError> {
+pub(crate) fn inflate_gzip_bounded(stream: &[u8]) -> Result<Vec<u8>, WriteError> {
     if stream.len() < PAGE_PAYLOAD {
         return inflate_single_gzip_strict(stream);
     }
