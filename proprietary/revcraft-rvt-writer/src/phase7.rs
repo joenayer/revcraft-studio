@@ -1621,12 +1621,20 @@ impl RvtWriter {
         }
 
         let elem_cats: BTreeMap<u32, CategoryId> = self.elements.iter().map(|e| (e.id, e.category)).collect();
-        let phase8_elem_ids: BTreeSet<u32> =
-            self.placed_family_geometries.iter().map(|p| p.id).chain(self.direct_geometry_elements.iter().map(|d| d.id)).collect();
+        let extra_phased_ids: BTreeSet<u32> = self
+            .placed_family_geometries
+            .iter()
+            .map(|p| p.id)
+            .chain(self.direct_geometry_elements.iter().map(|d| d.id))
+            .chain(self.rebars.iter().map(|r| r.id))
+            .chain(self.toposurfaces.iter().map(|t| t.id))
+            .chain(self.building_pads.iter().map(|p| p.id))
+            .chain(self.rvt_links.iter().map(|lk| lk.id))
+            .collect();
         let mut phased_elems = BTreeSet::new();
         for ep in &self.element_phases {
             check_id(ep.element_id, "element_phase.element_id")?;
-            if !elem_cats.contains_key(&ep.element_id) && !phase8_elem_ids.contains(&ep.element_id) {
+            if !elem_cats.contains_key(&ep.element_id) && !extra_phased_ids.contains(&ep.element_id) {
                 return Err(WriteError::InvalidField("element_phase.element_id", format!("element {} does not exist", ep.element_id)));
             }
             if !phased_elems.insert(ep.element_id) {

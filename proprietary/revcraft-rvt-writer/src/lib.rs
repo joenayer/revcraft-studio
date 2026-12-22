@@ -6,6 +6,7 @@
 //! - `/Global/ElemTable` (paged global element ID table)
 //! - `/Global/FamilyGeometryCatalog` (paged gzip `RCFG` v1 3D family geometry catalog, Phase 8)
 //! - `/Global/AnnotationScheduleCatalog` (paged gzip `RCAS` v1 schedules, tags & dimensions, Phase 9)
+//! - `/Global/SiteRebarLinkCatalog` (paged gzip `RCSR` v1 rebar, site toposurface, design options, coordinates & links, Phase 10)
 //! - `/Partitions/21+` (paged gzip partitions with 64-bit [2024+] or 32-bit [<=2023] records & native `GElement` 3D meshes)
 //! - `/RevitPreview4.0` (clean-room generated PNG thumbnail)
 //! - `/TransmissionData` (clean-room UTF-16LE XML manifest)
@@ -14,6 +15,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod phase10;
 pub mod phase2;
 pub mod phase3;
 pub mod phase4;
@@ -53,6 +55,12 @@ pub use phase9::{
     EvaluatedSchedule, MAX_ANNOTATION_SCHEDULE_CATALOG_DECOMPRESSED_BYTES, ScheduleAggregate, ScheduleFieldSpec, ScheduleFilterOp,
     ScheduleFilterSpec, ScheduleSortSpec, ScheduleSpec, TagLeaderStyle, TagOrientation, decode_annotation_schedule_catalog,
     encode_annotation_schedule_catalog, tag_category_compatible_with_host, validate_annotation_schedule_catalog,
+};
+pub use phase10::{
+    BuildingPadSpec, DesignOptionSetSpec, DesignOptionSpec, ElementDesignOptionSpec, LinkPositioning,
+    MAX_SITE_REBAR_LINK_CATALOG_DECOMPRESSED_BYTES, ProjectCoordinatesSpec, RebarBarTypeSpec, RebarHookSpec, RebarLayoutRule, RebarSpec,
+    RvtLinkSpec, SiteRebarLinkCatalog, ToposurfaceSpec, compute_pad_cut_fill_m3, decode_site_rebar_link_catalog,
+    encode_site_rebar_link_catalog, rebar_host_category_supported, validate_site_rebar_link_catalog,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -140,6 +148,14 @@ pub enum CategoryId {
     GenericModelTag,
     DuctTag,
     PipeTag,
+    Rebar,
+    Topography,
+    BuildingPad,
+    DesignOptionSet,
+    DesignOption,
+    ProjectBasePoint,
+    SharedBasePoint,
+    RvtLink,
     Custom(i64),
 }
 
@@ -200,6 +216,14 @@ impl CategoryId {
             Self::GenericModelTag => -2_005_013,
             Self::DuctTag => -2_008_003,
             Self::PipeTag => -2_008_047,
+            Self::Rebar => -2_009_000,
+            Self::Topography => -2_001_340,
+            Self::BuildingPad => -2_001_263,
+            Self::DesignOptionSet => -2_006_112,
+            Self::DesignOption => -2_006_114,
+            Self::ProjectBasePoint => -2_001_271,
+            Self::SharedBasePoint => -2_001_272,
+            Self::RvtLink => -2_001_352,
             Self::Custom(id) => id,
         }
     }
@@ -260,6 +284,14 @@ impl CategoryId {
             -2_005_013 => Self::GenericModelTag,
             -2_008_003 => Self::DuctTag,
             -2_008_047 => Self::PipeTag,
+            -2_009_000 => Self::Rebar,
+            -2_001_340 => Self::Topography,
+            -2_001_263 => Self::BuildingPad,
+            -2_006_112 => Self::DesignOptionSet,
+            -2_006_114 => Self::DesignOption,
+            -2_001_271 => Self::ProjectBasePoint,
+            -2_001_272 => Self::SharedBasePoint,
+            -2_001_352 => Self::RvtLink,
             other => Self::Custom(other),
         }
     }
@@ -465,6 +497,15 @@ pub struct RvtWriter {
     pub schedules: Vec<ScheduleSpec>,
     pub annotation_tags: Vec<AnnotationTagSpec>,
     pub dimensions: Vec<DimensionSpec>,
+    pub rebar_bar_types: Vec<RebarBarTypeSpec>,
+    pub rebars: Vec<RebarSpec>,
+    pub toposurfaces: Vec<ToposurfaceSpec>,
+    pub building_pads: Vec<BuildingPadSpec>,
+    pub design_option_sets: Vec<DesignOptionSetSpec>,
+    pub design_options: Vec<DesignOptionSpec>,
+    pub element_design_options: Vec<ElementDesignOptionSpec>,
+    pub project_coordinates: Option<ProjectCoordinatesSpec>,
+    pub rvt_links: Vec<RvtLinkSpec>,
     pub class_tag_overrides: Vec<(u32, u16)>,
     pub partition_assignments: Vec<(u32, u32)>,
     hosted_opening_hosts: Vec<(u32, u32)>,
@@ -522,6 +563,15 @@ impl RvtWriter {
             schedules: Vec::new(),
             annotation_tags: Vec::new(),
             dimensions: Vec::new(),
+            rebar_bar_types: Vec::new(),
+            rebars: Vec::new(),
+            toposurfaces: Vec::new(),
+            building_pads: Vec::new(),
+            design_option_sets: Vec::new(),
+            design_options: Vec::new(),
+            element_design_options: Vec::new(),
+            project_coordinates: None,
+            rvt_links: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -598,6 +648,15 @@ impl RvtWriter {
             schedules: Vec::new(),
             annotation_tags: Vec::new(),
             dimensions: Vec::new(),
+            rebar_bar_types: Vec::new(),
+            rebars: Vec::new(),
+            toposurfaces: Vec::new(),
+            building_pads: Vec::new(),
+            design_option_sets: Vec::new(),
+            design_options: Vec::new(),
+            element_design_options: Vec::new(),
+            project_coordinates: None,
+            rvt_links: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -1193,6 +1252,7 @@ impl RvtWriter {
             &mat_ids,
         )?;
         self.validate_phase9(&mut ids)?;
+        self.validate_phase10(&mut ids)?;
         let grid_ids: BTreeSet<u32> = self.grids.iter().map(|g| g.id).collect();
         let mut seen_part = BTreeSet::new();
         for &(eid, pid) in &self.partition_assignments {
@@ -1266,6 +1326,10 @@ impl RvtWriter {
             let as_stream = paged(&phase9::encode_annotation_schedule_catalog(as_cat)?);
             file.create_stream("/Global/AnnotationScheduleCatalog")?.write_all(&as_stream)?;
         }
+        if let Some(ref srl_cat) = self.site_rebar_link_catalog() {
+            let srl_stream = paged(&phase10::encode_site_rebar_link_catalog(srl_cat)?);
+            file.create_stream("/Global/SiteRebarLinkCatalog")?.write_all(&srl_stream)?;
+        }
 
         file.create_storage("/Partitions")?;
         for (pid, payload) in &partitions {
@@ -1318,6 +1382,20 @@ impl RvtWriter {
         ids.extend(self.schedules.iter().map(|s| s.id));
         ids.extend(self.annotation_tags.iter().map(|t| t.id));
         ids.extend(self.dimensions.iter().map(|d| d.id));
+        ids.extend(self.rebar_bar_types.iter().map(|bt| bt.id));
+        ids.extend(self.rebars.iter().map(|r| r.id));
+        ids.extend(self.toposurfaces.iter().map(|t| t.id));
+        ids.extend(self.building_pads.iter().map(|p| p.id));
+        ids.extend(self.design_option_sets.iter().map(|s| s.id));
+        ids.extend(self.design_options.iter().map(|o| o.id));
+        if let Some(ref pc) = self.project_coordinates {
+            ids.push(pc.project_base_point_id);
+            ids.push(pc.survey_point_id);
+        }
+        for lk in &self.rvt_links {
+            ids.push(lk.id);
+            ids.push(lk.link_type_id);
+        }
         // Pad with 5 deterministic non-colliding sentinel IDs so table record stride inference is unambiguous.
         let existing: BTreeSet<u32> = ids.iter().copied().collect();
         let mut added_sentinels = 0usize;
@@ -1644,6 +1722,175 @@ impl RvtWriter {
                 out.extend_from_slice(&encode_record64(&elem, &[], 100));
             } else {
                 out.extend_from_slice(&encode_record32(&elem, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+
+        // Phase 10: Structural Rebar (`OST_Rebar`), Toposurface (`OST_Topography`), Building Pads
+        // (`OST_BuildingPad`), Design Options (`OST_DesignOptionSets`/`OST_DesignOptions`),
+        // Project Coordinates (`OST_ProjectBasePoint`/`OST_SharedBasePoint`), and Linked Models (`OST_RvtLinks`).
+        let bar_diam_map: BTreeMap<u32, f64> = self.rebar_bar_types.iter().map(|bt| (bt.id, bt.bar_diameter_mm)).collect();
+        let level_elev_m_map: BTreeMap<u32, f64> = self.levels.iter().map(|l| (l.id, l.elevation_feet * METERS_PER_FOOT)).collect();
+        for bt in &self.rebar_bar_types {
+            let out = buckets.entry(22).or_default();
+            let bbox = FeetBox::from_feet([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])?;
+            let elem = ElementSpec { id: bt.id, category: CategoryId::Rebar, placed: false, bbox, refs: Vec::new() };
+            if wide {
+                out.extend_from_slice(&encode_record64(&elem, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&elem, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+            let sn = SymbolNameSpec { symbol_id: bt.id, category: CategoryId::Rebar, name: format!("Rebar Bar: {}", bt.name) };
+            out.extend_from_slice(&phase4::encode_symbol_name_entry(&sn, wide));
+        }
+        for r in &self.rebars {
+            let diam_mm = bar_diam_map.get(&r.bar_type_id).copied().unwrap_or(16.0);
+            let bbox = r.bounds_ft(diam_mm)?;
+            let mut refs = vec![u64::from(r.host_element_id), u64::from(r.bar_type_id)];
+            if let Some(extra_phases) = phase_refs_map.get(&r.id) {
+                refs.extend_from_slice(extra_phases);
+            }
+            refs.sort_unstable();
+            refs.dedup();
+            let elem = ElementSpec { id: r.id, category: CategoryId::Rebar, placed: true, bbox, refs };
+            let out = buckets.entry(r.partition_id.unwrap_or(22)).or_default();
+            if wide {
+                out.extend_from_slice(&encode_record64(&elem, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&elem, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for t in &self.toposurfaces {
+            let bbox = t.bounds_ft()?;
+            let mut refs = Vec::new();
+            if let Some(mid) = t.material_id {
+                refs.push(u64::from(mid));
+            }
+            if let Some(extra_phases) = phase_refs_map.get(&t.id) {
+                refs.extend_from_slice(extra_phases);
+            }
+            refs.sort_unstable();
+            refs.dedup();
+            let elem = ElementSpec { id: t.id, category: CategoryId::Topography, placed: true, bbox, refs };
+            let out = buckets.entry(t.partition_id.unwrap_or(21)).or_default();
+            if wide {
+                out.extend_from_slice(&encode_record64(&elem, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&elem, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for pad in &self.building_pads {
+            let level_elev_m = level_elev_m_map.get(&pad.level_id).copied().unwrap_or(0.0);
+            let bbox = pad.bounds_ft(level_elev_m)?;
+            let mut refs = vec![u64::from(pad.toposurface_id), u64::from(pad.level_id)];
+            if let Some(mid) = pad.material_id {
+                refs.push(u64::from(mid));
+            }
+            if let Some(extra_phases) = phase_refs_map.get(&pad.id) {
+                refs.extend_from_slice(extra_phases);
+            }
+            refs.sort_unstable();
+            refs.dedup();
+            let elem = ElementSpec { id: pad.id, category: CategoryId::BuildingPad, placed: true, bbox, refs };
+            let out = buckets.entry(pad.partition_id.unwrap_or(21)).or_default();
+            if wide {
+                out.extend_from_slice(&encode_record64(&elem, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&elem, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for s in &self.design_option_sets {
+            let out = buckets.entry(21).or_default();
+            let bbox = FeetBox::from_feet([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])?;
+            let elem = ElementSpec { id: s.id, category: CategoryId::DesignOptionSet, placed: false, bbox, refs: Vec::new() };
+            if wide {
+                out.extend_from_slice(&encode_record64(&elem, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&elem, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for o in &self.design_options {
+            let out = buckets.entry(21).or_default();
+            let bbox = FeetBox::from_feet([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])?;
+            let elem = ElementSpec { id: o.id, category: CategoryId::DesignOption, placed: false, bbox, refs: vec![u64::from(o.set_id)] };
+            if wide {
+                out.extend_from_slice(&encode_record64(&elem, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&elem, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        if let Some(ref pc) = self.project_coordinates {
+            let out = buckets.entry(21).or_default();
+            let pbp_bbox = FeetBox::from_meters(
+                [pc.project_base_point_m[0] - 0.5, pc.project_base_point_m[1] - 0.5, pc.project_base_point_m[2] - 0.5],
+                [pc.project_base_point_m[0] + 0.5, pc.project_base_point_m[1] + 0.5, pc.project_base_point_m[2] + 0.5],
+            )?;
+            let pbp_el = ElementSpec {
+                id: pc.project_base_point_id,
+                category: CategoryId::ProjectBasePoint,
+                placed: true,
+                bbox: pbp_bbox,
+                refs: Vec::new(),
+            };
+            let sp_bbox = FeetBox::from_meters(
+                [pc.survey_point_m[0] - 0.5, pc.survey_point_m[1] - 0.5, pc.survey_point_m[2] - 0.5],
+                [pc.survey_point_m[0] + 0.5, pc.survey_point_m[1] + 0.5, pc.survey_point_m[2] + 0.5],
+            )?;
+            let sp_el = ElementSpec {
+                id: pc.survey_point_id,
+                category: CategoryId::SharedBasePoint,
+                placed: true,
+                bbox: sp_bbox,
+                refs: Vec::new(),
+            };
+            for el in [&pbp_el, &sp_el] {
+                if wide {
+                    out.extend_from_slice(&encode_record64(el, &[], 100));
+                } else {
+                    out.extend_from_slice(&encode_record32(el, &[], 100));
+                    out.extend_from_slice(&[0x44; 5]);
+                }
+            }
+        }
+        let mut emitted_link_types: BTreeSet<u32> = BTreeSet::new();
+        for lk in &self.rvt_links {
+            if emitted_link_types.insert(lk.link_type_id) {
+                let type_out = buckets.entry(21).or_default();
+                let type_bbox = FeetBox::from_meters(
+                    [lk.local_bounds_m[0], lk.local_bounds_m[1], lk.local_bounds_m[2]],
+                    [lk.local_bounds_m[3], lk.local_bounds_m[4], lk.local_bounds_m[5]],
+                )?;
+                let type_el =
+                    ElementSpec { id: lk.link_type_id, category: CategoryId::RvtLink, placed: false, bbox: type_bbox, refs: Vec::new() };
+                if wide {
+                    type_out.extend_from_slice(&encode_record64(&type_el, &[], 100));
+                } else {
+                    type_out.extend_from_slice(&encode_record32(&type_el, &[], 100));
+                    type_out.extend_from_slice(&[0x44; 5]);
+                }
+                let sn = SymbolNameSpec { symbol_id: lk.link_type_id, category: CategoryId::RvtLink, name: lk.name.clone() };
+                type_out.extend_from_slice(&phase4::encode_symbol_name_entry(&sn, wide));
+            }
+            let part = lk.partition_id.unwrap_or(21);
+            let out = buckets.entry(part).or_default();
+            let world_bbox = lk.world_bounds_ft()?;
+            let mut refs = vec![u64::from(lk.link_type_id)];
+            if let Some(extra_phases) = phase_refs_map.get(&lk.id) {
+                refs.extend_from_slice(extra_phases);
+            }
+            refs.sort_unstable();
+            refs.dedup();
+            let inst_el = ElementSpec { id: lk.id, category: CategoryId::RvtLink, placed: true, bbox: world_bbox, refs };
+            if wide {
+                out.extend_from_slice(&encode_record64(&inst_el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&inst_el, &[], 100));
                 out.extend_from_slice(&[0x44; 5]);
             }
         }
@@ -7297,5 +7544,418 @@ mod tests {
         let decoded = decode_annotation_schedule_catalog(&unpage_cfb_stream(&paged_buf).unwrap()).unwrap();
         assert_eq!(decoded.dimensions.len(), 7);
         assert_eq!(decoded.dimensions[6].measured_values, vec![-1.25]);
+    }
+
+    #[test]
+    fn phase10_rebar_topo_pad_design_options_coords_and_links_cross_release_roundtrip() {
+        for release in [2023u32, 2024, 2025, 2026] {
+            let mut w = RvtWriter::new_project(release, format!("C:\\Projects\\Phase10_{release}.rvt"));
+            w.add_level(LevelSpec { id: 101, name: "Level 1".into(), elevation_feet: 0.0, building_story: true });
+            w.add_material(MaterialSpec { id: 201, name: "Steel ASTM A615".into(), rgb: Some([120, 120, 128]), transparency: 0.0 });
+            w.add_material(MaterialSpec { id: 202, name: "Site Earth".into(), rgb: Some([130, 105, 78]), transparency: 0.0 });
+            w.add_phase(PhaseSpec { id: 301, name: "Existing".into(), description: String::new() }).unwrap();
+            w.add_phase(PhaseSpec { id: 302, name: "New Construction".into(), description: String::new() }).unwrap();
+            w.add_type(TypeSpec { id: 401, category: CategoryId::StructuralFoundation });
+            w.add_element(ElementSpec {
+                id: 501,
+                category: CategoryId::StructuralFoundation,
+                placed: true,
+                bbox: FeetBox::from_meters([0.0, 0.0, -1.0], [4.0, 4.0, 0.0]).unwrap(),
+                refs: vec![101, 401],
+            });
+            // Two alternative lobby walls in Design Option Set 901
+            w.add_element(ElementSpec {
+                id: 502,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox::from_meters([0.0, 0.0, 0.0], [6.0, 0.25, 3.0]).unwrap(),
+                refs: vec![101],
+            });
+            w.add_element(ElementSpec {
+                id: 503,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox::from_meters([0.0, 2.0, 0.0], [6.0, 2.25, 3.0]).unwrap(),
+                refs: vec![101],
+            });
+
+            // 1. Structural Rebar
+            let bt = RebarBarTypeSpec {
+                id: 601,
+                name: "#5 (16M)".into(),
+                grade: "ASTM A615 Gr 60".into(),
+                bar_diameter_mm: 16.0,
+                standard_bend_diameter_mm: 96.0,
+                standard_hook_bend_diameter_mm: 96.0,
+                material_id: Some(201),
+            };
+            let rb = RebarSpec {
+                id: 602,
+                bar_type_id: 601,
+                host_element_id: 501,
+                centerline_pts_m: vec![[0.1, 0.1, -0.5], [3.9, 0.1, -0.5]],
+                distribution_dir: [0.0, 1.0, 0.0],
+                array_length_m: 3.8,
+                layout: RebarLayoutRule::MaximumSpacing { spacing_mm: 200.0 },
+                start_hook: Some(RebarHookSpec { angle_deg: 90.0, extension_mm: 200.0 }),
+                end_hook: Some(RebarHookSpec { angle_deg: 90.0, extension_mm: 200.0 }),
+                cover_mm: 75.0,
+                partition_id: Some(22),
+            };
+            assert_eq!(rb.bar_count(), 20); // ceil(3800/200) + 1 = 20
+            assert!((rb.single_bar_length_m() - 4.2).abs() < 1e-9);
+            assert!((rb.total_length_m() - 84.0).abs() < 1e-9);
+            let expected_mass = 84.0 * std::f64::consts::PI * 0.008 * 0.008 * 7850.0;
+            assert!((rb.total_steel_mass_kg(16.0) - expected_mass).abs() < 1e-6);
+
+            w.add_rebar_bar_type(bt);
+            w.add_rebar(rb.clone());
+            w.assign_element_phase(602, 302, None).unwrap();
+
+            // 2. Site Toposurface (auto-triangulated tilted plane z = 0.1 * x) + Building Pad
+            let topo = ToposurfaceSpec {
+                id: 701,
+                name: "Brooklyn Lot Survey".into(),
+                points_m: vec![[0.0, 0.0, 0.0], [20.0, 0.0, 2.0], [20.0, 20.0, 2.0], [0.0, 20.0, 0.0], [10.0, 10.0, 1.0]],
+                triangles: Vec::new(), // triggers Bowyer-Watson Delaunay
+                material_id: Some(202),
+                partition_id: Some(21),
+            };
+            let tris = topo.compute_triangles().unwrap();
+            assert_eq!(tris.len(), 4);
+            assert!((topo.projected_area_m2().unwrap() - 400.0).abs() < 1e-6);
+            assert!((topo.surface_area_m2().unwrap() - 400.0 * (1.01_f64).sqrt()).abs() < 1e-6);
+            assert!((topo.sample_elevation_m(10.0, 5.0).unwrap() - 1.0).abs() < 1e-6);
+            assert!(topo.sample_elevation_m(-5.0, 5.0).is_none());
+
+            // Explicit triangles + UTM-scale Bowyer-Watson scale-invariance check
+            let explicit_topo = ToposurfaceSpec {
+                id: 703,
+                name: "Explicit TIN".into(),
+                points_m: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0]],
+                triangles: vec![[0, 1, 2], [0, 2, 3]],
+                material_id: None,
+                partition_id: None,
+            };
+            assert_eq!(explicit_topo.compute_triangles().unwrap(), vec![[0, 1, 2], [0, 2, 3]]);
+            assert!((explicit_topo.surface_area_m2().unwrap() - 100.0).abs() < 1e-9);
+
+            let utm_topo = ToposurfaceSpec {
+                id: 704,
+                name: "UTM Survey".into(),
+                points_m: vec![
+                    [300_000.0, 4_500_000.0, 10.0],
+                    [300_020.0, 4_500_000.0, 12.0],
+                    [300_020.0, 4_500_020.0, 12.0],
+                    [300_000.0, 4_500_020.0, 10.0],
+                    [300_010.0, 4_500_010.0, 11.0],
+                ],
+                triangles: Vec::new(),
+                material_id: None,
+                partition_id: None,
+            };
+            assert_eq!(utm_topo.compute_triangles().unwrap().len(), 4);
+            assert!((utm_topo.sample_elevation_m(300_010.0, 4_500_005.0).unwrap() - 11.0).abs() < 1e-6);
+
+            // Verify all RebarLayoutRule variants + exact-multiple float-epsilon behavior (0.3m / 100mm = 4 bars, not 5)
+            let rb_single = RebarSpec { layout: RebarLayoutRule::Single, array_length_m: 0.0, ..rb.clone() };
+            assert_eq!(rb_single.bar_count(), 1);
+            assert_eq!(rb_single.effective_span_m(), 0.0);
+            let rb_fixed = RebarSpec { layout: RebarLayoutRule::FixedNumber { count: 5 }, ..rb.clone() };
+            assert_eq!(rb_fixed.bar_count(), 5);
+            let rb_nws = RebarSpec { layout: RebarLayoutRule::NumberWithSpacing { count: 4, spacing_mm: 250.0 }, ..rb.clone() };
+            assert_eq!(rb_nws.bar_count(), 4);
+            assert!((rb_nws.effective_span_m() - 0.75).abs() < 1e-9);
+            let rb_eps = RebarSpec { array_length_m: 0.3, layout: RebarLayoutRule::MaximumSpacing { spacing_mm: 100.0 }, ..rb.clone() };
+            assert_eq!(rb_eps.bar_count(), 4);
+
+            let pad = BuildingPadSpec {
+                id: 702,
+                name: "Main Building Pad".into(),
+                toposurface_id: 701,
+                level_id: 101,
+                elevation_offset_m: 1.0,
+                thickness_m: 0.5, // underside at z = 0.5 m
+                boundary_xy_m: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+                material_id: Some(202),
+                partition_id: Some(21),
+            };
+            // On x in [0, 10], topo z = 0.1*x in [0, 1]; underside = 0.5 -> half cut (x in [5,10], avg dz 0.25 -> 12.5 m3),
+            // half fill (x in [0,5], avg dz 0.25 -> 12.5 m3).
+            let (cut_m3, fill_m3) = compute_pad_cut_fill_m3(&topo, &pad, 0.0).unwrap();
+            assert!((cut_m3 - 12.5).abs() < 0.25, "cut={cut_m3}");
+            assert!((fill_m3 - 12.5).abs() < 0.25, "fill={fill_m3}");
+
+            w.add_toposurface(topo);
+            w.add_building_pad(pad);
+
+            // 3. Design Options
+            w.add_design_option_set(DesignOptionSetSpec { id: 801, name: "Lobby Layout".into() });
+            w.add_design_option(DesignOptionSpec { id: 802, set_id: 801, name: "Option A (Primary)".into(), is_primary: true });
+            w.add_design_option(DesignOptionSpec { id: 803, set_id: 801, name: "Option B (Atrium)".into(), is_primary: false });
+            w.assign_element_design_option(ElementDesignOptionSpec { element_id: 502, design_option_id: 802 });
+            w.assign_element_design_option(ElementDesignOptionSpec { element_id: 503, design_option_id: 803 });
+
+            let default_vis = w.elements_visible_for_design_options(&BTreeMap::new()).unwrap();
+            assert!(default_vis.contains(&501)); // Main Model
+            assert!(default_vis.contains(&502)); // Primary Option A
+            assert!(!default_vis.contains(&503)); // Secondary Option B hidden
+
+            let mut opt_b_map = BTreeMap::new();
+            opt_b_map.insert(801, 803);
+            let opt_b_vis = w.elements_visible_for_design_options(&opt_b_map).unwrap();
+            assert!(opt_b_vis.contains(&501));
+            assert!(!opt_b_vis.contains(&502));
+            assert!(opt_b_vis.contains(&503));
+
+            // 4. Project Coordinates + Shared/Internal inverse round-trip
+            let coords = ProjectCoordinatesSpec {
+                project_base_point_id: 901,
+                survey_point_id: 902,
+                project_base_point_m: [10.0, 20.0, 0.0],
+                survey_point_m: [0.0, 0.0, 0.0],
+                shared_origin_easting_m: 300_000.0,
+                shared_origin_northing_m: 4_500_000.0,
+                shared_origin_elevation_m: 12.5,
+                angle_to_true_north_deg: 30.0,
+                crs_epsg: Some(2263),
+                site_name: "Brooklyn Survey".into(),
+            };
+            let sample_int = [12.34, -56.78, 9.5];
+            let shared = coords.internal_to_shared_m(sample_int);
+            let back = coords.shared_to_internal_m(shared);
+            for k in 0..3 {
+                assert!((back[k] - sample_int[k]).abs() < 1e-9);
+            }
+            w.set_project_coordinates(coords);
+
+            // 5. Linked Revit Model
+            let link = RvtLinkSpec {
+                id: 1001,
+                link_type_id: 1002,
+                name: "Structural_Core.rvt".into(),
+                relative_path: "links/Structural_Core.rvt".into(),
+                positioning: LinkPositioning::BySharedCoordinates,
+                transform: Transform3D::from_yaw_deg_m([5.0, 10.0, 0.0], 90.0, false).unwrap(),
+                local_bounds_m: [0.0, 0.0, 0.0, 10.0, 4.0, 12.0],
+                pinned: true,
+                room_bounding: true,
+                partition_id: Some(23),
+            };
+            w.add_rvt_link(link);
+
+            let bytes = w.to_bytes().unwrap();
+
+            // Verify bimcraft-rvt opens the container cleanly and sees the rebar + site + link categories
+            let mut revit = Revit::from_bytes(bytes.clone(), Limits::default()).unwrap();
+            let inv = revit.inventory().unwrap();
+            let inv_ids: BTreeSet<u32> = inv.elements.iter().map(|e| e.id).collect();
+            for expected_id in [602u32, 701, 702, 901, 902, 1001] {
+                assert!(inv_ids.contains(&expected_id), "release {release}: missing element id {expected_id}");
+            }
+            assert!(
+                inv.elements.iter().any(|e| e.id == 602 && e.category == CategoryId::Rebar.as_i64()),
+                "release {release}: rebar category mismatch"
+            );
+
+            // Verify lossless /Global/SiteRebarLinkCatalog (RCSR v1) round-trip
+            let mut cfb_doc = cfb::CompoundFile::open(Cursor::new(&bytes)).unwrap();
+            let mut paged_buf = Vec::new();
+            std::io::Read::read_to_end(&mut cfb_doc.open_stream("/Global/SiteRebarLinkCatalog").unwrap(), &mut paged_buf).unwrap();
+            let decoded = decode_site_rebar_link_catalog(&unpage_cfb_stream(&paged_buf).unwrap()).unwrap();
+            assert_eq!(decoded, w.site_rebar_link_catalog().unwrap());
+        }
+    }
+
+    #[test]
+    fn phase10_negative_and_adversarial_rcsr_validation_tests() {
+        // 1. Rebar negative checks: bad host category, non-unit distribution_dir, zero array_length for FixedNumber, partition_id < 21
+        let mut w = RvtWriter::new_project(2025, "C:\\Projects\\Neg10.rvt");
+        w.add_level(LevelSpec { id: 101, name: "L1".into(), elevation_feet: 0.0, building_story: true });
+        w.add_element(ElementSpec {
+            id: 501,
+            category: CategoryId::Room, // NOT rebar-hostable
+            placed: true,
+            bbox: FeetBox::from_meters([0.0, 0.0, 0.0], [4.0, 4.0, 3.0]).unwrap(),
+            refs: vec![101],
+        });
+        w.add_rebar_bar_type(RebarBarTypeSpec {
+            id: 601,
+            name: "#4".into(),
+            grade: "Gr 60".into(),
+            bar_diameter_mm: 12.7,
+            standard_bend_diameter_mm: 76.2,
+            standard_hook_bend_diameter_mm: 76.2,
+            material_id: None,
+        });
+        let base_rebar = RebarSpec {
+            id: 602,
+            bar_type_id: 601,
+            host_element_id: 501,
+            centerline_pts_m: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+            distribution_dir: [0.0, 1.0, 0.0],
+            array_length_m: 1.0,
+            layout: RebarLayoutRule::FixedNumber { count: 4 },
+            start_hook: None,
+            end_hook: None,
+            cover_mm: 40.0,
+            partition_id: None,
+        };
+        assert!(RebarSpec { distribution_dir: [0.0, 2.0, 0.0], ..base_rebar.clone() }.validate().is_err());
+        assert!(RebarSpec { array_length_m: 0.0, ..base_rebar.clone() }.validate().is_err());
+        assert!(RebarSpec { partition_id: Some(20), ..base_rebar.clone() }.validate().is_err());
+        w.add_rebar(base_rebar);
+        assert!(w.to_bytes().is_err(), "Room must not host Rebar");
+
+        // 2. Toposurface collinear points rejected; BuildingPad self-intersecting bowtie rejected
+        let collinear_topo = ToposurfaceSpec {
+            id: 701,
+            name: "Collinear".into(),
+            points_m: vec![[0.0, 0.0, 0.0], [5.0, 0.0, 1.0], [10.0, 0.0, 2.0]],
+            triangles: Vec::new(),
+            material_id: None,
+            partition_id: None,
+        };
+        assert!(collinear_topo.validate().is_err());
+
+        let bowtie_pad = BuildingPadSpec {
+            id: 702,
+            name: "Bowtie".into(),
+            toposurface_id: 701,
+            level_id: 101,
+            elevation_offset_m: 0.0,
+            thickness_m: 0.3,
+            boundary_xy_m: vec![[0.0, 0.0], [4.0, 4.0], [4.0, 0.0], [0.0, 4.0]],
+            material_id: None,
+            partition_id: None,
+        };
+        assert!(bowtie_pad.validate().is_err());
+
+        // 3. Design Option Set with empty options, 0 primaries, or 2 primaries rejected; invalid active_options rejected
+        let empty_set = SiteRebarLinkCatalog {
+            design_option_sets: vec![DesignOptionSetSpec { id: 801, name: "EmptySet".into() }],
+            ..Default::default()
+        };
+        assert!(validate_site_rebar_link_catalog(&empty_set).is_err());
+
+        let zero_primaries = SiteRebarLinkCatalog {
+            design_option_sets: vec![DesignOptionSetSpec { id: 801, name: "Facade".into() }],
+            design_options: vec![DesignOptionSpec { id: 802, set_id: 801, name: "A".into(), is_primary: false }],
+            ..Default::default()
+        };
+        assert!(validate_site_rebar_link_catalog(&zero_primaries).is_err());
+
+        let two_primaries = SiteRebarLinkCatalog {
+            design_option_sets: vec![DesignOptionSetSpec { id: 801, name: "Facade".into() }],
+            design_options: vec![
+                DesignOptionSpec { id: 802, set_id: 801, name: "A".into(), is_primary: true },
+                DesignOptionSpec { id: 803, set_id: 801, name: "B".into(), is_primary: true },
+            ],
+            ..Default::default()
+        };
+        assert!(validate_site_rebar_link_catalog(&two_primaries).is_err());
+
+        let mut bad_vis_map = BTreeMap::new();
+        bad_vis_map.insert(801, 999);
+        assert!(w.elements_visible_for_design_options(&bad_vis_map).is_err());
+
+        // 4. RvtLink path traversal (`../`), dot segment (`./`), URI scheme (`file://`), and absolute paths rejected
+        let bad_link = RvtLinkSpec {
+            id: 1001,
+            link_type_id: 1002,
+            name: "Evil.rvt".into(),
+            relative_path: "../secret/Evil.rvt".into(),
+            positioning: LinkPositioning::OriginToInternalOrigin,
+            transform: Transform3D::identity(),
+            local_bounds_m: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            pinned: false,
+            room_bounding: false,
+            partition_id: None,
+        };
+        assert!(bad_link.validate().is_err());
+        assert!(RvtLinkSpec { relative_path: "C:\\secret\\Evil.rvt".into(), ..bad_link.clone() }.validate().is_err());
+        assert!(RvtLinkSpec { relative_path: "file:///etc/passwd".into(), ..bad_link.clone() }.validate().is_err());
+        assert!(RvtLinkSpec { relative_path: "./links/Model.rvt".into(), ..bad_link.clone() }.validate().is_err());
+
+        // 5. Adversarial RCSR binary decoder tests: bad magic, bad version, truncated, trailing byte,
+        //    invalid bool, invalid Option tag, invalid UTF-8, invalid RebarLayoutRule/LinkPositioning enum tags,
+        //    NaN float, and 16 MiB gzip bomb
+        assert!(decode_site_rebar_link_catalog(&gzip(b"NOPE\x01\x00\x00\x00").unwrap()).is_err());
+        assert!(decode_site_rebar_link_catalog(&gzip(b"RCSR\x02\x00\x00\x00").unwrap()).is_err());
+        assert!(decode_site_rebar_link_catalog(&gzip(b"RCSR\x01\x00").unwrap()).is_err());
+
+        let valid_cat = SiteRebarLinkCatalog {
+            rebar_bar_types: vec![RebarBarTypeSpec {
+                id: 601,
+                name: "#5".into(),
+                grade: "Gr 60".into(),
+                bar_diameter_mm: 16.0,
+                standard_bend_diameter_mm: 96.0,
+                standard_hook_bend_diameter_mm: 96.0,
+                material_id: None,
+            }],
+            rebars: vec![RebarSpec {
+                id: 602,
+                bar_type_id: 601,
+                host_element_id: 501,
+                centerline_pts_m: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+                distribution_dir: [0.0, 1.0, 0.0],
+                array_length_m: 1.0,
+                layout: RebarLayoutRule::Single,
+                start_hook: None,
+                end_hook: None,
+                cover_mm: 40.0,
+                partition_id: None,
+            }],
+            design_option_sets: vec![DesignOptionSetSpec { id: 801, name: "Set1".into() }],
+            design_options: vec![DesignOptionSpec { id: 802, set_id: 801, name: "Opt1".into(), is_primary: true }],
+            rvt_links: vec![RvtLinkSpec { relative_path: "links/Core.rvt".into(), ..bad_link }],
+            ..Default::default()
+        };
+        let valid_gz = encode_site_rebar_link_catalog(&valid_cat).unwrap();
+        let mut raw_valid = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&valid_gz[..]), &mut raw_valid).unwrap();
+
+        let mut with_trailing = raw_valid.clone();
+        with_trailing.push(0xAA);
+        assert!(decode_site_rebar_link_catalog(&gzip(&with_trailing).unwrap()).is_err());
+
+        // Invalid bool tag on `is_primary` right after "Opt1"
+        let opt1_pos = raw_valid.windows(4).position(|w| w == b"Opt1").unwrap();
+        let mut bad_bool = raw_valid.clone();
+        bad_bool[opt1_pos + 4] = 2;
+        assert!(decode_site_rebar_link_catalog(&gzip(&bad_bool).unwrap()).is_err());
+
+        // Invalid UTF-8 bytes in "Opt1"
+        let mut bad_utf8 = raw_valid.clone();
+        bad_utf8[opt1_pos] = 0xFF;
+        assert!(decode_site_rebar_link_catalog(&gzip(&bad_utf8).unwrap()).is_err());
+
+        // Invalid Option tag on `project_coordinates` (right after 4-byte element_design_options count = 0 after Opt1 + is_primary)
+        let mut bad_opt = raw_valid.clone();
+        bad_opt[opt1_pos + 5 + 4] = 2;
+        assert!(decode_site_rebar_link_catalog(&gzip(&bad_opt).unwrap()).is_err());
+
+        // Invalid LinkPositioning enum tag right after "links/Core.rvt"
+        let link_pos = raw_valid.windows(14).position(|w| w == b"links/Core.rvt").unwrap();
+        let mut bad_link_pos = raw_valid.clone();
+        bad_link_pos[link_pos + 14] = 99;
+        assert!(decode_site_rebar_link_catalog(&gzip(&bad_link_pos).unwrap()).is_err());
+
+        // Invalid RebarLayoutRule tag + NaN bar_diameter_mm right after "Gr 60"
+        let gr_pos = raw_valid.windows(5).position(|w| w == b"Gr 60").unwrap();
+        let mut bad_nan = raw_valid.clone();
+        bad_nan[gr_pos + 5..gr_pos + 13].copy_from_slice(&f64::NAN.to_le_bytes());
+        assert!(decode_site_rebar_link_catalog(&gzip(&bad_nan).unwrap()).is_err());
+
+        // RebarLayoutRule tag sits after: bar_type (3*8B floats + 1B None material_id) + 4B rebar count + 3*4B ids + 4B pt count + 2*24B pts + 24B dir + 8B array_len
+        let layout_tag_pos = gr_pos + 5 + 24 + 1 + 4 + 12 + 4 + 48 + 24 + 8;
+        let mut bad_layout = raw_valid;
+        bad_layout[layout_tag_pos] = 99;
+        assert!(decode_site_rebar_link_catalog(&gzip(&bad_layout).unwrap()).is_err());
+
+        // 16 MiB + 1 byte gzip bomb rejected
+        let bomb = vec![0u8; MAX_SITE_REBAR_LINK_CATALOG_DECOMPRESSED_BYTES + 1024];
+        assert!(decode_site_rebar_link_catalog(&gzip(&bomb).unwrap()).is_err());
     }
 }
