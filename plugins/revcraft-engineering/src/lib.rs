@@ -14,8 +14,8 @@ use adapter::{AdapterSummary, build_bim_model, populate_mep_elements, populate_s
 use bimcraft_plugin_sdk::execute;
 use materials::apply_material_properties;
 use revcraft_bim::analysis::{
-    CodeComplianceReport, CodeSeverity, HeatFlowDirection, ThermalReport, check_building_code, code_report_to_sarif, compute_qto,
-    compute_thermal_properties, qto_to_csv, qto_to_markdown,
+    CodeComplianceReport, CodeSeverity, HeatFlowDirection, MepSection, ThermalReport, check_building_code, code_report_to_sarif,
+    compute_qto, compute_thermal_properties, qto_to_csv, qto_to_markdown, size_mep_segment,
 };
 use revcraft_bim::bbs::{RoundingMode, bbs_to_csv, bbs_to_markdown, generate_bbs_for_model};
 use revcraft_bim::bem::{EnvelopePreset, analyze_model_bem, bem_report_to_markdown};
@@ -30,6 +30,7 @@ use revcraft_bim::structural_code::{
     structural_report_to_markdown,
 };
 use revcraft_bim::{BimModel, Category, CompoundAssembly, CompoundLayer, LayerFunction};
+use revcraft_formats::dxf::export_dxf;
 use revcraft_formats::fea::{FeaLoadOptions, fea_report_to_markdown, solve_saf_fea};
 use revcraft_formats::saf::{extract_saf_model, saf_to_csv_bundle, saf_to_markdown};
 use revcraft_formats::svg::{draw_floor_plan_svg, draw_hlr_section_svg};
@@ -1631,6 +1632,219 @@ fn parametric_formula_solver(params: &Value) -> Result<Value, String> {
     }))
 }
 
+const MAX_DXF_BYTES: usize = 2 * 1024 * 1024;
+
+fn validate_dxf_plan_params(params: &Value) -> Result<Option<String>, String> {
+    match params.get("level") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let s = v.as_str().ok_or_else(|| format!("Invalid `level`: expected string, got {v}"))?.trim();
+            let char_len = s.chars().count();
+            if char_len > 128 {
+                return Err(format!("Invalid `level`: length {char_len} exceeds 128 chars"));
+            }
+            Ok(if s.is_empty() { None } else { Some(s.to_string()) })
+        }
+    }
+}
+
+#[inline(never)]
+fn dxf_plan_export(params: &Value) -> Result<Value, String> {
+    let level_filter = validate_dxf_plan_params(params)?;
+    let inspect = execute("inspect", &json!({ "brief": true }))?;
+    let counts = inspect.get("counts").unwrap_or(&Value::Null);
+    let levels = fetch_category_if_present(counts, "level", None)?;
+    let walls = fetch_category_if_present(counts, "wall", None)?;
+    let windows = fetch_category_if_present(counts, "window", None)?;
+    let doors = fetch_category_if_present(counts, "door", None)?;
+    let rooms = fetch_category_if_present(counts, "room", None)?;
+    let columns = fetch_category_if_present(counts, "column", None)?;
+    let (model, _) = build_bim_model(&inspect, &levels, &walls, &windows, &doors, &[], &[], &rooms, &columns, &[], &[], false);
+
+    let mut warnings = Vec::new();
+    let matched_level = level_filter.as_deref().map(|lf| {
+        let matched = model.levels.values().any(|l| l.name.eq_ignore_ascii_case(lf));
+        if !matched {
+            warnings.push(format!("Level filter `{lf}` did not match any level in model"));
+        }
+        matched
+    });
+
+    let dxf = export_dxf(&model, level_filter.as_deref());
+    if dxf.len() > MAX_DXF_BYTES {
+        return Err(format!(
+            "DXF output ({} bytes) exceeds {} byte limit; pass a `level` filter to export a single floor",
+            dxf.len(),
+            MAX_DXF_BYTES
+        ));
+    }
+    let line_count = dxf.lines().count();
+
+    Ok(json!({
+        "solver": "revcraft_dxf_plan_export",
+        "project": model.project_name,
+        "level_filter": level_filter,
+        "matched_level": matched_level,
+        "dxf_bytes": dxf.len(),
+        "line_count": line_count,
+        "model_element_counts": {
+            "levels": model.levels.len(),
+            "walls": model.walls.len(),
+            "windows": model.windows.len(),
+            "doors": model.doors.len(),
+            "rooms": model.rooms.len(),
+            "columns": model.columns.len(),
+        },
+        "warnings": warnings,
+        "report": {
+            "text": dxf,
+            "format": "dxf"
+        }
+    }))
+}
+
+struct MepSegmentParams {
+    medium: &'static str,
+    is_water: bool,
+    shape: &'static str,
+    section: MepSection,
+    flow_l_s: f64,
+    roughness_mm: f64,
+    max_velocity_m_s: f64,
+    max_dp_pa_per_m: f64,
+}
+
+fn validate_mep_segment_params(params: &Value) -> Result<MepSegmentParams, String> {
+    let (medium, is_water) = match params.get("medium") {
+        None | Some(Value::Null) => ("air", false),
+        Some(v) => match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("air") => ("air", false),
+            Some("water") => ("water", true),
+            _ => return Err(format!("Invalid `medium`: expected \"air\" or \"water\", got {v}")),
+        },
+    };
+    let shape = match params.get("shape") {
+        None | Some(Value::Null) => "round",
+        Some(v) => match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("round") => "round",
+            Some("rectangular") => "rectangular",
+            _ => return Err(format!("Invalid `shape`: expected \"round\" or \"rectangular\", got {v}")),
+        },
+    };
+    let (section, min_dim_mm) = if shape == "round" {
+        let default_d = if is_water { 50.0 } else { 300.0 };
+        let diameter_mm = parse_bounded_param(params, "diameter_mm", default_d, 10.0, 3000.0, " mm")?;
+        (MepSection::Round { diameter_m: diameter_mm / 1000.0 }, diameter_mm)
+    } else {
+        let width_mm = parse_bounded_param(params, "width_mm", 400.0, 25.0, 3000.0, " mm")?;
+        let height_mm = parse_bounded_param(params, "height_mm", 250.0, 25.0, 3000.0, " mm")?;
+        (MepSection::Rectangular { width_m: width_mm / 1000.0, height_m: height_mm / 1000.0 }, width_mm.min(height_mm))
+    };
+    let default_flow = if is_water { 2.5 } else { 500.0 };
+    let flow_l_s = parse_bounded_param(params, "flow_l_s", default_flow, 0.0, 100_000.0, " L/s")?;
+    let default_roughness = if is_water { 0.045 } else { 0.09 };
+    let roughness_mm = parse_bounded_param(params, "roughness_mm", default_roughness, 0.0, 20.0, " mm")?;
+    if roughness_mm >= min_dim_mm {
+        return Err(format!("Invalid `roughness_mm`: {roughness_mm} mm must be smaller than section dimension {min_dim_mm} mm"));
+    }
+    let default_vmax = if is_water { 2.4 } else { 8.0 };
+    let max_velocity_m_s = parse_bounded_param(params, "max_velocity_m_s", default_vmax, 0.1, 50.0, " m/s")?;
+    let default_dpmax = if is_water { 400.0 } else { 1.0 };
+    let max_dp_pa_per_m = parse_bounded_param(params, "max_dp_pa_per_m", default_dpmax, 0.05, 5000.0, " Pa/m")?;
+    Ok(MepSegmentParams { medium, is_water, shape, section, flow_l_s, roughness_mm, max_velocity_m_s, max_dp_pa_per_m })
+}
+
+#[inline(never)]
+fn mep_segment_sizer(params: &Value) -> Result<Value, String> {
+    let cfg = validate_mep_segment_params(params)?;
+    let report = size_mep_segment(
+        cfg.section,
+        cfg.flow_l_s / 1000.0,
+        cfg.is_water,
+        cfg.roughness_mm / 1000.0,
+        cfg.max_velocity_m_s,
+        cfg.max_dp_pa_per_m,
+    );
+    let passed = report.velocity_ok && report.friction_ok;
+    let mut warnings = Vec::new();
+    let rel_roughness = if report.hydraulic_diameter_m > 0.0 { (cfg.roughness_mm / 1000.0) / report.hydraulic_diameter_m } else { 0.0 };
+    if rel_roughness > 0.01 {
+        warnings.push(format!("Relative roughness ε/Dh = {:.4} exceeds Swamee-Jain standard correlation range (≤ 0.01)", rel_roughness));
+    }
+    if report.reynolds > 0.0 && report.reynolds < 4000.0 {
+        warnings.push(format!(
+            "Flow is non-turbulent (Re = {:.0} < 4000); friction factor uses laminar/transitional approximation",
+            report.reynolds
+        ));
+    }
+    let dims = match cfg.section {
+        MepSection::Round { diameter_m } => format!("Ø {:.1} mm", diameter_m * 1000.0),
+        MepSection::Rectangular { width_m, height_m } => format!("{:.1} × {:.1} mm", width_m * 1000.0, height_m * 1000.0),
+    };
+    let mut md = format!(
+        "# RevCraft MEP Segment Sizer (Darcy-Weisbach / Swamee-Jain)\n\n\
+         - **Medium**: `{}` | **Section**: {} ({})\n\
+         - **Flow**: {:.2} L/s | **Roughness**: {:.3} mm\n\
+         - **Overall**: **{}**\n\n\
+         | Metric | Value | Limit | Status |\n\
+         |---|---:|---:|---|\n\
+         | Hydraulic Diameter $D_h$ | {:.1} mm | — | — |\n\
+         | Equivalent Diameter $D_e$ | {:.1} mm | — | — |\n\
+         | Velocity | {:.3} m/s | ≤ {:.2} m/s | **{}** |\n\
+         | Reynolds Number | {:.0} | — | {} |\n\
+         | Darcy Friction Factor $f$ | {:.5} | — | — |\n\
+         | Friction Loss | {:.3} Pa/m | ≤ {:.2} Pa/m | **{}** |\n",
+        cfg.medium,
+        dims,
+        cfg.shape,
+        cfg.flow_l_s,
+        cfg.roughness_mm,
+        if passed { "PASS" } else { "FAIL" },
+        report.hydraulic_diameter_m * 1000.0,
+        report.equivalent_diameter_m * 1000.0,
+        report.velocity_m_s,
+        cfg.max_velocity_m_s,
+        if report.velocity_ok { "PASS" } else { "FAIL" },
+        report.reynolds,
+        if report.reynolds < 2300.0 {
+            "Laminar"
+        } else if report.reynolds < 4000.0 {
+            "Transitional"
+        } else {
+            "Turbulent"
+        },
+        report.friction_factor,
+        report.pressure_drop_pa_per_m,
+        cfg.max_dp_pa_per_m,
+        if report.friction_ok { "PASS" } else { "FAIL" },
+    );
+    if !warnings.is_empty() {
+        md.push_str("\n### Engineering Notes\n");
+        for w in &warnings {
+            md.push_str(&format!("- {w}\n"));
+        }
+    }
+
+    Ok(json!({
+        "solver": "revcraft_mep_segment_sizer",
+        "medium": cfg.medium,
+        "shape": cfg.shape,
+        "flow_l_s": cfg.flow_l_s,
+        "roughness_mm": cfg.roughness_mm,
+        "limits": {
+            "max_velocity_m_s": cfg.max_velocity_m_s,
+            "max_dp_pa_per_m": cfg.max_dp_pa_per_m,
+        },
+        "passed": passed,
+        "warnings": warnings,
+        "sizing": report,
+        "report": {
+            "text": md,
+            "format": "markdown"
+        }
+    }))
+}
+
 #[inline(never)]
 fn engineering_audit(params: &Value) -> Result<Value, String> {
     // Skip room daylight fetch in the combined 6-solver audit so large models stay comfortably within wasmi's 20M fuel budget
@@ -1961,8 +2175,9 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
 #[allow(unsafe_code)]
 mod wasm_exports {
     use super::{
-        bem_daylight, code_compliance, engineering_audit, fea_check, mep_network_analysis, parametric_formula_solver, plan_svg_export,
-        quantity_takeoff, rebar_schedule, saf_analytical_export, schedule_4d5d, structural_code_check, thermal_envelope_check,
+        bem_daylight, code_compliance, dxf_plan_export, engineering_audit, fea_check, mep_network_analysis, mep_segment_sizer,
+        parametric_formula_solver, plan_svg_export, quantity_takeoff, rebar_schedule, saf_analytical_export, schedule_4d5d,
+        structural_code_check, thermal_envelope_check,
     };
 
     bimcraft_plugin_sdk::export! {
@@ -1978,6 +2193,8 @@ mod wasm_exports {
         "thermal_envelope_check" => thermal_envelope_check,
         "plan_svg_export" => plan_svg_export,
         "parametric_formula_solver" => parametric_formula_solver,
+        "dxf_plan_export" => dxf_plan_export,
+        "mep_segment_sizer" => mep_segment_sizer,
         "engineering_audit" => engineering_audit,
     }
 }
@@ -2539,5 +2756,67 @@ mod tests {
         .unwrap();
         let mut cyc_vals = BTreeMap::new();
         assert!(solve_formulas(&cyc.formulas, &mut cyc_vals).is_err(), "cyclic formulas must be rejected");
+    }
+
+    #[test]
+    fn validate_dxf_and_mep_segment_params_enforce_bounds() {
+        assert_eq!(validate_dxf_plan_params(&json!({})).unwrap(), None);
+        assert_eq!(validate_dxf_plan_params(&json!({ "level": "  " })).unwrap(), None);
+        assert_eq!(validate_dxf_plan_params(&json!({ "level": " Level 1 " })).unwrap().as_deref(), Some("Level 1"));
+        assert!(validate_dxf_plan_params(&json!({ "level": "x".repeat(129) })).is_err());
+
+        let air = validate_mep_segment_params(&json!({})).unwrap();
+        assert_eq!(air.medium, "air");
+        assert!(!air.is_water);
+        assert_eq!(air.shape, "round");
+        assert!((air.flow_l_s - 500.0).abs() < 1e-9);
+
+        let water_rect = validate_mep_segment_params(&json!({
+            "medium": "water",
+            "shape": "rectangular",
+            "width_mm": 120.0,
+            "height_mm": 80.0,
+            "flow_l_s": 5.0
+        }))
+        .unwrap();
+        assert_eq!(water_rect.medium, "water");
+        assert!(water_rect.is_water);
+        assert_eq!(water_rect.shape, "rectangular");
+
+        assert!(validate_mep_segment_params(&json!({ "medium": "steam" })).is_err());
+        assert!(validate_mep_segment_params(&json!({ "shape": "oval" })).is_err());
+        assert!(validate_mep_segment_params(&json!({ "diameter_mm": 2.0 })).is_err());
+        assert!(validate_mep_segment_params(&json!({ "flow_l_s": -1.0 })).is_err());
+        assert!(validate_mep_segment_params(&json!({ "diameter_mm": 10.0, "roughness_mm": 10.0 })).is_err());
+    }
+
+    #[test]
+    fn dxf_export_and_mep_segment_sizer_produce_deterministic_outputs() {
+        let inspect = json!({ "name": "DxfMepTest", "units": "mm" });
+        let levels = vec![json!({ "guid": "lvl-1", "name": "Level 1", "elevation": 0.0 })];
+        let walls = vec![json!({
+            "guid": "w-1", "name": "Wall-1", "level": "lvl-1",
+            "start": [0.0, 0.0], "end": [5000.0, 0.0], "height": 3000.0, "thickness": 200.0
+        })];
+        let (model, _) = build_bim_model(&inspect, &levels, &walls, &[], &[], &[], &[], &[], &[], &[], &[], false);
+        let dxf = export_dxf(&model, None);
+        assert!(dxf.contains("SECTION"));
+        assert!(dxf.contains("ENTITIES"));
+        assert!(dxf.contains("EOF"));
+        let dxf_miss = export_dxf(&model, Some("Level 99"));
+        assert!(dxf_miss.contains("EOF"));
+
+        let air_rep = size_mep_segment(MepSection::Round { diameter_m: 0.40 }, 0.50, false, 0.00009, 8.0, 1.0);
+        assert!(air_rep.velocity_m_s > 3.5 && air_rep.velocity_m_s < 4.5);
+        assert!(air_rep.velocity_ok && air_rep.friction_ok);
+
+        let rect_rep = size_mep_segment(MepSection::Rectangular { width_m: 0.40, height_m: 0.25 }, 0.30, false, 0.0, 8.0, 1.0);
+        assert!(rect_rep.hydraulic_diameter_m > 0.30 && rect_rep.hydraulic_diameter_m < 0.32);
+        assert!(rect_rep.pressure_drop_pa_per_m.is_finite());
+
+        let zero_rep = size_mep_segment(MepSection::Round { diameter_m: 0.20 }, 0.0, true, 0.000045, 2.4, 400.0);
+        assert_eq!(zero_rep.velocity_m_s, 0.0);
+        assert!(zero_rep.reynolds.is_finite() && zero_rep.friction_factor.is_finite() && zero_rep.pressure_drop_pa_per_m.is_finite());
+        assert!(zero_rep.velocity_ok && zero_rep.friction_ok);
     }
 }

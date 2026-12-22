@@ -410,12 +410,97 @@
       }
     },
     {
+      "id": "dxf_plan_export",
+      "label": "2D Plan DXF Export",
+      "description": "Export an architectural 2D floor plan (walls, openings, columns, rooms) to AutoCAD-compatible ASCII DXF.",
+      "tab": "RevCraft",
+      "panel": "Drawings",
+      "order": 13,
+      "ui": "both",
+      "params": {
+        "type": "object",
+        "properties": {
+          "level": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional level name filter (e.g., Level 1)."
+          }
+        }
+      }
+    },
+    {
+      "id": "mep_segment_sizer",
+      "label": "MEP Segment Sizer",
+      "description": "Size a single air duct or water pipe segment via Darcy-Weisbach & Swamee-Jain (hydraulic/equivalent diameter, velocity, Reynolds, Pa/m).",
+      "tab": "RevCraft",
+      "panel": "MEP",
+      "order": 14,
+      "ui": "both",
+      "params": {
+        "type": "object",
+        "properties": {
+          "medium": {
+            "type": "string",
+            "enum": ["air", "water"],
+            "description": "Fluid medium: air (HVAC duct) or water (hydronic/plumbing pipe) (default air)."
+          },
+          "shape": {
+            "type": "string",
+            "enum": ["round", "rectangular"],
+            "description": "Cross-section shape: round or rectangular (default round)."
+          },
+          "diameter_mm": {
+            "type": "number",
+            "minimum": 10.0,
+            "maximum": 3000.0,
+            "description": "Round duct/pipe inner diameter in mm (10..3000, default 300 for air / 50 for water)."
+          },
+          "width_mm": {
+            "type": "number",
+            "minimum": 25.0,
+            "maximum": 3000.0,
+            "description": "Rectangular duct/pipe width in mm (25..3000, default 400)."
+          },
+          "height_mm": {
+            "type": "number",
+            "minimum": 25.0,
+            "maximum": 3000.0,
+            "description": "Rectangular duct/pipe height in mm (25..3000, default 250)."
+          },
+          "flow_l_s": {
+            "type": "number",
+            "minimum": 0.0,
+            "maximum": 100000.0,
+            "description": "Volumetric flow rate in L/s (0..100000, default 500 for air / 2.5 for water)."
+          },
+          "roughness_mm": {
+            "type": "number",
+            "minimum": 0.0,
+            "maximum": 20.0,
+            "description": "Internal absolute roughness in mm (0..20, default 0.09 galvanized steel / 0.045 commercial steel pipe)."
+          },
+          "max_velocity_m_s": {
+            "type": "number",
+            "minimum": 0.1,
+            "maximum": 50.0,
+            "description": "Velocity limit in m/s (0.1..50, default 8.0 for air / 2.4 for water)."
+          },
+          "max_dp_pa_per_m": {
+            "type": "number",
+            "minimum": 0.05,
+            "maximum": 5000.0,
+            "description": "Friction loss limit in Pa/m (0.05..5000, default 1.0 for air / 400.0 for water)."
+          }
+        }
+      }
+    },
+    {
       "id": "engineering_audit",
       "label": "Full Engineering Audit",
       "description": "Run the 8 core RevCraft solvers (FEA, Rebar, EC2, MEP, IBC Code, CSI QTO, BEM/Daylight, 4D/5D CPM) in one executive Markdown report.",
       "tab": "RevCraft",
       "panel": "Executive",
-      "order": 13,
+      "order": 15,
       "ui": "both",
       "params": {
         "type": "object",
