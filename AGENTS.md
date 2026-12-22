@@ -3,7 +3,7 @@
 This repository (`joenayer/revcraft-studio`, strictly private & proprietary) houses RevCraft Studio's clean-room proprietary pillars alongside an untouched upstream mirror of `IPedrax/BIMCraft`.
 
 ## Hard Guardrails (Enforced by `scripts/verify_revcraft_proprietary.sh`)
-1. **Zero Upstream Drift**: `crates/core`, `crates/rvt`, `crates/cowork`, and root `Cargo.toml` MUST remain at 0 diff and 0 untracked files vs `upstream/main`.
+1. **Zero Upstream Drift**: `crates/core`, `crates/rvt`, `crates/cowork`, and root `Cargo.toml` MUST remain at 0 diff and 0 untracked files vs the last `upstream/main` commit merged here (the merge base, so upstream moving on is not a failure).
 2. **Clean-Room Only**: Never commit `.rvt`, `.rfa`, `.rte`, `.rft`, or `.adsklib` binary assets or any third-party proprietary code.
 3. **Memory Safety**: Every proprietary crate entrypoint (`lib.rs`, `bin/*.rs`) MUST enforce `#![forbid(unsafe_code)]`.
 4. **Verification Gate**: Always run `bash scripts/verify_revcraft_proprietary.sh` (6/6 guardrails PASS: isolation, clean-room asset check, `forbid(unsafe_code)`, `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace`).
