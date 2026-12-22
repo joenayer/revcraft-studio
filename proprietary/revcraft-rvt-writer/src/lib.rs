@@ -4,7 +4,8 @@
 //! - `/BasicFileInfo` (binary head + UTF-16LE `Key: value` metadata lines)
 //! - `/Formats/Latest` (paged gzip class schema table)
 //! - `/Global/ElemTable` (paged global element ID table)
-//! - `/Partitions/21` (paged gzip partition with 64-bit [2024+] or 32-bit [<=2023] records)
+//! - `/Global/FamilyGeometryCatalog` (paged gzip `RCFG` v1 3D family geometry catalog, Phase 8)
+//! - `/Partitions/21+` (paged gzip partitions with 64-bit [2024+] or 32-bit [<=2023] records & native `GElement` 3D meshes)
 //! - `/RevitPreview4.0` (clean-room generated PNG thumbnail)
 //! - `/TransmissionData` (clean-room UTF-16LE XML manifest)
 //!
@@ -18,6 +19,7 @@ pub mod phase4;
 pub mod phase5;
 pub mod phase6;
 pub mod phase7;
+pub mod phase8;
 pub use phase2::{
     FamilyTypeSpec, ParameterEntry, ParameterGroup, ParameterValue, PartAtomSpec, SolidPrimitive, decode_global_history,
     decode_parameter_set, decode_partition_table, format_ms_dtyp_guid, format_revit_unique_id, parse_uuid_to_ms_dtyp, unpage_cfb_stream,
@@ -39,6 +41,10 @@ pub use phase7::{
     MepSystemSpec, MepSystemTopologyReport, MepSystemTypeSpec, PhaseSpec, SheetSpec, ViewDiscipline, ViewKind, ViewSpec,
     ViewportPlacementSpec, analyze_mep_system_topology, category_compatible_with_domain, decode_datum_view_catalog,
     decode_mep_system_graph,
+};
+pub use phase8::{
+    DirectGeometryElementSpec, FamilyGeometryCatalog, FamilyGeometrySymbolSpec, FamilyMeshPartSpec, NestedInstanceSpec,
+    PlacedFamilyGeometrySpec, Transform3D, decode_family_geometry_catalog, encode_family_geometry_catalog,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -113,6 +119,9 @@ pub enum CategoryId {
     ElectricalCircuit,
     Material,
     GenericModel,
+    Furniture,
+    Casework,
+    LightingFixture,
     Custom(i64),
 }
 
@@ -160,7 +169,60 @@ impl CategoryId {
             Self::ElectricalCircuit => -2_008_037,
             Self::Material => -2_000_700,
             Self::GenericModel => -2_000_151,
+            Self::Furniture => -2_000_080,
+            Self::Casework => -2_001_000,
+            Self::LightingFixture => -2_001_120,
             Self::Custom(id) => id,
+        }
+    }
+
+    pub const fn from_i64(raw: i64) -> Self {
+        match raw {
+            -2_000_240 => Self::Level,
+            -2_000_011 => Self::Wall,
+            -2_000_023 => Self::Door,
+            -2_000_014 => Self::Window,
+            -2_000_032 => Self::Floor,
+            -2_000_038 => Self::Ceiling,
+            -2_000_035 => Self::Roof,
+            -2_000_045 => Self::SketchLines,
+            -2_000_100 => Self::Column,
+            -2_001_330 => Self::StructuralColumn,
+            -2_000_160 => Self::Room,
+            -2_001_320 => Self::Beam,
+            -2_001_300 => Self::StructuralFoundation,
+            -2_008_000 => Self::Duct,
+            -2_008_130 => Self::CableTray,
+            -2_008_044 => Self::Pipe,
+            -2_000_170 => Self::CurtainPanel,
+            -2_000_171 => Self::CurtainWallMullion,
+            -2_000_120 => Self::Stair,
+            -2_000_919 => Self::StairRun,
+            -2_000_920 => Self::StairLanding,
+            -2_000_123 => Self::StairSupport,
+            -2_000_126 => Self::Railing,
+            -2_008_049 => Self::PipeFitting,
+            -2_008_010 => Self::DuctFitting,
+            -2_008_126 => Self::CableTrayFitting,
+            -2_008_013 => Self::AirTerminal,
+            -2_008_099 => Self::Sprinkler,
+            -2_001_140 => Self::MechanicalEquipment,
+            -2_001_040 => Self::ElectricalEquipment,
+            -2_001_160 => Self::PlumbingFixture,
+            -2_000_220 => Self::Grid,
+            -2_000_112 => Self::Phase,
+            -2_000_279 => Self::View,
+            -2_003_100 => Self::Sheet,
+            -2_000_510 => Self::Viewport,
+            -2_008_015 => Self::DuctSystem,
+            -2_008_043 => Self::PipingSystem,
+            -2_008_037 => Self::ElectricalCircuit,
+            -2_000_700 => Self::Material,
+            -2_000_151 => Self::GenericModel,
+            -2_000_080 => Self::Furniture,
+            -2_001_000 => Self::Casework,
+            -2_001_120 => Self::LightingFixture,
+            other => Self::Custom(other),
         }
     }
 }
@@ -359,6 +421,9 @@ pub struct RvtWriter {
     pub mep_system_types: Vec<MepSystemTypeSpec>,
     pub mep_systems: Vec<MepSystemSpec>,
     pub mep_system_edges: Vec<MepSystemEdgeSpec>,
+    pub family_geometry_symbols: Vec<FamilyGeometrySymbolSpec>,
+    pub placed_family_geometries: Vec<PlacedFamilyGeometrySpec>,
+    pub direct_geometry_elements: Vec<DirectGeometryElementSpec>,
     pub class_tag_overrides: Vec<(u32, u16)>,
     pub partition_assignments: Vec<(u32, u32)>,
     hosted_opening_hosts: Vec<(u32, u32)>,
@@ -410,6 +475,9 @@ impl RvtWriter {
             mep_system_types: Vec::new(),
             mep_systems: Vec::new(),
             mep_system_edges: Vec::new(),
+            family_geometry_symbols: Vec::new(),
+            placed_family_geometries: Vec::new(),
+            direct_geometry_elements: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -480,6 +548,9 @@ impl RvtWriter {
             mep_system_types: Vec::new(),
             mep_systems: Vec::new(),
             mep_system_edges: Vec::new(),
+            family_geometry_symbols: Vec::new(),
+            placed_family_geometries: Vec::new(),
+            direct_geometry_elements: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -737,6 +808,36 @@ impl RvtWriter {
         Ok(self)
     }
 
+    /// Register a reusable 3D family symbol with triangulated mesh parts and/or nested child symbols (Phase 8).
+    pub fn add_family_geometry_symbol(&mut self, spec: FamilyGeometrySymbolSpec) -> &mut Self {
+        self.family_geometry_symbols.push(spec);
+        self
+    }
+
+    /// Place a 3D instance of a registered [`FamilyGeometrySymbolSpec`] on a level with full 3D placement (Phase 8).
+    pub fn add_placed_family_geometry(&mut self, spec: PlacedFamilyGeometrySpec) -> &mut Self {
+        self.placed_family_geometries.push(spec);
+        self
+    }
+
+    /// Add a direct-body 3D element whose `GElement` owns `GPolyMesh` solids directly in world coordinates (Phase 8).
+    pub fn add_direct_geometry_element(&mut self, spec: DirectGeometryElementSpec) -> &mut Self {
+        self.direct_geometry_elements.push(spec);
+        self
+    }
+
+    /// Build the lossless Phase 8 [`FamilyGeometryCatalog`] if any Phase 8 geometry items were added.
+    pub fn family_geometry_catalog(&self) -> Option<FamilyGeometryCatalog> {
+        if self.family_geometry_symbols.is_empty() && self.placed_family_geometries.is_empty() && self.direct_geometry_elements.is_empty() {
+            return None;
+        }
+        Some(FamilyGeometryCatalog {
+            symbols: self.family_geometry_symbols.clone(),
+            placed: self.placed_family_geometries.clone(),
+            direct: self.direct_geometry_elements.clone(),
+        })
+    }
+
     pub fn with_worksharing(&mut self, central_path: impl Into<String>, username: impl Into<String>) -> &mut Self {
         self.info.worksharing = "Central".to_string();
         self.info.central_model_path = central_path.into();
@@ -750,6 +851,10 @@ impl RvtWriter {
 
     /// Validate all fields, bounds, and ElementId uniqueness before serializing.
     pub fn validate(&self) -> Result<(), WriteError> {
+        self.validate_internal().map(|_| ())
+    }
+
+    fn validate_internal(&self) -> Result<BTreeMap<u32, [f64; 6]>, WriteError> {
         if !(2016..=2030).contains(&self.info.release) {
             return Err(WriteError::InvalidRelease(self.info.release));
         }
@@ -1001,6 +1106,45 @@ impl RvtWriter {
             }
         }
         self.validate_phase7(&mut ids)?;
+        // Phase 8: Native GElement family symbols, placed instances, and direct-body elements.
+        let mat_ids: BTreeSet<u32> = self.materials.iter().map(|m| m.id).collect();
+        for s in &self.family_geometry_symbols {
+            if !ids.insert(s.symbol_id) {
+                return Err(WriteError::DuplicateElementId(s.symbol_id));
+            }
+            if let Some(pid) = s.partition_id
+                && pid < 21
+            {
+                return Err(WriteError::InvalidField("family_geometry_symbol.partition_id", format!("partition id {pid} must be >= 21")));
+            }
+        }
+        for p in &self.placed_family_geometries {
+            if !ids.insert(p.id) {
+                return Err(WriteError::DuplicateElementId(p.id));
+            }
+            if let Some(pid) = p.partition_id
+                && pid < 21
+            {
+                return Err(WriteError::InvalidField("placed_family_geometry.partition_id", format!("partition id {pid} must be >= 21")));
+            }
+        }
+        for d in &self.direct_geometry_elements {
+            if !ids.insert(d.id) {
+                return Err(WriteError::DuplicateElementId(d.id));
+            }
+            if let Some(pid) = d.partition_id
+                && pid < 21
+            {
+                return Err(WriteError::InvalidField("direct_geometry_element.partition_id", format!("partition id {pid} must be >= 21")));
+            }
+        }
+        let symbol_boxes = phase8::validate_phase8_elements(
+            &self.family_geometry_symbols,
+            &self.placed_family_geometries,
+            &self.direct_geometry_elements,
+            &level_ids,
+            &mat_ids,
+        )?;
         let grid_ids: BTreeSet<u32> = self.grids.iter().map(|g| g.id).collect();
         let mut seen_part = BTreeSet::new();
         for &(eid, pid) in &self.partition_assignments {
@@ -1019,16 +1163,16 @@ impl RvtWriter {
                 return Err(WriteError::DuplicateElementId(eid));
             }
         }
-        Ok(())
+        Ok(symbol_boxes)
     }
 
     /// Serialize the complete MS-CFB `.rvt` or `.rfa` file into bytes.
     pub fn to_bytes(&self) -> Result<Vec<u8>, WriteError> {
-        self.validate()?;
+        let symbol_boxes = self.validate_internal()?;
         let basic = encode_basic_file_info(&self.info);
         let formats = paged(&gzip(&encode_schema())?);
         let elem_table = paged(&encode_global(&self.encode_element_table())?);
-        let partitions = self.encode_partitions()?;
+        let partitions = self.encode_partitions(&symbol_boxes)?;
 
         let mut file = cfb::CompoundFile::create(Cursor::new(Vec::new()))?;
         file.create_stream("/BasicFileInfo")?.write_all(&basic)?;
@@ -1065,6 +1209,10 @@ impl RvtWriter {
         if let Some(ref mep_graph) = self.mep_system_graph() {
             let mg_stream = paged(&phase7::encode_mep_system_graph(mep_graph)?);
             file.create_stream("/Global/MepSystemGraph")?.write_all(&mg_stream)?;
+        }
+        if let Some(ref fg_cat) = self.family_geometry_catalog() {
+            let fg_stream = paged(&phase8::encode_family_geometry_catalog(fg_cat)?);
+            file.create_stream("/Global/FamilyGeometryCatalog")?.write_all(&fg_stream)?;
         }
 
         file.create_storage("/Partitions")?;
@@ -1112,6 +1260,9 @@ impl RvtWriter {
         ids.extend(self.phases.iter().map(|p| p.id));
         ids.extend(self.mep_system_types.iter().map(|st| st.id));
         ids.extend(self.mep_systems.iter().map(|s| s.id));
+        ids.extend(self.family_geometry_symbols.iter().map(|s| s.symbol_id));
+        ids.extend(self.placed_family_geometries.iter().map(|p| p.id));
+        ids.extend(self.direct_geometry_elements.iter().map(|d| d.id));
         // Pad with 5 deterministic non-colliding sentinel IDs so table record stride inference is unambiguous.
         let existing: BTreeSet<u32> = ids.iter().copied().collect();
         let mut added_sentinels = 0usize;
@@ -1146,7 +1297,7 @@ impl RvtWriter {
         out
     }
 
-    fn encode_partitions(&self) -> Result<Vec<(u32, Vec<u8>)>, WriteError> {
+    fn encode_partitions(&self, symbol_boxes: &BTreeMap<u32, [f64; 6]>) -> Result<Vec<(u32, Vec<u8>)>, WriteError> {
         let wide = self.is_wide();
         let part_map: BTreeMap<u32, u32> = self.partition_assignments.iter().copied().collect();
         let tag_map: BTreeMap<u32, u16> = self.class_tag_overrides.iter().copied().collect();
@@ -1316,6 +1467,85 @@ impl RvtWriter {
             }
         }
 
+        // Phase 8: Native GElement family geometry symbols, placed instances, and direct-body elements.
+        if !self.family_geometry_symbols.is_empty()
+            || !self.placed_family_geometries.is_empty()
+            || !self.direct_geometry_elements.is_empty()
+        {
+            let symbol_cats: BTreeMap<u32, CategoryId> = self.family_geometry_symbols.iter().map(|s| (s.symbol_id, s.category)).collect();
+
+            for sym in &self.family_geometry_symbols {
+                let sym_part = sym.partition_id.unwrap_or(21);
+                let out = buckets.entry(sym_part).or_default();
+                let local_box = symbol_boxes.get(&sym.symbol_id).copied().unwrap_or([0.0; 6]);
+                let local_feet =
+                    FeetBox::from_feet([local_box[0], local_box[1], local_box[2]], [local_box[3], local_box[4], local_box[5]])?;
+                let sym_rec = ElementSpec { id: sym.symbol_id, category: sym.category, placed: false, bbox: local_feet, refs: Vec::new() };
+                if wide {
+                    out.extend_from_slice(&encode_record64(&sym_rec, &[], 100));
+                } else {
+                    out.extend_from_slice(&encode_record32(&sym_rec, &[], 100));
+                    out.extend_from_slice(&[0x44; 5]);
+                }
+                let sn = SymbolNameSpec {
+                    symbol_id: sym.symbol_id,
+                    category: sym.category,
+                    name: format!("{}: {}", sym.family_name, sym.type_name),
+                };
+                out.extend_from_slice(&phase4::encode_symbol_name_entry(&sn, wide));
+                if wide {
+                    out.extend_from_slice(&phase8::encode_symbol_gelement(sym, local_box));
+                }
+            }
+
+            for placed in &self.placed_family_geometries {
+                if let (Some(&local_box), Some(&cat)) = (symbol_boxes.get(&placed.symbol_id), symbol_cats.get(&placed.symbol_id)) {
+                    // `bimcraft-rvt::generic::fits` compares `r.bbox` against `placed_box(symbol.whole, placed.transform)`
+                    // to recognize shared instancing (`own: false`).
+                    let world_box_arr = placed.transform.transform_box_ft(local_box);
+                    let world_box = FeetBox::from_feet(
+                        [world_box_arr[0], world_box_arr[1], world_box_arr[2]],
+                        [world_box_arr[3], world_box_arr[4], world_box_arr[5]],
+                    )?;
+                    let mut refs = vec![u64::from(placed.level_id), u64::from(placed.symbol_id)];
+                    if let Some(extra_phases) = phase_refs_map.get(&placed.id) {
+                        refs.extend_from_slice(extra_phases);
+                        refs.sort_unstable();
+                        refs.dedup();
+                    }
+                    let elem = ElementSpec { id: placed.id, category: cat, placed: true, bbox: world_box, refs };
+                    let out = buckets.entry(placed.partition_id.unwrap_or(21)).or_default();
+                    if wide {
+                        out.extend_from_slice(&encode_record64(&elem, &[], 100));
+                        out.extend_from_slice(&phase8::encode_placed_gelement(placed, world_box_arr));
+                    } else {
+                        out.extend_from_slice(&encode_record32(&elem, &[], 100));
+                        out.extend_from_slice(&[0x44; 5]);
+                    }
+                }
+            }
+
+            for direct in &self.direct_geometry_elements {
+                let world_box = phase8::direct_element_bounds(direct)?;
+                let world_box_arr = world_box.to_array();
+                let mut refs = vec![u64::from(direct.level_id)];
+                if let Some(extra_phases) = phase_refs_map.get(&direct.id) {
+                    refs.extend_from_slice(extra_phases);
+                    refs.sort_unstable();
+                    refs.dedup();
+                }
+                let elem = ElementSpec { id: direct.id, category: direct.category, placed: true, bbox: world_box, refs };
+                let out = buckets.entry(direct.partition_id.unwrap_or(21)).or_default();
+                if wide {
+                    out.extend_from_slice(&encode_record64(&elem, &[], 100));
+                    out.extend_from_slice(&phase8::encode_direct_gelement(direct, world_box_arr));
+                } else {
+                    out.extend_from_slice(&encode_record32(&elem, &[], 100));
+                    out.extend_from_slice(&[0x44; 5]);
+                }
+            }
+        }
+
         let mut encoded = Vec::with_capacity(buckets.len());
         for (pid, raw) in buckets {
             encoded.push((pid, paged(&encode_partition(&[&raw])?)));
@@ -1396,6 +1626,7 @@ fn encode_schema() -> Vec<u8> {
     push_class(&mut out, "Toposolid", &[("m_surface", 5, 0)]);
     push_class(&mut out, "SiteSurface", &[("m_points", 5, 0)]);
     phase7::append_mep_system_schema(&mut out);
+    phase8::append_gelement_schema(&mut out);
     out.extend_from_slice(&0u16.to_le_bytes());
     out
 }
@@ -5403,5 +5634,540 @@ mod tests {
         let bomb_paged = page_raw(&bomb_raw);
         assert!(matches!(decode_datum_view_catalog(&bomb_paged), Err(WriteError::InvalidField("DatumViewCatalog", _))));
         assert!(matches!(decode_mep_system_graph(&bomb_paged), Err(WriteError::InvalidField("MepSystemGraph", _))));
+    }
+
+    #[test]
+    fn phase8_native_gelement_family_meshes_materials_3d_instances_and_nested_families_roundtrip() {
+        for release in [2023u32, 2024, 2025, 2026] {
+            let mut w = RvtWriter::new_project(release, format!("C:\\Projects\\Phase8_{release}.rvt"));
+            w.add_level(LevelSpec::from_meters(100, "Level 1", 0.0).unwrap());
+
+            // Real named materials for per-mesh material resolution.
+            w.add_material(MaterialSpec { id: 201, name: "Oak Wood".into(), rgb: Some([165, 118, 72]), transparency: 0.0 })
+                .add_material(MaterialSpec { id: 202, name: "Brushed Steel".into(), rgb: Some([188, 192, 196]), transparency: 0.0 })
+                .add_material(MaterialSpec { id: 203, name: "Cast Concrete".into(), rgb: Some([152, 154, 150]), transparency: 0.0 });
+
+            // Nested child symbol: cylindrical steel desk leg (0.04m radius, 0.72m tall).
+            let leg_mesh = FamilyMeshPartSpec::cylinder_m([0.0, 0.0], 0.04, 0.0, 0.72, 12, Some(202)).unwrap();
+            w.add_family_geometry_symbol(FamilyGeometrySymbolSpec {
+                symbol_id: 5001,
+                family_name: "Desk Leg".into(),
+                type_name: "Steel 720mm".into(),
+                category: CategoryId::Furniture,
+                parts: vec![leg_mesh],
+                nested: Vec::new(),
+                partition_id: None,
+            });
+
+            // Parent composite symbol: concave L-shaped oak desktop + 2 nested steel legs.
+            let l_ring = [[0.0, 0.0], [1.8, 0.0], [1.8, 0.9], [0.8, 0.9], [0.8, 1.5], [0.0, 1.5]];
+            let desktop = FamilyMeshPartSpec::extruded_polygon_m(&l_ring, 0.72, 0.76, Some(201)).unwrap();
+            w.add_family_geometry_symbol(FamilyGeometrySymbolSpec {
+                symbol_id: 5002,
+                family_name: "Executive Desk".into(),
+                type_name: "L-1800x1500".into(),
+                category: CategoryId::Furniture,
+                parts: vec![desktop],
+                nested: vec![
+                    NestedInstanceSpec { symbol_id: 5001, transform: Transform3D::translate_m([0.1, 0.1, 0.0]) },
+                    NestedInstanceSpec { symbol_id: 5001, transform: Transform3D::translate_m([1.7, 0.8, 0.0]) },
+                ],
+                partition_id: Some(22),
+            });
+
+            // Placed Instance 1: rotated 45 deg in plan.
+            let t_rot = Transform3D::from_yaw_deg_m([2.0, 3.0, 0.0], 45.0, false).unwrap();
+            w.add_placed_family_geometry(PlacedFamilyGeometrySpec {
+                id: 6001,
+                symbol_id: 5002,
+                level_id: 100,
+                transform: t_rot,
+                partition_id: Some(22),
+            });
+
+            // Placed Instance 2: mirrored + rotated -30 deg in plan.
+            let t_mirror = Transform3D::from_yaw_deg_m([7.0, 3.0, 0.0], -30.0, true).unwrap();
+            w.add_placed_family_geometry(PlacedFamilyGeometrySpec {
+                id: 6002,
+                symbol_id: 5002,
+                level_id: 100,
+                transform: t_mirror,
+                partition_id: None,
+            });
+
+            // Placed Instance 3: tilted 30 deg around X-axis (3D non-upright placement).
+            let tilt_rad = 30.0_f64.to_radians();
+            let (ts, tc) = tilt_rad.sin_cos();
+            let t_tilt = Transform3D::from_axes_origin_m([[1.0, 0.0, 0.0], [0.0, tc, ts], [0.0, -ts, tc]], [12.0, 3.0, 0.5]).unwrap();
+            w.add_placed_family_geometry(PlacedFamilyGeometrySpec {
+                id: 6003,
+                symbol_id: 5002,
+                level_id: 100,
+                transform: t_tilt,
+                partition_id: None,
+            });
+
+            // Direct-body element: custom plinth + concrete cap directly at world coords.
+            let plinth = FamilyMeshPartSpec::box_m([16.0, 1.0, 0.0], [17.5, 2.2, 0.8], Some(203)).unwrap();
+            let cap = FamilyMeshPartSpec::box_m([15.9, 0.9, 0.8], [17.6, 2.3, 0.95], Some(201)).unwrap();
+            w.add_direct_geometry_element(DirectGeometryElementSpec {
+                id: 6004,
+                category: CategoryId::GenericModel,
+                level_id: 100,
+                parts: vec![plinth, cap],
+                partition_id: None,
+            });
+
+            let bytes = w.to_bytes().expect("Phase 8 to_bytes failed");
+
+            // 1. Lossless /Global/FamilyGeometryCatalog round-trip across ALL releases (2023..=2026).
+            use std::io::Read as _;
+            let mut cfb = cfb::CompoundFile::open(Cursor::new(&bytes)).expect("open CFB");
+            let mut paged_fg = Vec::new();
+            cfb.open_stream("/Global/FamilyGeometryCatalog")
+                .expect("missing /Global/FamilyGeometryCatalog")
+                .read_to_end(&mut paged_fg)
+                .unwrap();
+            let raw_gz = unpage_cfb_stream(&paged_fg).unwrap();
+            let decoded = decode_family_geometry_catalog(&raw_gz).expect("decode RCFG");
+            assert_eq!(decoded, w.family_geometry_catalog().unwrap(), "release {release}: lossless RCFG round-trip");
+            assert_eq!(decoded.symbols.len(), 2, "release {release}");
+            assert_eq!(decoded.placed.len(), 3, "release {release}");
+            assert_eq!(decoded.direct.len(), 1, "release {release}");
+            assert_eq!(decoded.symbols[1].nested.len(), 2, "release {release}");
+            // Verify sharded /Partitions/22 stream exists and is non-empty.
+            let mut part22 = Vec::new();
+            cfb.open_stream("/Partitions/22").expect("missing sharded /Partitions/22 stream").read_to_end(&mut part22).unwrap();
+            assert!(!part22.is_empty(), "release {release}: /Partitions/22 should be non-empty");
+
+            // 2. Native bimcraft-rvt::import verification.
+            let report = bimcraft_rvt::import(&bytes, &format!("Phase8_{release}.rvt")).expect("bimcraft-rvt::import failed");
+            assert!(
+                report.model.elements.len() >= 4,
+                "release {release}: expected >= 4 imported components, got {}",
+                report.model.elements.len()
+            );
+
+            if release >= 2024 {
+                // Verify real 3D mesh forms + per-mesh materials on Executive Desk family!
+                let desk_fam =
+                    report.model.families.values().find(|f| f.types.keys().any(|t| t.contains("Executive Desk"))).unwrap_or_else(|| {
+                        panic!(
+                            "release {release}: missing Executive Desk type; families={:?}",
+                            report.model.families.iter().map(|(k, f)| (k, f.types.keys().collect::<Vec<_>>())).collect::<Vec<_>>()
+                        )
+                    });
+                let mesh_forms: Vec<_> = desk_fam.forms.iter().filter(|f| !f.mesh.is_empty()).collect();
+                assert!(
+                    mesh_forms.len() >= 2,
+                    "release {release}: expected >= 2 material-split mesh forms (Oak Wood + Brushed Steel), got {}",
+                    mesh_forms.len()
+                );
+                let mats: BTreeSet<&str> = mesh_forms.iter().map(|f| f.material.as_str()).collect();
+                assert!(mats.contains("Oak Wood"), "release {release}: missing Oak Wood material in {mats:?}");
+                assert!(mats.contains("Brushed Steel"), "release {release}: missing Brushed Steel material in {mats:?}");
+
+                // Total triangles = L-desktop (4 top + 4 bottom + 12 side = 20) + 2 legs * (10 top + 10 bottom + 24 side = 44) = 108!
+                let total_tris: usize = mesh_forms.iter().map(|f| f.mesh.len()).sum();
+                assert_eq!(total_tris, 108, "release {release}: expected 108 composed triangles (desktop + 2 nested legs)");
+
+                // Verify rotated, mirrored, and tilted components came through with real 3D poses!
+                let comps: Vec<_> = report
+                    .model
+                    .elements
+                    .values()
+                    .filter_map(|e| match e {
+                        bimcraft_core::model::Element::Component(c) => Some(c),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(
+                    comps.iter().any(|c| (c.angle - 45.0).abs() < 0.05 && !c.mirrored && c.tilt.is_none()),
+                    "release {release}: missing 45-deg rotated component in {comps:?}"
+                );
+                assert!(
+                    comps.iter().any(|c| (c.angle + 30.0).abs() < 0.05 && c.mirrored && c.tilt.is_none()),
+                    "release {release}: missing -30-deg mirrored component in {comps:?}"
+                );
+                assert!(comps.iter().any(|c| c.tilt.is_some()), "release {release}: missing 3D tilted component in {comps:?}");
+
+                // Verify direct-body GenericModel imported with 24 triangles (2 boxes x 12 tris) split across Cast Concrete & Oak Wood.
+                let direct_fam = report
+                    .model
+                    .families
+                    .values()
+                    .find(|f| {
+                        let m: BTreeSet<&str> = f.forms.iter().filter(|fm| !fm.mesh.is_empty()).map(|fm| fm.material.as_str()).collect();
+                        m.contains("Cast Concrete") && m.contains("Oak Wood")
+                    })
+                    .unwrap_or_else(|| panic!("release {release}: missing direct-body GenericModel mesh family"));
+                let direct_tris: usize = direct_fam.forms.iter().map(|f| f.mesh.len()).sum();
+                assert_eq!(direct_tris, 24, "release {release}: expected 24 direct-body triangles");
+            }
+        }
+    }
+
+    #[test]
+    fn phase8_negative_validation_and_rcfg_adversarial_rejection() {
+        // 1. Transform3D validation
+        assert!(Transform3D::from_yaw_deg_m([f64::NAN, 0.0, 0.0], 0.0, false).is_err());
+        assert!(Transform3D::from_yaw_deg_m([0.0, 0.0, 0.0], f64::INFINITY, false).is_err());
+        // Non-unit axis (scaled by 2)
+        assert!(Transform3D::from_axes_origin_m([[2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0; 3]).is_err());
+        // Non-orthogonal axes
+        assert!(Transform3D::from_axes_origin_m([[1.0, 0.0, 0.0], [0.5, 0.8660254, 0.0], [0.0, 0.0, 1.0]], [0.0; 3]).is_err());
+
+        // 2. Mesh part validation
+        assert!(FamilyMeshPartSpec::box_m([1.0, 0.0, 0.0], [1.0, 1.0, 1.0], None).is_err());
+        assert!(FamilyMeshPartSpec::box_m([0.0, 0.0, f64::NAN], [1.0, 1.0, 1.0], None).is_err());
+        assert!(FamilyMeshPartSpec::extruded_polygon_m(&[[0.0, 0.0], [1.0, 0.0]], 0.0, 1.0, None).is_err());
+        assert!(FamilyMeshPartSpec::extruded_polygon_m(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]], 0.0, 1.0, None).is_err());
+        assert!(FamilyMeshPartSpec::cylinder_m([0.0, 0.0], 0.5, 0.0, 1.0, 2, None).is_err());
+        assert!(FamilyMeshPartSpec::cylinder_m([0.0, 0.0], -0.1, 0.0, 1.0, 8, None).is_err());
+        // Out-of-bounds triangle index
+        let bad_idx = FamilyMeshPartSpec {
+            vertices_m: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            triangles: vec![[0, 1, 9]],
+            material_id: None,
+        };
+        assert!(bad_idx.validate().is_err());
+        // Zero-area (collinear) triangle
+        let zero_area = FamilyMeshPartSpec {
+            vertices_m: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+            triangles: vec![[0, 1, 2]],
+            material_id: None,
+        };
+        assert!(zero_area.validate().is_err());
+
+        // 3. Writer-level cross-validation: cycle detection, max nesting depth, unknown material/level/symbol, duplicate IDs
+        let base_writer = || {
+            let mut w = RvtWriter::new_project(2025, "C:\\Projects\\Phase8Neg.rvt");
+            w.add_level(LevelSpec::from_meters(100, "L1", 0.0).unwrap());
+            w
+        };
+        let unit_box = FamilyMeshPartSpec::box_m([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], None).unwrap();
+
+        // Unknown material_id
+        {
+            let mut w = base_writer();
+            let bad_mat = FamilyMeshPartSpec::box_m([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], Some(999)).unwrap();
+            w.add_family_geometry_symbol(FamilyGeometrySymbolSpec {
+                symbol_id: 5001,
+                family_name: "F".into(),
+                type_name: "T".into(),
+                category: CategoryId::Furniture,
+                parts: vec![bad_mat],
+                nested: Vec::new(),
+                partition_id: None,
+            });
+            assert!(w.validate().is_err());
+        }
+
+        // Cyclic nested symbols (5001 -> 5002 -> 5001)
+        {
+            let mut w = base_writer();
+            w.add_family_geometry_symbol(FamilyGeometrySymbolSpec {
+                symbol_id: 5001,
+                family_name: "F".into(),
+                type_name: "A".into(),
+                category: CategoryId::Furniture,
+                parts: vec![unit_box.clone()],
+                nested: vec![NestedInstanceSpec { symbol_id: 5002, transform: Transform3D::identity() }],
+                partition_id: None,
+            })
+            .add_family_geometry_symbol(FamilyGeometrySymbolSpec {
+                symbol_id: 5002,
+                family_name: "F".into(),
+                type_name: "B".into(),
+                category: CategoryId::Furniture,
+                parts: vec![unit_box.clone()],
+                nested: vec![NestedInstanceSpec { symbol_id: 5001, transform: Transform3D::identity() }],
+                partition_id: None,
+            });
+            assert!(w.validate().is_err());
+        }
+
+        // Exceeding MAX_NESTING_DEPTH (9 nested hops > 8)
+        {
+            let mut w = base_writer();
+            for i in 0..10u32 {
+                let nested = if i < 9 {
+                    vec![NestedInstanceSpec { symbol_id: 5100 + i + 1, transform: Transform3D::identity() }]
+                } else {
+                    Vec::new()
+                };
+                w.add_family_geometry_symbol(FamilyGeometrySymbolSpec {
+                    symbol_id: 5100 + i,
+                    family_name: "Deep".into(),
+                    type_name: format!("L{i}"),
+                    category: CategoryId::Furniture,
+                    parts: if i == 9 { vec![unit_box.clone()] } else { Vec::new() },
+                    nested,
+                    partition_id: None,
+                });
+            }
+            assert!(w.validate().is_err());
+        }
+
+        // Unknown symbol_id / unknown level_id / duplicate id / partition < 21
+        {
+            let mut w = base_writer();
+            w.add_placed_family_geometry(PlacedFamilyGeometrySpec {
+                id: 6001,
+                symbol_id: 9999,
+                level_id: 100,
+                transform: Transform3D::identity(),
+                partition_id: None,
+            });
+            assert!(w.validate().is_err());
+        }
+        {
+            let mut w = base_writer();
+            w.add_family_geometry_symbol(FamilyGeometrySymbolSpec {
+                symbol_id: 5001,
+                family_name: "F".into(),
+                type_name: "T".into(),
+                category: CategoryId::Furniture,
+                parts: vec![unit_box.clone()],
+                nested: Vec::new(),
+                partition_id: Some(5), // invalid < 21
+            });
+            assert!(w.validate().is_err());
+        }
+
+        // 4. Adversarial RCFG decoder rejections
+        let bad_magic = gzip(b"NOPE\x01\x00\x00\x00").unwrap();
+        assert!(decode_family_geometry_catalog(&bad_magic).is_err());
+
+        let bad_ver = gzip(b"RCFG\x63\x00\x00\x00").unwrap();
+        assert!(decode_family_geometry_catalog(&bad_ver).is_err());
+
+        let mut trailing = b"RCFG".to_vec();
+        trailing.extend_from_slice(&1u32.to_le_bytes());
+        trailing.extend_from_slice(&[0u8; 12]); // 0 symbols, 0 placed, 0 direct
+        trailing.push(0xAA); // trailing garbage byte
+        assert!(decode_family_geometry_catalog(&gzip(&trailing).unwrap()).is_err());
+
+        // Gzip decompression bomb (> 16 MiB)
+        let bomb_gz = gzip(&vec![0u8; 17 * 1024 * 1024]).unwrap();
+        assert!(decode_family_geometry_catalog(&bomb_gz).is_err());
+
+        // Self-intersecting bowtie polygon rejected; interior consecutive duplicate vertices deduplicated cleanly
+        let bowtie = [[0.0, 0.0], [2.0, 2.0], [2.0, 0.0], [0.0, 2.0]];
+        assert!(FamilyMeshPartSpec::extruded_polygon_m(&bowtie, 0.0, 1.0, None).is_err());
+        let interior_dups = [[0.0, 0.0], [0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [2.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+        let deduped = FamilyMeshPartSpec::extruded_polygon_m(&interior_dups, 0.0, 1.0, None).expect("interior dup dedup");
+        assert_eq!(deduped.vertices_m.len(), 8);
+
+        // Duplicate ID across symbols / placed / direct
+        {
+            let mut w = base_writer();
+            w.add_family_geometry_symbol(FamilyGeometrySymbolSpec {
+                symbol_id: 5001,
+                family_name: "F".into(),
+                type_name: "T".into(),
+                category: CategoryId::Furniture,
+                parts: vec![unit_box.clone()],
+                nested: Vec::new(),
+                partition_id: None,
+            })
+            .add_direct_geometry_element(DirectGeometryElementSpec {
+                id: 5001,
+                category: CategoryId::GenericModel,
+                level_id: 100,
+                parts: vec![unit_box.clone()],
+                partition_id: None,
+            });
+            assert!(w.validate().is_err());
+        }
+
+        // Adversarial RCFG payloads: bad option tag, invalid UTF-8, NaN float, empty family_name, partition_id < 21, symbol_id == 0, cycle, missing placed target
+        let make_rcfg_hdr = |syms: u32| {
+            let mut b = b"RCFG".to_vec();
+            b.extend_from_slice(&1u32.to_le_bytes());
+            b.extend_from_slice(&syms.to_le_bytes());
+            b
+        };
+        // Bad option tag (2) on symbol partition_id
+        {
+            let mut b = make_rcfg_hdr(1);
+            b.extend_from_slice(&5001u32.to_le_bytes());
+            b.extend_from_slice(&1u32.to_le_bytes());
+            b.push(b'F');
+            b.extend_from_slice(&1u32.to_le_bytes());
+            b.push(b'T');
+            b.extend_from_slice(&CategoryId::Furniture.as_i64().to_le_bytes());
+            b.push(2); // invalid option tag
+            assert!(decode_family_geometry_catalog(&gzip(&b).unwrap()).is_err());
+        }
+        // Invalid UTF-8 in family_name
+        {
+            let mut b = make_rcfg_hdr(1);
+            b.extend_from_slice(&5001u32.to_le_bytes());
+            b.extend_from_slice(&2u32.to_le_bytes());
+            b.extend_from_slice(&[0xFF, 0xFE]);
+            assert!(decode_family_geometry_catalog(&gzip(&b).unwrap()).is_err());
+        }
+        // NaN float in direct mesh vertex
+        {
+            let mut b = make_rcfg_hdr(0);
+            b.extend_from_slice(&0u32.to_le_bytes()); // 0 placed
+            b.extend_from_slice(&1u32.to_le_bytes()); // 1 direct
+            b.extend_from_slice(&6001u32.to_le_bytes());
+            b.extend_from_slice(&CategoryId::GenericModel.as_i64().to_le_bytes());
+            b.extend_from_slice(&100u32.to_le_bytes());
+            b.push(0); // partition_id = None
+            b.extend_from_slice(&1u32.to_le_bytes()); // 1 part
+            b.push(0); // material_id = None
+            b.extend_from_slice(&3u32.to_le_bytes()); // 3 verts
+            b.extend_from_slice(&f64::NAN.to_le_bytes());
+            b.extend_from_slice(&[0u8; 8 * 8]);
+            assert!(decode_family_geometry_catalog(&gzip(&b).unwrap()).is_err());
+        }
+        // Semantic RCFG rejection: empty family_name, partition_id < 21, symbol_id == 0, unknown placed symbol_id
+        {
+            let bad_cat = FamilyGeometryCatalog {
+                symbols: vec![FamilyGeometrySymbolSpec {
+                    symbol_id: 0,
+                    family_name: "F".into(),
+                    type_name: "T".into(),
+                    category: CategoryId::Furniture,
+                    parts: vec![unit_box.clone()],
+                    nested: Vec::new(),
+                    partition_id: None,
+                }],
+                placed: Vec::new(),
+                direct: Vec::new(),
+            };
+            assert!(encode_family_geometry_catalog(&bad_cat).is_err());
+
+            // Construct raw valid-syntax RCFG with partition_id = Some(5) and verify decoder rejects it!
+            let mut b = make_rcfg_hdr(0);
+            b.extend_from_slice(&0u32.to_le_bytes());
+            b.extend_from_slice(&1u32.to_le_bytes());
+            b.extend_from_slice(&6001u32.to_le_bytes());
+            b.extend_from_slice(&CategoryId::GenericModel.as_i64().to_le_bytes());
+            b.extend_from_slice(&100u32.to_le_bytes());
+            b.push(1);
+            b.extend_from_slice(&5u32.to_le_bytes()); // invalid partition_id < 21
+            b.extend_from_slice(&1u32.to_le_bytes()); // 1 part
+            b.push(0); // material_id None
+            b.extend_from_slice(&(unit_box.vertices_m.len() as u32).to_le_bytes());
+            for v in &unit_box.vertices_m {
+                for c in v {
+                    b.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            b.extend_from_slice(&(unit_box.triangles.len() as u32).to_le_bytes());
+            for t in &unit_box.triangles {
+                for i in t {
+                    b.extend_from_slice(&i.to_le_bytes());
+                }
+            }
+            assert!(decode_family_geometry_catalog(&gzip(&b).unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn phase8_multilevel_rotated_nested_aabb_and_element_phases_roundtrip() {
+        // 1. Transform3D::compose & is_mirrored unit checks
+        let r45 = Transform3D::from_yaw_deg_m([0.0, 0.0, 0.0], 45.0, false).unwrap();
+        let r90 = r45.compose(&r45);
+        assert!(!r45.is_mirrored());
+        assert!(!r90.is_mirrored());
+        let p = r90.transform_point_m([1.0, 0.0, 0.0]);
+        assert!(p[0].abs() < 1e-12 && (p[1] - 1.0).abs() < 1e-12 && p[2].abs() < 1e-12);
+        let mir = Transform3D::from_yaw_deg_m([1.0, 2.0, 0.0], 30.0, true).unwrap();
+        assert!(mir.is_mirrored());
+        let double_mir = mir.compose(&mir);
+        assert!(!double_mir.is_mirrored());
+
+        // 2. 3-level nested hierarchy (45° + 45° = 90° net rotation) with nested-only parent (`parts: []`).
+        //    Exact tight AABB of a 2.0 x 0.2 x 0.2 m bar rotated 45°+45°=90° must be 0.2 x 2.0 x 0.2 m
+        //    (NOT over-inflated to ~2.19 x 2.19 m from nested AABB-of-AABB!).
+        let leaf_bar = FamilyMeshPartSpec::box_m([-1.0, -0.1, 0.0], [1.0, 0.1, 0.2], Some(201)).unwrap();
+        let mut w = RvtWriter::new_project(2025, "C:\\Projects\\Phase8NestedPhased.rvt");
+        w.add_level(LevelSpec::from_meters(100, "Level 1", 0.0).unwrap())
+            .add_material(MaterialSpec { id: 201, name: "Anodized Aluminum".into(), rgb: Some([180, 190, 200]), transparency: 0.0 })
+            .add_phase(PhaseSpec { id: 301, name: "Existing".into(), description: "".into() })
+            .unwrap()
+            .add_phase(PhaseSpec { id: 302, name: "New Construction".into(), description: "".into() })
+            .unwrap()
+            .add_family_geometry_symbol(FamilyGeometrySymbolSpec {
+                symbol_id: 5001,
+                family_name: "BarLeaf".into(),
+                type_name: "2m".into(),
+                category: CategoryId::Furniture,
+                parts: vec![leaf_bar],
+                nested: Vec::new(),
+                partition_id: None,
+            })
+            .add_family_geometry_symbol(FamilyGeometrySymbolSpec {
+                symbol_id: 5002,
+                family_name: "MidAssembly".into(),
+                type_name: "Rot45".into(),
+                category: CategoryId::Furniture,
+                parts: Vec::new(), // nested-only symbol!
+                nested: vec![NestedInstanceSpec { symbol_id: 5001, transform: r45 }],
+                partition_id: None,
+            })
+            .add_family_geometry_symbol(FamilyGeometrySymbolSpec {
+                symbol_id: 5003,
+                family_name: "TopAssembly".into(),
+                type_name: "Rot90".into(),
+                category: CategoryId::Furniture,
+                parts: Vec::new(), // nested-only symbol!
+                nested: vec![NestedInstanceSpec { symbol_id: 5002, transform: r45 }],
+                partition_id: None,
+            })
+            .add_placed_family_geometry(PlacedFamilyGeometrySpec {
+                id: 6001,
+                symbol_id: 5003,
+                level_id: 100,
+                transform: Transform3D::translate_m([5.0, 3.0, 0.0]),
+                partition_id: None,
+            })
+            .add_direct_geometry_element(DirectGeometryElementSpec {
+                id: 6002,
+                category: CategoryId::GenericModel,
+                level_id: 100,
+                parts: vec![FamilyMeshPartSpec::box_m([10.0, 0.0, 0.0], [11.0, 1.0, 1.0], Some(201)).unwrap()],
+                partition_id: None,
+            })
+            .assign_element_phase(6001, 301, Some(302))
+            .unwrap()
+            .assign_element_phase(6002, 302, None)
+            .unwrap();
+
+        let mat_ids: BTreeSet<u32> = [201].into_iter().collect();
+        let sym_boxes = phase8::validate_and_resolve_symbol_boxes(&w.family_geometry_symbols, &mat_ids).unwrap();
+        let top_box = sym_boxes[&5003];
+        let dx_m = (top_box[3] - top_box[0]) * METERS_PER_FOOT;
+        let dy_m = (top_box[4] - top_box[1]) * METERS_PER_FOOT;
+        assert!((dx_m - 0.2).abs() < 1e-6, "expected tight dx=0.2m, got {dx_m}");
+        assert!((dy_m - 2.0).abs() < 1e-6, "expected tight dy=2.0m, got {dy_m}");
+
+        let bytes = w.to_bytes().expect("3-level nested + phased to_bytes");
+        let report = bimcraft_rvt::import(&bytes, "Phase8NestedPhased.rvt").expect("bimcraft-rvt::import");
+        assert_eq!(report.model.phases, vec!["Existing".to_string(), "New Construction".to_string()]);
+
+        // Verify ElementPhaseSpec propagated onto both Phase 8 placed (6001) and direct (6002) elements!
+        let mut saw_existing_demo = false;
+        let mut saw_new_only = false;
+        for elem in report.model.elements.values() {
+            if let bimcraft_core::model::Element::Component(c) = elem {
+                let created = c.params.get("Phase Created").and_then(|v| v.as_str());
+                let demo = c.params.get("Phase Demolished").and_then(|v| v.as_str());
+                // First phase ("Existing") is default so bimcraft-rvt omits Phase Created when created in phase 0
+                if (created.is_none() || created == Some("Existing")) && demo == Some("New Construction") {
+                    saw_existing_demo = true;
+                }
+                if created == Some("New Construction") && demo.is_none() {
+                    saw_new_only = true;
+                }
+            }
+        }
+        assert!(saw_existing_demo, "Phase 8 placed element 6001 missing Existing/New Construction phases");
+        assert!(saw_new_only, "Phase 8 direct element 6002 missing New Construction phase");
     }
 }

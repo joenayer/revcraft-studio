@@ -755,9 +755,10 @@ pub fn analyze_mep_system_topology(system: &MepSystemSpec, edges: &[MepSystemEdg
 // Native Revit MEP System Schema & Object Encoding (`bimcraft-rvt::systems`)
 // ---------------------------------------------------------------------------
 
-/// Append the 17 Phase 7 schema classes (tags `26..=42`, including `GElement` at `42`) to `/Formats/Latest`
+/// Append the 16 Phase 7 schema classes (tags `26..=41`) to `/Formats/Latest`
 /// so `bimcraft-rvt::systems::Scan` parses `RbsHvacSystemType`, `RbsPipingSystemType`,
 /// `RbsHvacSystem`, `RbsPipingSystem`, `RbsDuctCurve`, `RbsPipeCurve`, and `FamilyInstance`.
+/// Phase 8 appends `GElement` and its 5 geometry classes at tags `42..=47`.
 pub(crate) fn append_mep_system_schema(out: &mut Vec<u8>) {
     // Helper matching `crates/rvt/src/schema.rs` grammar.
     #[derive(Clone, Copy)]
@@ -863,8 +864,6 @@ pub(crate) fn append_mep_system_schema(out: &mut Vec<u8>) {
     );
     // Tag 41
     push(out, "FamilyInstance", None, &[("m_id", FieldTy::ByValue(TAG_ELEMENT_ID)), ("m_cells", FieldTy::OwnedList)]);
-    // Tag 42: Required by bimcraft-rvt::graphics::Layouts::of(schema)
-    push(out, "GElement", None, &[]);
 }
 
 fn push_utf16_counted(buf: &mut Vec<u8>, s: &str) {
@@ -1622,10 +1621,12 @@ impl RvtWriter {
         }
 
         let elem_cats: BTreeMap<u32, CategoryId> = self.elements.iter().map(|e| (e.id, e.category)).collect();
+        let phase8_elem_ids: BTreeSet<u32> =
+            self.placed_family_geometries.iter().map(|p| p.id).chain(self.direct_geometry_elements.iter().map(|d| d.id)).collect();
         let mut phased_elems = BTreeSet::new();
         for ep in &self.element_phases {
             check_id(ep.element_id, "element_phase.element_id")?;
-            if !elem_cats.contains_key(&ep.element_id) {
+            if !elem_cats.contains_key(&ep.element_id) && !phase8_elem_ids.contains(&ep.element_id) {
                 return Err(WriteError::InvalidField("element_phase.element_id", format!("element {} does not exist", ep.element_id)));
             }
             if !phased_elems.insert(ep.element_id) {
