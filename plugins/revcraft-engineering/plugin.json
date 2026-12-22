@@ -125,12 +125,51 @@
       }
     },
     {
+      "id": "structural_code_check",
+      "label": "EC2 / ACI 318-19 Code Check",
+      "description": "Run Eurocode 2 (EN 1992-1-1) and ACI 318-19 ULS/SLS flexure, shear, deflection, and tied-column axial design checks across all beams and columns in the active model.",
+      "tab": "RevCraft",
+      "panel": "Structural",
+      "order": 5,
+      "ui": "both",
+      "params": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["ec2", "aci318", "both"],
+            "description": "Structural design code to evaluate (default both)."
+          },
+          "grade": {
+            "type": "string",
+            "description": "Optional EN 1992-1-1 concrete grade (e.g. C25/30, C30/37, C35/45) used to derive f_ck_mpa when f_ck_mpa is omitted."
+          },
+          "f_ck_mpa": {
+            "type": "number",
+            "description": "Concrete cylinder compressive strength f_ck in MPa (12..90 per EN 1992-1-1 Table 3.1, default 30.0)."
+          },
+          "f_yk_mpa": {
+            "type": "number",
+            "description": "Reinforcing steel yield strength f_yk in MPa (200..1000, default 500.0)."
+          },
+          "cover_mm": {
+            "type": "number",
+            "description": "Nominal concrete cover in mm (10..150, default 35.0)."
+          },
+          "beam_udl_kn_m": {
+            "type": "number",
+            "description": "Optional factored uniform beam load in kN/m (computes wL²/8 moment and wL/2 shear demand)."
+          }
+        }
+      }
+    },
+    {
       "id": "engineering_audit",
       "label": "Full Engineering Audit",
-      "description": "Run all 4 RevCraft analytical solvers (3D FEA + BS 8666 Rebar BBS + ISO 13790 BEM & Daylight + 4D/5D CPM/EVM) in one pass and generate an executive Markdown report.",
+      "description": "Run all 5 RevCraft analytical solvers (3D FEA + BS 8666 Rebar BBS + EC2/ACI 318-19 Code Check + ISO 13790 BEM & Daylight + 4D/5D CPM/EVM) in one pass and generate an executive Markdown report.",
       "tab": "RevCraft",
       "panel": "Executive",
-      "order": 5,
+      "order": 6,
       "ui": "both",
       "params": {
         "type": "object",

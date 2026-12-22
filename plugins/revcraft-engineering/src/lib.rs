@@ -16,6 +16,10 @@ use revcraft_bim::BimModel;
 use revcraft_bim::bbs::{RoundingMode, bbs_to_csv, bbs_to_markdown, generate_bbs_for_model};
 use revcraft_bim::bem::{EnvelopePreset, analyze_model_bem, bem_report_to_markdown};
 use revcraft_bim::schedule4d::{schedule_report_to_markdown, synthesize_schedule_from_model};
+use revcraft_bim::structural_code::{
+    BeamCodeRow, BeamDesignInput, DesignCode, StructuralCodeReport, check_beam_aci318, check_beam_ec2, check_tied_column,
+    structural_report_to_markdown,
+};
 use revcraft_formats::fea::{FeaLoadOptions, fea_report_to_markdown, solve_saf_fea};
 use revcraft_formats::saf::extract_saf_model;
 use serde_json::{Value, json};
@@ -314,10 +318,190 @@ fn rebar_schedule(params: &Value) -> Result<Value, String> {
     }))
 }
 
+fn parse_design_code(params: &Value) -> Result<DesignCode, String> {
+    match params.get("code") {
+        None | Some(Value::Null) => Ok(DesignCode::Both),
+        Some(v) => match v.as_str() {
+            Some(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "ec2" | "eurocode" | "eurocode2" | "en1992" => Ok(DesignCode::Eurocode2),
+                "aci" | "aci318" | "aci318-19" => Ok(DesignCode::Aci318_19),
+                "both" => Ok(DesignCode::Both),
+                other => Err(format!("invalid parameter `code`: expected ec2|aci318|both, got `{other}`")),
+            },
+            None => Err("invalid parameter `code`: expected string".into()),
+        },
+    }
+}
+
+fn parse_concrete_fck_from_grade(grade: &str) -> Option<f64> {
+    let trimmed = grade.trim().to_ascii_uppercase();
+    let rest = trimmed.strip_prefix('C')?;
+    let (cyl, cube) = rest.split_once('/')?;
+    if cube.contains('/') || cyl.is_empty() || cube.is_empty() {
+        return None;
+    }
+    let fck: f64 = cyl.parse().ok()?;
+    let fck_cube: f64 = cube.parse().ok()?;
+    (fck.is_finite() && fck_cube.is_finite() && fck_cube > fck && (12.0..=90.0).contains(&fck)).then_some(fck)
+}
+
+fn resolve_audit_concrete_fck(params: &Value) -> (Option<f64>, &'static str, Option<String>) {
+    match params.get("grade").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        None => (Some(30.0), "default_c30_37", None),
+        Some(g) => match parse_concrete_fck_from_grade(g) {
+            Some(fck) => (Some(fck), "explicit_concrete_grade", None),
+            None => (
+                None,
+                "skipped_non_concrete_grade",
+                Some(format!("Skipped RC EC2/ACI 318-19 code check because grade `{g}` is non-concrete")),
+            ),
+        },
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct StructuralCodeParams {
+    code: DesignCode,
+    f_ck_mpa: f64,
+    f_yk_mpa: f64,
+    cover_mm: f64,
+    beam_udl_kn_m: Option<f64>,
+}
+
+fn validate_structural_code_params(params: &Value) -> Result<StructuralCodeParams, String> {
+    let code = parse_design_code(params)?;
+    let f_ck_mpa = match params.get("f_ck_mpa") {
+        None | Some(Value::Null) => {
+            if let Some(grade) = params.get("grade").and_then(Value::as_str) {
+                parse_concrete_fck_from_grade(grade).ok_or_else(|| {
+                    format!(
+                        "invalid concrete `grade` `{grade}` for structural_code_check: expected EN 1992-1-1 grade like C25/30 or C30/37, or pass `f_ck_mpa`"
+                    )
+                })?
+            } else {
+                30.0
+            }
+        }
+        Some(v) => match v.as_f64() {
+            Some(x) if x.is_finite() && (12.0..=90.0).contains(&x) => x,
+            _ => return Err("invalid parameter `f_ck_mpa`: expected finite number in [12, 90] MPa (EN 1992-1-1 Table 3.1)".into()),
+        },
+    };
+    let f_yk_mpa = match params.get("f_yk_mpa") {
+        None | Some(Value::Null) => 500.0,
+        Some(v) => match v.as_f64() {
+            Some(x) if x.is_finite() && (200.0..=1000.0).contains(&x) => x,
+            _ => return Err("invalid parameter `f_yk_mpa`: expected finite number in [200, 1000] MPa".into()),
+        },
+    };
+    let cover_mm = match params.get("cover_mm") {
+        None | Some(Value::Null) => 35.0,
+        Some(v) => match v.as_f64() {
+            Some(x) if x.is_finite() && (10.0..=150.0).contains(&x) => x,
+            _ => return Err("invalid parameter `cover_mm`: expected finite number in [10, 150] mm".into()),
+        },
+    };
+    let beam_udl_kn_m = match params.get("beam_udl_kn_m") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_f64() {
+            Some(x) if x.is_finite() && (0.0..=10_000.0).contains(&x) => Some(x),
+            _ => return Err("invalid parameter `beam_udl_kn_m`: expected finite number in [0, 10000] kN/m".into()),
+        },
+    };
+    Ok(StructuralCodeParams { code, f_ck_mpa, f_yk_mpa, cover_mm, beam_udl_kn_m })
+}
+
+fn evaluate_structural_codes(model: &BimModel, cfg: StructuralCodeParams) -> StructuralCodeReport {
+    let mut beams = Vec::new();
+    let mut columns = Vec::new();
+    let mut total_pass = 0usize;
+    let mut total_fail = 0usize;
+
+    for (id, bm) in &model.beams {
+        let span_m = bm.end.minus(bm.start).length().max(0.5);
+        let span_mm = span_m * 1000.0;
+        let (m_ed_knm, v_ed_kn) = match cfg.beam_udl_kn_m {
+            Some(w) => (Some(w * span_m * span_m / 8.0), Some(w * span_m / 2.0)),
+            None => (None, None),
+        };
+        let inp = BeamDesignInput {
+            id: id.clone(),
+            b_mm: bm.width_m * 1000.0,
+            h_mm: bm.depth_m * 1000.0,
+            span_mm,
+            cover_mm: cfg.cover_mm,
+            f_ck_mpa: cfg.f_ck_mpa,
+            f_yk_mpa: cfg.f_yk_mpa,
+            main_bar_dia_mm: 20.0,
+            main_bar_count: 4,
+            stirrup_dia_mm: 8.0,
+            stirrup_legs: 2,
+            stirrup_spacing_mm: 200.0,
+            m_ed_knm,
+            v_ed_kn,
+        };
+        let ec2 = matches!(cfg.code, DesignCode::Eurocode2 | DesignCode::Both).then(|| check_beam_ec2(&inp));
+        let aci = matches!(cfg.code, DesignCode::Aci318_19 | DesignCode::Both).then(|| check_beam_aci318(&inp));
+        let row_pass = ec2.as_ref().is_none_or(|c| c.pass) && aci.as_ref().is_none_or(|c| c.pass);
+        if row_pass {
+            total_pass += 1;
+        } else {
+            total_fail += 1;
+        }
+        beams.push(BeamCodeRow { id: id.clone(), ec2, aci });
+    }
+
+    for (id, col) in &model.columns {
+        let chk =
+            check_tied_column(id, col.width_m * 1000.0, col.depth_m * 1000.0, col.height_m * 1000.0, cfg.f_ck_mpa, cfg.f_yk_mpa, 8, 20.0);
+        if chk.pass {
+            total_pass += 1;
+        } else {
+            total_fail += 1;
+        }
+        columns.push(chk);
+    }
+
+    StructuralCodeReport { code: cfg.code, beams, columns, total_pass, total_fail }
+}
+
+fn structural_code_check(params: &Value) -> Result<Value, String> {
+    let cfg = validate_structural_code_params(params)?;
+    let (model, summary, _) = load_model_from_host(true, false, false, Some(0))?;
+    let report = evaluate_structural_codes(&model, cfg);
+    let md = structural_report_to_markdown(&report);
+
+    Ok(json!({
+        "solver": "revcraft_structural_code",
+        "project": model.project_name,
+        "structural_mode": summary.structural_mode,
+        "code": format!("{:?}", report.code),
+        "f_ck_mpa": cfg.f_ck_mpa,
+        "f_yk_mpa": cfg.f_yk_mpa,
+        "cover_mm": cfg.cover_mm,
+        "beam_udl_kn_m": cfg.beam_udl_kn_m,
+        "beams_checked": report.beams.len(),
+        "columns_checked": report.columns.len(),
+        "total_pass": report.total_pass,
+        "total_fail": report.total_fail,
+        "all_pass": report.total_fail == 0,
+        "beams": report.beams,
+        "columns": report.columns,
+        "assumptions": {
+            "reinforcement_source": "baseline_assumed",
+            "beam_demand_model": if cfg.beam_udl_kn_m.is_some() { "simply_supported_wL2_8" } else { "solver_default_self_weight_plus_15kN_m" },
+        },
+        "report": {
+            "text": md,
+            "format": "markdown"
+        }
+    }))
+}
+
 fn engineering_audit(params: &Value) -> Result<Value, String> {
-    // Cap rooms at 2 in the combined 4-solver audit so large models stay comfortably within wasmi's 20M fuel budget
-    // (run `bem_daylight` individually for an uncapped room-by-room daylight table).
-    let (mut model, summary, host_room_count) = load_model_from_host(true, true, true, Some(2))?;
+    // Skip room daylight fetch in the combined 5-solver audit so large models stay comfortably within wasmi's 20M fuel budget
+    // (explicitly disclosed via rooms_total/rooms_sampled/rooms_truncated; run `bem_daylight` for room-by-room daylight).
+    let (mut model, summary, host_room_count) = load_model_from_host(true, true, true, Some(0))?;
     let rooms_sampled = model.rooms.len();
     let rooms_truncated = host_room_count > rooms_sampled;
     let preset = parse_preset(params);
@@ -333,7 +517,48 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
     let bbs = generate_bbs_for_model(&model, RoundingMode::Ceil25, true);
     let bbs_warnings: usize = bbs.rows.iter().map(|r| r.warnings.len()).sum();
 
-    // 4. 3D FEA (1D frame solve in combined audit; clear surface shells in-place to stay well under 20M wasmi fuel)
+    // 4. Eurocode 2 (EN 1992-1-1) & ACI 318-19 ULS/SLS Structural Code Check (skipped when non-concrete grade is supplied)
+    let (audit_fck, fck_source, fck_note) = resolve_audit_concrete_fck(params);
+    let (code_md_cell, code_json) = match audit_fck {
+        Some(f_ck_mpa) => {
+            let code_cfg = StructuralCodeParams { code: DesignCode::Both, f_ck_mpa, f_yk_mpa: 500.0, cover_mm: 35.0, beam_udl_kn_m: None };
+            let code_rep = evaluate_structural_codes(&model, code_cfg);
+            (
+                format!(
+                    "{} / {} ({} PASS / {} FAIL; f_ck={:.0} MPa)",
+                    code_rep.beams.len(),
+                    code_rep.columns.len(),
+                    code_rep.total_pass,
+                    code_rep.total_fail,
+                    f_ck_mpa
+                ),
+                json!({
+                    "status": "checked",
+                    "code": format!("{:?}", code_rep.code),
+                    "f_ck_mpa": f_ck_mpa,
+                    "f_ck_source": fck_source,
+                    "reinforcement_source": "baseline_assumed",
+                    "beams_checked": code_rep.beams.len(),
+                    "columns_checked": code_rep.columns.len(),
+                    "total_pass": code_rep.total_pass,
+                    "total_fail": code_rep.total_fail,
+                    "all_pass": code_rep.total_fail == 0,
+                }),
+            )
+        }
+        None => {
+            let reason = fck_note.unwrap_or_else(|| "Skipped RC code check for non-concrete grade".into());
+            (
+                reason.clone(),
+                json!({
+                    "status": fck_source,
+                    "reason": reason,
+                }),
+            )
+        }
+    };
+
+    // 5. 3D FEA (1D frame solve in combined audit; clear surface shells in-place to stay well under 20M wasmi fuel)
     model.walls.clear();
     model.floors.clear();
     model.roofs.clear();
@@ -401,12 +626,13 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
          | **3D FEA** | Max Displacement / Stability | {} |\n\
          | **3D FEA** | 1D Self-Weight (Unfactored / ×{:.2}) | {:.2} kN / {:.2} kN |\n\
          | **BS 8666:2020 Rebar** | Bar Marks / Total Mass / Warnings | {} / {:.1} kg / {} |\n\
+         | **EC2 / ACI 318-19 Code** | Beams / Columns (PASS / FAIL) | {} |\n\
          | **BEM ({:?})** | Site EUI | {:.2} kWh/m²·yr ({:.2} kBtu/ft²·yr) |\n\
          | **BEM** | Envelope Compliance / WWR | {} / {:.1}% |\n\
          | **BRE Daylight** | Screened Rooms | {} |\n\
          | **4D/5D CPM** | Duration / Budget | {:.1} days / ${:.2} |\n\
          | **4D/5D CPM** | Critical Path | `{}` |\n\n\
-         _Run `fea_check`, `rebar_schedule`, `bem_daylight`, or `schedule_4d5d` individually for full member-by-member, bar-mark, monthly, and activity tables._",
+         _Run `fea_check`, `rebar_schedule`, `structural_code_check`, `bem_daylight`, or `schedule_4d5d` individually for full member-by-member, bar-mark, code-clause, monthly, and activity tables._",
         model.project_name,
         summary.structural_mode,
         fea_nodes,
@@ -419,6 +645,7 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
         bbs.rows.len(),
         bbs.grand_total_mass_kg,
         bbs_warnings,
+        code_md_cell,
         preset,
         bem.site_eui_kwh_m2_yr,
         bem.site_eui_kbtu_ft2_yr,
@@ -441,6 +668,7 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
             "grand_total_mass_kg": (bbs.grand_total_mass_kg * 100.0).round() / 100.0,
             "warnings_count": bbs_warnings,
         },
+        "structural_code": code_json,
         "bem": {
             "site_eui_kwh_m2_yr": (bem.site_eui_kwh_m2_yr * 100.0).round() / 100.0,
             "site_eui_kbtu_ft2_yr": (bem.site_eui_kbtu_ft2_yr * 100.0).round() / 100.0,
@@ -464,13 +692,14 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
 
 #[allow(unsafe_code)]
 mod wasm_exports {
-    use super::{bem_daylight, engineering_audit, fea_check, rebar_schedule, schedule_4d5d};
+    use super::{bem_daylight, engineering_audit, fea_check, rebar_schedule, schedule_4d5d, structural_code_check};
 
     bimcraft_plugin_sdk::export! {
         "fea_check" => fea_check,
         "bem_daylight" => bem_daylight,
         "schedule_4d5d" => schedule_4d5d,
         "rebar_schedule" => rebar_schedule,
+        "structural_code_check" => structural_code_check,
         "engineering_audit" => engineering_audit,
     }
 }
@@ -572,5 +801,74 @@ mod tests {
         let trunc = format_daylight_rooms_summary(2, 6);
         assert!(trunc.contains("sampled 2 of 6 host rooms"), "{trunc}");
         assert!(trunc.contains("bem_daylight"), "{trunc}");
+    }
+
+    #[test]
+    fn validate_structural_code_params_checks_bounds_and_grade() {
+        let def = validate_structural_code_params(&json!({})).unwrap();
+        assert_eq!(def.code, DesignCode::Both);
+        assert!((def.f_ck_mpa - 30.0).abs() < 1e-9);
+        assert!((def.f_yk_mpa - 500.0).abs() < 1e-9);
+        assert!((def.cover_mm - 35.0).abs() < 1e-9);
+        assert_eq!(def.beam_udl_kn_m, None);
+
+        let from_grade = validate_structural_code_params(&json!({"code": "ec2", "grade": "C35/45", "beam_udl_kn_m": 20.0})).unwrap();
+        assert_eq!(from_grade.code, DesignCode::Eurocode2);
+        assert!((from_grade.f_ck_mpa - 35.0).abs() < 1e-9);
+        assert_eq!(from_grade.beam_udl_kn_m, Some(20.0));
+
+        // Explicit f_ck_mpa overrides grade
+        let explicit = validate_structural_code_params(&json!({"code": "aci318", "grade": "C25/30", "f_ck_mpa": 40.0})).unwrap();
+        assert_eq!(explicit.code, DesignCode::Aci318_19);
+        assert!((explicit.f_ck_mpa - 40.0).abs() < 1e-9);
+
+        // Reject invalid code, non-concrete/malformed/inverted grade, out-of-range f_ck/f_yk/cover, negative/huge UDL
+        assert!(validate_structural_code_params(&json!({"code": "bs5950"})).is_err());
+        assert!(validate_structural_code_params(&json!({"grade": "S355"})).is_err());
+        assert!(validate_structural_code_params(&json!({"grade": "C24"})).is_err());
+        assert!(validate_structural_code_params(&json!({"grade": "C30/"})).is_err());
+        assert!(validate_structural_code_params(&json!({"grade": "C40/30"})).is_err());
+        assert!(validate_structural_code_params(&json!({"grade": "C30/37/1"})).is_err());
+        assert!(validate_structural_code_params(&json!({"grade": "C95/115"})).is_err());
+        assert!(validate_structural_code_params(&json!({"grade": "C90/105"})).is_ok());
+        assert!(validate_structural_code_params(&json!({"f_ck_mpa": 5.0})).is_err());
+        assert!(validate_structural_code_params(&json!({"f_ck_mpa": 95.0})).is_err());
+        assert!(validate_structural_code_params(&json!({"f_yk_mpa": 1500.0})).is_err());
+        assert!(validate_structural_code_params(&json!({"cover_mm": 2.0})).is_err());
+        assert!(validate_structural_code_params(&json!({"beam_udl_kn_m": -1.0})).is_err());
+        assert!(validate_structural_code_params(&json!({"beam_udl_kn_m": 10_001.0})).is_err());
+        assert_eq!(validate_structural_code_params(&json!({"beam_udl_kn_m": 0.0})).unwrap().beam_udl_kn_m, Some(0.0));
+
+        // Audit concrete resolution skips RC checks cleanly for non-concrete grades instead of silently assuming C30/37
+        assert_eq!(resolve_audit_concrete_fck(&json!({})).0, Some(30.0));
+        assert_eq!(resolve_audit_concrete_fck(&json!({"grade": "C35/45"})).0, Some(35.0));
+        let (none_steel, src_steel, note_steel) = resolve_audit_concrete_fck(&json!({"grade": "S355"}));
+        assert_eq!(none_steel, None);
+        assert_eq!(src_steel, "skipped_non_concrete_grade");
+        assert!(note_steel.unwrap().contains("S355"));
+        assert_eq!(resolve_audit_concrete_fck(&json!({"grade": "C24"})).0, None);
+    }
+
+    #[test]
+    fn structural_code_check_evaluates_beams_and_columns_ec2_and_aci318() {
+        let inspect = json!({ "name": "CodeTest", "counts": { "wall": 4 } });
+        let levels = vec![json!({ "guid": "lvl-0", "name": "Level 0", "elevation": 0.0 })];
+        let walls = vec![
+            json!({ "id": 1, "start": [0.0, 0.0], "end": [6000.0, 0.0], "height": 3000.0, "thickness": 250.0, "level": "lvl-0" }),
+            json!({ "id": 2, "start": [6000.0, 0.0], "end": [6000.0, 4000.0], "height": 3000.0, "thickness": 250.0, "level": "lvl-0" }),
+            json!({ "id": 3, "start": [6000.0, 4000.0], "end": [0.0, 4000.0], "height": 3000.0, "thickness": 250.0, "level": "lvl-0" }),
+            json!({ "id": 4, "start": [0.0, 4000.0], "end": [0.0, 0.0], "height": 3000.0, "thickness": 250.0, "level": "lvl-0" }),
+        ];
+        let (model, _) = build_bim_model(&inspect, &levels, &walls, &[], &[], &[], &[], &[], &[], &[], &[], true);
+
+        let cfg = validate_structural_code_params(&json!({"code": "both", "grade": "C30/37", "beam_udl_kn_m": 15.0})).unwrap();
+        let rep = evaluate_structural_codes(&model, cfg);
+        assert_eq!(rep.beams.len(), 4);
+        assert_eq!(rep.columns.len(), 4);
+        assert_eq!(rep.total_pass + rep.total_fail, 8);
+        assert!(rep.beams.iter().all(|b| b.ec2.is_some() && b.aci.is_some()));
+        let md = structural_report_to_markdown(&rep);
+        assert!(md.contains("Structural Design Check"));
+        assert!(md.contains("EC2 M_Rd"));
     }
 }
