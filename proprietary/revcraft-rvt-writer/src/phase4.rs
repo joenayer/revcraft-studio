@@ -16,7 +16,7 @@ const MAX_SKETCH_VOIDS: usize = 64;
 const MAX_SYMBOL_NAME_UNITS: usize = 128;
 
 /// Checks all 6 coordinates against `MAX_REVIT_FEET` and constructs a validated `FeetBox`.
-fn check_box_meters(min_m: [f64; 3], max_m: [f64; 3], field: &'static str) -> Result<FeetBox, WriteError> {
+pub(crate) fn check_box_meters(min_m: [f64; 3], max_m: [f64; 3], field: &'static str) -> Result<FeetBox, WriteError> {
     for c in min_m.into_iter().chain(max_m) {
         check_coord_meters(c, field)?;
     }

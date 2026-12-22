@@ -6,10 +6,10 @@ license = "LicenseRef-Proprietary"
 description = "Clean-room pure-Rust .rvt project and .rfa family binary container writer for RevCraft Studio."
 
 [dependencies]
+bimcraft-core = { path = "../../crates/core" }
 cfb = "0.17"
 flate2 = "1"
 
 [dev-dependencies]
-bimcraft-core = { path = "../../crates/core" }
 bimcraft-rvt = { path = "../../crates/rvt" }
 tempfile = "3"

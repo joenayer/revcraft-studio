@@ -15,6 +15,7 @@
 pub mod phase2;
 pub mod phase3;
 pub mod phase4;
+pub mod phase5;
 pub use phase2::{
     FamilyTypeSpec, ParameterEntry, ParameterGroup, ParameterValue, PartAtomSpec, SolidPrimitive, decode_global_history,
     decode_parameter_set, decode_partition_table, format_ms_dtyp_guid, format_revit_unique_id, parse_uuid_to_ms_dtyp, unpage_cfb_stream,
@@ -27,6 +28,7 @@ pub use phase3::{
 pub use phase4::{
     BeamSpec, ColumnSpec, FoundationSpec, HostedOpeningSpec, OpeningKind, SketchLineSpec, SketchedSlabSpec, SlabKind, SymbolNameSpec,
 };
+pub use phase5::{DuctSpec, ModelExportOptions, ModelExportReport, PipeSpec, export_model_to_rvt};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -73,6 +75,7 @@ pub enum CategoryId {
     Beam,
     StructuralFoundation,
     Duct,
+    CableTray,
     Pipe,
     Material,
     GenericModel,
@@ -96,6 +99,7 @@ impl CategoryId {
             Self::Beam => -2_001_320,
             Self::StructuralFoundation => -2_001_300,
             Self::Duct => -2_008_000,
+            Self::CableTray => -2_008_130,
             Self::Pipe => -2_008_044,
             Self::Material => -2_000_700,
             Self::GenericModel => -2_000_151,
@@ -287,6 +291,8 @@ pub struct RvtWriter {
     pub project_atom: Option<ProjectAtomSpec>,
     pub symbol_names: Vec<SymbolNameSpec>,
     pub sketch_lines: Vec<SketchLineSpec>,
+    pub ducts: Vec<DuctSpec>,
+    pub pipes: Vec<PipeSpec>,
     pub class_tag_overrides: Vec<(u32, u16)>,
     pub partition_assignments: Vec<(u32, u32)>,
     hosted_opening_hosts: Vec<(u32, u32)>,
@@ -327,6 +333,8 @@ impl RvtWriter {
             }),
             symbol_names: Vec::new(),
             sketch_lines: Vec::new(),
+            ducts: Vec::new(),
+            pipes: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -386,6 +394,8 @@ impl RvtWriter {
             project_atom: None,
             symbol_names: Vec::new(),
             sketch_lines: Vec::new(),
+            ducts: Vec::new(),
+            pipes: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -616,6 +626,33 @@ impl RvtWriter {
         Ok(self)
     }
 
+    /// Add a straight HVAC duct (`OST_DuctCurves`) or cable tray (`OST_CableTray`) with native
+    /// `CellList` section dimensions and `BoundedLine` location curve.
+    pub fn add_duct(&mut self, spec: DuctSpec) -> Result<&mut Self, WriteError> {
+        let bbox = spec.validate_and_box()?;
+        let category = if spec.cable_tray { CategoryId::CableTray } else { CategoryId::Duct };
+        self.elements.push(ElementSpec { id: spec.id, category, placed: true, bbox, refs: vec![u64::from(spec.level_id)] });
+        self.required_level_refs.push((spec.id, spec.level_id));
+        self.ducts.push(spec);
+        Ok(self)
+    }
+
+    /// Add a straight round pipe (`OST_PipeCurves`) with exact cylinder bounding box and native
+    /// `CellList` two-connector data block.
+    pub fn add_pipe(&mut self, spec: PipeSpec) -> Result<&mut Self, WriteError> {
+        let bbox = spec.validate_and_box()?;
+        self.elements.push(ElementSpec {
+            id: spec.id,
+            category: CategoryId::Pipe,
+            placed: true,
+            bbox,
+            refs: vec![u64::from(spec.level_id)],
+        });
+        self.required_level_refs.push((spec.id, spec.level_id));
+        self.pipes.push(spec);
+        Ok(self)
+    }
+
     pub fn with_worksharing(&mut self, central_path: impl Into<String>, username: impl Into<String>) -> &mut Self {
         self.info.worksharing = "Central".to_string();
         self.info.central_model_path = central_path.into();
@@ -842,6 +879,32 @@ impl RvtWriter {
                 return Err(WriteError::DuplicateElementId(eid));
             }
         }
+        let mut seen_ducts = BTreeSet::new();
+        for d in &self.ducts {
+            d.validate_and_box()?;
+            if !seen_ducts.insert(d.id) {
+                return Err(WriteError::DuplicateElementId(d.id));
+            }
+            if !elem_ids.contains(&d.id) {
+                return Err(WriteError::InvalidField("duct.id", format!("references unknown element id {}", d.id)));
+            }
+            if !level_ids.contains(&d.level_id) {
+                return Err(WriteError::InvalidField("duct.level_id", format!("references unknown level id {}", d.level_id)));
+            }
+        }
+        let mut seen_pipes = BTreeSet::new();
+        for p in &self.pipes {
+            p.validate_and_box()?;
+            if !seen_pipes.insert(p.id) {
+                return Err(WriteError::DuplicateElementId(p.id));
+            }
+            if !elem_ids.contains(&p.id) {
+                return Err(WriteError::InvalidField("pipe.id", format!("references unknown element id {}", p.id)));
+            }
+            if !level_ids.contains(&p.level_id) {
+                return Err(WriteError::InvalidField("pipe.level_id", format!("references unknown level id {}", p.level_id)));
+            }
+        }
         let mut seen_part = BTreeSet::new();
         for &(eid, pid) in &self.partition_assignments {
             if !elem_ids.contains(&eid) && !sketch_ids.contains(&eid) {
@@ -1048,6 +1111,12 @@ impl RvtWriter {
         }
         for sl in &self.sketch_lines {
             buckets.entry(sketch_part_of(sl)).or_default().extend_from_slice(&phase4::encode_sketch_line_data(sl, wide));
+        }
+        for d in &self.ducts {
+            buckets.entry(part_of(d.id)).or_default().extend_from_slice(&phase5::encode_duct_data(d, wide));
+        }
+        for p in &self.pipes {
+            buckets.entry(part_of(p.id)).or_default().extend_from_slice(&phase5::encode_pipe_data(p, wide));
         }
         for ri in &self.room_identities {
             buckets.entry(part_of(ri.element_id)).or_default().extend_from_slice(&phase3::encode_room_identity_data(ri, wide));
@@ -2927,5 +2996,689 @@ mod tests {
                 curve: WallCurve::Line { start_m: [0.0, 0.0, 0.0], end_m: [5.0, 0.0, 0.0] },
             });
         assert!(matches!(bad_sl.validate(), Err(WriteError::InvalidField("sketch_line.level_id", _))));
+    }
+
+    #[test]
+    fn phase5_mep_ducts_cable_trays_and_pipes_roundtrip_across_releases() {
+        for release in [2023u32, 2024, 2026] {
+            let mut w = RvtWriter::new_project(release, "C:\\Projects\\Phase5Mep.rvt");
+            w.add_level(LevelSpec::from_meters(100, "Level 1", 0.0).unwrap());
+
+            // Rectangular supply duct (0.60 m x 0.30 m)
+            w.add_duct(DuctSpec {
+                id: 800,
+                level_id: 100,
+                cable_tray: false,
+                round: false,
+                start_m: [0.0, 2.0, 3.0],
+                end_m: [10.0, 2.0, 3.0],
+                width_m: 0.60,
+                height_m: 0.30,
+            })
+            .unwrap()
+            .assign_partition(800, 23);
+
+            // Round exhaust duct (0.40 m diameter)
+            w.add_duct(DuctSpec {
+                id: 801,
+                level_id: 100,
+                cable_tray: false,
+                round: true,
+                start_m: [2.0, 0.0, 3.2],
+                end_m: [2.0, 8.0, 3.2],
+                width_m: 0.40,
+                height_m: 0.40,
+            })
+            .unwrap()
+            .assign_partition(801, 23);
+
+            // Cable tray (0.30 m x 0.10 m)
+            w.add_duct(DuctSpec {
+                id: 802,
+                level_id: 100,
+                cable_tray: true,
+                round: false,
+                start_m: [0.0, 5.0, 2.8],
+                end_m: [6.0, 5.0, 2.8],
+                width_m: 0.30,
+                height_m: 0.10,
+            })
+            .unwrap()
+            .assign_partition(802, 23);
+
+            // Horizontal domestic water pipe (0.10 m diameter)
+            w.add_pipe(PipeSpec { id: 810, level_id: 100, start_m: [0.0, 1.0, 2.6], end_m: [8.0, 1.0, 2.6], diameter_m: 0.10 })
+                .unwrap()
+                .assign_partition(810, 23);
+
+            // Sloped sanitary pipe (0.15 m diameter, dropping 0.30 m over 6.0 m)
+            w.add_pipe(PipeSpec { id: 811, level_id: 100, start_m: [0.0, 3.0, 2.5], end_m: [6.0, 3.0, 2.2], diameter_m: 0.15 })
+                .unwrap()
+                .assign_partition(811, 23);
+
+            let bytes = w.to_bytes().unwrap();
+
+            // Verify /Partitions/23 stream was actually written in the MS-CFB container.
+            let cfb_doc = cfb::CompoundFile::open(Cursor::new(&bytes)).unwrap();
+            assert!(cfb_doc.exists("/Partitions/23"), "release {release}: missing /Partitions/23");
+
+            let imported = bimcraft_rvt::import(&bytes, "Phase5Mep.rvt").unwrap_or_else(|e| panic!("release {release} import failed: {e}"));
+            let mut ducts = Vec::new();
+            let mut trays = Vec::new();
+            let mut pipes = Vec::new();
+            for el in imported.model.elements.values() {
+                match el {
+                    bimcraft_core::model::Element::Duct(r) => ducts.push(r),
+                    bimcraft_core::model::Element::CableTray(r) => trays.push(r),
+                    bimcraft_core::model::Element::Pipe(r) => pipes.push(r),
+                    _ => {}
+                }
+            }
+            assert_eq!(ducts.len(), 2, "release {release}: expected 2 ducts");
+            assert_eq!(trays.len(), 1, "release {release}: expected 1 cable tray");
+            assert_eq!(pipes.len(), 2, "release {release}: expected 2 pipes");
+
+            let run_type = |cat: &str, r: &bimcraft_core::model::Run| {
+                imported
+                    .model
+                    .types
+                    .runs
+                    .get(cat)
+                    .and_then(|m| m.get(&r.type_name))
+                    .unwrap_or_else(|| panic!("release {release}: missing {cat} run type {}", r.type_name))
+            };
+
+            let rect = ducts.iter().find(|d| !run_type("duct", d).round).expect("rectangular duct");
+            let rect_ty = run_type("duct", rect);
+            assert!((rect_ty.width - 600.0).abs() < 2.0, "release {release}: rect width {}", rect_ty.width);
+            assert!((rect_ty.depth - 300.0).abs() < 2.0, "release {release}: rect depth {}", rect_ty.depth);
+            assert!((rect.end.0 - rect.start.0).abs() > 9_900.0, "release {release}: rect length mm");
+
+            let rnd = ducts.iter().find(|d| run_type("duct", d).round).expect("round duct");
+            let rnd_ty = run_type("duct", rnd);
+            assert!((rnd_ty.width - 400.0).abs() < 2.0, "release {release}: round dia {}", rnd_ty.width);
+            assert!((rnd_ty.depth - 400.0).abs() < 2.0, "release {release}: round depth {}", rnd_ty.depth);
+
+            let tray = trays[0];
+            let tray_ty = run_type("cabletray", tray);
+            assert!(!tray_ty.round, "release {release}: tray must not be round");
+            assert!((tray_ty.width - 300.0).abs() < 2.0, "release {release}: tray width {}", tray_ty.width);
+            assert!((tray_ty.depth - 100.0).abs() < 2.0, "release {release}: tray depth {}", tray_ty.depth);
+
+            let horiz_pipe = pipes.iter().find(|p| (p.offset - p.end_offset.unwrap_or(p.offset)).abs() < 10.0).expect("horizontal pipe");
+            let hp_ty = run_type("pipe", horiz_pipe);
+            assert!(hp_ty.round);
+            assert!((hp_ty.width - 100.0).abs() < 2.0, "release {release}: horiz pipe dia {}", hp_ty.width);
+            assert!((horiz_pipe.offset - 2600.0).abs() < 10.0, "release {release}: horiz pipe z {}", horiz_pipe.offset);
+
+            let sloped_pipe = pipes.iter().find(|p| (p.offset - p.end_offset.unwrap_or(p.offset)).abs() > 100.0).expect("sloped pipe");
+            let sp_ty = run_type("pipe", sloped_pipe);
+            assert!(sp_ty.round);
+            assert!((sp_ty.width - 150.0).abs() < 2.0, "release {release}: sloped pipe dia {}", sp_ty.width);
+            assert!((sloped_pipe.offset - 2500.0).abs() < 10.0);
+            assert!((sloped_pipe.end_offset.unwrap() - 2200.0).abs() < 10.0);
+        }
+    }
+
+    #[test]
+    fn phase5_model_to_rvt_bridge_and_ifc_end_to_end_roundtrip() {
+        use bimcraft_core::model::Element;
+
+        // Build a rich multi-discipline seed model (Arch + Struct + MEP) via RvtWriter -> bimcraft_rvt::import
+        // so every element matches exact bimcraft_core::Model invariants.
+        let mut seed = RvtWriter::new_project(2026, "C:\\Projects\\SeedBuilding.rvt");
+        seed.add_level(LevelSpec::from_meters(100, "Ground Floor", 0.0).unwrap())
+            .add_level(LevelSpec::from_meters(101, "Level 2", 3.5).unwrap())
+            .add_material(MaterialSpec { id: 200, name: "Concrete".into(), rgb: Some([170, 170, 170]), transparency: 0.0 })
+            .add_material(MaterialSpec { id: 201, name: "Gypsum Board".into(), rgb: Some([240, 240, 240]), transparency: 0.0 })
+            .add_compound_type(
+                300,
+                CategoryId::Wall,
+                "Exterior 250mm",
+                vec![
+                    CompoundLayerSpec { width_m: 0.20, function: LayerFunction::Structure, material_id: Some(200) },
+                    CompoundLayerSpec { width_m: 0.05, function: LayerFunction::Finish1, material_id: Some(201) },
+                ],
+            )
+            .add_compound_type(
+                301,
+                CategoryId::Floor,
+                "Slab 200mm",
+                vec![CompoundLayerSpec { width_m: 0.20, function: LayerFunction::Structure, material_id: Some(200) }],
+            )
+            .add_compound_type(
+                302,
+                CategoryId::Ceiling,
+                "Ceiling 50mm",
+                vec![CompoundLayerSpec { width_m: 0.05, function: LayerFunction::Finish1, material_id: Some(201) }],
+            )
+            .add_compound_type(
+                303,
+                CategoryId::Roof,
+                "Roof 250mm",
+                vec![CompoundLayerSpec { width_m: 0.25, function: LayerFunction::Structure, material_id: Some(200) }],
+            );
+
+        // 4 straight walls + 1 arc wall
+        let straight_walls: [(u32, [f64; 3], [f64; 3]); 4] = [
+            (400u32, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]),
+            (401, [10.0, 0.0, 0.0], [10.0, 8.0, 0.0]),
+            (402, [10.0, 8.0, 0.0], [0.0, 8.0, 0.0]),
+            (403, [0.0, 8.0, 0.0], [0.0, 0.0, 0.0]),
+        ];
+        for (id, s, e) in straight_walls {
+            let min = [s[0].min(e[0]) - 0.125, s[1].min(e[1]) - 0.125, 0.0];
+            let max = [s[0].max(e[0]) + 0.125, s[1].max(e[1]) + 0.125, 3.5];
+            seed.add_element(ElementSpec {
+                id,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox::from_meters(min, max).unwrap(),
+                refs: vec![100, 300],
+            })
+            .add_wall_geometry(
+                id,
+                WallCurve::Line { start_m: s, end_m: e },
+                WallOrientationSpec { location_line: 0, flip: false },
+            );
+        }
+        seed.add_element(ElementSpec {
+            id: 404,
+            category: CategoryId::Wall,
+            placed: true,
+            bbox: FeetBox::from_meters([12.0, -0.5, 0.0], [16.0, 2.5, 3.5]).unwrap(),
+            refs: vec![100, 300],
+        })
+        .add_wall_geometry(
+            404,
+            WallCurve::Arc {
+                centre_m: [14.0, 0.0, 0.0],
+                radius_m: 2.0,
+                start_angle_rad: 0.0,
+                end_angle_rad: std::f64::consts::PI,
+                ccw: true,
+            },
+            WallOrientationSpec { location_line: 0, flip: false },
+        );
+
+        // Hosted door & window on wall 400
+        seed.add_hosted_opening(HostedOpeningSpec {
+            id: 500,
+            kind: OpeningKind::Door,
+            host_wall_id: 400,
+            symbol_id: 501,
+            type_name: "Single Flush 900x2100".into(),
+            wall_start_m: [0.0, 0.0],
+            wall_end_m: [10.0, 0.0],
+            wall_base_z_m: 0.0,
+            wall_thickness_m: 0.25,
+            offset_along_wall_m: 2.5,
+            width_m: 0.9,
+            height_m: 2.1,
+            sill_m: 0.0,
+        })
+        .unwrap()
+        .add_hosted_opening(HostedOpeningSpec {
+            id: 502,
+            kind: OpeningKind::Window,
+            host_wall_id: 400,
+            symbol_id: 503,
+            type_name: "Fixed 1200x1400".into(),
+            wall_start_m: [0.0, 0.0],
+            wall_end_m: [10.0, 0.0],
+            wall_base_z_m: 0.0,
+            wall_thickness_m: 0.25,
+            offset_along_wall_m: 7.0,
+            width_m: 1.2,
+            height_m: 1.4,
+            sill_m: 0.9,
+        })
+        .unwrap();
+
+        // Floor with courtyard void, ceiling, roof, room
+        seed.add_sketched_slab(SketchedSlabSpec {
+            id: 600,
+            kind: SlabKind::Floor,
+            level_id: 100,
+            level_elevation_m: 0.0,
+            type_id: 301,
+            thickness_m: 0.2,
+            offset_m: 0.0,
+            outer_m: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0]],
+            voids_m: vec![vec![[4.0, 3.0], [6.0, 3.0], [6.0, 5.0], [4.0, 5.0]]],
+            sketch_line_start_id: 610,
+        })
+        .unwrap()
+        .add_sketched_slab(SketchedSlabSpec {
+            id: 630,
+            kind: SlabKind::Ceiling,
+            level_id: 100,
+            level_elevation_m: 0.0,
+            type_id: 302,
+            thickness_m: 0.05,
+            offset_m: 2.8,
+            outer_m: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0]],
+            voids_m: vec![],
+            sketch_line_start_id: 640,
+        })
+        .unwrap()
+        .add_sketched_slab(SketchedSlabSpec {
+            id: 660,
+            kind: SlabKind::ProfileRoof,
+            level_id: 101,
+            level_elevation_m: 3.5,
+            type_id: 303,
+            thickness_m: 0.25,
+            offset_m: 0.0,
+            outer_m: vec![[-0.5, -0.5], [10.5, -0.5], [10.5, 8.5], [-0.5, 8.5]],
+            voids_m: vec![],
+            sketch_line_start_id: 670,
+        })
+        .unwrap()
+        .add_element(ElementSpec {
+            id: 690,
+            category: CategoryId::Room,
+            placed: true,
+            bbox: FeetBox::from_meters([0.5, 0.5, 0.0], [9.5, 7.5, 3.0]).unwrap(),
+            refs: vec![100],
+        })
+        .add_room_identity(690, "101", "Office 101");
+
+        // Columns (arch + struct), beam, foundation
+        seed.add_column(ColumnSpec {
+            id: 700,
+            structural: false,
+            base_level_id: 100,
+            base_level_elevation_m: 0.0,
+            top_level_id: Some(101),
+            center_m: [2.0, 2.0],
+            width_m: 0.4,
+            depth_m: 0.4,
+            height_m: 3.5,
+            base_offset_m: 0.0,
+            symbol_id: Some(701),
+            type_name: Some("Concrete 400x400".into()),
+        })
+        .unwrap()
+        .add_column(ColumnSpec {
+            id: 702,
+            structural: true,
+            base_level_id: 100,
+            base_level_elevation_m: 0.0,
+            top_level_id: Some(101),
+            center_m: [8.0, 6.0],
+            width_m: 0.4,
+            depth_m: 0.4,
+            height_m: 3.5,
+            base_offset_m: 0.0,
+            symbol_id: Some(703),
+            type_name: Some("Concrete 400x400".into()),
+        })
+        .unwrap()
+        .add_beam(BeamSpec { id: 710, level_id: 101, start_m: [2.0, 2.0], end_m: [8.0, 2.0], width_m: 0.3, depth_m: 0.5, top_z_m: 3.5 })
+        .unwrap()
+        .add_foundation(FoundationSpec {
+            id: 720,
+            level_id: 100,
+            center_m: [2.0, 2.0],
+            width_m: 1.5,
+            depth_m: 1.5,
+            thickness_m: 0.5,
+            top_z_m: 0.0,
+        })
+        .unwrap();
+
+        // MEP runs: rect duct, round duct, cable tray, sloped pipe
+        seed.add_duct(DuctSpec {
+            id: 800,
+            level_id: 100,
+            cable_tray: false,
+            round: false,
+            start_m: [1.0, 1.0, 3.1],
+            end_m: [9.0, 1.0, 3.1],
+            width_m: 0.5,
+            height_m: 0.25,
+        })
+        .unwrap()
+        .add_duct(DuctSpec {
+            id: 801,
+            level_id: 100,
+            cable_tray: false,
+            round: true,
+            start_m: [1.0, 4.0, 3.2],
+            end_m: [9.0, 4.0, 3.2],
+            width_m: 0.35,
+            height_m: 0.35,
+        })
+        .unwrap()
+        .add_duct(DuctSpec {
+            id: 802,
+            level_id: 100,
+            cable_tray: true,
+            round: false,
+            start_m: [1.0, 6.0, 2.9],
+            end_m: [9.0, 6.0, 2.9],
+            width_m: 0.3,
+            height_m: 0.1,
+        })
+        .unwrap()
+        .add_pipe(PipeSpec { id: 810, level_id: 100, start_m: [1.0, 2.0, 2.7], end_m: [9.0, 2.0, 2.5], diameter_m: 0.1 })
+        .unwrap();
+
+        let seed_bytes = seed.to_bytes().unwrap();
+        let model = bimcraft_rvt::import(&seed_bytes, "SeedBuilding.rvt").unwrap().model;
+
+        // 1. Direct bimcraft_core::Model -> clean-room .rvt -> bimcraft_rvt::import
+        let opts = ModelExportOptions::default();
+        let (rvt_bytes, report) = export_model_to_rvt(&model, &opts).unwrap();
+        assert_eq!(report.levels, 2);
+        assert_eq!(report.walls, 5);
+        assert_eq!(report.doors, 1);
+        assert_eq!(report.windows, 1);
+        assert_eq!(report.floors, 1);
+        assert_eq!(report.ceilings, 1);
+        assert_eq!(report.roofs, 1);
+        assert_eq!(report.rooms, 1);
+        assert_eq!(report.columns + report.structural_columns, 2);
+        assert_eq!(report.beams, 1);
+        assert_eq!(report.footings, 1);
+        assert_eq!(report.ducts, 2);
+        assert_eq!(report.cable_trays, 1);
+        assert_eq!(report.pipes, 1);
+        assert!(report.skipped.is_empty(), "unexpected skipped: {:?}", report.skipped);
+
+        let cfb_doc = cfb::CompoundFile::open(Cursor::new(&rvt_bytes)).unwrap();
+        assert!(cfb_doc.exists("/Partitions/21"));
+        assert!(cfb_doc.exists("/Partitions/22"));
+        assert!(cfb_doc.exists("/Partitions/23"));
+
+        let imported = bimcraft_rvt::import(&rvt_bytes, "ExportedBuilding.rvt").unwrap();
+        let mut counts = [0usize; 14];
+        for el in imported.model.elements.values() {
+            match el {
+                Element::Level(_) => counts[0] += 1,
+                Element::Wall(_) => counts[1] += 1,
+                Element::Door(_) => counts[2] += 1,
+                Element::Window(_) => counts[3] += 1,
+                Element::Floor(_) => counts[4] += 1,
+                Element::Ceiling(_) => counts[5] += 1,
+                Element::Roof(_) => counts[6] += 1,
+                Element::Room(_) => counts[7] += 1,
+                Element::Column(_) | Element::StructuralColumn(_) => counts[8] += 1,
+                Element::Beam(_) => counts[9] += 1,
+                Element::Footing(_) => counts[10] += 1,
+                Element::Duct(_) => counts[11] += 1,
+                Element::CableTray(_) => counts[12] += 1,
+                Element::Pipe(_) => counts[13] += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(counts, [2, 5, 1, 1, 1, 1, 1, 1, 2, 1, 1, 2, 1, 1]);
+
+        // 2. End-to-end IFC4 -> bimcraft_core::import::ifc -> export_model_to_rvt -> bimcraft_rvt::import
+        let ifc_step = bimcraft_core::ifc::export(&model);
+        let ifc_imported = bimcraft_core::import::ifc(ifc_step.as_bytes(), "SeedBuilding.ifc").expect("IFC4 import");
+        let (ifc_rvt_bytes, ifc_report) = export_model_to_rvt(&ifc_imported.model, &opts).unwrap();
+        assert!(ifc_report.levels >= 2, "IFC levels: {}", ifc_report.levels);
+        assert!(ifc_report.walls >= 4, "IFC walls: {}", ifc_report.walls);
+        assert!(ifc_report.floors >= 1, "IFC floors: {}", ifc_report.floors);
+        assert!(ifc_report.doors >= 1, "IFC doors: {}", ifc_report.doors);
+        assert!(ifc_report.windows >= 1, "IFC windows: {}", ifc_report.windows);
+
+        let ifc_rvt_back = bimcraft_rvt::import(&ifc_rvt_bytes, "FromIfc.rvt").expect("RVT import from IFC-derived model");
+        let back_levels = ifc_rvt_back.model.elements.values().filter(|e| matches!(e, Element::Level(_))).count();
+        let back_walls = ifc_rvt_back.model.elements.values().filter(|e| matches!(e, Element::Wall(_))).count();
+        let back_floors = ifc_rvt_back.model.elements.values().filter(|e| matches!(e, Element::Floor(_))).count();
+        let back_doors = ifc_rvt_back.model.elements.values().filter(|e| matches!(e, Element::Door(_))).count();
+        let back_windows = ifc_rvt_back.model.elements.values().filter(|e| matches!(e, Element::Window(_))).count();
+        let back_cols =
+            ifc_rvt_back.model.elements.values().filter(|e| matches!(e, Element::Column(_) | Element::StructuralColumn(_))).count();
+        let back_beams = ifc_rvt_back.model.elements.values().filter(|e| matches!(e, Element::Beam(_))).count();
+        assert_eq!(back_levels, ifc_report.levels);
+        assert_eq!(back_walls, ifc_report.walls);
+        assert_eq!(back_floors, ifc_report.floors);
+        assert_eq!(back_doors, ifc_report.doors);
+        assert_eq!(back_windows, ifc_report.windows);
+        assert_eq!(back_cols, ifc_report.columns + ifc_report.structural_columns);
+        assert_eq!(back_beams, ifc_report.beams);
+    }
+
+    #[test]
+    fn phase5_bridge_edge_cases_empty_non_sharded_legacy_2023_and_diagnostics() {
+        use bimcraft_core::geom::P2;
+        use bimcraft_core::model::{Element, Model};
+
+        // 1. Truly empty/zero-level model synthesizes fallback Level 1 + respects custom `updated` timestamp
+        //    and sanitizes control/PUA characters from the project title.
+        let mut empty = Model::new("Empty\tProject\u{e001}");
+        let all_ids: Vec<_> = empty.elements.iter().map(|(&id, _)| id).collect();
+        for id in all_ids {
+            empty.elements.remove(id);
+        }
+        let custom_opts = ModelExportOptions { updated: Some("2026-12-22T15:30:00Z".into()), ..ModelExportOptions::default() };
+        let (empty_bytes, empty_report) = export_model_to_rvt(&empty, &custom_opts).unwrap();
+        assert_eq!(empty_report.levels, 1);
+        assert!(empty_report.skipped.is_empty());
+        assert!(empty_report.warnings.is_empty());
+        let mut revit_empty = Revit::from_bytes(empty_bytes.clone(), Limits::default()).unwrap();
+        let atom = revit_empty.document_atom().unwrap().expect("ProjectInformation atom");
+        assert_eq!(atom.updated.as_deref(), Some("2026-12-22T15:30:00Z"));
+        assert_eq!(atom.title.as_deref(), Some("EmptyProject"));
+
+        // 2. Seed a small model via RvtWriter -> bimcraft_rvt::import, then exercise:
+        //    - missing-level GUID fallback
+        //    - 180-deg arc wall cardinal extrema bounding box
+        //    - diagonal (non-axis-aligned) beam skip diagnostic
+        //    - square rectangular duct coerced to round with warning
+        //    - non-sharded export (`shard_by_discipline: false`)
+        let mut seed = RvtWriter::new_project(2026, "C:\\Projects\\EdgeCaseSeed.rvt");
+        seed.add_level(LevelSpec::from_meters(100, "Ground", 0.0).unwrap())
+            .add_compound_type(
+                200,
+                CategoryId::Wall,
+                "W200",
+                vec![CompoundLayerSpec { width_m: 0.20, function: LayerFunction::Structure, material_id: None }],
+            )
+            .add_element(ElementSpec {
+                id: 400,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox::from_meters([-0.1, -0.1, 0.0], [6.1, 0.1, 3.0]).unwrap(),
+                refs: vec![100, 200],
+            })
+            .add_wall_geometry(
+                400,
+                WallCurve::Line { start_m: [0.0, 0.0, 0.0], end_m: [6.0, 0.0, 0.0] },
+                WallOrientationSpec { location_line: 0, flip: false },
+            )
+            .add_element(ElementSpec {
+                id: 401,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox::from_meters([-0.1, -3.1, 0.0], [6.1, 0.1, 3.0]).unwrap(),
+                refs: vec![100, 200],
+            })
+            .add_wall_geometry(
+                401,
+                WallCurve::Arc {
+                    centre_m: [3.0, 0.0, 0.0],
+                    radius_m: 3.0,
+                    start_angle_rad: std::f64::consts::PI,
+                    end_angle_rad: 2.0 * std::f64::consts::PI,
+                    ccw: true,
+                },
+                WallOrientationSpec { location_line: 0, flip: false },
+            )
+            .add_beam(BeamSpec { id: 710, level_id: 100, start_m: [0.0, 0.0], end_m: [5.0, 0.0], width_m: 0.3, depth_m: 0.5, top_z_m: 3.0 })
+            .unwrap()
+            .add_duct(DuctSpec {
+                id: 800,
+                level_id: 100,
+                cable_tray: false,
+                round: false,
+                start_m: [1.0, 1.0, 2.6],
+                end_m: [5.0, 1.0, 2.6],
+                width_m: 0.5,
+                height_m: 0.3,
+            })
+            .unwrap();
+        let seed_bytes = seed.to_bytes().unwrap();
+        let mut model = bimcraft_rvt::import(&seed_bytes, "EdgeCaseSeed.rvt").unwrap().model;
+
+        // Mutate: point first straight wall to a non-existent level GUID, make beam diagonal,
+        // and make the rectangular duct type square (400x400, round=false).
+        let bogus_level = bimcraft_core::model::Guid::from_u128(0xdead_beef_cafe_babe);
+        let mut patched_straight_wall = false;
+        let ids_in_model: Vec<_> = model.elements.iter().map(|(&id, _)| id).collect();
+        for id in ids_in_model {
+            if let Some(el) = model.elements.get_mut(id) {
+                match el {
+                    Element::Wall(w) if w.arc.abs() < 1e-6 && !patched_straight_wall => {
+                        w.level = bogus_level;
+                        patched_straight_wall = true;
+                    }
+                    Element::Beam(b) => {
+                        b.start = P2(0.0, 0.0);
+                        b.end = P2(5_000.0, 5_000.0);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(patched_straight_wall);
+        if let Some(duct_types) = model.types.runs.get_mut("duct") {
+            for rt in duct_types.values_mut() {
+                rt.width = 400.0;
+                rt.depth = 400.0;
+                rt.round = false;
+            }
+        }
+
+        let non_sharded_opts = ModelExportOptions { shard_by_discipline: false, ..ModelExportOptions::default() };
+        let (ns_bytes, ns_report) = export_model_to_rvt(&model, &non_sharded_opts).unwrap();
+        assert_eq!(ns_report.walls, 2);
+        assert_eq!(ns_report.beams, 0);
+        assert_eq!(ns_report.ducts, 1);
+        assert!(ns_report.skipped.iter().any(|s| s.contains("Beam")), "expected diagonal beam skip: {:?}", ns_report.skipped);
+        assert!(
+            ns_report.warnings.iter().any(|w| w.contains("coerced to round")),
+            "expected square-duct warning: {:?}",
+            ns_report.warnings
+        );
+        let ns_cfb = cfb::CompoundFile::open(Cursor::new(&ns_bytes)).unwrap();
+        assert!(ns_cfb.exists("/Partitions/21"));
+        assert!(!ns_cfb.exists("/Partitions/22"));
+        assert!(!ns_cfb.exists("/Partitions/23"));
+
+        let ns_imp = bimcraft_rvt::import(&ns_bytes, "NonSharded.rvt").unwrap();
+        assert_eq!(ns_imp.model.elements.values().filter(|e| matches!(e, Element::Wall(_))).count(), 2);
+        assert_eq!(ns_imp.model.elements.values().filter(|e| matches!(e, Element::Duct(_))).count(), 1);
+
+        // 3. Legacy Revit 2023 (32-bit ElementId) via `export_model_to_rvt`
+        let opts_2023 = ModelExportOptions { release_year: 2023, ..ModelExportOptions::default() };
+        let (bytes_2023, rep_2023) = export_model_to_rvt(&model, &opts_2023).unwrap();
+        assert_eq!(rep_2023.walls, 2);
+        assert_eq!(rep_2023.ducts, 1);
+        let imp_2023 = bimcraft_rvt::import(&bytes_2023, "Legacy2023.rvt").unwrap();
+        assert_eq!(imp_2023.model.elements.values().filter(|e| matches!(e, Element::Wall(_))).count(), 2);
+        assert_eq!(imp_2023.model.elements.values().filter(|e| matches!(e, Element::Duct(_))).count(), 1);
+
+        // 4. RvtWriter::validate() catches directly-mutated invalid duct/pipe specs
+        let mut w_bad = RvtWriter::new_project(2026, "C:\\Projects\\MutatedMep.rvt");
+        w_bad.add_level(LevelSpec::from_meters(100, "L1", 0.0).unwrap());
+        w_bad
+            .add_duct(DuctSpec {
+                id: 800,
+                level_id: 100,
+                cable_tray: false,
+                round: false,
+                start_m: [0.0, 0.0, 3.0],
+                end_m: [5.0, 0.0, 3.0],
+                width_m: 0.5,
+                height_m: 0.3,
+            })
+            .unwrap();
+        w_bad.ducts[0].width_m = f64::NAN;
+        assert!(matches!(w_bad.validate(), Err(WriteError::InvalidField("duct.section", _))));
+    }
+
+    #[test]
+    fn phase5_mep_negative_validation_rejects_malformed_specs() {
+        let base_duct = DuctSpec {
+            id: 800,
+            level_id: 100,
+            cable_tray: false,
+            round: false,
+            start_m: [0.0, 0.0, 3.0],
+            end_m: [5.0, 0.0, 3.0],
+            width_m: 0.5,
+            height_m: 0.3,
+        };
+        assert!(matches!(DuctSpec { id: 100, ..base_duct.clone() }.validate_and_box(), Err(WriteError::DuplicateElementId(100))));
+        assert!(matches!(
+            DuctSpec { cable_tray: true, round: true, height_m: 0.5, ..base_duct.clone() }.validate_and_box(),
+            Err(WriteError::InvalidField("duct.round", _))
+        ));
+        assert!(matches!(
+            DuctSpec { width_m: 0.0, ..base_duct.clone() }.validate_and_box(),
+            Err(WriteError::InvalidField("duct.section", _))
+        ));
+        assert!(matches!(
+            DuctSpec { width_m: 10.0, ..base_duct.clone() }.validate_and_box(),
+            Err(WriteError::InvalidField("duct.section", _))
+        ));
+        assert!(matches!(
+            DuctSpec { end_m: [0.0, 0.0, 3.0], ..base_duct.clone() }.validate_and_box(),
+            Err(WriteError::InvalidField("duct.length_m", _))
+        ));
+        assert!(matches!(
+            DuctSpec { round: false, width_m: 0.4, height_m: 0.4, ..base_duct.clone() }.validate_and_box(),
+            Err(WriteError::InvalidField("duct.round", _))
+        ));
+        assert!(matches!(
+            DuctSpec { start_m: [76_201.0, 0.0, 3.0], end_m: [76_205.0, 0.0, 3.0], ..base_duct }.validate_and_box(),
+            Err(WriteError::InvalidField("duct.endpoint", _))
+        ));
+
+        let base_pipe = PipeSpec { id: 810, level_id: 100, start_m: [0.0, 0.0, 2.5], end_m: [5.0, 0.0, 2.5], diameter_m: 0.1 };
+        assert!(matches!(PipeSpec { id: 100, ..base_pipe.clone() }.validate_and_box(), Err(WriteError::DuplicateElementId(100))));
+        assert!(matches!(
+            PipeSpec { diameter_m: 0.0, ..base_pipe.clone() }.validate_and_box(),
+            Err(WriteError::InvalidField("pipe.diameter_m", _))
+        ));
+        assert!(matches!(
+            PipeSpec { diameter_m: 7.0, ..base_pipe.clone() }.validate_and_box(),
+            Err(WriteError::InvalidField("pipe.diameter_m", _))
+        ));
+        assert!(matches!(
+            PipeSpec { end_m: [0.0, 0.0, 2.5], ..base_pipe.clone() }.validate_and_box(),
+            Err(WriteError::InvalidField("pipe.length_m", _))
+        ));
+        assert!(matches!(
+            PipeSpec { start_m: [-76_201.0, 0.0, 2.5], end_m: [-76_205.0, 0.0, 2.5], ..base_pipe.clone() }.validate_and_box(),
+            Err(WriteError::InvalidField("pipe.endpoint", _))
+        ));
+
+        // Dangling level_id rejected at writer validate()
+        let mut w_duct = RvtWriter::new_project(2026, "C:\\Projects\\DanglingMep.rvt");
+        w_duct.add_level(LevelSpec::from_meters(100, "L1", 0.0).unwrap());
+        w_duct
+            .add_duct(DuctSpec {
+                id: 800,
+                level_id: 999,
+                cable_tray: false,
+                round: false,
+                start_m: [0.0, 0.0, 3.0],
+                end_m: [5.0, 0.0, 3.0],
+                width_m: 0.5,
+                height_m: 0.3,
+            })
+            .unwrap();
+        assert!(matches!(w_duct.validate(), Err(WriteError::InvalidField("element.level_id", _))));
+
+        let mut w_pipe = RvtWriter::new_project(2026, "C:\\Projects\\DanglingPipe.rvt");
+        w_pipe.add_level(LevelSpec::from_meters(100, "L1", 0.0).unwrap());
+        w_pipe.add_pipe(PipeSpec { level_id: 999, ..base_pipe }).unwrap();
+        assert!(matches!(w_pipe.validate(), Err(WriteError::InvalidField("element.level_id", _))));
     }
 }

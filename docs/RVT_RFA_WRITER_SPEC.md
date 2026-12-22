@@ -2,7 +2,7 @@
 
 **Repository:** `joenayer/revcraft-studio` (Private & Proprietary)  
 **Crate:** `proprietary/revcraft-rvt-writer`  
-**Status:** Phase 1–4 Implemented & Verified (Full end-to-end `bimcraft-rvt::import` multi-discipline buildings: compound Walls, hosted Doors/Windows with named symbols, sketched Floors with voids, Ceilings, `ProfileRoof` Footprint Roofs, Architectural & Structural Columns, Structural Framing Beams, Isolated Foundations, Rooms, Materials, Multi-Partition Sharding `/Partitions/21+`, `document_atom()`, `GeometryTable`, and `FamilyTypeCatalog`)
+**Status:** Phase 1–5 Implemented & Verified (Full end-to-end `bimcraft-rvt::import` multi-discipline buildings + direct `bimcraft_core::Model -> RvtWriter` & IFC4-to-RVT export bridge: compound Walls, hosted Doors/Windows with named symbols, sketched Floors with voids, Ceilings, `ProfileRoof` Footprint Roofs, Architectural & Structural Columns, Structural Framing Beams, Isolated Foundations, Rooms, Materials, native MEP Ducts/Cable Trays/Pipes, Multi-Partition Sharding `/Partitions/21+`, `document_atom()`, `GeometryTable`, and `FamilyTypeCatalog`)
 
 ---
 
@@ -10,7 +10,7 @@
 
 1. **Zero proprietary assets:** Never copy, extract, or bundle any Autodesk templates, `.rfa` families, icons, binaries, or proprietary code.
 2. **Lawful clean-room basis:** All binary layouts are derived strictly from public MS-CFB (OLE2) specifications, standard RFC 1952 gzip/deflate framing, synthetic test fixtures, and lawful interoperability analysis.
-3. **Upstream isolation:** `crates/core` and `crates/rvt` in `revcraft-studio` remain at **0 diff** against `IPedrax/BIMCraft` `upstream/main`. All writing logic lives strictly under `proprietary/revcraft-rvt-writer/`.
+3. **Upstream isolation:** `crates/core`, `crates/rvt`, `crates/cowork`, and root `Cargo.toml` in `revcraft-studio` remain at **0 diff** against `IPedrax/BIMCraft` `upstream/main`. All writing logic lives strictly under `proprietary/revcraft-rvt-writer/`.
 
 ---
 
@@ -52,8 +52,9 @@ A Revit `.rvt` project or `.rfa` family file is an **MS-CFB (OLE2 Compound File 
   - `-2_001_320` Structural Framing / Beam (`OST_StructuralFraming`)
   - `-2_001_300` Structural Foundation (`OST_StructuralFoundation`)
   - `-2_000_160` Room
-  - `-2_008_000` Duct
-  - `-2_008_044` Pipe
+  - `-2_008_000` Duct (`OST_DuctCurves`)
+  - `-2_008_130` Cable Tray (`OST_CableTray`)
+  - `-2_008_044` Pipe (`OST_PipeCurves`)
   - `-2_000_151` Generic Model (`.rfa` family default)
 
 ---
@@ -76,5 +77,11 @@ A Revit `.rvt` project or `.rfa` family file is an **MS-CFB (OLE2 Compound File 
 - Sketched Floors (with interior void loops), Ceilings, and Footprint Roofs (`ProfileRoof` class tag `21`) via `OST_SketchLines` (`refs`/`refs2`).
 - Architectural & Structural Columns, Structural Framing Beams, Isolated Foundations, and multi-partition sharding (`/Partitions/21+`) with automatic sketch-line partition inheritance.
 
-### Phase 5 — MEP Runs, Curtain Walls, Sloped Roofs, Stairs/Railings & Direct `BimModel` Exporter (Next)
-- Native Duct/Pipe MEP run streams, curtain wall mullions/panels, sloped/extruded roofs, stairs/railings, and a direct `revcraft_bim::BimModel -> .rvt / .rfa` exporter.
+### Phase 5 — Native MEP Streams (Ducts, Cable Trays, Pipes) & Direct `bimcraft_core::Model` Export Bridge (Completed)
+- Native MEP streams in `/Partitions/23` (or caller-assigned partitions `>= 21`):
+  - Rectangular & round Ducts (`OST_DuctCurves` `-2_008_000`) and Cable Trays (`OST_CableTray` `-2_008_130`) with `CellList` 48B/56B section width/height (`f64` ft) + `BoundedLine` centerline.
+  - Horizontal & sloped Pipes (`OST_PipeCurves` `-2_008_044`) with exact cylinder bounding boxes (`pad_k = 0.5 * d * sqrt(1 - u_k^2)`) and dual `CellList` Connector 0/1 origin records.
+- Direct `export_model_to_rvt(&bimcraft_core::Model, &ModelExportOptions)` bridge with deterministic ID allocation, discipline partition sharding (`/Partitions/21` Arch, `/Partitions/22` Struct, `/Partitions/23` MEP), full architectural/structural/MEP mapping (with explicit `report.skipped` / `report.warnings` diagnostics for Phase 6 items such as curved-wall hosted openings, extruded roofs, non-axis-aligned beams, and square-duct round coercion), and end-to-end `IFC4 -> bimcraft_core::import::ifc -> .rvt -> bimcraft_rvt::import` round-trip verification.
+
+### Phase 6 — Curtain Walls, Sloped Roofs, Stairs/Railings & Multi-System MEP Connectors (Next)
+- Curtain wall mullions/panels, sloped/extruded roofs, stairs/railings, and MEP fittings/mechanical equipment connections.
