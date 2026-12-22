@@ -39,7 +39,7 @@ fi
 echo "PASS: 0 committed .rvt/.rfa/.rte/.rft/.adsklib binary assets"
 
 echo "==> [3/6] #![forbid(unsafe_code)] enforcement"
-for entry in "$REPO_ROOT"/proprietary/*/src/lib.rs "$REPO_ROOT"/proprietary/*/src/main.rs; do
+for entry in "$REPO_ROOT"/proprietary/*/src/lib.rs "$REPO_ROOT"/proprietary/*/src/main.rs "$REPO_ROOT"/proprietary/*/src/bin/*.rs; do
   [[ -f "$entry" ]] || continue
   if ! grep -Eq '^#!\[forbid\(unsafe_code\)\]' "$entry"; then
     echo "FAIL: missing un-commented #![forbid(unsafe_code)] in $entry" >&2

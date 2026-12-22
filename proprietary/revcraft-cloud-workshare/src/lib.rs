@@ -10,6 +10,8 @@
 #![forbid(unsafe_code)]
 
 pub mod auth;
+pub mod blob_store;
+pub mod client;
 pub mod server;
 pub mod sqlite_store;
 
@@ -722,7 +724,7 @@ impl CentralHub {
     }
 }
 
-fn compute_elements_sha256(elements: &BTreeMap<String, ElementRecord>) -> Result<String, WorkshareError> {
+pub(crate) fn compute_elements_sha256(elements: &BTreeMap<String, ElementRecord>) -> Result<String, WorkshareError> {
     let bytes = serde_json::to_vec(elements).map_err(|e| WorkshareError::Persistence(format!("sha256 serialization failed: {e}")))?;
     let mut ctx = Context::new(&SHA256);
     ctx.update(&bytes);
@@ -1352,6 +1354,232 @@ mod tests {
         let ws_denied_url = format!("ws://{addr}/v1/projects/p1/ws?token={viewer_jwt}");
         assert!(tokio_tungstenite::connect_async(&ws_denied_url).await.is_err());
 
+        server_task.abort();
+    }
+
+    #[test]
+    fn snapshot_blob_store_atomic_integrity_and_tamper_rejection() {
+        use crate::blob_store::SnapshotBlobStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = SnapshotBlobStore::open(dir.path().join("blobs")).unwrap();
+
+        let mut hub = CentralHub::new_in_memory();
+        hub.create_project("p1", "Brooklyn HQ", "alice", 1000).unwrap();
+        hub.borrow_workset("p1", "alice", "Architecture", 1001, 600).unwrap();
+        hub.sync_delta(
+            "p1",
+            "alice",
+            0,
+            "Add core wall",
+            vec![DeltaOp::Upsert {
+                id: "w1".into(),
+                category: "Wall".into(),
+                workset: "Architecture".into(),
+                properties: props(&[("h", json!(3.5))]),
+            }],
+            &BTreeMap::new(),
+            1002,
+        )
+        .unwrap();
+        let snap = hub.publish_snapshot("p1", "alice", "v1.0-CD", "CD milestone", 1003).unwrap();
+
+        // Store and verify round-trip.
+        let meta = blobs.put_snapshot(&snap).unwrap();
+        assert_eq!(meta.blob_sha256.len(), 64);
+        assert!(blobs.exists(&meta.blob_sha256).unwrap());
+        let loaded = blobs.get_snapshot(&meta.blob_sha256).unwrap();
+        assert_eq!(loaded, snap);
+
+        // Path traversal and malformed digests must be rejected.
+        assert!(matches!(blobs.get_bytes("../etc/passwd"), Err(WorkshareError::InvalidInput(_))));
+        assert!(matches!(blobs.get_bytes(&"A".repeat(64)), Err(WorkshareError::InvalidInput(_))));
+
+        // On-disk tampering must fail closed with Persistence integrity mismatch.
+        let disk_path = blobs.blob_path(&meta.blob_sha256).unwrap();
+        std::fs::write(&disk_path, b"{\"tampered\":true}").unwrap();
+        assert!(matches!(blobs.get_bytes(&meta.blob_sha256), Err(WorkshareError::Persistence(_))));
+
+        // Symlinked blob path must fail closed on Unix (O_NOFOLLOW).
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("decoy.json");
+            std::fs::write(&target, b"{}").unwrap();
+            let fake_hash = "b".repeat(64);
+            let sym_path = blobs.blob_path(&fake_hash).unwrap();
+            std::fs::create_dir_all(sym_path.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&target, &sym_path).unwrap();
+            assert!(matches!(blobs.get_bytes(&fake_hash), Err(WorkshareError::Persistence(_))));
+        }
+
+        // SQLite snapshot_blobs immutability: same digest succeeds idempotently, conflicting digest fails closed.
+        let store = crate::sqlite_store::SqliteWorkshareStore::open(dir.path().join("imm.db")).unwrap();
+        store.create_project("p1", "Brooklyn HQ", "alice", &[], 1000).unwrap();
+        store.record_snapshot_blob("p1", "v1.0-CD", &meta.blob_sha256, meta.size_bytes, 1003).unwrap();
+        store.record_snapshot_blob("p1", "v1.0-CD", &meta.blob_sha256, meta.size_bytes, 1004).unwrap();
+        let other_hash = "c".repeat(64);
+        assert!(matches!(store.record_snapshot_blob("p1", "v1.0-CD", &other_hash, 12, 1005), Err(WorkshareError::Persistence(_))));
+    }
+
+    #[tokio::test]
+    async fn workshare_client_end_to_end_sync_ws_and_snapshot_blob_offload() {
+        use crate::auth::AuthConfig;
+        use crate::blob_store::SnapshotBlobStore;
+        use crate::client::WorkshareClient;
+        use crate::server::{WorkshareServerState, build_router};
+        use crate::sqlite_store::SqliteWorkshareStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteWorkshareStore::open(dir.path().join("p3.db")).unwrap();
+        let blobs = SnapshotBlobStore::open(dir.path().join("blobs")).unwrap();
+        let auth = AuthConfig::new(b"revcraft-phase3-client-test-secret-32b!!".to_vec()).unwrap();
+        let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let alice_jwt = auth.issue_jwt("alice", 3600, now_s, None).unwrap();
+        let bob_jwt = auth.issue_jwt("bob", 3600, now_s, None).unwrap();
+
+        let state = WorkshareServerState::with_blob_store(store, auth, blobs.clone());
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base_url = format!("http://{addr}");
+        let alice = WorkshareClient::new(&base_url, &alice_jwt).unwrap();
+        let bob = WorkshareClient::new(&base_url, &bob_jwt).unwrap();
+
+        // 1. Healthz reports WAL + blob store enabled.
+        let hz = alice.healthz().await.unwrap();
+        assert_eq!(hz["status"], "ok");
+        assert_eq!(hz["blob_store_enabled"], true);
+
+        // 2. Project + member + workset setup via client.
+        alice.create_project("p3", "Phase 3 Tower", &["Architecture", "MEP"]).await.unwrap();
+        alice.set_member_role("p3", "bob", Role::Editor).await.unwrap();
+
+        // 3. Subscribe Bob to WebSocket using Authorization: Bearer header.
+        let mut ws = bob.subscribe_events("p3").await.unwrap();
+
+        // 4. Alice borrows Architecture, syncs W1, and Bob receives live WS events.
+        let lease = alice.borrow_workset("p3", "Architecture", 600).await.unwrap();
+        assert_eq!(lease.owner, "alice");
+        let ev1 = ws.next_event().await.unwrap().unwrap();
+        assert_eq!(ev1.event_type, "workset_borrowed");
+
+        let sync = alice
+            .sync_delta(
+                "p3",
+                0,
+                vec![DeltaOp::Upsert {
+                    id: "w1".into(),
+                    category: "Wall".into(),
+                    workset: "Architecture".into(),
+                    properties: props(&[("h", json!(3.2)), ("fire_rating", json!("2HR"))]),
+                }],
+                BTreeMap::new(),
+                "Add W1",
+            )
+            .await
+            .unwrap();
+        assert_eq!(sync.new_revision, 1);
+        let ev2 = ws.next_event().await.unwrap().unwrap();
+        assert_eq!(ev2.event_type, "delta_synced");
+        assert_eq!(ev2.revision, Some(1));
+
+        // 5. Bob tries to borrow Architecture -> typed WorkshareError::WorksetLocked.
+        let lock_err = bob.borrow_workset("p3", "Architecture", 300).await.unwrap_err();
+        assert!(matches!(lock_err, WorkshareError::WorksetLocked { ref owner, .. } if owner == "alice"));
+
+        // 6. Publish snapshot -> offloaded to disk blob store -> client verifies SHA-256 on download.
+        let published = alice.publish_snapshot("p3", "v1.0-IFC", "Issued for construction").await.unwrap();
+        let (downloaded, blob_sha) = bob.get_snapshot_blob("p3", "v1.0-IFC").await.unwrap();
+        assert_eq!(downloaded, published);
+        assert_eq!(blob_sha.len(), 64);
+        assert!(blobs.exists(&blob_sha).unwrap());
+
+        // 7. Tamper with on-disk blob -> server fails closed (500 redacted), client gets Persistence error.
+        std::fs::write(blobs.blob_path(&blob_sha).unwrap(), b"corrupted").unwrap();
+        let tamper_err = bob.get_snapshot_blob("p3", "v1.0-IFC").await.unwrap_err();
+        assert!(matches!(tamper_err, WorkshareError::Persistence(_)));
+
+        // 8. Live model read via client + get_snapshot + create_workset with spaces/& + release_workset.
+        let (rev, elements) = bob.get_live_model("p3").await.unwrap();
+        assert_eq!(rev, 1);
+        assert_eq!(elements.len(), 1);
+        let fetched_snap = bob.get_snapshot("p3", "v1.0-IFC").await.unwrap();
+        assert_eq!(fetched_snap, published);
+
+        alice.create_workset("p3", "MEP & Ducts").await.unwrap();
+        let mep_lease = bob.borrow_workset("p3", "MEP & Ducts", 600).await.unwrap();
+        assert_eq!(mep_lease.owner, "bob");
+        // Admin force-releases Bob's workset lease.
+        alice.release_workset("p3", "MEP & Ducts", true).await.unwrap();
+        // Alice releases Architecture normally so Bob can borrow and trigger a real SyncConflict on W1.
+        alice.release_workset("p3", "Architecture", false).await.unwrap();
+        bob.borrow_workset("p3", "Architecture", 600).await.unwrap();
+        let conflict_err = bob
+            .sync_delta(
+                "p3",
+                0,
+                vec![DeltaOp::Upsert {
+                    id: "w1".into(),
+                    category: "Wall".into(),
+                    workset: "Architecture".into(),
+                    properties: props(&[("h", json!(4.0))]),
+                }],
+                BTreeMap::new(),
+                "Stale edit W1",
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(conflict_err, WorkshareError::Conflicts(ref cs) if cs.len() == 1 && cs[0].element_id == "w1"));
+
+        // Resolve conflict explicitly with MergeProperties and verify revision advances to 2.
+        let mut resolutions = BTreeMap::new();
+        resolutions.insert(
+            "w1".to_string(),
+            ConflictResolution::MergeProperties { merged_properties: props(&[("h", json!(4.0)), ("fire_rating", json!("2HR"))]) },
+        );
+        let merged = bob
+            .sync_delta(
+                "p3",
+                0,
+                vec![DeltaOp::Upsert {
+                    id: "w1".into(),
+                    category: "Wall".into(),
+                    workset: "Architecture".into(),
+                    properties: props(&[("h", json!(4.0))]),
+                }],
+                resolutions,
+                "Resolved W1",
+            )
+            .await
+            .unwrap();
+        assert_eq!(merged.new_revision, 2);
+
+        // 9. Exact typed HTTP & WebSocket error mapping + URL validation (IPv6, path/query rejection).
+        assert!(matches!(alice.create_project("p3", "Dup", &[]).await, Err(WorkshareError::ProjectAlreadyExists(_))));
+        assert!(matches!(alice.create_workset("p3", "MEP & Ducts").await, Err(WorkshareError::WorksetAlreadyExists(_))));
+        assert!(matches!(alice.publish_snapshot("p3", "v1.0-IFC", "dup").await, Err(WorkshareError::SnapshotAlreadyExists(_))));
+        assert!(matches!(alice.get_live_model("no-such-proj").await, Err(WorkshareError::ProjectNotFound(_))));
+        assert!(matches!(alice.borrow_workset("p3", "NoSuchWS", 60).await, Err(WorkshareError::WorksetNotFound(_))));
+        assert!(matches!(alice.get_snapshot("p3", "no-such-tag").await, Err(WorkshareError::SnapshotNotFound(_))));
+        assert!(matches!(
+            bob.sync_delta("p3", 99, vec![DeltaOp::Delete { id: "w1".into() }], BTreeMap::new(), "Future base",).await,
+            Err(WorkshareError::InvalidBaseRevision { base: 99, current: 2 })
+        ));
+
+        let bad_client = WorkshareClient::new(&base_url, "invalid.jwt.token").unwrap();
+        assert!(matches!(bad_client.get_live_model("p3").await, Err(WorkshareError::Unauthenticated(_))));
+        assert!(matches!(bad_client.subscribe_events("p3").await, Err(WorkshareError::Unauthenticated(_))));
+
+        // Base URL validation: IPv6 literal accepted, path/query rejected.
+        assert!(WorkshareClient::new("http://[::1]:8790", &alice_jwt).is_ok());
+        assert!(matches!(WorkshareClient::new("http://127.0.0.1:8790/api", &alice_jwt), Err(WorkshareError::InvalidInput(_))));
+        assert!(matches!(WorkshareClient::new("http://127.0.0.1:8790?x=1", &alice_jwt), Err(WorkshareError::InvalidInput(_))));
+
+        let _ = ws.close().await;
         server_task.abort();
     }
 }

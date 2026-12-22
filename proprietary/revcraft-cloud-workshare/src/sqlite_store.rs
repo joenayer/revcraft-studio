@@ -70,7 +70,15 @@ impl SqliteWorkshareStore {
                 detail TEXT NOT NULL,
                 created_at_s INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS idx_audit_project_seq ON audit_events(project_id, seq);",
+            CREATE INDEX IF NOT EXISTS idx_audit_project_seq ON audit_events(project_id, seq);
+            CREATE TABLE IF NOT EXISTS snapshot_blobs (
+                project_id TEXT NOT NULL REFERENCES projects(project_id),
+                tag TEXT NOT NULL,
+                blob_sha256 TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                created_at_s INTEGER NOT NULL,
+                PRIMARY KEY (project_id, tag)
+            );",
         )
         .map_err(|e| WorkshareError::Persistence(format!("sqlite schema init failed: {e}")))?;
         Ok(store)
@@ -283,6 +291,43 @@ impl SqliteWorkshareStore {
         let mut hub = CentralHub::new_in_memory();
         hub.import_project(project);
         Ok(hub.read_snapshot(project_id, actor, tag)?.clone())
+    }
+
+    pub fn record_snapshot_blob(
+        &self,
+        project_id: &str,
+        tag: &str,
+        blob_sha256: &str,
+        size_bytes: usize,
+        now_s: u64,
+    ) -> Result<(), WorkshareError> {
+        let mut conn = self.connect()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| WorkshareError::Persistence(format!("begin immediate failed: {e}")))?;
+        tx.execute(
+            "INSERT OR IGNORE INTO snapshot_blobs (project_id, tag, blob_sha256, size_bytes, created_at_s)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![project_id, tag, blob_sha256, size_bytes as i64, now_s as i64],
+        )
+        .map_err(|e| WorkshareError::Persistence(format!("insert snapshot_blob failed: {e}")))?;
+        let existing: String = tx
+            .query_row("SELECT blob_sha256 FROM snapshot_blobs WHERE project_id = ?1 AND tag = ?2", params![project_id, tag], |r| r.get(0))
+            .map_err(|e| WorkshareError::Persistence(format!("verify snapshot_blob failed: {e}")))?;
+        if existing != blob_sha256 {
+            return Err(WorkshareError::Persistence(format!(
+                "snapshot blob immutability conflict for {project_id}/{tag}: existing {existing}, attempted {blob_sha256}"
+            )));
+        }
+        tx.commit().map_err(|e| WorkshareError::Persistence(format!("commit snapshot_blob failed: {e}")))?;
+        Ok(())
+    }
+
+    pub fn get_snapshot_blob_sha256(&self, project_id: &str, tag: &str) -> Result<Option<String>, WorkshareError> {
+        let conn = self.connect()?;
+        conn.query_row("SELECT blob_sha256 FROM snapshot_blobs WHERE project_id = ?1 AND tag = ?2", params![project_id, tag], |r| r.get(0))
+            .optional()
+            .map_err(|e| WorkshareError::Persistence(format!("select snapshot_blob failed: {e}")))
     }
 
     pub fn diff_snapshots(&self, project_id: &str, actor: &str, from_tag: &str, to_tag: &str) -> Result<SnapshotDiff, WorkshareError> {

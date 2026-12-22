@@ -2,7 +2,7 @@
 
 **Repository:** `joenayer/revcraft-studio` (Private & Proprietary)  
 **Crate:** `proprietary/revcraft-cloud-workshare`  
-**Status:** Phase 1 & Phase 2 Implemented & Verified (Multi-User Concurrency, Workset Locks, Conflict Resolution, Publish Snapshots, RBAC, SQLite WAL Multi-Process Store, Self-Hosted HTTP/WebSocket Sync Server with HS256 JWT & Hashed API Keys)
+**Status:** Phase 1, Phase 2 & Phase 3 Core Implemented & Verified (Multi-User Concurrency, Workset Locks, Conflict Resolution, Publish Snapshots, RBAC, SQLite WAL Multi-Process Store, HTTP/WebSocket Sync Server with HS256 JWT & Hashed API Keys, Content-Addressed SHA-256 Snapshot Blob Store, Async `WorkshareClient`, and Standalone `revcraft-cloud-server` Binary)
 
 ---
 
@@ -37,13 +37,13 @@
   - Immutable revision log, SHA-256 integrity hashes, and named `PublishSnapshot` freezing + diffing between any two revisions/snapshots.
 - End-to-end multi-user concurrency, permission, conflict, persistence reload, and snapshot tests.
 
-### Phase 2 — Self-Hosted HTTP/WebSocket Server & SQLite WAL Storage
-- Axum HTTP/JSON + WebSocket server binary (`revcraft-cloud-server`) with bearer token / JWT auth, TLS, and SQLite WAL storage.
-- Real-time workset borrow notifications and live presence broadcast (bridging to BIMCraft Co-Work frames).
+### Phase 2 — Self-Hosted HTTP/WebSocket Server & SQLite WAL Storage (Completed)
+- Axum 0.8 HTTP/JSON + WebSocket sync router (`src/server.rs`) with HS256 JWT & SHA-256 hashed API-key auth (`src/auth.rs`), 4 MiB body cap, redacted HTTP 500 persistence errors, structured HTTP 409 conflict/lock payloads, pre-upgrade + live WS RBAC re-checks, `resync_required` on broadcast lag, and multi-process SQLite WAL storage with `BEGIN IMMEDIATE` transactions (`src/sqlite_store.rs`).
 
-### Phase 3 — BIMCraft CLI & Desktop Sync Integration
-- `revcraft-cloud` CLI / plugin commands: `cloud_init`, `cloud_sync`, `cloud_borrow`, `cloud_relinquish`, `cloud_publish`, `cloud_history`.
-- Optional `.bimc` / `.rvt` artifact attachment on published snapshots.
+### Phase 3 — Standalone Server Binary, Async Sync Client & Snapshot Blob Offloading (Completed)
+- **Standalone `revcraft-cloud-server` binary** (`src/bin/revcraft_cloud_server.rs`): env-only secrets (`REVCRAFT_JWT_SECRET`, optional `--api-key-env`), loopback-by-default safety (`--allow-non-loopback` for reverse-proxy TLS termination), `--issue-token` CLI helper, and graceful `SIGINT` shutdown.
+- **Content-Addressed Snapshot Blob Store** (`src/blob_store.rs`): SHA-256 sharded disk store (`<root>/<2-hex>/<64-hex>.json`) with atomic write-sync-rename, symlink/path-traversal rejection, 32 MiB cap, verify-on-read tamper detection, and `GET /v1/projects/{id}/snapshots/{tag}/blob` with `ETag` & `X-Revcraft-Blob-Sha256`.
+- **Async Sync Client** (`src/client.rs`): `WorkshareClient` over HTTP/1.1 (`hyper`) + WebSocket (`tokio-tungstenite`) with `Authorization: Bearer`, 15s timeouts, 32 MiB response caps, typed `WorkshareError` decoding, and client-side SHA-256 verification on snapshot blob downloads.
 
-### Phase 4 — Enterprise Multi-Project & Audit
-- Cross-project linked models (pinned to specific published snapshot digests), webhook notifications, and signed tamper-evident audit trails.
+### Phase 4 — BIMCraft Desktop/CLI Integration & Enterprise Audit
+- `revcraft-cloud` CLI / plugin commands (`cloud_init`, `cloud_sync`, `cloud_borrow`, `cloud_relinquish`, `cloud_publish`, `cloud_history`), optional `.bimc` / `.rvt` artifact attachment on published snapshots, cross-project linked models, webhook notifications, and signed tamper-evident audit trails.

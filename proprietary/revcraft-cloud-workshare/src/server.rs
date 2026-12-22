@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::auth::{AuthConfig, AuthenticatedPrincipal};
+use crate::blob_store::{SnapshotBlobStore, sha256_hex};
 use crate::sqlite_store::SqliteWorkshareStore;
 use crate::{ConflictResolution, DeltaOp, Role, WorkshareError};
 
@@ -34,13 +35,19 @@ pub struct WorkshareEvent {
 pub struct WorkshareServerState {
     pub store: Arc<SqliteWorkshareStore>,
     pub auth: Arc<AuthConfig>,
+    pub blobs: Option<Arc<SnapshotBlobStore>>,
     pub events: broadcast::Sender<WorkshareEvent>,
 }
 
 impl WorkshareServerState {
     pub fn new(store: SqliteWorkshareStore, auth: AuthConfig) -> Self {
         let (events, _) = broadcast::channel(EVENT_BUS_CAPACITY);
-        Self { store: Arc::new(store), auth: Arc::new(auth), events }
+        Self { store: Arc::new(store), auth: Arc::new(auth), blobs: None, events }
+    }
+
+    pub fn with_blob_store(store: SqliteWorkshareStore, auth: AuthConfig, blobs: SnapshotBlobStore) -> Self {
+        let (events, _) = broadcast::channel(EVENT_BUS_CAPACITY);
+        Self { store: Arc::new(store), auth: Arc::new(auth), blobs: Some(Arc::new(blobs)), events }
     }
 
     fn emit(&self, event: WorkshareEvent) {
@@ -60,6 +67,7 @@ pub fn build_router(state: WorkshareServerState) -> Router {
         .route("/v1/projects/{project_id}/sync", post(sync_delta))
         .route("/v1/projects/{project_id}/snapshots", post(publish_snapshot))
         .route("/v1/projects/{project_id}/snapshots/{tag}", get(get_snapshot))
+        .route("/v1/projects/{project_id}/snapshots/{tag}/blob", get(get_snapshot_blob))
         .route("/v1/projects/{project_id}/events", get(list_events))
         .route("/v1/projects/{project_id}/ws", get(ws_subscribe))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
@@ -101,13 +109,20 @@ impl IntoResponse for ApiError {
         match &self.0 {
             WorkshareError::Persistence(_) => {
                 // Never leak internal SQLite, filesystem, or runtime errors to HTTP clients.
-                return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "internal persistence error" })))
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({
+                        "code": "internal_persistence_error",
+                        "error": "internal persistence error"
+                    })),
+                )
                     .into_response();
             }
             WorkshareError::Conflicts(cs) => {
                 return (
                     StatusCode::CONFLICT,
                     Json(serde_json::json!({
+                        "code": "conflicts",
                         "error": self.0.to_string(),
                         "conflicts": cs,
                     })),
@@ -118,6 +133,7 @@ impl IntoResponse for ApiError {
                 return (
                     StatusCode::CONFLICT,
                     Json(serde_json::json!({
+                        "code": "workset_locked",
                         "error": self.0.to_string(),
                         "workset": workset,
                         "owner": owner,
@@ -126,23 +142,36 @@ impl IntoResponse for ApiError {
                 )
                     .into_response();
             }
+            WorkshareError::InvalidBaseRevision { base, current } => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "code": "invalid_base_revision",
+                        "error": self.0.to_string(),
+                        "base": base,
+                        "current": current,
+                    })),
+                )
+                    .into_response();
+            }
             _ => {}
         }
-        let status = match &self.0 {
-            WorkshareError::Unauthenticated(_) => StatusCode::UNAUTHORIZED,
-            WorkshareError::Unauthorized { .. } => StatusCode::FORBIDDEN,
-            WorkshareError::ProjectNotFound(_) | WorkshareError::WorksetNotFound(_) | WorkshareError::SnapshotNotFound(_) => {
-                StatusCode::NOT_FOUND
-            }
-            WorkshareError::ProjectAlreadyExists(_)
-            | WorkshareError::WorksetAlreadyExists(_)
-            | WorkshareError::SnapshotAlreadyExists(_)
-            | WorkshareError::WorksetLocked { .. }
-            | WorkshareError::Conflicts(_) => StatusCode::CONFLICT,
-            WorkshareError::InvalidInput(_) | WorkshareError::InvalidBaseRevision { .. } => StatusCode::BAD_REQUEST,
-            WorkshareError::Persistence(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        let (status, code) = match &self.0 {
+            WorkshareError::Unauthenticated(_) => (StatusCode::UNAUTHORIZED, "unauthenticated"),
+            WorkshareError::Unauthorized { .. } => (StatusCode::FORBIDDEN, "unauthorized"),
+            WorkshareError::ProjectNotFound(_) => (StatusCode::NOT_FOUND, "project_not_found"),
+            WorkshareError::WorksetNotFound(_) => (StatusCode::NOT_FOUND, "workset_not_found"),
+            WorkshareError::SnapshotNotFound(_) => (StatusCode::NOT_FOUND, "snapshot_not_found"),
+            WorkshareError::ProjectAlreadyExists(_) => (StatusCode::CONFLICT, "project_already_exists"),
+            WorkshareError::WorksetAlreadyExists(_) => (StatusCode::CONFLICT, "workset_already_exists"),
+            WorkshareError::SnapshotAlreadyExists(_) => (StatusCode::CONFLICT, "snapshot_already_exists"),
+            WorkshareError::WorksetLocked { .. } => (StatusCode::CONFLICT, "workset_locked"),
+            WorkshareError::Conflicts(_) => (StatusCode::CONFLICT, "conflicts"),
+            WorkshareError::InvalidInput(_) => (StatusCode::BAD_REQUEST, "invalid_input"),
+            WorkshareError::InvalidBaseRevision { .. } => (StatusCode::BAD_REQUEST, "invalid_base_revision"),
+            WorkshareError::Persistence(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_persistence_error"),
         };
-        let body = serde_json::json!({ "error": self.0.to_string() });
+        let body = serde_json::json!({ "code": code, "error": self.0.to_string() });
         (status, Json(body)).into_response()
     }
 }
@@ -154,7 +183,8 @@ async fn healthz(State(state): State<WorkshareServerState>) -> Result<Json<serde
         .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
     Ok(Json(serde_json::json!({
         "status": "ok",
-        "sqlite_journal_mode": mode
+        "sqlite_journal_mode": mode,
+        "blob_store_enabled": state.blobs.is_some()
     })))
 }
 
@@ -408,17 +438,37 @@ async fn publish_snapshot(
     Path(project_id): Path<String>,
     headers: HeaderMap,
     Json(req): Json<PublishSnapshotReq>,
-) -> Result<(StatusCode, Json<crate::PublishSnapshot>), ApiError> {
+) -> Result<Response, ApiError> {
     let now_s = unix_now_s();
     let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
     principal.check_project_scope(&project_id)?;
     let store = state.store.clone();
+    let blobs = state.blobs.clone();
     let pid = project_id.clone();
     let actor = principal.user.clone();
     let tag = req.tag.clone();
-    let snap = tokio::task::spawn_blocking(move || store.publish_snapshot(&pid, &actor, tag, req.notes, now_s))
-        .await
-        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    let (snap, blob_sha) = tokio::task::spawn_blocking(move || -> Result<_, WorkshareError> {
+        let snap = store.publish_snapshot(&pid, &actor, tag.clone(), req.notes, now_s)?;
+        // Best-effort post-commit blob offload: SQLite already durably committed the snapshot,
+        // and `GET /snapshots/{tag}/blob` will write-through backfill on demand if offload fails.
+        let blob_sha = if let Some(blob_store) = blobs {
+            match blob_store.put_snapshot(&snap) {
+                Ok(meta) => {
+                    if store.record_snapshot_blob(&pid, &tag, &meta.blob_sha256, meta.size_bytes, now_s).is_ok() {
+                        Some(meta.blob_sha256)
+                    } else {
+                        None
+                    }
+                }
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        Ok((snap, blob_sha))
+    })
+    .await
+    .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
     state.emit(WorkshareEvent {
         project_id,
         event_type: "snapshot_published".to_string(),
@@ -427,7 +477,13 @@ async fn publish_snapshot(
         detail: req.tag,
         timestamp_s: now_s,
     });
-    Ok((StatusCode::CREATED, Json(snap)))
+    let mut resp = (StatusCode::CREATED, Json(snap)).into_response();
+    if let Some(sha) = blob_sha
+        && let Ok(hv) = HeaderValue::from_str(&sha)
+    {
+        resp.headers_mut().insert(HeaderName::from_static("x-revcraft-blob-sha256"), hv);
+    }
+    Ok(resp)
 }
 
 async fn get_snapshot(
@@ -444,6 +500,51 @@ async fn get_snapshot(
         .await
         .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
     Ok(Json(snap))
+}
+
+async fn get_snapshot_blob(
+    State(state): State<WorkshareServerState>,
+    Path((project_id, tag)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let blobs = state.blobs.clone();
+    let actor = principal.user;
+    let (bytes, sha, source) = tokio::task::spawn_blocking(move || -> Result<_, WorkshareError> {
+        // Enforce project membership & snapshot read permission via CentralHub first.
+        let snap = store.read_snapshot(&project_id, &actor, &tag)?;
+        if let Some(blob_store) = blobs {
+            if let Some(recorded_sha) = store.get_snapshot_blob_sha256(&project_id, &tag)? {
+                let bytes = blob_store.get_bytes(&recorded_sha)?;
+                return Ok((bytes, recorded_sha, "disk"));
+            }
+            // Write-through backfill if snapshot predated blob store enablement.
+            let meta = blob_store.put_snapshot(&snap)?;
+            store.record_snapshot_blob(&project_id, &tag, &meta.blob_sha256, meta.size_bytes, now_s)?;
+            let bytes = blob_store.get_bytes(&meta.blob_sha256)?;
+            return Ok((bytes, meta.blob_sha256, "disk"));
+        }
+        let bytes = serde_json::to_vec(&snap).map_err(|e| WorkshareError::Persistence(format!("serialize snapshot failed: {e}")))?;
+        let sha = sha256_hex(&bytes);
+        Ok((bytes, sha, "inline"))
+    })
+    .await
+    .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    let h = resp.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    if let Ok(etag) = HeaderValue::from_str(&format!("\"{sha}\"")) {
+        h.insert(header::ETAG, etag);
+    }
+    if let Ok(hv) = HeaderValue::from_str(&sha) {
+        h.insert(HeaderName::from_static("x-revcraft-blob-sha256"), hv);
+    }
+    h.insert(HeaderName::from_static("x-revcraft-blob-store"), HeaderValue::from_static(source));
+    Ok(resp)
 }
 
 #[derive(Deserialize, Default)]
@@ -559,6 +660,20 @@ async fn handle_ws(
                     }
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(dropped)) => {
+                        if !state.auth.is_principal_still_valid(&principal, unix_now_s()) {
+                            let _ = socket.send(Message::Close(None)).await;
+                            break;
+                        }
+                        let store = state.store.clone();
+                        let pid = project_id.clone();
+                        let user = principal.user.clone();
+                        let still_member = tokio::task::spawn_blocking(move || store.read_live_model(&pid, &user).is_ok())
+                            .await
+                            .unwrap_or(false);
+                        if !still_member {
+                            let _ = socket.send(Message::Close(None)).await;
+                            break;
+                        }
                         let resync = WorkshareEvent {
                             project_id: project_id.clone(),
                             event_type: "resync_required".to_string(),
