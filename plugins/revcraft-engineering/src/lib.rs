@@ -1,5 +1,6 @@
 //! RevCraft Studio WASM Plugin: wires RevCraft's core analytical solvers
-//! (3D Direct-Stiffness FEA, BS 8666:2020 Bar Bending Schedule, ISO 13790/52016 BEM + BRE Daylight, 4D/5D CPM/EVM)
+//! (3D Direct-Stiffness FEA, BS 8666:2020 Bar Bending Schedule, EC2/ACI 318-19 Structural Code Check,
+//! ISO 13790/52016 BEM + BRE Daylight, 4D/5D CPM/EVM, and MEP Hydraulics / ASHRAE Duct Sizing)
 //! into BIMCraft via `bimcraft-plugin-sdk` without modifying upstream `crates/core`.
 
 #![deny(unsafe_code)]
@@ -9,12 +10,16 @@ pub mod adapter;
 #[forbid(unsafe_code)]
 pub mod materials;
 
-use adapter::{AdapterSummary, build_bim_model};
+use adapter::{AdapterSummary, build_bim_model, populate_mep_elements};
 use bimcraft_plugin_sdk::execute;
 use materials::apply_material_properties;
 use revcraft_bim::BimModel;
 use revcraft_bim::bbs::{RoundingMode, bbs_to_csv, bbs_to_markdown, generate_bbs_for_model};
 use revcraft_bim::bem::{EnvelopePreset, analyze_model_bem, bem_report_to_markdown};
+use revcraft_bim::mep_network::{
+    DuctSizingOptions, MepAnalysisBundle, PipeSolveOptions, extract_duct_tree_from_model, extract_pipe_network_from_model,
+    mep_report_to_markdown, size_ashrae_duct_tree, solve_pipe_network,
+};
 use revcraft_bim::schedule4d::{schedule_report_to_markdown, synthesize_schedule_from_model};
 use revcraft_bim::structural_code::{
     BeamCodeRow, BeamDesignInput, DesignCode, StructuralCodeReport, check_beam_aci318, check_beam_ec2, check_tied_column,
@@ -45,6 +50,20 @@ fn load_model_from_host(
     include_floors: bool,
     room_limit: Option<usize>,
 ) -> Result<(BimModel, AdapterSummary, usize), String> {
+    let (model, summary, host_room_count, _, _) =
+        load_model_from_host_with_mep(need_structural, need_envelope, include_floors, room_limit, false, 250.0, 2.5)?;
+    Ok((model, summary, host_room_count))
+}
+
+fn load_model_from_host_with_mep(
+    need_structural: bool,
+    need_envelope: bool,
+    include_floors: bool,
+    room_limit: Option<usize>,
+    need_mep: bool,
+    default_duct_airflow_lps: f64,
+    default_pipe_flow_lps: f64,
+) -> Result<(BimModel, AdapterSummary, usize, usize, usize), String> {
     let inspect = execute("inspect", &json!({ "brief": true }))?;
     let counts = inspect.get("counts").unwrap_or(&Value::Null);
     let host_room_count = counts.get("room").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -75,9 +94,22 @@ fn load_model_from_host(
         (Vec::new(), Vec::new(), Vec::new())
     };
 
-    let (model, summary) =
+    let (mut model, mut summary) =
         build_bim_model(&inspect, &levels, &walls, &doors, &windows, &floors, &roofs, &rooms, &columns, &beams, &footings, need_structural);
-    Ok((model, summary, host_room_count))
+
+    let (ducts_defaulted, pipes_defaulted) = if need_mep {
+        let ducts = fetch_category_if_present(counts, "duct", None)?;
+        let pipes = fetch_category_if_present(counts, "pipe", None)?;
+        let (da, pa, dd, pd) =
+            populate_mep_elements(&mut model, &inspect, &levels, &ducts, &pipes, default_duct_airflow_lps, default_pipe_flow_lps);
+        summary.ducts = da;
+        summary.pipes = pa;
+        (dd, pd)
+    } else {
+        (0, 0)
+    };
+
+    Ok((model, summary, host_room_count, ducts_defaulted, pipes_defaulted))
 }
 
 fn parse_preset(params: &Value) -> EnvelopePreset {
@@ -498,10 +530,197 @@ fn structural_code_check(params: &Value) -> Result<Value, String> {
     }))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MepNetworkParams {
+    reservoir_head_m: f64,
+    target_friction_pa_m: f64,
+    terminal_static_pa: f64,
+    max_main_velocity_m_s: f64,
+    max_branch_velocity_m_s: f64,
+    default_duct_airflow_lps: f64,
+    default_pipe_flow_lps: f64,
+}
+
+impl Default for MepNetworkParams {
+    fn default() -> Self {
+        Self {
+            reservoir_head_m: 30.0,
+            target_friction_pa_m: 0.8,
+            terminal_static_pa: 25.0,
+            max_main_velocity_m_s: 7.5,
+            max_branch_velocity_m_s: 4.5,
+            default_duct_airflow_lps: 250.0,
+            default_pipe_flow_lps: 2.5,
+        }
+    }
+}
+
+fn parse_bounded_param(params: &Value, key: &str, default: f64, min: f64, max: f64, unit: &str) -> Result<f64, String> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => match v.as_f64() {
+            Some(x) if x.is_finite() && (min..=max).contains(&x) => Ok(x),
+            _ => Err(format!("invalid parameter `{key}`: expected finite number in [{min}, {max}] {unit}")),
+        },
+    }
+}
+
+fn validate_mep_params(params: &Value) -> Result<MepNetworkParams, String> {
+    let def = MepNetworkParams::default();
+    let max_main_velocity_m_s = parse_bounded_param(params, "max_main_velocity_m_s", def.max_main_velocity_m_s, 0.5, 25.0, "m/s")?;
+    let max_branch_velocity_m_s = parse_bounded_param(params, "max_branch_velocity_m_s", def.max_branch_velocity_m_s, 0.5, 15.0, "m/s")?;
+    if max_branch_velocity_m_s > max_main_velocity_m_s {
+        return Err(format!(
+            "invalid velocity ceilings: `max_branch_velocity_m_s` ({max_branch_velocity_m_s}) cannot exceed `max_main_velocity_m_s` ({max_main_velocity_m_s})"
+        ));
+    }
+    Ok(MepNetworkParams {
+        reservoir_head_m: parse_bounded_param(params, "reservoir_head_m", def.reservoir_head_m, 1.0, 500.0, "m")?,
+        target_friction_pa_m: parse_bounded_param(params, "target_friction_pa_m", def.target_friction_pa_m, 0.1, 10.0, "Pa/m")?,
+        terminal_static_pa: parse_bounded_param(params, "terminal_static_pa", def.terminal_static_pa, 0.0, 500.0, "Pa")?,
+        max_main_velocity_m_s,
+        max_branch_velocity_m_s,
+        // Floors aligned with revcraft_bim::mep_network solver clamps (50 L/s duct, 0.5 L/s pipe).
+        default_duct_airflow_lps: parse_bounded_param(
+            params,
+            "default_duct_airflow_lps",
+            def.default_duct_airflow_lps,
+            50.0,
+            50_000.0,
+            "L/s",
+        )?,
+        default_pipe_flow_lps: parse_bounded_param(params, "default_pipe_flow_lps", def.default_pipe_flow_lps, 0.5, 5_000.0, "L/s")?,
+    })
+}
+
+fn format_mep_default_flow_suffix(
+    ducts_defaulted: usize,
+    ducts_total: usize,
+    pipes_defaulted: usize,
+    pipes_total: usize,
+    cfg: MepNetworkParams,
+) -> String {
+    if ducts_defaulted == 0 && pipes_defaulted == 0 {
+        return String::new();
+    }
+    let mut parts = Vec::new();
+    if ducts_defaulted > 0 {
+        parts.push(format!("{ducts_defaulted}/{ducts_total} ducts @ {:.0} L/s", cfg.default_duct_airflow_lps));
+    }
+    if pipes_defaulted > 0 {
+        parts.push(format!("{pipes_defaulted}/{pipes_total} pipes @ {:.2} L/s", cfg.default_pipe_flow_lps));
+    }
+    format!(" [default flows: {}]", parts.join(", "))
+}
+
+fn evaluate_mep_network(model: &BimModel, cfg: MepNetworkParams) -> Result<MepAnalysisBundle, String> {
+    let pipe_report = match extract_pipe_network_from_model(model, cfg.reservoir_head_m) {
+        Some(net) => Some(solve_pipe_network(&net, &PipeSolveOptions::default()).map_err(|e| format!("pipe network solver failed: {e}"))?),
+        None => None,
+    };
+    let duct_inputs = extract_duct_tree_from_model(model);
+    let duct_report = if duct_inputs.is_empty() {
+        None
+    } else {
+        let duct_opts = DuctSizingOptions {
+            target_friction_pa_m: cfg.target_friction_pa_m,
+            terminal_static_pa: cfg.terminal_static_pa,
+            max_main_velocity_m_s: cfg.max_main_velocity_m_s,
+            max_branch_velocity_m_s: cfg.max_branch_velocity_m_s,
+            ..DuctSizingOptions::default()
+        };
+        Some(size_ashrae_duct_tree(&duct_inputs, &duct_opts).map_err(|e| format!("ASHRAE duct sizing failed: {e}"))?)
+    };
+    Ok(MepAnalysisBundle { pipe_network: pipe_report, duct_sizing: duct_report })
+}
+
+fn load_mep_only_from_host(cfg: MepNetworkParams) -> Result<(BimModel, AdapterSummary, usize, usize), String> {
+    let inspect = execute("inspect", &json!({ "brief": true }))?;
+    let counts = inspect.get("counts").unwrap_or(&Value::Null);
+    let levels = fetch_category_if_present(counts, "level", None)?;
+    let ducts = fetch_category_if_present(counts, "duct", None)?;
+    let pipes = fetch_category_if_present(counts, "pipe", None)?;
+
+    let (mut model, mut summary) = build_bim_model(&inspect, &levels, &[], &[], &[], &[], &[], &[], &[], &[], &[], false);
+    let (da, pa, dd, pd) =
+        populate_mep_elements(&mut model, &inspect, &levels, &ducts, &pipes, cfg.default_duct_airflow_lps, cfg.default_pipe_flow_lps);
+    summary.ducts = da;
+    summary.pipes = pa;
+    Ok((model, summary, dd, pd))
+}
+
+fn mep_network_analysis(params: &Value) -> Result<Value, String> {
+    let cfg = validate_mep_params(params)?;
+    let (model, summary, ducts_defaulted, pipes_defaulted) = load_mep_only_from_host(cfg)?;
+
+    if summary.ducts == 0 && summary.pipes == 0 {
+        let md = format!(
+            "# MEP Network Analysis — {}\n\nNo ducts or pipes were found in the active BIMCraft model (0 ducts, 0 pipes).",
+            model.project_name
+        );
+        return Ok(json!({
+            "solver": "revcraft_mep_network",
+            "status": "no_mep_elements",
+            "project": model.project_name,
+            "ducts_analyzed": 0,
+            "pipes_analyzed": 0,
+            "pipe_report": Value::Null,
+            "duct_report": Value::Null,
+            "report": {
+                "text": md,
+                "format": "markdown"
+            }
+        }));
+    }
+
+    let bundle = evaluate_mep_network(&model, cfg)?;
+    let mut md = mep_report_to_markdown(&bundle);
+    if ducts_defaulted > 0 || pipes_defaulted > 0 {
+        md.push_str(&format!(
+            "\n_Assumption disclosure: default flows were applied where host MEP elements omitted explicit flow parameters ({ducts_defaulted} of {} ducts at {:.1} L/s; {pipes_defaulted} of {} pipes at {:.2} L/s)._\n",
+            summary.ducts, cfg.default_duct_airflow_lps, summary.pipes, cfg.default_pipe_flow_lps
+        ));
+    }
+
+    Ok(json!({
+        "solver": "revcraft_mep_network",
+        "status": "solved",
+        "project": model.project_name,
+        "ducts_analyzed": summary.ducts,
+        "pipes_analyzed": summary.pipes,
+        "assumptions": {
+            "reservoir_head_m": cfg.reservoir_head_m,
+            "target_friction_pa_m": cfg.target_friction_pa_m,
+            "terminal_static_pa": cfg.terminal_static_pa,
+            "max_main_velocity_m_s": cfg.max_main_velocity_m_s,
+            "max_branch_velocity_m_s": cfg.max_branch_velocity_m_s,
+            "default_duct_airflow_lps": cfg.default_duct_airflow_lps,
+            "default_pipe_flow_lps": cfg.default_pipe_flow_lps,
+            "ducts_used_default_flow": ducts_defaulted,
+            "pipes_used_default_flow": pipes_defaulted,
+        },
+        "pipe_report": bundle.pipe_network,
+        "duct_report": bundle.duct_sizing,
+        "report": {
+            "text": md,
+            "format": "markdown"
+        }
+    }))
+}
+
 fn engineering_audit(params: &Value) -> Result<Value, String> {
-    // Skip room daylight fetch in the combined 5-solver audit so large models stay comfortably within wasmi's 20M fuel budget
+    // Skip room daylight fetch in the combined 6-solver audit so large models stay comfortably within wasmi's 20M fuel budget
     // (explicitly disclosed via rooms_total/rooms_sampled/rooms_truncated; run `bem_daylight` for room-by-room daylight).
-    let (mut model, summary, host_room_count) = load_model_from_host(true, true, true, Some(0))?;
+    let mep_defaults = MepNetworkParams::default();
+    let (mut model, summary, host_room_count, ducts_defaulted, pipes_defaulted) = load_model_from_host_with_mep(
+        true,
+        true,
+        true,
+        Some(0),
+        true,
+        mep_defaults.default_duct_airflow_lps,
+        mep_defaults.default_pipe_flow_lps,
+    )?;
     let rooms_sampled = model.rooms.len();
     let rooms_truncated = host_room_count > rooms_sampled;
     let preset = parse_preset(params);
@@ -558,7 +777,80 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
         }
     };
 
-    // 5. 3D FEA (1D frame solve in combined audit; clear surface shells in-place to stay well under 20M wasmi fuel)
+    // 5. MEP Network Hydraulics (Todini-Pilati GGA) & ASHRAE Ch. 21 Equal-Friction Duct Sizing
+    let (mep_md_cell, mep_json) = if summary.ducts == 0 && summary.pipes == 0 {
+        (
+            "None in model (0 ducts / 0 pipes)".to_string(),
+            json!({
+                "status": "no_mep_elements",
+                "ducts_analyzed": 0,
+                "pipes_analyzed": 0,
+            }),
+        )
+    } else {
+        match evaluate_mep_network(&model, mep_defaults) {
+            Ok(bundle) => {
+                let pipe_min_head = bundle.pipe_network.as_ref().and_then(|p| {
+                    p.nodes
+                        .iter()
+                        .filter(|n| !n.is_reservoir)
+                        .map(|n| n.pressure_head_m)
+                        .reduce(f64::min)
+                        .or_else(|| p.nodes.iter().map(|n| n.pressure_head_m).reduce(f64::min))
+                });
+                let pipe_summary = bundle.pipe_network.as_ref().map(|p| {
+                    let min_h = pipe_min_head.unwrap_or(0.0);
+                    format!("{} pipes ({}, min head={min_h:.1} m)", p.links.len(), if p.converged { "converged" } else { "unconverged" },)
+                });
+                let duct_summary = bundle.duct_sizing.as_ref().map(|d| {
+                    format!(
+                        "{} ducts (fan static {:.1} Pa / total {:.1} Pa)",
+                        d.segments.len(),
+                        d.fan_static_pressure_pa,
+                        d.fan_total_pressure_pa
+                    )
+                });
+                let base_cell = match (pipe_summary, duct_summary) {
+                    (Some(p), Some(d)) => format!("{p}; {d}"),
+                    (Some(p), None) => p,
+                    (None, Some(d)) => d,
+                    (None, None) => "0 analyzable segments".to_string(),
+                };
+                let flow_note =
+                    format_mep_default_flow_suffix(ducts_defaulted, summary.ducts, pipes_defaulted, summary.pipes, mep_defaults);
+                let cell = format!("{base_cell}{flow_note}");
+                (
+                    cell,
+                    json!({
+                        "status": "solved",
+                        "ducts_analyzed": summary.ducts,
+                        "pipes_analyzed": summary.pipes,
+                        "ducts_used_default_flow": ducts_defaulted,
+                        "pipes_used_default_flow": pipes_defaulted,
+                        "reservoir_head_m": mep_defaults.reservoir_head_m,
+                        "target_friction_pa_m": mep_defaults.target_friction_pa_m,
+                        "default_duct_airflow_lps": mep_defaults.default_duct_airflow_lps,
+                        "default_pipe_flow_lps": mep_defaults.default_pipe_flow_lps,
+                        "pipe_converged": bundle.pipe_network.as_ref().map(|p| p.converged),
+                        "pipe_min_pressure_head_m": pipe_min_head.map(|h| (h * 100.0).round() / 100.0),
+                        "duct_fan_static_pa": bundle.duct_sizing.as_ref().map(|d| (d.fan_static_pressure_pa * 100.0).round() / 100.0),
+                        "duct_fan_total_pa": bundle.duct_sizing.as_ref().map(|d| (d.fan_total_pressure_pa * 100.0).round() / 100.0),
+                    }),
+                )
+            }
+            Err(err) => (
+                format!("ERROR — {err}"),
+                json!({
+                    "status": "error",
+                    "ducts_analyzed": summary.ducts,
+                    "pipes_analyzed": summary.pipes,
+                    "diagnostic": err,
+                }),
+            ),
+        }
+    };
+
+    // 6. 3D FEA (1D frame solve in combined audit; clear surface shells in-place to stay well under 20M wasmi fuel)
     model.walls.clear();
     model.floors.clear();
     model.roofs.clear();
@@ -631,8 +923,9 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
          | **BEM** | Envelope Compliance / WWR | {} / {:.1}% |\n\
          | **BRE Daylight** | Screened Rooms | {} |\n\
          | **4D/5D CPM** | Duration / Budget | {:.1} days / ${:.2} |\n\
-         | **4D/5D CPM** | Critical Path | `{}` |\n\n\
-         _Run `fea_check`, `rebar_schedule`, `structural_code_check`, `bem_daylight`, or `schedule_4d5d` individually for full member-by-member, bar-mark, code-clause, monthly, and activity tables._",
+         | **4D/5D CPM** | Critical Path | `{}` |\n\
+         | **MEP Hydraulics & HVAC** | Pipes / Ducts | {} |\n\n\
+         _Run `fea_check`, `rebar_schedule`, `structural_code_check`, `bem_daylight`, `schedule_4d5d`, or `mep_network_analysis` individually for full member-by-member, bar-mark, code-clause, monthly, activity, and hydraulic tables._",
         model.project_name,
         summary.structural_mode,
         fea_nodes,
@@ -655,6 +948,7 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
         sched.project_duration_days,
         sched.total_budget_usd,
         sched.critical_path.join(" -> "),
+        mep_md_cell,
     );
 
     Ok(json!({
@@ -683,6 +977,7 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
             "total_budget_usd": (sched.total_budget_usd * 100.0).round() / 100.0,
             "critical_path": sched.critical_path,
         },
+        "mep_network": mep_json,
         "report": {
             "text": md,
             "format": "markdown"
@@ -692,7 +987,7 @@ fn engineering_audit(params: &Value) -> Result<Value, String> {
 
 #[allow(unsafe_code)]
 mod wasm_exports {
-    use super::{bem_daylight, engineering_audit, fea_check, rebar_schedule, schedule_4d5d, structural_code_check};
+    use super::{bem_daylight, engineering_audit, fea_check, mep_network_analysis, rebar_schedule, schedule_4d5d, structural_code_check};
 
     bimcraft_plugin_sdk::export! {
         "fea_check" => fea_check,
@@ -700,6 +995,7 @@ mod wasm_exports {
         "schedule_4d5d" => schedule_4d5d,
         "rebar_schedule" => rebar_schedule,
         "structural_code_check" => structural_code_check,
+        "mep_network_analysis" => mep_network_analysis,
         "engineering_audit" => engineering_audit,
     }
 }
@@ -870,5 +1166,122 @@ mod tests {
         let md = structural_report_to_markdown(&rep);
         assert!(md.contains("Structural Design Check"));
         assert!(md.contains("EC2 M_Rd"));
+    }
+
+    #[test]
+    fn validate_mep_params_checks_bounds() {
+        let def = validate_mep_params(&json!({})).unwrap();
+        assert_eq!(def, MepNetworkParams::default());
+
+        let custom = validate_mep_params(&json!({
+            "reservoir_head_m": 45.0,
+            "target_friction_pa_m": 1.0,
+            "terminal_static_pa": 30.0,
+            "max_main_velocity_m_s": 8.0,
+            "max_branch_velocity_m_s": 5.0,
+            "default_duct_airflow_lps": 400.0,
+            "default_pipe_flow_lps": 3.5,
+        }))
+        .unwrap();
+        assert!((custom.reservoir_head_m - 45.0).abs() < 1e-9);
+        assert!((custom.default_duct_airflow_lps - 400.0).abs() < 1e-9);
+
+        // Out-of-bounds, cross-field inversion, solver-floor, and wrong-type rejections
+        assert!(validate_mep_params(&json!({"reservoir_head_m": 0.5})).is_err());
+        assert!(validate_mep_params(&json!({"reservoir_head_m": 600.0})).is_err());
+        assert!(validate_mep_params(&json!({"target_friction_pa_m": 0.0})).is_err());
+        assert!(validate_mep_params(&json!({"terminal_static_pa": -5.0})).is_err());
+        assert!(validate_mep_params(&json!({"max_main_velocity_m_s": 30.0})).is_err());
+        assert!(validate_mep_params(&json!({"max_branch_velocity_m_s": 0.1})).is_err());
+        assert!(validate_mep_params(&json!({"max_main_velocity_m_s": 3.0, "max_branch_velocity_m_s": 6.0})).is_err());
+        assert!(validate_mep_params(&json!({"default_duct_airflow_lps": 49.9})).is_err());
+        assert!(validate_mep_params(&json!({"default_duct_airflow_lps": 50.0})).is_ok());
+        assert!(validate_mep_params(&json!({"default_pipe_flow_lps": 0.49})).is_err());
+        assert!(validate_mep_params(&json!({"default_pipe_flow_lps": 0.5})).is_ok());
+        assert!(validate_mep_params(&json!({"default_pipe_flow_lps": "2.5"})).is_err());
+    }
+
+    #[test]
+    fn populate_mep_deduplicates_names_and_uses_si_meter_fallbacks() {
+        // Project in meters ("m") with missing offset/width/depth AND colliding element names
+        let inspect = json!({ "name": "MeterProject", "units": "m" });
+        let levels = vec![json!({ "guid": "lvl-1", "name": "Level 1", "elevation": 0.0 })];
+        let ducts = vec![
+            json!({ "name": "Supply", "level": "lvl-1", "start": [0.0, 0.0], "end": [5.0, 0.0] }),
+            json!({ "name": "Supply", "level": "lvl-1", "start": [5.0, 0.0], "end": [10.0, 0.0] }),
+        ];
+        let pipes = vec![
+            json!({ "name": "ColdMain", "level": "lvl-1", "start": [0.0, 1.0], "end": [5.0, 1.0] }),
+            json!({ "name": "ColdMain", "level": "lvl-1", "start": [5.0, 1.0], "end": [10.0, 1.0] }),
+        ];
+        let (mut model, _) = build_bim_model(&inspect, &levels, &[], &[], &[], &[], &[], &[], &[], &[], &[], false);
+        let cfg = MepNetworkParams::default();
+        let (da, pa, dd, pd) =
+            populate_mep_elements(&mut model, &inspect, &levels, &ducts, &pipes, cfg.default_duct_airflow_lps, cfg.default_pipe_flow_lps);
+        assert_eq!((da, pa, dd, pd), (2, 2, 2, 2));
+        assert_eq!(model.ducts.len(), 2, "duplicate duct names must be deduplicated, not overwritten");
+        assert_eq!(model.pipes.len(), 2, "duplicate pipe names must be deduplicated, not overwritten");
+        let d0 = model.ducts.get("Supply").expect("first duct");
+        assert!((d0.start.z - 2.4).abs() < 1e-9, "fallback offset must stay 2.4 m in meter units, got {}", d0.start.z);
+        assert!((d0.width_m - 0.40).abs() < 1e-9, "fallback duct width must stay 0.40 m, got {}", d0.width_m);
+        assert!((d0.height_m - 0.25).abs() < 1e-9, "fallback duct height must stay 0.25 m, got {}", d0.height_m);
+        let p0 = model.pipes.get("ColdMain").expect("first pipe");
+        assert!((p0.diameter_m - 0.05).abs() < 1e-9, "fallback pipe diameter must stay 0.05 m, got {}", p0.diameter_m);
+
+        let note = format_mep_default_flow_suffix(dd, da, pd, pa, cfg);
+        assert!(note.contains("2/2 ducts @ 250 L/s"), "{note}");
+        assert!(note.contains("2/2 pipes @ 2.50 L/s"), "{note}");
+        assert_eq!(format_mep_default_flow_suffix(0, da, 0, pa, cfg), "");
+    }
+
+    #[test]
+    fn mep_network_analysis_solves_pipes_and_ducts_from_bimcraft_json() {
+        let inspect = json!({ "name": "OfficeMEP", "units": "mm" });
+        let levels = vec![json!({ "guid": "lvl-1", "name": "Level 1", "elevation": 0.0 })];
+        let ducts = vec![
+            json!({
+                "id": 100021, "level": "lvl-1",
+                "axis": [[1000.0, 4000.0, 2550.0], [11000.0, 4000.0, 2550.0]],
+                "start": [1000.0, 4000.0], "end": [11000.0, 4000.0],
+                "offset": 2550.0, "width": 450.0, "depth": 300.0, "round": false,
+                "type": "Imported 450 x 300"
+            }),
+            json!({
+                "id": 100023, "level": "lvl-1",
+                "axis": [[11000.0, 4000.0, 2550.0], [11000.0, 8000.0, 2550.0]],
+                "start": [11000.0, 4000.0], "end": [11000.0, 8000.0],
+                "offset": 2550.0, "width": 300.0, "depth": 250.0, "round": false,
+                "airflow_lps": 180.0
+            }),
+        ];
+        let pipes = vec![json!({
+            "id": 100022, "level": "lvl-1",
+            "axis": [[1000.0, 6200.0, 2400.0], [11000.0, 6200.0, 2400.0]],
+            "start": [1000.0, 6200.0], "end": [11000.0, 6200.0],
+            "offset": 2400.0, "width": 100.0, "depth": 100.0, "round": true,
+            "type": "Imported Round 100"
+        })];
+
+        let (mut model, _) = build_bim_model(&inspect, &levels, &[], &[], &[], &[], &[], &[], &[], &[], &[], false);
+        let cfg = MepNetworkParams::default();
+        let (da, pa, dd, pd) =
+            populate_mep_elements(&mut model, &inspect, &levels, &ducts, &pipes, cfg.default_duct_airflow_lps, cfg.default_pipe_flow_lps);
+        assert_eq!((da, pa, dd, pd), (2, 1, 1, 1));
+
+        let bundle = evaluate_mep_network(&model, cfg).unwrap();
+        let pipe_rep = bundle.pipe_network.as_ref().expect("pipe report present");
+        assert!(pipe_rep.converged, "pipe hydraulics should converge");
+        assert_eq!(pipe_rep.links.len(), 1);
+        let junctions: Vec<_> = pipe_rep.nodes.iter().filter(|n| !n.is_reservoir).collect();
+        assert_eq!(junctions.len(), 1);
+        assert!(junctions.iter().all(|n| n.pressure_head_m > 0.0));
+
+        let duct_rep = bundle.duct_sizing.as_ref().expect("duct report present");
+        assert_eq!(duct_rep.segments.len(), 2);
+        assert!(duct_rep.fan_static_pressure_pa > 0.0);
+        assert!(duct_rep.fan_total_pressure_pa >= duct_rep.fan_static_pressure_pa);
+
+        let md = mep_report_to_markdown(&bundle);
+        assert!(md.contains("MEP"));
     }
 }

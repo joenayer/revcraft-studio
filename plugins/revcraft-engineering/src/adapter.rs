@@ -1,7 +1,9 @@
 //! Thin, pure-Rust adapter converting BIMCraft host JSON (`inspect` + `elements`)
 //! into a `revcraft_bim::BimModel` in SI meters.
 
-use revcraft_bim::{BimModel, Door, Floor, Foundation, Level, Roof, Room, StructuralBeam, StructuralColumn, Wall, Window};
+use revcraft_bim::{
+    BimModel, Door, Duct, Floor, Foundation, Level, MepSystem, Pipe, Roof, Room, StructuralBeam, StructuralColumn, Wall, Window,
+};
 use revcraft_geom::{Vec2, Vec3, WallCurve};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -20,6 +22,8 @@ pub struct AdapterSummary {
     pub columns: usize,
     pub beams: usize,
     pub footings: usize,
+    pub ducts: usize,
+    pub pipes: usize,
     pub structural_mode: &'static str,
 }
 
@@ -571,7 +575,171 @@ pub fn build_bim_model(
         columns: model.columns.len(),
         beams: model.beams.len(),
         footings: model.foundations.len(),
+        ducts: model.ducts.len(),
+        pipes: model.pipes.len(),
         structural_mode,
     };
     (model, summary)
+}
+
+fn map_duct_system(raw: &str) -> MepSystem {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.contains("return") {
+        MepSystem::ReturnAir
+    } else if s.contains("exhaust") {
+        MepSystem::ExhaustAir
+    } else {
+        MepSystem::SupplyAir
+    }
+}
+
+fn map_pipe_system(raw: &str) -> MepSystem {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.contains("hot") || s.contains("dhw") {
+        MepSystem::DomesticHotWater
+    } else if s.contains("sanitary") || s.contains("waste") || s.contains("drain") {
+        MepSystem::Sanitary
+    } else if s.contains("fire") || s.contains("sprinkler") {
+        MepSystem::FireProtection
+    } else {
+        MepSystem::DomesticColdWater
+    }
+}
+
+fn optional_f64_field(v: &Value, key: &str) -> Option<f64> {
+    v.get(key).and_then(Value::as_f64).filter(|x| x.is_finite())
+}
+
+fn extract_mep_endpoints(v: &Value, scale: f64, base_z: f64) -> Option<(Vec3, Vec3)> {
+    if let Some(axis) = v.get("axis").and_then(Value::as_array)
+        && axis.len() >= 2
+    {
+        let p0 = axis[0].as_array()?;
+        let p1 = axis[1].as_array()?;
+        let (x0, y0, z0) = (p0.first()?.as_f64()?, p0.get(1)?.as_f64()?, p0.get(2)?.as_f64()?);
+        let (x1, y1, z1) = (p1.first()?.as_f64()?, p1.get(1)?.as_f64()?, p1.get(2)?.as_f64()?);
+        if [x0, y0, z0, x1, y1, z1].iter().all(|c| c.is_finite()) {
+            return Some((Vec3::new(x0 * scale, y0 * scale, z0 * scale), Vec3::new(x1 * scale, y1 * scale, z1 * scale)));
+        }
+    }
+    let s = vec2_field(v, "start", scale)?;
+    let e = vec2_field(v, "end", scale)?;
+    // Fallback offset is in SI meters (2.4 m); apply `scale` only when the host JSON field is present.
+    let offset_m = optional_f64_field(v, "offset").map_or(2.4, |x| x * scale);
+    let end_offset_m = optional_f64_field(v, "end_offset").map_or(offset_m, |x| x * scale);
+    Some((Vec3::new(s.x, s.y, base_z + offset_m), Vec3::new(e.x, e.y, base_z + end_offset_m)))
+}
+
+fn positive_flow_param(v: &Value, keys: &[&str]) -> Option<f64> {
+    for key in keys {
+        if let Some(x) = v.get(*key).and_then(Value::as_f64).filter(|x| x.is_finite() && *x > 0.0) {
+            return Some(x);
+        }
+        if let Some(x) = v.get("params").and_then(|p| p.get(*key)).and_then(Value::as_f64).filter(|x| x.is_finite() && *x > 0.0) {
+            return Some(x);
+        }
+    }
+    None
+}
+
+/// Populates `model.ducts` and `model.pipes` from BIMCraft `elements` JSON slices.
+/// Returns `(ducts_added, pipes_added, ducts_used_default_flow, pipes_used_default_flow)`.
+pub fn populate_mep_elements(
+    model: &mut BimModel,
+    inspect: &Value,
+    level_elems: &[Value],
+    ducts: &[Value],
+    pipes: &[Value],
+    default_duct_airflow_lps: f64,
+    default_pipe_flow_lps: f64,
+) -> (usize, usize, usize, usize) {
+    let scale = unit_to_meters(str_field(inspect, "units", "mm"));
+    let mut level_guid_to_name: BTreeMap<String, String> = BTreeMap::new();
+    let level_elevs: BTreeMap<String, f64> = model.levels.iter().map(|(k, v)| (k.clone(), v.elevation_m)).collect();
+    let default_level = level_elevs.keys().next().cloned().unwrap_or_else(|| "Level 1".to_string());
+    for lv in level_elems {
+        if let (Some(guid), Some(name)) = (lv.get("guid").and_then(Value::as_str), lv.get("name").and_then(Value::as_str)) {
+            level_guid_to_name.insert(guid.to_string(), name.to_string());
+        }
+    }
+    let resolve_level = |v: &Value| -> (String, f64) {
+        let name = v
+            .get("level")
+            .and_then(Value::as_str)
+            .and_then(|raw| level_guid_to_name.get(raw).cloned().or_else(|| level_elevs.contains_key(raw).then(|| raw.to_string())))
+            .unwrap_or_else(|| default_level.clone());
+        let z = level_elevs.get(&name).copied().unwrap_or(0.0);
+        (name, z)
+    };
+
+    let mut ducts_added = 0usize;
+    let mut ducts_defaulted = 0usize;
+    for (idx, d) in ducts.iter().enumerate() {
+        let (lvl, base_z) = resolve_level(d);
+        let Some((start, end)) = extract_mep_endpoints(d, scale, base_z) else { continue };
+        let base_name = elem_name(d, "Duct", idx);
+        let mut name = base_name.clone();
+        let mut suffix = 2usize;
+        while model.ducts.contains_key(&name) {
+            name = format!("{base_name}_{suffix}");
+            suffix += 1;
+        }
+        // Fallback dimensions in SI meters (0.40 m x 0.25 m); scale only host-supplied values.
+        let width_m = optional_f64_field(d, "width").map_or(0.40, |w| w * scale).max(0.05);
+        let height_m = optional_f64_field(d, "depth").map_or(0.25, |h| h * scale).max(0.05);
+        let system = map_duct_system(str_field(d, "system", ""));
+        let airflow_lps = match positive_flow_param(d, &["airflow_lps", "flow_lps"]) {
+            Some(q) => q,
+            None => {
+                ducts_defaulted += 1;
+                default_duct_airflow_lps
+            }
+        };
+        let id = model.alloc_id();
+        model.ducts.insert(
+            name.clone(),
+            Duct { id, name, level: lvl, system, start, end, width_m, height_m, airflow_lps, phase: "New Construction".into() },
+        );
+        ducts_added += 1;
+    }
+
+    let mut pipes_added = 0usize;
+    let mut pipes_defaulted = 0usize;
+    for (idx, p) in pipes.iter().enumerate() {
+        let (lvl, base_z) = resolve_level(p);
+        let Some((start, end)) = extract_mep_endpoints(p, scale, base_z) else { continue };
+        let base_name = elem_name(p, "Pipe", idx);
+        let mut name = base_name.clone();
+        let mut suffix = 2usize;
+        while model.pipes.contains_key(&name) {
+            name = format!("{base_name}_{suffix}");
+            suffix += 1;
+        }
+        // Fallback diameter in SI meters (0.05 m); align 15 mm minimum floor with mep_network solver.
+        let w_m = optional_f64_field(p, "width").map(|w| w * scale);
+        let d_m = optional_f64_field(p, "depth").map(|h| h * scale);
+        let diameter_m = match (w_m, d_m) {
+            (Some(w), Some(h)) => w.max(h),
+            (Some(w), None) => w,
+            (None, Some(h)) => h,
+            (None, None) => 0.05,
+        }
+        .max(0.015);
+        let system = map_pipe_system(str_field(p, "system", ""));
+        let flow_lps = match positive_flow_param(p, &["flow_lps", "demand_lps"]) {
+            Some(q) => q,
+            None => {
+                pipes_defaulted += 1;
+                default_pipe_flow_lps
+            }
+        };
+        let id = model.alloc_id();
+        model.pipes.insert(
+            name.clone(),
+            Pipe { id, name, level: lvl, system, start, end, diameter_m, flow_lps, phase: "New Construction".into() },
+        );
+        pipes_added += 1;
+    }
+
+    (ducts_added, pipes_added, ducts_defaulted, pipes_defaulted)
 }

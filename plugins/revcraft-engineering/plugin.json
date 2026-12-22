@@ -2,7 +2,7 @@
   "id": "revcraft-engineering",
   "version": "0.1.0",
   "name": "RevCraft Engineering",
-  "description": "Pure-Rust 3D Direct-Stiffness FEA, BS 8666:2020 Bar Bending Schedule, ISO 13790/52016 BEM & BRE Split-Flux Daylight, and 4D/5D CPM/EVM scheduling powered by RevCraft.",
+  "description": "Pure-Rust 3D FEA, BS 8666:2020 Rebar, EC2/ACI 318-19 Code Check, MEP Hydraulics & ASHRAE Duct Sizing, ISO 13790 BEM/Daylight, and 4D/5D CPM/EVM.",
   "abi": 2,
   "module": "revcraft_engineering.wasm",
   "author": "RevCraft Studio",
@@ -164,12 +164,54 @@
       }
     },
     {
+      "id": "mep_network_analysis",
+      "label": "MEP Hydraulics & Duct Sizing",
+      "description": "Run Todini-Pilati GGA pressurized pipe hydraulics (Darcy-Weisbach) and ASHRAE Ch. 21 equal-friction HVAC duct sizing on active ducts and pipes.",
+      "tab": "RevCraft",
+      "panel": "MEP Hydraulics & HVAC",
+      "order": 6,
+      "ui": "both",
+      "params": {
+        "type": "object",
+        "properties": {
+          "reservoir_head_m": {
+            "type": "number",
+            "description": "Supply reservoir static head in meters (1..500, default 30.0)."
+          },
+          "target_friction_pa_m": {
+            "type": "number",
+            "description": "ASHRAE equal-friction target pressure drop in Pa/m (0.1..10.0, default 0.8)."
+          },
+          "terminal_static_pa": {
+            "type": "number",
+            "description": "Terminal diffuser/grille static pressure drop in Pa (0..500, default 25.0)."
+          },
+          "max_main_velocity_m_s": {
+            "type": "number",
+            "description": "Main duct velocity ceiling in m/s (0.5..25.0, default 7.5)."
+          },
+          "max_branch_velocity_m_s": {
+            "type": "number",
+            "description": "Branch duct velocity ceiling in m/s (0.5..15.0, default 4.5)."
+          },
+          "default_duct_airflow_lps": {
+            "type": "number",
+            "description": "Baseline duct airflow in L/s when host ducts carry no explicit flow parameter (50..50000, default 250.0)."
+          },
+          "default_pipe_flow_lps": {
+            "type": "number",
+            "description": "Baseline pipe flow in L/s when host pipes carry no explicit flow parameter (0.5..5000, default 2.5)."
+          }
+        }
+      }
+    },
+    {
       "id": "engineering_audit",
       "label": "Full Engineering Audit",
-      "description": "Run all 5 RevCraft analytical solvers (3D FEA + BS 8666 Rebar BBS + EC2/ACI 318-19 Code Check + ISO 13790 BEM & Daylight + 4D/5D CPM/EVM) in one pass and generate an executive Markdown report.",
+      "description": "Run all 6 RevCraft solvers (FEA, BS 8666 Rebar, EC2/ACI Code, MEP Hydraulics/HVAC, BEM/Daylight, 4D/5D CPM) in one executive Markdown report.",
       "tab": "RevCraft",
       "panel": "Executive",
-      "order": 6,
+      "order": 7,
       "ui": "both",
       "params": {
         "type": "object",
