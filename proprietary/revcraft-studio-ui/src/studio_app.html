@@ -77,8 +77,11 @@
     <div class="brand">
       <span>RevCraft Studio</span>
       <span class="badge" id="project-badge">Connecting...</span>
+      <span class="badge" id="ws-status" aria-live="polite">WS: Offline</span>
     </div>
     <div class="toolbar">
+      <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
+      <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
       <button type="button" data-export-kind="rvt" data-export-filename="revcraft-studio.rvt">Export .RVT</button>
       <button type="button" data-export-kind="ifc4" data-export-filename="revcraft-studio.ifc">IFC4</button>
       <button type="button" data-export-kind="dxf" data-export-filename="revcraft-plan.dxf">DXF R12</button>
@@ -97,6 +100,20 @@
         <label class="toggle-row"><span>Structure (Columns/Beams/Grids)</span><input type="checkbox" id="vis-struct" checked /></label>
         <label class="toggle-row"><span>MEP (Pipes/Ducts/Equipment)</span><input type="checkbox" id="vis-mep" checked /></label>
         <label class="toggle-row"><span>Scan-to-BIM Point Cloud</span><input type="checkbox" id="vis-pc" checked /></label>
+      </div>
+      <div class="section-title">Section Box (3D Clipping)</div>
+      <div style="padding:8px 10px;border-bottom:1px solid var(--border);">
+        <label class="toggle-row"><span>Enable Section Box</span><input type="checkbox" id="sb-enabled" /></label>
+        <div class="form-grid">
+          <label>Min X<input type="number" id="sb-min-x" value="-1" step="0.5" min="-10000" max="10000" /></label>
+          <label>Max X<input type="number" id="sb-max-x" value="12" step="0.5" min="-10000" max="10000" /></label>
+          <label>Min Y<input type="number" id="sb-min-y" value="-1" step="0.5" min="-10000" max="10000" /></label>
+          <label>Max Y<input type="number" id="sb-max-y" value="10" step="0.5" min="-10000" max="10000" /></label>
+          <label>Min Z<input type="number" id="sb-min-z" value="-1" step="0.25" min="-10000" max="10000" /></label>
+          <label>Max Z<input type="number" id="sb-max-z" value="5" step="0.25" min="-10000" max="10000" /></label>
+          <button type="button" id="btn-sb-apply">Sync Box</button>
+          <button type="button" id="btn-sb-reset">Reset Box</button>
+        </div>
       </div>
       <div class="section-title">Elements (<span id="elem-count">0</span>)</div>
       <div class="scroll" id="element-list"></div>
@@ -136,7 +153,7 @@
         <button type="button" id="cam-reset">Reset</button>
       </div>
       <canvas id="viewport"></canvas>
-      <div class="hud-bottom">Drag: Orbit &middot; Shift+Drag: Pan &middot; Wheel: Zoom &middot; Click: Select Element</div>
+      <div class="hud-bottom">Drag: Orbit &middot; Shift+Drag: Move Selected / Pan &middot; Wheel: Zoom &middot; Ctrl+Z/Y: Undo/Redo &middot; Click: Select</div>
     </main>
 
     <aside class="right">

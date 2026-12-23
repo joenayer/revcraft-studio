@@ -3,23 +3,28 @@
 //! wiring `revcraft-rvt-writer` (Phases 1–15) and `revcraft-cloud-workshare` (Phases 1–9)
 //! inside a single clean-room, zero-CDN Rust HTTP/WebSocket application.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
 use revcraft_cloud_workshare::auth::{AuthConfig, AuthenticatedPrincipal};
 use revcraft_cloud_workshare::blob_store::{SnapshotBlobStore, sha256_hex};
 use revcraft_cloud_workshare::phase4::{CreateIssueInput, IssueKind, IssuePriority, IssueStatus};
 use revcraft_cloud_workshare::phase5::{ArtifactKind, AttachArtifactInput};
+use revcraft_cloud_workshare::phase9::HeartbeatPresenceInput;
 use revcraft_cloud_workshare::server::{WorkshareServerState, build_router as build_workshare_router};
 use revcraft_cloud_workshare::sqlite_store::{SqliteWorkshareStore, SyncDeltaInput};
 use revcraft_cloud_workshare::{DeltaOp, Role, WorkshareError};
-use revcraft_rvt_writer::phase7::{GridCurve, GridSpec, PhaseSpec, SheetSpec, ViewDiscipline, ViewKind, ViewSpec, ViewportPlacementSpec};
+use revcraft_rvt_writer::phase7::{
+    ElementPhaseSpec, GridCurve, GridSpec, PhaseSpec, SheetSpec, ViewDiscipline, ViewKind, ViewSpec, ViewportPlacementSpec,
+};
 use revcraft_rvt_writer::phase8::Transform3D;
 use revcraft_rvt_writer::phase14::{CostRateSpec, QtoUnit, ScheduleTask4DSpec};
 use revcraft_rvt_writer::phase15::{
@@ -27,7 +32,9 @@ use revcraft_rvt_writer::phase15::{
     PointCloudScanSpec,
 };
 use revcraft_rvt_writer::{CategoryId, ElementSpec, FeetBox, LevelSpec, RvtWriter};
+use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
 
 const FT_PER_M: f64 = 1.0 / 0.3048;
 const M_PER_FT: f64 = 0.3048;
@@ -36,6 +43,13 @@ const MAX_STUDIO_ELEMENTS: usize = 10_000;
 const MAX_COORD_M: f64 = 10_000.0;
 const MIN_DIM_M: f64 = 0.01;
 const MAX_DIM_M: f64 = 500.0;
+const MAX_UNDO_HISTORY: usize = 128;
+const WS_TICKET_TTL_S: u64 = 30;
+const MAX_WS_TICKETS: usize = 1024;
+const MAX_WS_TICKETS_PER_USER: usize = 16;
+const MAX_ACTIVE_CURSORS: usize = 256;
+const MAX_PRESENCE_LABEL_LEN: usize = 128;
+const STUDIO_EVENT_BUS_CAPACITY: usize = 256;
 
 const STUDIO_APP_HTML: &str = include_str!("studio_app.html");
 const STUDIO_APP_JS: &str = include_str!("studio_app.js");
@@ -101,12 +115,186 @@ fn category_color_hex(cat: CategoryId) -> &'static str {
     }
 }
 
+fn user_color_hex(user: &str) -> &'static str {
+    const PALETTE: [&str; 8] = ["#38bdf8", "#f59e0b", "#10b981", "#f472b6", "#a78bfa", "#fb7185", "#2dd4bf", "#facc15"];
+    let mut h: u32 = 2166136261;
+    for b in user.as_bytes() {
+        h ^= u32::from(*b);
+        h = h.wrapping_mul(16777619);
+    }
+    PALETTE[(h as usize) % PALETTE.len()]
+}
+
+/// Interactive 3D section box (6 axis-aligned clipping planes in meters).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StudioSectionBox {
+    pub enabled: bool,
+    pub min_m: [f64; 3],
+    pub max_m: [f64; 3],
+}
+
+impl Default for StudioSectionBox {
+    fn default() -> Self {
+        Self { enabled: false, min_m: [-1.0, -1.0, -1.0], max_m: [12.0, 10.0, 5.0] }
+    }
+}
+
+impl StudioSectionBox {
+    pub fn validate(&self) -> Result<(), (StatusCode, String)> {
+        for (i, axis) in ["x", "y", "z"].iter().enumerate() {
+            validate_coord(&format!("min_m.{axis}"), self.min_m[i])?;
+            validate_coord(&format!("max_m.{axis}"), self.max_m[i])?;
+            if self.min_m[i] >= self.max_m[i] {
+                return Err((StatusCode::BAD_REQUEST, format!("section box min_m.{axis} must be strictly less than max_m.{axis}")));
+            }
+        }
+        Ok(())
+    }
+
+    /// Intersects an element AABB `[min_m, max_m]` with the active section box.
+    /// Returns `None` if culled completely outside the section box or if any coordinate is non-finite.
+    pub fn clip_aabb(&self, min_m: [f64; 3], max_m: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {
+        if !min_m.iter().all(|v| v.is_finite())
+            || !max_m.iter().all(|v| v.is_finite())
+            || !self.min_m.iter().all(|v| v.is_finite())
+            || !self.max_m.iter().all(|v| v.is_finite())
+        {
+            return None;
+        }
+        if !self.enabled {
+            return Some((min_m, max_m));
+        }
+        let cmin = [min_m[0].max(self.min_m[0]), min_m[1].max(self.min_m[1]), min_m[2].max(self.min_m[2])];
+        let cmax = [max_m[0].min(self.max_m[0]), max_m[1].min(self.max_m[1]), max_m[2].min(self.max_m[2])];
+        if cmin[0] >= cmax[0] || cmin[1] >= cmax[1] || cmin[2] >= cmax[2] { None } else { Some((cmin, cmax)) }
+    }
+
+    /// Returns true if a 3D point lies inside the active section box (or if disabled).
+    pub fn contains_point(&self, p: [f64; 3]) -> bool {
+        if !self.enabled {
+            return true;
+        }
+        p[0] >= self.min_m[0]
+            && p[0] <= self.max_m[0]
+            && p[1] >= self.min_m[1]
+            && p[1] <= self.max_m[1]
+            && p[2] >= self.min_m[2]
+            && p[2] <= self.max_m[2]
+    }
+}
+
+#[derive(Debug, Clone)]
+enum StudioCommand {
+    Created { element: ElementSpec, phase: Option<ElementPhaseSpec> },
+    Updated { before: ElementSpec, after: ElementSpec },
+    Deleted { element: ElementSpec, phase: Option<ElementPhaseSpec> },
+}
+
+impl StudioCommand {
+    fn category(&self) -> CategoryId {
+        match self {
+            Self::Created { element, .. } | Self::Deleted { element, .. } => element.category,
+            Self::Updated { after, .. } => after.category,
+        }
+    }
+}
+
+fn workset_for_category(cat: CategoryId) -> &'static str {
+    match cat {
+        CategoryId::Column | CategoryId::Beam | CategoryId::Rebar => "Structure",
+        CategoryId::Pipe | CategoryId::Duct | CategoryId::CableTray | CategoryId::FabricationPipework | CategoryId::FabricationDuctwork => {
+            "MEP"
+        }
+        _ => "Architecture",
+    }
+}
+
+fn ensure_workset_not_locked_by_other(state: &StudioState, actor: &str, workset: &str) -> Result<(), (StatusCode, String)> {
+    let project = state
+        .workshare
+        .store
+        .load_project(&state.project_id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("cloud project load failed: {e}")))?;
+    let now = unix_now_s();
+    if let Some(ws) = project.worksets.get(workset)
+        && let Some(lease) = ws.lease.as_ref()
+        && lease.expires_at_s > now
+        && lease.owner != actor
+    {
+        return Err((StatusCode::CONFLICT, format!("workset '{workset}' is locked by '{}'", lease.owner)));
+    }
+    Ok(())
+}
+
+fn validate_presence_label(field: &str, raw: Option<String>) -> Result<Option<String>, (StatusCode, String)> {
+    match raw {
+        None => Ok(None),
+        Some(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Err((StatusCode::BAD_REQUEST, format!("{field} must not be empty")));
+            }
+            if trimmed.len() > MAX_PRESENCE_LABEL_LEN {
+                return Err((StatusCode::BAD_REQUEST, format!("{field} exceeds {MAX_PRESENCE_LABEL_LEN} bytes")));
+            }
+            if trimmed.chars().any(|c| c.is_control()) {
+                return Err((StatusCode::BAD_REQUEST, format!("{field} must not contain control characters")));
+            }
+            Ok(Some(trimmed.to_string()))
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct StudioHistory {
+    undo_stack: VecDeque<StudioCommand>,
+    redo_stack: VecDeque<StudioCommand>,
+}
+
+impl StudioHistory {
+    fn push_undo(&mut self, cmd: StudioCommand) {
+        if self.undo_stack.len() >= MAX_UNDO_HISTORY {
+            self.undo_stack.pop_front();
+        }
+        self.undo_stack.push_back(cmd);
+        self.redo_stack.clear();
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CursorOverlay {
+    selected_element_id: Option<u32>,
+    cursor_m: Option<[f64; 3]>,
+    expires_at_s: u64,
+}
+
+#[derive(Debug, Clone)]
+struct WsTicketEntry {
+    user: String,
+    expires_at_s: u64,
+}
+
+/// Real-time WebSocket event broadcast to connected Studio clients.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StudioWsEvent {
+    pub event_type: String,
+    pub actor: String,
+    pub element_id: Option<u32>,
+    pub timestamp_s: u64,
+    pub detail: Option<String>,
+}
+
 /// Shared application state uniting live `RvtWriter` authoring and `WorkshareServerState` cloud collaboration.
 #[derive(Clone)]
 pub struct StudioState {
     pub project_id: String,
     pub writer: Arc<RwLock<RvtWriter>>,
     pub workshare: WorkshareServerState,
+    history: Arc<RwLock<StudioHistory>>,
+    section_box: Arc<RwLock<StudioSectionBox>>,
+    cursors: Arc<RwLock<BTreeMap<String, CursorOverlay>>>,
+    ws_tickets: Arc<RwLock<BTreeMap<String, WsTicketEntry>>>,
+    studio_events: broadcast::Sender<StudioWsEvent>,
 }
 
 impl StudioState {
@@ -144,7 +332,27 @@ impl StudioState {
         }
 
         let workshare = WorkshareServerState::with_blob_store(store, auth, blobs);
-        Ok(Self { project_id, writer: Arc::new(RwLock::new(writer)), workshare })
+        let (studio_events, _) = broadcast::channel(STUDIO_EVENT_BUS_CAPACITY);
+        Ok(Self {
+            project_id,
+            writer: Arc::new(RwLock::new(writer)),
+            workshare,
+            history: Arc::new(RwLock::new(StudioHistory::default())),
+            section_box: Arc::new(RwLock::new(StudioSectionBox::default())),
+            cursors: Arc::new(RwLock::new(BTreeMap::new())),
+            ws_tickets: Arc::new(RwLock::new(BTreeMap::new())),
+            studio_events,
+        })
+    }
+
+    fn emit_studio_event(&self, event_type: &str, actor: &str, element_id: Option<u32>, detail: Option<String>) {
+        let _ = self.studio_events.send(StudioWsEvent {
+            event_type: event_type.to_string(),
+            actor: actor.to_string(),
+            element_id,
+            timestamp_s: unix_now_s(),
+            detail,
+        });
     }
 }
 
@@ -436,6 +644,14 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/health", get(studio_health))
         .route("/api/studio/scene", get(get_studio_scene))
         .route("/api/studio/elements", post(create_studio_element))
+        .route("/api/studio/elements/{id}", patch(update_studio_element).delete(delete_studio_element))
+        .route("/api/studio/undo", post(undo_studio_action))
+        .route("/api/studio/redo", post(redo_studio_action))
+        .route("/api/studio/section-box", get(get_section_box).put(update_section_box))
+        .route("/api/studio/collaboration", get(get_studio_collaboration))
+        .route("/api/studio/presence", post(post_studio_presence))
+        .route("/api/studio/ws-ticket", post(mint_studio_ws_ticket))
+        .route("/api/studio/ws", get(studio_ws_subscribe))
         .route("/api/studio/export/rvt", get(export_studio_rvt))
         .route("/api/studio/export/ifc4", get(export_studio_ifc4))
         .route("/api/studio/export/dxf", get(export_studio_dxf))
@@ -537,6 +753,12 @@ pub struct StudioSceneResponse {
     pub grid_count: usize,
     pub elements: Vec<SceneElementDto>,
     pub point_cloud_samples_m: Vec<[f64; 3]>,
+    #[serde(default)]
+    pub undo_depth: usize,
+    #[serde(default)]
+    pub redo_depth: usize,
+    #[serde(default)]
+    pub section_box: StudioSectionBox,
 }
 
 async fn get_studio_scene(State(state): State<StudioState>, headers: HeaderMap) -> Result<Json<StudioSceneResponse>, (StatusCode, String)> {
@@ -579,6 +801,13 @@ async fn get_studio_scene(State(state): State<StudioState>, headers: HeaderMap) 
         }
     }
 
+    let (undo_depth, redo_depth) = {
+        let h = state.history.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+        (h.undo_stack.len(), h.redo_stack.len())
+    };
+    let section_box =
+        state.section_box.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "section box lock poisoned".to_string()))?.clone();
+
     Ok(Json(StudioSceneResponse {
         project_name: w.info.last_save_path.clone(),
         revit_release: w.info.release,
@@ -586,6 +815,9 @@ async fn get_studio_scene(State(state): State<StudioState>, headers: HeaderMap) 
         grid_count: w.grids.len(),
         elements,
         point_cloud_samples_m,
+        undo_depth,
+        redo_depth,
+        section_box,
     }))
 }
 
@@ -636,7 +868,7 @@ async fn create_studio_element(
     headers: HeaderMap,
     Json(req): Json<CreateElementRequest>,
 ) -> Result<(StatusCode, Json<SceneElementDto>), (StatusCode, String)> {
-    let _ = require_studio_role(&state, &headers, Role::Editor)?;
+    let principal = require_studio_role(&state, &headers, Role::Editor)?;
     let category = parse_supported_category(&req.category)?;
     validate_coord("x_m", req.x_m)?;
     validate_coord("y_m", req.y_m)?;
@@ -644,8 +876,10 @@ async fn create_studio_element(
     validate_dim("length_x_m", req.length_x_m)?;
     validate_dim("width_y_m", req.width_y_m)?;
     validate_dim("height_z_m", req.height_z_m)?;
+    ensure_workset_not_locked_by_other(&state, &principal.user, workset_for_category(category))?;
 
     let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+    let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
     if w.elements.len() >= MAX_STUDIO_ELEMENTS {
         return Err((StatusCode::BAD_REQUEST, format!("element limit ({MAX_STUDIO_ELEMENTS}) reached")));
     }
@@ -666,7 +900,7 @@ async fn create_studio_element(
 
     let min_m = [req.x_m, req.y_m, req.z_m];
     let max_m = [req.x_m + req.length_x_m, req.y_m + req.width_y_m, req.z_m + req.height_z_m];
-    w.add_element(ElementSpec {
+    let spec = ElementSpec {
         id: new_id,
         category,
         placed: true,
@@ -675,9 +909,15 @@ async fn create_studio_element(
             max: [m_to_ft(max_m[0]), m_to_ft(max_m[1]), m_to_ft(max_m[2])],
         },
         refs: vec![u64::from(level_id)],
-    });
+    };
+    w.add_element(spec.clone());
     let _ = w.assign_element_phase(new_id, DEFAULT_PHASE_ID, None);
+    let assigned_phase = w.element_phases.iter().find(|ep| ep.element_id == new_id).cloned();
     let phase_created = w.phases.iter().find(|p| p.id == DEFAULT_PHASE_ID).map(|p| p.name.clone());
+    hist.push_undo(StudioCommand::Created { element: spec, phase: assigned_phase });
+    drop(hist);
+    drop(w);
+    state.emit_studio_event("element_created", &principal.user, Some(new_id), Some(format!("{category:?}")));
 
     Ok((
         StatusCode::CREATED,
@@ -691,6 +931,543 @@ async fn create_studio_element(
             phase_demolished: None,
         }),
     ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateElementRequest {
+    pub x_m: Option<f64>,
+    pub y_m: Option<f64>,
+    pub z_m: Option<f64>,
+    pub length_x_m: Option<f64>,
+    pub width_y_m: Option<f64>,
+    pub height_z_m: Option<f64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DeleteElementResponse {
+    pub deleted_id: u32,
+    pub undo_depth: usize,
+    pub redo_depth: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct UndoRedoResponse {
+    pub action: String,
+    pub element_id: u32,
+    pub undo_depth: usize,
+    pub redo_depth: usize,
+    pub scene_element_count: usize,
+}
+
+fn scene_element_dto_from_writer(w: &RvtWriter, e: &ElementSpec) -> SceneElementDto {
+    let phase_names: BTreeMap<u32, String> = w.phases.iter().map(|p| (p.id, p.name.clone())).collect();
+    let (pc, pd) = w
+        .element_phases
+        .iter()
+        .find(|ep| ep.element_id == e.id)
+        .map(|ep| (phase_names.get(&ep.created_phase_id).cloned(), ep.demolished_phase_id.and_then(|d| phase_names.get(&d).cloned())))
+        .unwrap_or((None, None));
+    SceneElementDto {
+        id: e.id,
+        category: format!("{:?}", e.category),
+        bbox_min_m: [ft_to_m(e.bbox.min[0]), ft_to_m(e.bbox.min[1]), ft_to_m(e.bbox.min[2])],
+        bbox_max_m: [ft_to_m(e.bbox.max[0]), ft_to_m(e.bbox.max[1]), ft_to_m(e.bbox.max[2])],
+        color_hex: category_color_hex(e.category).to_string(),
+        phase_created: pc,
+        phase_demolished: pd,
+    }
+}
+
+async fn update_studio_element(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    Path(id): Path<u32>,
+    Json(req): Json<UpdateElementRequest>,
+) -> Result<Json<SceneElementDto>, (StatusCode, String)> {
+    let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    if let Some(v) = req.x_m {
+        validate_coord("x_m", v)?;
+    }
+    if let Some(v) = req.y_m {
+        validate_coord("y_m", v)?;
+    }
+    if let Some(v) = req.z_m {
+        validate_coord("z_m", v)?;
+    }
+    if let Some(v) = req.length_x_m {
+        validate_dim("length_x_m", v)?;
+    }
+    if let Some(v) = req.width_y_m {
+        validate_dim("width_y_m", v)?;
+    }
+    if let Some(v) = req.height_z_m {
+        validate_dim("height_z_m", v)?;
+    }
+
+    let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+    let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+    let idx = w
+        .elements
+        .iter()
+        .position(|e| e.id == id && e.placed && is_3d_model_category(e.category))
+        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("element id {id} not found")))?;
+    ensure_workset_not_locked_by_other(&state, &principal.user, workset_for_category(w.elements[idx].category))?;
+
+    let before = w.elements[idx].clone();
+    let cur_min = [ft_to_m(before.bbox.min[0]), ft_to_m(before.bbox.min[1]), ft_to_m(before.bbox.min[2])];
+    let cur_dim = [
+        (ft_to_m(before.bbox.max[0]) - cur_min[0]).max(MIN_DIM_M),
+        (ft_to_m(before.bbox.max[1]) - cur_min[1]).max(MIN_DIM_M),
+        (ft_to_m(before.bbox.max[2]) - cur_min[2]).max(MIN_DIM_M),
+    ];
+    let new_min = [req.x_m.unwrap_or(cur_min[0]), req.y_m.unwrap_or(cur_min[1]), req.z_m.unwrap_or(cur_min[2])];
+    let new_dim = [req.length_x_m.unwrap_or(cur_dim[0]), req.width_y_m.unwrap_or(cur_dim[1]), req.height_z_m.unwrap_or(cur_dim[2])];
+    let new_max = [new_min[0] + new_dim[0], new_min[1] + new_dim[1], new_min[2] + new_dim[2]];
+    validate_coord("max_x_m", new_max[0])?;
+    validate_coord("max_y_m", new_max[1])?;
+    validate_coord("max_z_m", new_max[2])?;
+
+    w.elements[idx].bbox = FeetBox {
+        min: [m_to_ft(new_min[0]), m_to_ft(new_min[1]), m_to_ft(new_min[2])],
+        max: [m_to_ft(new_max[0]), m_to_ft(new_max[1]), m_to_ft(new_max[2])],
+    };
+    let after = w.elements[idx].clone();
+    let dto = scene_element_dto_from_writer(&w, &after);
+    hist.push_undo(StudioCommand::Updated { before, after });
+    drop(hist);
+    drop(w);
+    state.emit_studio_event("element_updated", &principal.user, Some(id), None);
+    Ok(Json(dto))
+}
+
+async fn delete_studio_element(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    Path(id): Path<u32>,
+) -> Result<Json<DeleteElementResponse>, (StatusCode, String)> {
+    let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+    let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+    let idx = w
+        .elements
+        .iter()
+        .position(|e| e.id == id && e.placed && is_3d_model_category(e.category))
+        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("element id {id} not found")))?;
+    ensure_workset_not_locked_by_other(&state, &principal.user, workset_for_category(w.elements[idx].category))?;
+    let removed = w.elements.remove(idx);
+    let phase = w.element_phases.iter().position(|ep| ep.element_id == id).map(|p_idx| w.element_phases.remove(p_idx));
+    hist.push_undo(StudioCommand::Deleted { element: removed, phase });
+    let (undo_depth, redo_depth) = (hist.undo_stack.len(), hist.redo_stack.len());
+    drop(hist);
+    drop(w);
+    state.emit_studio_event("element_deleted", &principal.user, Some(id), None);
+    Ok(Json(DeleteElementResponse { deleted_id: id, undo_depth, redo_depth }))
+}
+
+fn apply_command_inverse(w: &mut RvtWriter, cmd: &StudioCommand) -> u32 {
+    match cmd {
+        StudioCommand::Created { element, .. } => {
+            w.elements.retain(|e| e.id != element.id);
+            w.element_phases.retain(|ep| ep.element_id != element.id);
+            element.id
+        }
+        StudioCommand::Updated { before, .. } => {
+            if let Some(existing) = w.elements.iter_mut().find(|e| e.id == before.id) {
+                *existing = before.clone();
+            } else {
+                w.elements.push(before.clone());
+            }
+            before.id
+        }
+        StudioCommand::Deleted { element, phase } => {
+            w.elements.retain(|e| e.id != element.id);
+            w.elements.push(element.clone());
+            if let Some(ep) = phase {
+                w.element_phases.retain(|x| x.element_id != ep.element_id);
+                w.element_phases.push(*ep);
+            }
+            element.id
+        }
+    }
+}
+
+fn apply_command_forward(w: &mut RvtWriter, cmd: &StudioCommand) -> u32 {
+    match cmd {
+        StudioCommand::Created { element, phase } => {
+            w.elements.retain(|e| e.id != element.id);
+            w.elements.push(element.clone());
+            if let Some(ep) = phase {
+                w.element_phases.retain(|x| x.element_id != ep.element_id);
+                w.element_phases.push(*ep);
+            }
+            element.id
+        }
+        StudioCommand::Updated { after, .. } => {
+            if let Some(existing) = w.elements.iter_mut().find(|e| e.id == after.id) {
+                *existing = after.clone();
+            } else {
+                w.elements.push(after.clone());
+            }
+            after.id
+        }
+        StudioCommand::Deleted { element, .. } => {
+            w.elements.retain(|e| e.id != element.id);
+            w.element_phases.retain(|ep| ep.element_id != element.id);
+            element.id
+        }
+    }
+}
+
+async fn undo_studio_action(State(state): State<StudioState>, headers: HeaderMap) -> Result<Json<UndoRedoResponse>, (StatusCode, String)> {
+    let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+    let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+    let target_cat = hist.undo_stack.back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to undo".to_string()))?.category();
+    ensure_workset_not_locked_by_other(&state, &principal.user, workset_for_category(target_cat))?;
+    let cmd = hist.undo_stack.pop_back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to undo".to_string()))?;
+    let element_id = apply_command_inverse(&mut w, &cmd);
+    if hist.redo_stack.len() >= MAX_UNDO_HISTORY {
+        hist.redo_stack.pop_front();
+    }
+    hist.redo_stack.push_back(cmd);
+    let undo_depth = hist.undo_stack.len();
+    let redo_depth = hist.redo_stack.len();
+    let scene_element_count = w.elements.iter().filter(|e| e.placed && is_3d_model_category(e.category)).count();
+    drop(hist);
+    drop(w);
+    state.emit_studio_event("scene_changed", &principal.user, Some(element_id), Some("undo".to_string()));
+    Ok(Json(UndoRedoResponse { action: "undo".to_string(), element_id, undo_depth, redo_depth, scene_element_count }))
+}
+
+async fn redo_studio_action(State(state): State<StudioState>, headers: HeaderMap) -> Result<Json<UndoRedoResponse>, (StatusCode, String)> {
+    let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+    let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+    let target_cat = hist.redo_stack.back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to redo".to_string()))?.category();
+    ensure_workset_not_locked_by_other(&state, &principal.user, workset_for_category(target_cat))?;
+    let cmd = hist.redo_stack.pop_back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to redo".to_string()))?;
+    let element_id = apply_command_forward(&mut w, &cmd);
+    if hist.undo_stack.len() >= MAX_UNDO_HISTORY {
+        hist.undo_stack.pop_front();
+    }
+    hist.undo_stack.push_back(cmd);
+    let undo_depth = hist.undo_stack.len();
+    let redo_depth = hist.redo_stack.len();
+    let scene_element_count = w.elements.iter().filter(|e| e.placed && is_3d_model_category(e.category)).count();
+    drop(hist);
+    drop(w);
+    state.emit_studio_event("scene_changed", &principal.user, Some(element_id), Some("redo".to_string()));
+    Ok(Json(UndoRedoResponse { action: "redo".to_string(), element_id, undo_depth, redo_depth, scene_element_count }))
+}
+
+async fn get_section_box(State(state): State<StudioState>, headers: HeaderMap) -> Result<Json<StudioSectionBox>, (StatusCode, String)> {
+    let _ = require_studio_role(&state, &headers, Role::Viewer)?;
+    let sb = state.section_box.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "section box lock poisoned".to_string()))?.clone();
+    Ok(Json(sb))
+}
+
+async fn update_section_box(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    Json(req): Json<StudioSectionBox>,
+) -> Result<Json<StudioSectionBox>, (StatusCode, String)> {
+    let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    req.validate()?;
+    {
+        let mut sb = state.section_box.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "section box lock poisoned".to_string()))?;
+        *sb = req.clone();
+    }
+    state.emit_studio_event("section_box_updated", &principal.user, None, Some(format!("enabled={}", req.enabled)));
+    Ok(Json(req))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StudioPresenceHeartbeatRequest {
+    #[serde(default)]
+    pub active_workset: Option<String>,
+    #[serde(default)]
+    pub active_view: Option<String>,
+    #[serde(default)]
+    pub selected_element_id: Option<u32>,
+    #[serde(default)]
+    pub cursor_m: Option<[f64; 3]>,
+    #[serde(default = "default_studio_presence_ttl_s")]
+    pub ttl_s: u64,
+}
+
+fn default_studio_presence_ttl_s() -> u64 {
+    60
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StudioCursorEntry {
+    pub user: String,
+    pub color_hex: String,
+    pub active_workset: Option<String>,
+    pub active_view: Option<String>,
+    pub selected_element_id: Option<u32>,
+    pub cursor_m: Option<[f64; 3]>,
+    pub expires_at_s: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StudioWorksetLock {
+    pub workset: String,
+    pub owner: Option<String>,
+    pub expires_at_s: Option<u64>,
+    pub color_hex: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StudioCollaborationSnapshot {
+    pub presence: Vec<StudioCursorEntry>,
+    pub workset_locks: Vec<StudioWorksetLock>,
+}
+
+fn build_collaboration_snapshot(state: &StudioState, now: u64) -> Result<StudioCollaborationSnapshot, (StatusCode, String)> {
+    let project = state
+        .workshare
+        .store
+        .load_project(&state.project_id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("project load failed: {e}")))?;
+
+    let overlays = {
+        let mut guard = state.cursors.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "cursor lock poisoned".to_string()))?;
+        guard.retain(|_, v| v.expires_at_s > now);
+        guard.clone()
+    };
+
+    let presence = project
+        .presence
+        .values()
+        .filter(|p| p.expires_at_s > now)
+        .map(|p| {
+            let ov = overlays.get(&p.user);
+            StudioCursorEntry {
+                color_hex: user_color_hex(&p.user).to_string(),
+                user: p.user.clone(),
+                active_workset: p.active_workset.clone(),
+                active_view: p.active_view.clone(),
+                selected_element_id: ov.and_then(|o| o.selected_element_id),
+                cursor_m: ov.and_then(|o| o.cursor_m),
+                expires_at_s: p.expires_at_s,
+            }
+        })
+        .collect();
+
+    let workset_locks = project
+        .worksets
+        .iter()
+        .map(|(ws_name, ws)| {
+            let active_lease = ws.lease.as_ref().filter(|l| l.expires_at_s > now);
+            let owner = active_lease.map(|l| l.owner.clone());
+            let expires_at_s = active_lease.map(|l| l.expires_at_s);
+            let color_hex = owner.as_deref().map(|u| user_color_hex(u).to_string());
+            StudioWorksetLock { workset: ws_name.clone(), owner, expires_at_s, color_hex }
+        })
+        .collect();
+
+    Ok(StudioCollaborationSnapshot { presence, workset_locks })
+}
+
+async fn get_studio_collaboration(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+) -> Result<Json<StudioCollaborationSnapshot>, (StatusCode, String)> {
+    let _principal = require_studio_role(&state, &headers, Role::Viewer)?;
+    let snap = build_collaboration_snapshot(&state, unix_now_s())?;
+    Ok(Json(snap))
+}
+
+async fn post_studio_presence(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    Json(req): Json<StudioPresenceHeartbeatRequest>,
+) -> Result<Json<StudioCollaborationSnapshot>, (StatusCode, String)> {
+    let principal = require_studio_role(&state, &headers, Role::Reviewer)?;
+    if !(10..=600).contains(&req.ttl_s) {
+        return Err((StatusCode::BAD_REQUEST, "ttl_s must be within 10..=600".to_string()));
+    }
+    let active_workset = validate_presence_label("active_workset", req.active_workset)?;
+    let active_view = validate_presence_label("active_view", req.active_view)?;
+    if let Some(c) = req.cursor_m {
+        validate_coord("cursor_m.x", c[0])?;
+        validate_coord("cursor_m.y", c[1])?;
+        validate_coord("cursor_m.z", c[2])?;
+    }
+    let now = unix_now_s();
+    let input = HeartbeatPresenceInput { active_workset: active_workset.clone(), active_view, ttl_s: req.ttl_s };
+    state
+        .workshare
+        .store
+        .heartbeat_presence(&state.project_id, &principal.user, input, now)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("presence heartbeat failed: {e}")))?;
+
+    {
+        let mut cursors = state.cursors.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "cursor lock poisoned".to_string()))?;
+        cursors.retain(|_, v| v.expires_at_s > now);
+        if cursors.len() >= MAX_ACTIVE_CURSORS
+            && !cursors.contains_key(&principal.user)
+            && let Some(oldest_key) = cursors.iter().min_by_key(|(_, v)| v.expires_at_s).map(|(k, _)| k.clone())
+        {
+            cursors.remove(&oldest_key);
+        }
+        cursors.insert(
+            principal.user.clone(),
+            CursorOverlay {
+                selected_element_id: req.selected_element_id,
+                cursor_m: req.cursor_m,
+                expires_at_s: now.saturating_add(req.ttl_s),
+            },
+        );
+    }
+
+    let snap = build_collaboration_snapshot(&state, now)?;
+    state.emit_studio_event("presence_updated", &principal.user, req.selected_element_id, active_workset);
+    Ok(Json(snap))
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StudioWsTicketResponse {
+    pub ticket: String,
+    pub expires_in_s: u64,
+}
+
+async fn mint_studio_ws_ticket(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+) -> Result<Json<StudioWsTicketResponse>, (StatusCode, String)> {
+    let principal = require_studio_role(&state, &headers, Role::Viewer)?;
+    let mut raw = [0u8; 24];
+    SystemRandom::new().fill(&mut raw).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "csprng unavailable".to_string()))?;
+    let mut ticket = String::with_capacity(48);
+    for b in raw {
+        use std::fmt::Write as _;
+        let _ = write!(&mut ticket, "{b:02x}");
+    }
+    let ticket_hash = sha256_hex(ticket.as_bytes());
+    let now = unix_now_s();
+    {
+        let mut tickets = state.ws_tickets.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "ticket lock poisoned".to_string()))?;
+        tickets.retain(|_, v| v.expires_at_s > now);
+        let user_count = tickets.values().filter(|v| v.user == principal.user).count();
+        if user_count >= MAX_WS_TICKETS_PER_USER
+            && let Some(oldest_user_key) =
+                tickets.iter().filter(|(_, v)| v.user == principal.user).min_by_key(|(_, v)| v.expires_at_s).map(|(k, _)| k.clone())
+        {
+            tickets.remove(&oldest_user_key);
+        }
+        if tickets.len() >= MAX_WS_TICKETS
+            && let Some(oldest) = tickets.iter().min_by_key(|(_, v)| v.expires_at_s).map(|(k, _)| k.clone())
+        {
+            tickets.remove(&oldest);
+        }
+        tickets.insert(ticket_hash, WsTicketEntry { user: principal.user, expires_at_s: now.saturating_add(WS_TICKET_TTL_S) });
+    }
+    Ok(Json(StudioWsTicketResponse { ticket, expires_in_s: WS_TICKET_TTL_S }))
+}
+
+#[derive(Debug, Deserialize)]
+struct StudioWsQuery {
+    #[serde(default)]
+    ticket: Option<String>,
+}
+
+async fn studio_ws_subscribe(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    Query(q): Query<StudioWsQuery>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, (StatusCode, String)> {
+    let now = unix_now_s();
+    let user = if let Some(ref tok) = q.ticket {
+        let tok_hash = sha256_hex(tok.as_bytes());
+        let entry = {
+            let mut tickets =
+                state.ws_tickets.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "ticket lock poisoned".to_string()))?;
+            tickets.retain(|_, v| v.expires_at_s > now);
+            tickets.remove(&tok_hash)
+        };
+        let entry = entry.ok_or_else(|| (StatusCode::UNAUTHORIZED, "invalid or expired ws ticket".to_string()))?;
+        if entry.expires_at_s <= now {
+            return Err((StatusCode::UNAUTHORIZED, "expired ws ticket".to_string()));
+        }
+        // Re-verify live project membership before upgrade
+        let project = state
+            .workshare
+            .store
+            .load_project(&state.project_id)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("project load failed: {e}")))?;
+        if !project.members.contains_key(&entry.user) {
+            return Err((StatusCode::FORBIDDEN, "actor is no longer a project member".to_string()));
+        }
+        entry.user
+    } else {
+        require_studio_role(&state, &headers, Role::Viewer)?.user
+    };
+
+    let rx = state.studio_events.subscribe();
+    Ok(ws.on_upgrade(move |socket| handle_studio_ws(socket, state, user, rx)))
+}
+
+async fn handle_studio_ws(socket: WebSocket, state: StudioState, user: String, mut rx: broadcast::Receiver<StudioWsEvent>) {
+    let (mut sender, mut receiver) = socket.split();
+    let mut rbac_tick = tokio::time::interval(Duration::from_secs(30));
+    rbac_tick.tick().await;
+    loop {
+        tokio::select! {
+            ev = rx.recv() => {
+                match ev {
+                    Ok(event) => {
+                        if let Ok(json) = serde_json::to_string(&event)
+                            && sender.send(Message::Text(json.into())).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(dropped)) => {
+                        let resync = StudioWsEvent {
+                            event_type: "resync_required".to_string(),
+                            actor: user.clone(),
+                            element_id: None,
+                            timestamp_s: unix_now_s(),
+                            detail: Some(format!("dropped={dropped}")),
+                        };
+                        if let Ok(json) = serde_json::to_string(&resync)
+                            && sender.send(Message::Text(json.into())).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            _ = rbac_tick.tick() => {
+                let still_member = state
+                    .workshare
+                    .store
+                    .load_project(&state.project_id)
+                    .map(|p| p.members.contains_key(&user))
+                    .unwrap_or(false);
+                if !still_member {
+                    let _ = sender.send(Message::Close(None)).await;
+                    break;
+                }
+            }
+            incoming = receiver.next() => {
+                match incoming {
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Ping(p))) => {
+                        if sender.send(Message::Pong(p)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+        }
+    }
 }
 
 async fn export_studio_rvt(State(state): State<StudioState>, headers: HeaderMap) -> Result<Response, (StatusCode, String)> {
@@ -882,20 +1659,13 @@ async fn sync_studio_to_cloud(
     let principal = require_studio_role(&state, &headers, Role::Editor)?;
     let now = unix_now_s();
 
-    let (rvt_bytes, delta_ops) = {
+    let (rvt_bytes, mut delta_ops, live_ids) = {
         let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
         let bytes = w.to_bytes().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("rvt serialize failed: {e}")))?;
         let mut ops = Vec::with_capacity(w.elements.len());
+        let mut ids = std::collections::BTreeSet::new();
         for e in w.elements.iter().filter(|e| e.placed && is_3d_model_category(e.category)) {
-            let ws = match e.category {
-                CategoryId::Column | CategoryId::Beam | CategoryId::Rebar => "Structure",
-                CategoryId::Pipe
-                | CategoryId::Duct
-                | CategoryId::CableTray
-                | CategoryId::FabricationPipework
-                | CategoryId::FabricationDuctwork => "MEP",
-                _ => "Architecture",
-            };
+            let ws = workset_for_category(e.category);
             let mut properties = BTreeMap::new();
             properties.insert(
                 "bbox_min".to_string(),
@@ -905,14 +1675,11 @@ async fn sync_studio_to_cloud(
                 "bbox_max".to_string(),
                 serde_json::json!([ft_to_m(e.bbox.max[0]), ft_to_m(e.bbox.max[1]), ft_to_m(e.bbox.max[2])]),
             );
-            ops.push(DeltaOp::Upsert {
-                id: format!("el-{}", e.id),
-                workset: ws.to_string(),
-                category: format!("{:?}", e.category),
-                properties,
-            });
+            let el_id = format!("el-{}", e.id);
+            ids.insert(el_id.clone());
+            ops.push(DeltaOp::Upsert { id: el_id, workset: ws.to_string(), category: format!("{:?}", e.category), properties });
         }
-        (bytes, ops)
+        (bytes, ops, ids)
     };
 
     let rvt_sha256 = sha256_hex(&rvt_bytes);
@@ -922,6 +1689,12 @@ async fn sync_studio_to_cloud(
         .store
         .load_project(&state.project_id)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("cloud load failed: {e}")))?;
+
+    for existing_id in project.elements.keys() {
+        if existing_id.starts_with("el-") && !live_ids.contains(existing_id) {
+            delta_ops.push(DeltaOp::Delete { id: existing_id.clone() });
+        }
+    }
 
     let mut borrowed_worksets: Vec<&'static str> = Vec::with_capacity(3);
     for ws in ["Architecture", "Structure", "MEP"] {
@@ -993,6 +1766,9 @@ async fn sync_studio_to_cloud(
         let _ = state.workshare.store.release_workset(&state.project_id, &principal.user, acquired, false, now);
     }
 
+    if let Ok(ref synced) = sync_result {
+        state.emit_studio_event("cloud_synced", &principal.user, None, Some(format!("rev={}", synced.revision)));
+    }
     sync_result.map(Json)
 }
 
@@ -1118,6 +1894,7 @@ mod tests {
         let csp = headers.get("content-security-policy").unwrap().to_str().unwrap();
         assert!(csp.contains("frame-ancestors 'none'"));
         assert!(csp.contains("script-src 'self';"));
+        assert!(csp.contains("connect-src 'self' ws: wss:"));
         assert_eq!(headers.get("x-content-type-options").unwrap(), "nosniff");
         assert_eq!(headers.get("x-frame-options").unwrap(), "DENY");
         assert_eq!(headers.get("cache-control").unwrap(), "no-store");
@@ -1127,10 +1904,28 @@ mod tests {
         assert!(!html.contains("https://"));
         assert!(!html.contains("http://"));
         assert!(!html.contains("innerHTML"));
+        assert!(!html.contains("outerHTML"));
         assert!(!html.contains("onclick="));
         assert!(!html.contains("onchange="));
+        assert!(!html.contains("oninput="));
         for cat in ["Wall", "Floor", "Roof", "Door", "Window", "Column", "Beam", "Pipe", "Duct"] {
             assert!(html.contains(&format!(r#"value="{cat}""#)), "missing category option {cat}");
+        }
+        for dom_id in [
+            "ws-status",
+            "btn-undo",
+            "btn-redo",
+            "sb-enabled",
+            "sb-min-x",
+            "sb-max-x",
+            "sb-min-y",
+            "sb-max-y",
+            "sb-min-z",
+            "sb-max-z",
+            "btn-sb-apply",
+            "btn-sb-reset",
+        ] {
+            assert!(html.contains(&format!(r#"id="{dom_id}""#)), "missing Phase 2 DOM id {dom_id}");
         }
 
         let (js_status, js_headers, js_body) = http_call(s.addr, Method::GET, "/app.js", None, None).await;
@@ -1140,7 +1935,22 @@ mod tests {
         assert_eq!(js_headers.get("cache-control").unwrap(), "no-store");
         let js = String::from_utf8(js_body).unwrap();
         assert!(!js.contains("innerHTML"));
+        assert!(!js.contains("outerHTML"));
+        assert!(!js.contains("insertAdjacentHTML"));
+        assert!(!js.contains("eval("));
+        assert!(!js.contains("new Function"));
         assert!(!js.contains("https://"));
+        for route in [
+            "/api/studio/undo",
+            "/api/studio/redo",
+            "/api/studio/section-box",
+            "/api/studio/collaboration",
+            "/api/studio/presence",
+            "/api/studio/ws-ticket",
+            "/api/studio/ws",
+        ] {
+            assert!(js.contains(route), "studio_app.js missing Phase 2 route {route}");
+        }
         assert!(!js.contains("http://"));
         for route in [
             "/api/studio/scene",
@@ -1372,5 +2182,437 @@ mod tests {
         let huge = format!("{{\"category\":\"{}\"}}", "A".repeat(MAX_STUDIO_BODY_BYTES + 1024));
         let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.admin_tok), Some(&huge)).await;
         assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn phase2_direct_manipulation_patch_delete_and_undo_redo_lifecycle() {
+        let s = spawn_test_studio().await;
+
+        // Empty undo/redo returns 409 Conflict
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+
+        // Create element -> undo_depth == 1
+        let create_body =
+            r#"{"id":2901,"category":"Column","x_m":1.0,"y_m":2.0,"z_m":0.0,"length_x_m":0.5,"width_y_m":0.5,"height_z_m":3.2}"#;
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.editor_tok), Some(create_body)).await;
+        assert_eq!(st, StatusCode::CREATED);
+
+        // RBAC: Viewer and Reviewer denied on PATCH, DELETE, undo, redo
+        let patch_body = r#"{"x_m":3.5,"y_m":4.25,"length_x_m":0.8,"height_z_m":3.6}"#;
+        for tok in [&s.viewer_tok, &s.reviewer_tok] {
+            let (st, _, _) = http_call(s.addr, Method::PATCH, "/api/studio/elements/2901", Some(tok), Some(patch_body)).await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+            let (st, _, _) = http_call(s.addr, Method::DELETE, "/api/studio/elements/2901", Some(tok), None).await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+            let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(tok), None).await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+            let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(tok), None).await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+        }
+
+        // Adversarial PATCH/DELETE: unknown id -> 404, invalid dims -> 400
+        let (st, _, _) = http_call(s.addr, Method::PATCH, "/api/studio/elements/999999", Some(&s.editor_tok), Some(patch_body)).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        let (st, _, _) = http_call(s.addr, Method::DELETE, "/api/studio/elements/999999", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        let (st, _, _) =
+            http_call(s.addr, Method::PATCH, "/api/studio/elements/2901", Some(&s.editor_tok), Some(r#"{"length_x_m":-1.0}"#)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _, _) =
+            http_call(s.addr, Method::PATCH, "/api/studio/elements/2901", Some(&s.editor_tok), Some(r#"{"x_m":99999.0}"#)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Editor PATCH moves and resizes element 2901
+        let (st, _, p_body) = http_call(s.addr, Method::PATCH, "/api/studio/elements/2901", Some(&s.editor_tok), Some(patch_body)).await;
+        assert_eq!(st, StatusCode::OK);
+        let patched: SceneElementDto = serde_json::from_slice(&p_body).unwrap();
+        assert_eq!(patched.id, 2901);
+        assert!((patched.bbox_min_m[0] - 3.5).abs() < 1e-4);
+        assert!((patched.bbox_min_m[1] - 4.25).abs() < 1e-4);
+        assert!((patched.bbox_max_m[0] - 4.3).abs() < 1e-4);
+        assert!((patched.bbox_max_m[2] - 3.6).abs() < 1e-4);
+
+        // Editor DELETE removes element 2901
+        let (st, _, d_body) = http_call(s.addr, Method::DELETE, "/api/studio/elements/2901", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let deleted: DeleteElementResponse = serde_json::from_slice(&d_body).unwrap();
+        assert_eq!(deleted.deleted_id, 2901);
+        assert_eq!(deleted.undo_depth, 3);
+
+        // Confirm element 2901 absent from scene
+        let (_, _, sc_body) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let scene: StudioSceneResponse = serde_json::from_slice(&sc_body).unwrap();
+        assert!(!scene.elements.iter().any(|e| e.id == 2901));
+        assert_eq!(scene.undo_depth, 3);
+        assert_eq!(scene.redo_depth, 0);
+
+        // Undo #1 restores deleted element 2901 at patched coordinates
+        let (st, _, u1_body) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let u1: UndoRedoResponse = serde_json::from_slice(&u1_body).unwrap();
+        assert_eq!(u1.element_id, 2901);
+        assert_eq!(u1.undo_depth, 2);
+        assert_eq!(u1.redo_depth, 1);
+
+        // Undo #2 reverts PATCH back to original (1.0, 2.0, 0.0)
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let (_, _, sc2_body) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let scene2: StudioSceneResponse = serde_json::from_slice(&sc2_body).unwrap();
+        let restored = scene2.elements.iter().find(|e| e.id == 2901).unwrap();
+        assert!((restored.bbox_min_m[0] - 1.0).abs() < 1e-4);
+
+        // Undo #3 reverts CREATE
+        let (st, _, u3_body) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let u3: UndoRedoResponse = serde_json::from_slice(&u3_body).unwrap();
+        assert_eq!(u3.undo_depth, 0);
+        assert_eq!(u3.redo_depth, 3);
+
+        // Redo x2 reapplies CREATE and PATCH -> element back at x=3.5
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _, r2_body) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let r2: UndoRedoResponse = serde_json::from_slice(&r2_body).unwrap();
+        assert_eq!(r2.undo_depth, 2);
+        assert_eq!(r2.redo_depth, 1);
+        let (_, _, sc3_body) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let scene3: StudioSceneResponse = serde_json::from_slice(&sc3_body).unwrap();
+        let redone = scene3.elements.iter().find(|e| e.id == 2901).unwrap();
+        assert!((redone.bbox_min_m[0] - 3.5).abs() < 1e-4);
+
+        // PATCH max-coord overflow (x_m + length_x_m > MAX_COORD_M) -> 400
+        let (st, _, _) =
+            http_call(s.addr, Method::PATCH, "/api/studio/elements/2901", Some(&s.editor_tok), Some(r#"{"x_m":9999.0,"length_x_m":10.0}"#))
+                .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Sync to cloud -> el-2901 is present in cloud project
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/cloud/sync", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let cloud_before = s.state.workshare.store.load_project(DEFAULT_STUDIO_PROJECT_ID).unwrap();
+        assert!(cloud_before.elements.contains_key("el-2901"));
+
+        // Redo 3rd action (DELETE) removes #2901 again, and cloud sync propagates deletion!
+        let (st, _, r3_body) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let r3: UndoRedoResponse = serde_json::from_slice(&r3_body).unwrap();
+        assert_eq!(r3.redo_depth, 0);
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/cloud/sync", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let cloud_after = s.state.workshare.store.load_project(DEFAULT_STUDIO_PROJECT_ID).unwrap();
+        assert!(!cloud_after.elements.contains_key("el-2901"), "cloud sync must propagate deleted elements");
+
+        // Undo DELETE then create a new element -> redo stack must be cleared (409)
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let create_2902 =
+            r#"{"id":2902,"category":"Wall","x_m":1.0,"y_m":1.0,"z_m":0.0,"length_x_m":2.0,"width_y_m":0.2,"height_z_m":3.0}"#;
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.editor_tok), Some(create_2902)).await;
+        assert_eq!(st, StatusCode::CREATED);
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+
+        // Active collaborator workset lock enforcement: studio-admin borrows Architecture -> studio-editor gets 409
+        let now = unix_now_s();
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-admin", "Architecture", now, 300).unwrap();
+        let create_2903 =
+            r#"{"id":2903,"category":"Wall","x_m":1.0,"y_m":1.0,"z_m":0.0,"length_x_m":2.0,"width_y_m":0.2,"height_z_m":3.0}"#;
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.editor_tok), Some(create_2903)).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        let (st, _, _) = http_call(s.addr, Method::PATCH, "/api/studio/elements/2902", Some(&s.editor_tok), Some(r#"{"x_m":2.0}"#)).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        let (st, _, _) = http_call(s.addr, Method::DELETE, "/api/studio/elements/2902", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        // Releasing lease allows studio-editor to undo & redo again
+        s.state.workshare.store.release_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-admin", "Architecture", false, now).unwrap();
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn phase2_section_box_clipping_planes_api_and_aabb_slicing() {
+        // Pure AABB slicing math & NaN/Inf fail-closed unit tests
+        let disabled = StudioSectionBox::default();
+        assert_eq!(disabled.clip_aabb([0.0, 0.0, 0.0], [10.0, 8.0, 4.0]), Some(([0.0, 0.0, 0.0], [10.0, 8.0, 4.0])));
+
+        let active = StudioSectionBox { enabled: true, min_m: [2.0, 1.0, 0.5], max_m: [8.0, 7.0, 3.0] };
+        assert_eq!(active.clip_aabb([0.0, 0.0, 0.0], [10.0, 8.0, 4.0]), Some(([2.0, 1.0, 0.5], [8.0, 7.0, 3.0])));
+        assert_eq!(active.clip_aabb([-5.0, -5.0, 0.0], [1.0, 1.0, 2.0]), None);
+        assert_eq!(active.clip_aabb([f64::NAN, 0.0, 0.0], [10.0, 8.0, 4.0]), None);
+        assert_eq!(active.clip_aabb([0.0, 0.0, 0.0], [f64::INFINITY, 8.0, 4.0]), None);
+        assert!(StudioSectionBox { enabled: true, min_m: [f64::NAN, 0.0, 0.0], max_m: [5.0, 5.0, 5.0] }.validate().is_err());
+        assert!(validate_coord("x", f64::NAN).is_err());
+        assert!(validate_coord("x", f64::NEG_INFINITY).is_err());
+        assert!(validate_dim("d", f64::INFINITY).is_err());
+        assert!(active.contains_point([5.0, 4.0, 1.5]));
+        assert!(!active.contains_point([1.9, 4.0, 1.5]));
+        assert!(!active.contains_point([f64::NAN, 4.0, 1.5]));
+
+        let s = spawn_test_studio().await;
+        let (st, _, body) = http_call(s.addr, Method::GET, "/api/studio/section-box", Some(&s.viewer_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let initial: StudioSectionBox = serde_json::from_slice(&body).unwrap();
+        assert!(!initial.enabled);
+
+        // Viewer and Reviewer denied on PUT
+        let update_body = r#"{"enabled":true,"min_m":[1.0,1.0,0.0],"max_m":[9.0,7.0,2.8]}"#;
+        for tok in [&s.viewer_tok, &s.reviewer_tok] {
+            let (st, _, _) = http_call(s.addr, Method::PUT, "/api/studio/section-box", Some(tok), Some(update_body)).await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+        }
+
+        // Invalid min >= max or out-of-bounds -> 400
+        let (st, _, _) = http_call(
+            s.addr,
+            Method::PUT,
+            "/api/studio/section-box",
+            Some(&s.editor_tok),
+            Some(r#"{"enabled":true,"min_m":[5.0,1.0,0.0],"max_m":[5.0,7.0,3.0]}"#),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _, _) = http_call(
+            s.addr,
+            Method::PUT,
+            "/api/studio/section-box",
+            Some(&s.editor_tok),
+            Some(r#"{"enabled":true,"min_m":[-20000.0,1.0,0.0],"max_m":[5.0,7.0,3.0]}"#),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Editor updates section box -> persisted and echoed in /api/studio/scene
+        let (st, _, put_body) = http_call(s.addr, Method::PUT, "/api/studio/section-box", Some(&s.editor_tok), Some(update_body)).await;
+        assert_eq!(st, StatusCode::OK);
+        let updated: StudioSectionBox = serde_json::from_slice(&put_body).unwrap();
+        assert!(updated.enabled);
+        assert!((updated.max_m[2] - 2.8).abs() < 1e-6);
+
+        let (_, _, sc_body) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let scene: StudioSceneResponse = serde_json::from_slice(&sc_body).unwrap();
+        assert!(scene.section_box.enabled);
+        assert!((scene.section_box.max_m[2] - 2.8).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn phase2_realtime_ws_presence_workset_cursors_and_ticket_security() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::{Error as WsError, client::IntoClientRequest};
+
+        let s = spawn_test_studio().await;
+        let outsider_tok = s.state.workshare.auth.issue_jwt("outsider-user", 3600, unix_now_s(), None).unwrap();
+        let wrong_scope_tok =
+            s.state.workshare.auth.issue_jwt("studio-editor", 3600, unix_now_s(), Some(vec!["other-project".to_string()])).unwrap();
+
+        // Unauth 401, wrong-scope 403, and non-member 403 across Phase 2 endpoints
+        for (method, path, body) in [
+            (Method::GET, "/api/studio/section-box", None),
+            (Method::GET, "/api/studio/collaboration", None),
+            (Method::POST, "/api/studio/ws-ticket", None),
+            (Method::POST, "/api/studio/presence", Some(r#"{"ttl_s":60}"#)),
+            (Method::POST, "/api/studio/undo", None),
+            (Method::POST, "/api/studio/redo", None),
+        ] {
+            let (st, _, _) = http_call(s.addr, method.clone(), path, None, body).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "{method} {path} must require auth");
+            let (st, _, _) = http_call(s.addr, method.clone(), path, Some(&outsider_tok), body).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "{method} {path} must reject non-member");
+            let (st, _, _) = http_call(s.addr, method, path, Some(&wrong_scope_tok), body).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "{path} must reject wrong scope");
+        }
+
+        // Unauthenticated WS upgrade rejected with exact HTTP 401
+        let unauth_url = format!("ws://{}/api/studio/ws", s.addr);
+        match tokio_tungstenite::connect_async(&unauth_url).await {
+            Err(WsError::Http(resp)) => assert_eq!(resp.status(), StatusCode::UNAUTHORIZED),
+            other => panic!("expected HTTP 401 on unauth ws, got {other:?}"),
+        }
+
+        // Bogus ticket rejected with exact HTTP 401
+        let bogus_url = format!("ws://{}/api/studio/ws?ticket=deadbeef0000", s.addr);
+        match tokio_tungstenite::connect_async(&bogus_url).await {
+            Err(WsError::Http(resp)) => assert_eq!(resp.status(), StatusCode::UNAUTHORIZED),
+            other => panic!("expected HTTP 401 on bogus ticket, got {other:?}"),
+        }
+
+        // Expired ticket rejected with exact HTTP 401
+        let expired_tok = "expired_ticket_test_token_0000000000000000000000";
+        {
+            let mut tickets = s.state.ws_tickets.write().unwrap();
+            tickets.insert(
+                sha256_hex(expired_tok.as_bytes()),
+                WsTicketEntry { user: "studio-viewer".to_string(), expires_at_s: unix_now_s().saturating_sub(5) },
+            );
+        }
+        let expired_url = format!("ws://{}/api/studio/ws?ticket={expired_tok}", s.addr);
+        match tokio_tungstenite::connect_async(&expired_url).await {
+            Err(WsError::Http(resp)) => assert_eq!(resp.status(), StatusCode::UNAUTHORIZED),
+            other => panic!("expected HTTP 401 on expired ticket, got {other:?}"),
+        }
+
+        // Pre-upgrade membership revocation rejected with exact HTTP 403
+        let revoked_tok = "revoked_member_ticket_token_00000000000000000000";
+        {
+            let mut tickets = s.state.ws_tickets.write().unwrap();
+            tickets.insert(
+                sha256_hex(revoked_tok.as_bytes()),
+                WsTicketEntry { user: "removed-member".to_string(), expires_at_s: unix_now_s().saturating_add(60) },
+            );
+        }
+        let revoked_url = format!("ws://{}/api/studio/ws?ticket={revoked_tok}", s.addr);
+        match tokio_tungstenite::connect_async(&revoked_url).await {
+            Err(WsError::Http(resp)) => assert_eq!(resp.status(), StatusCode::FORBIDDEN),
+            other => panic!("expected HTTP 403 on revoked member ticket, got {other:?}"),
+        }
+
+        // Direct Authorization: Bearer WS upgrade succeeds
+        let mut bearer_req = unauth_url.clone().into_client_request().unwrap();
+        bearer_req.headers_mut().insert("Authorization", format!("Bearer {}", s.viewer_tok).parse().unwrap());
+        let (mut bearer_ws, _) = tokio_tungstenite::connect_async(bearer_req).await.expect("direct bearer ws connect");
+
+        // Mint single-use opaque WS ticket as viewer: exact 48 hex chars, hashed at rest
+        let (st, _, t_body) = http_call(s.addr, Method::POST, "/api/studio/ws-ticket", Some(&s.viewer_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let ticket_resp: StudioWsTicketResponse = serde_json::from_slice(&t_body).unwrap();
+        assert_eq!(ticket_resp.ticket.len(), 48);
+        assert_eq!(ticket_resp.expires_in_s, WS_TICKET_TTL_S);
+        {
+            let tickets = s.state.ws_tickets.read().unwrap();
+            assert!(!tickets.contains_key(&ticket_resp.ticket), "plaintext ticket must not be stored");
+            assert!(tickets.contains_key(&sha256_hex(ticket_resp.ticket.as_bytes())));
+        }
+
+        // Connect live WebSocket using ticket
+        let ws_url = format!("ws://{}/api/studio/ws?ticket={}", s.addr, ticket_resp.ticket);
+        let (mut ws_stream, _) = tokio_tungstenite::connect_async(&ws_url).await.expect("ws connect with valid ticket");
+
+        // Replaying the same single-use ticket fails closed with exact HTTP 401
+        match tokio_tungstenite::connect_async(&ws_url).await {
+            Err(WsError::Http(resp)) => assert_eq!(resp.status(), StatusCode::UNAUTHORIZED),
+            other => panic!("expected HTTP 401 on replayed ticket, got {other:?}"),
+        }
+
+        // Presence validation: ttl_s bounds, invalid labels, Viewer denied (403), Reviewer allowed (200)
+        for bad_body in [
+            r#"{"active_workset":"MEP","cursor_m":[99999.0,0.0,0.0],"ttl_s":60}"#,
+            r#"{"active_workset":"MEP","ttl_s":9}"#,
+            r#"{"active_workset":"MEP","ttl_s":601}"#,
+            r#"{"active_workset":"   ","ttl_s":60}"#,
+            r#"{"active_view":"bad\nview","ttl_s":60}"#,
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/presence", Some(&s.editor_tok), Some(bad_body)).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected 400 for {bad_body}");
+        }
+        let (st, _, _) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/presence",
+            Some(&s.viewer_tok),
+            Some(r#"{"active_workset":"Architecture","active_view":"Plan","ttl_s":10}"#),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        let (st, _, _) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/presence",
+            Some(&s.reviewer_tok),
+            Some(r#"{"active_workset":"Architecture","active_view":"Plan","ttl_s":10}"#),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), ws_stream.next()).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), bearer_ws.next()).await;
+
+        // Editor borrows MEP workset and posts 3D presence cursor with max ttl_s=600
+        let now = unix_now_s();
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "MEP", now, 300).unwrap();
+        let presence_body =
+            r#"{"active_workset":"MEP","active_view":"3D Isometric","selected_element_id":2012,"cursor_m":[4.5,3.2,2.7],"ttl_s":600}"#;
+        let (st, _, c_body) = http_call(s.addr, Method::POST, "/api/studio/presence", Some(&s.editor_tok), Some(presence_body)).await;
+        assert_eq!(st, StatusCode::OK);
+        let collab: StudioCollaborationSnapshot = serde_json::from_slice(&c_body).unwrap();
+        assert!(collab.presence.iter().any(|p| p.user == "studio-editor" && p.selected_element_id == Some(2012)));
+        assert!(collab.workset_locks.iter().any(|l| l.workset == "MEP" && l.owner.as_deref() == Some("studio-editor")));
+
+        // Direct GET /api/studio/collaboration as Viewer returns live presence + active workset locks
+        let (st, _, g_body) = http_call(s.addr, Method::GET, "/api/studio/collaboration", Some(&s.viewer_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let got_collab: StudioCollaborationSnapshot = serde_json::from_slice(&g_body).unwrap();
+        assert!(got_collab.presence.iter().any(|p| p.user == "studio-editor" && p.cursor_m == Some([4.5, 3.2, 2.7])));
+        assert!(got_collab.workset_locks.iter().any(|l| l.workset == "MEP" && l.owner.as_deref() == Some("studio-editor")));
+
+        async fn recv_event(
+            stream: &mut tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+        ) -> StudioWsEvent {
+            use futures_util::StreamExt;
+            let msg = tokio::time::timeout(std::time::Duration::from_secs(3), stream.next())
+                .await
+                .expect("ws timeout")
+                .expect("ws item")
+                .expect("ws ok");
+            serde_json::from_str::<StudioWsEvent>(msg.to_text().unwrap()).unwrap()
+        }
+
+        // 1. presence_updated
+        let ev1 = recv_event(&mut ws_stream).await;
+        assert_eq!(ev1.event_type, "presence_updated");
+        assert_eq!(ev1.actor, "studio-editor");
+
+        // 2. section_box_updated
+        let sb_body = r#"{"enabled":true,"min_m":[0.0,0.0,0.0],"max_m":[5.0,5.0,3.0]}"#;
+        let (st, _, _) = http_call(s.addr, Method::PUT, "/api/studio/section-box", Some(&s.editor_tok), Some(sb_body)).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(recv_event(&mut ws_stream).await.event_type, "section_box_updated");
+
+        // 3. element_created
+        let create_body =
+            r#"{"id":2950,"category":"Wall","x_m":1.0,"y_m":1.0,"z_m":0.0,"length_x_m":2.0,"width_y_m":0.2,"height_z_m":3.0}"#;
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.editor_tok), Some(create_body)).await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(recv_event(&mut ws_stream).await.event_type, "element_created");
+
+        // 4. element_updated
+        let (st, _, _) = http_call(s.addr, Method::PATCH, "/api/studio/elements/2950", Some(&s.editor_tok), Some(r#"{"x_m":2.0}"#)).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(recv_event(&mut ws_stream).await.event_type, "element_updated");
+
+        // 5. element_deleted
+        let (st, _, _) = http_call(s.addr, Method::DELETE, "/api/studio/elements/2950", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(recv_event(&mut ws_stream).await.event_type, "element_deleted");
+
+        // 6. scene_changed (undo)
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let ev_undo = recv_event(&mut ws_stream).await;
+        assert_eq!(ev_undo.event_type, "scene_changed");
+        assert_eq!(ev_undo.detail.as_deref(), Some("undo"));
+
+        // 7. cloud_synced
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/cloud/sync", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(recv_event(&mut ws_stream).await.event_type, "cloud_synced");
+
+        // 8. resync_required on broadcast lag (> STUDIO_EVENT_BUS_CAPACITY emitted while unread)
+        for i in 0..(STUDIO_EVENT_BUS_CAPACITY + 16) {
+            s.state.emit_studio_event("presence_updated", "burst-bot", Some(i as u32), None);
+        }
+        let mut saw_resync = false;
+        for _ in 0..8 {
+            let ev = recv_event(&mut bearer_ws).await;
+            if ev.event_type == "resync_required" {
+                saw_resync = true;
+                break;
+            }
+        }
+        assert!(saw_resync, "lagged WebSocket subscriber must receive resync_required");
     }
 }

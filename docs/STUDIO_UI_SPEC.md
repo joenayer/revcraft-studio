@@ -2,7 +2,7 @@
 
 **Repository:** `joenayer/revcraft-studio` (Private & Proprietary)  
 **Crate:** `proprietary/revcraft-studio-ui`  
-**Status:** Phase 1 Completed & Verified (Integrated Interactive 3D BIM Studio Web/Desktop UI wiring `revcraft-rvt-writer` Phases 1–15 and `revcraft-cloud-workshare` Phases 1–9)
+**Status:** Phase 1 Completed & Verified (`cd0728b14`); Phase 2 Completed & Verified (Real-Time WebSocket Multi-User Presence & Workset-Lock Cursors, Direct 3D Viewport Manipulation with Server-Authoritative Undo/Redo, and Live 3D Section-Box / Clipping-Plane Slicing)
 
 ## 1. Architecture & Isolation
 - Lives strictly under `proprietary/revcraft-studio-ui/` (`0` diff and `0` untracked files on `crates/core`, `crates/rvt`, `crates/cowork`, root `Cargo.toml`; `0` Autodesk binary assets; `#![forbid(unsafe_code)]` in both `src/lib.rs` and `src/bin/revcraft_studio_ui.rs`).
@@ -16,8 +16,18 @@
 | `GET` | `/` | Public | Embedded `studio_app.html` with strict CSP, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Cache-Control: no-store`. |
 | `GET` | `/app.js` | Public | Embedded `studio_app.js` (`text/javascript; charset=utf-8`, `nosniff`, `no-store`). |
 | `GET` | `/api/studio/health` | Public | Returns `StudioHealthResponse` (`status`, `engine`, `version`, `project_id`). |
-| `GET` | `/api/studio/scene` | `Viewer+` | Returns `StudioSceneResponse` (3D physical model elements filtered via `is_3d_model_category`, levels/grids counts, transformed Scan-to-BIM point cloud samples). |
-| `POST` | `/api/studio/elements` | `Editor+` | Validates `CreateElementRequest` and places a parametric element into `RvtWriter`, returning `201 Created` + `SceneElementDto`. |
+| `GET` | `/api/studio/scene` | `Viewer+` | Returns `StudioSceneResponse` (3D physical model elements filtered via `is_3d_model_category`, levels/grids counts, transformed Scan-to-BIM point cloud samples, `undo_depth`, `redo_depth`, active `section_box`). |
+| `POST` | `/api/studio/elements` | `Editor+` | Validates `CreateElementRequest`, places a parametric element into `RvtWriter`, pushes undo command, broadcasts `element_created`, returning `201 Created` + `SceneElementDto`. |
+| `PATCH` | `/api/studio/elements/{id}` | `Editor+` | Translates and/or resizes an existing 3D element (`UpdateElementRequest`), validates coordinate/dimension bounds, pushes undo command, broadcasts `element_updated`. |
+| `DELETE` | `/api/studio/elements/{id}` | `Editor+` | Removes an existing 3D element (preserving its `ElementSpec` and `ElementPhaseSpec` on the undo stack), broadcasts `element_deleted`, returning `DeleteElementResponse`. |
+| `POST` | `/api/studio/undo` | `Editor+` | Pops from the bounded server undo stack (`MAX_UNDO_HISTORY = 128`), reverses Create/Update/Delete, broadcasts `scene_changed` (`409 Conflict` when empty). |
+| `POST` | `/api/studio/redo` | `Editor+` | Pops from the redo stack, reapplies Create/Update/Delete, broadcasts `scene_changed` (`409 Conflict` when empty). |
+| `GET` | `/api/studio/section-box` | `Viewer+` | Returns the active `StudioSectionBox` (`enabled`, `min_m`, `max_m`). |
+| `PUT` | `/api/studio/section-box` | `Editor+` | Validates (`min < max` per axis within `[-10_000, 10_000]` m), persists the 3D section box, and broadcasts `section_box_updated`. |
+| `GET` | `/api/studio/collaboration` | `Viewer+` | Returns `StudioCollaborationSnapshot`: active collaborator presence + 3D cursors (`StudioCursorEntry`) and live discipline workset locks (`StudioWorksetLock`). |
+| `POST` | `/api/studio/presence` | `Reviewer+` | Validates `StudioPresenceHeartbeatRequest` (`ttl_s` `10..=600`, finite `cursor_m`), updates durable SQLite Phase 9 presence + 3D cursor overlay, broadcasts `presence_updated`. |
+| `POST` | `/api/studio/ws-ticket` | `Viewer+` | Mints a CSPRNG single-use 48-hex-char opaque WebSocket ticket (`WS_TICKET_TTL_S = 30s`, capped at `MAX_WS_TICKETS = 1024`) so JWTs/API keys never appear in WS URLs. |
+| `GET` | `/api/studio/ws` | `Viewer+` | Real-time WebSocket stream (`Authorization`/`X-API-Key` OR single-use `?ticket=<opaque>`), with pre-upgrade membership verification, 30s live RBAC re-check, and `resync_required` on broadcast lag. |
 | `GET` | `/api/studio/export/rvt` | `Viewer+` | Serializes live native `.rvt` OLE/CFB container (`application/octet-stream`, `X-Revcraft-Sha256`, `nosniff`). |
 | `GET` | `/api/studio/export/ifc4` | `Viewer+` | Exports live IFC4 STEP (`ISO-10303-21`). |
 | `GET` | `/api/studio/export/dxf` | `Viewer+` | Exports live DXF R12 floor plan (`AC1009`, `$MEASUREMENT`). |
@@ -29,8 +39,9 @@
 | `*` | `/healthz`, `/v1/*` | Per Workshare | Full merged `revcraft-cloud-workshare` REST + WebSocket API. |
 
 ## 3. Exported Rust Types & Validation Bounds
-- **Core State & DTOs (`src/lib.rs`)**: `StudioState`, `StudioHealthResponse`, `SceneElementDto`, `StudioSceneResponse`, `CreateElementRequest`, `StudioAnalyticsSummary`, `StudioCloudStatus`, `StudioCloudSyncResponse`.
-- **Constants**: `DEFAULT_STUDIO_PROJECT_ID = "studio-showcase"`, `MAX_STUDIO_BODY_BYTES = 512 * 1024` (512 KiB `DefaultBodyLimit`), `MAX_STUDIO_ELEMENTS = 10_000`, `MAX_COORD_M = 10_000.0`, `MIN_DIM_M = 0.01`, `MAX_DIM_M = 500.0`.
+- **Core State & DTOs (`src/lib.rs`)**: `StudioState`, `StudioHealthResponse`, `SceneElementDto`, `StudioSceneResponse`, `CreateElementRequest`, `UpdateElementRequest`, `DeleteElementResponse`, `UndoRedoResponse`, `StudioSectionBox`, `StudioPresenceHeartbeatRequest`, `StudioCursorEntry`, `StudioWorksetLock`, `StudioCollaborationSnapshot`, `StudioWsTicketResponse`, `StudioWsEvent`, `StudioAnalyticsSummary`, `StudioCloudStatus`, `StudioCloudSyncResponse`.
+- **Constants**: `DEFAULT_STUDIO_PROJECT_ID = "studio-showcase"`, `DEFAULT_VIEW_ID = 6001`, `DEFAULT_SHEET_ID = 7001`, `DEFAULT_SCAN_ID = 15001`, `DEFAULT_PHASE_ID = 5002`, `DEFAULT_COORD_VIEW_ID = 15021`, `MAX_STUDIO_BODY_BYTES = 512 * 1024` (512 KiB `DefaultBodyLimit`), `MAX_STUDIO_ELEMENTS = 10_000`, `MAX_COORD_M = 10_000.0`, `MIN_DIM_M = 0.01`, `MAX_DIM_M = 500.0`, `MAX_UNDO_HISTORY = 128`, `WS_TICKET_TTL_S = 30`, `MAX_WS_TICKETS = 1024`, `MAX_WS_TICKETS_PER_USER = 16`, `MAX_ACTIVE_CURSORS = 256`, `MAX_PRESENCE_LABEL_LEN = 128`, `STUDIO_EVENT_BUS_CAPACITY = 256`.
+- **Concurrency, Workset & WS Invariants**: All authoring/undo/redo handlers hold `writer` -> `history` locks in strict order and enforce active collaborator workset leases (`409 Conflict` when locked by another user). `POST /api/studio/cloud/sync` propagates `DeltaOp::Delete` for removed studio elements alongside `DeltaOp::Upsert`. `ws_tickets` stores SHA-256 digests of single-use 192-bit CSPRNG tickets with per-user (`16`) and global (`1024`) bounds. `StudioSectionBox::clip_aabb` fails closed (`None`) on any non-finite (`NaN`/`Inf`) coordinate.
 - **Supported Quick-Add Categories**: `Wall`, `Floor`, `Roof`, `Door`, `Window`, `Column`, `Beam`, `Pipe`, `Duct`.
 
 ## 4. Authentication, CLI & Environment Variables

@@ -1,4 +1,4 @@
-// RevCraft Studio — Zero-CDN Interactive 3D BIM & Cloud Workshare Client
+// RevCraft Studio — Zero-CDN Interactive 3D BIM & Cloud Workshare Client (Phase 2)
 'use strict';
 
 const state = {
@@ -7,10 +7,17 @@ const state = {
   scene: null,
   analytics: null,
   cloud: null,
+  collab: null,
+  sectionBox: { enabled: false, min_m: [-1, -1, -1], max_m: [12, 10, 5] },
   selectedId: null,
+  activeView: '3D Isometric',
   cam: { yaw: -0.68, pitch: 0.52, zoom: 34, panX: 0, panY: 0, target: [5, 4, 1.5] },
   renderedQuads: [],
   drag: null,
+  ws: null,
+  heartbeatTimer: null,
+  wsReconnectTimer: null,
+  wsReconnectAttempt: 0,
 };
 
 function authHeaders() {
@@ -23,6 +30,11 @@ function authHeaders() {
 function setStatus(msg) {
   const el = document.getElementById('status-msg');
   if (el) el.textContent = msg;
+}
+
+function setWsStatus(text) {
+  const el = document.getElementById('ws-status');
+  if (el) el.textContent = text;
 }
 
 function setFormError(msg) {
@@ -55,7 +67,19 @@ function saveAuthToken() {
   sessionStorage.setItem('revcraft_auth_mode', state.authMode);
   sessionStorage.setItem('revcraft_token', state.token);
   closeAuthModal();
-  refreshAll();
+  clearWsTimers();
+  state.wsReconnectAttempt = 0;
+  if (state.ws) {
+    const prev = state.ws;
+    state.ws = null;
+    try { prev.close(); } catch (_e) {}
+  }
+  refreshAll().then(() => {
+    if (state.token) {
+      connectStudioWs();
+      sendPresenceHeartbeat();
+    }
+  });
 }
 
 async function apiJson(url, opts = {}) {
@@ -70,20 +94,58 @@ async function apiJson(url, opts = {}) {
   return res.json();
 }
 
+function syncSectionBoxInputs() {
+  const sb = state.sectionBox;
+  const en = document.getElementById('sb-enabled');
+  if (en) en.checked = Boolean(sb.enabled);
+  const ids = [
+    ['sb-min-x', sb.min_m[0]], ['sb-max-x', sb.max_m[0]],
+    ['sb-min-y', sb.min_m[1]], ['sb-max-y', sb.max_m[1]],
+    ['sb-min-z', sb.min_m[2]], ['sb-max-z', sb.max_m[2]],
+  ];
+  for (const [id, val] of ids) {
+    const inp = document.getElementById(id);
+    if (inp) inp.value = String(Number(val).toFixed(2));
+  }
+}
+
+function updateUndoRedoButtons() {
+  const uBtn = document.getElementById('btn-undo');
+  const rBtn = document.getElementById('btn-redo');
+  const u = state.scene ? (state.scene.undo_depth || 0) : 0;
+  const r = state.scene ? (state.scene.redo_depth || 0) : 0;
+  if (uBtn) {
+    uBtn.textContent = 'Undo (' + u + ')';
+    uBtn.disabled = u === 0;
+  }
+  if (rBtn) {
+    rBtn.textContent = 'Redo (' + r + ')';
+    rBtn.disabled = r === 0;
+  }
+}
+
 async function refreshAll() {
   try {
     setStatus('Loading live BIM model & Cloud Workshare...');
-    const [scene, analytics, cloud] = await Promise.all([
+    const [scene, analytics, cloud, collab] = await Promise.all([
       apiJson('/api/studio/scene'),
       apiJson('/api/studio/analytics/summary'),
       apiJson('/api/studio/cloud/status'),
+      apiJson('/api/studio/collaboration'),
     ]);
     state.scene = scene;
     state.analytics = analytics;
     state.cloud = cloud;
+    state.collab = collab;
+    if (scene.section_box) {
+      state.sectionBox = scene.section_box;
+      syncSectionBoxInputs();
+    }
+    updateUndoRedoButtons();
     document.getElementById('project-badge').textContent = scene.project_name + ' · Revit ' + scene.revit_release;
     document.getElementById('cloud-rev').textContent =
-      'Cloud Rev #' + cloud.revision + ' · ' + cloud.workset_count + ' worksets · ' + cloud.open_issue_count + ' BCF issues';
+      'Cloud Rev #' + cloud.revision + ' · ' + cloud.workset_count + ' worksets · ' +
+      collab.presence.length + ' online · ' + cloud.open_issue_count + ' BCF issues';
     renderElementList();
     renderProperties();
     renderAnalytics();
@@ -92,6 +154,145 @@ async function refreshAll() {
     setStatus('Live dual-engine sync ready (' + scene.elements.length + ' elements)');
   } catch (e) {
     setStatus('Error: ' + e.message);
+  }
+}
+
+async function refreshCollaborationOnly() {
+  try {
+    state.collab = await apiJson('/api/studio/collaboration');
+    renderCloud();
+    render3d();
+  } catch (_e) {
+    // Ignore transient poll errors while offline
+  }
+}
+
+function clearWsTimers() {
+  if (state.heartbeatTimer) {
+    clearInterval(state.heartbeatTimer);
+    state.heartbeatTimer = null;
+  }
+  if (state.wsReconnectTimer) {
+    clearTimeout(state.wsReconnectTimer);
+    state.wsReconnectTimer = null;
+  }
+}
+
+function scheduleWsReconnect() {
+  if (!state.token || state.wsReconnectTimer) return;
+  const attempt = state.wsReconnectAttempt || 0;
+  const delayMs = Math.min(15000, 1000 * Math.pow(2, Math.min(attempt, 4)));
+  state.wsReconnectAttempt = attempt + 1;
+  state.wsReconnectTimer = setTimeout(() => {
+    state.wsReconnectTimer = null;
+    connectStudioWs();
+  }, delayMs);
+}
+
+async function connectStudioWs() {
+  if (!state.token) {
+    clearWsTimers();
+    return;
+  }
+  if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+  try {
+    const ticketResp = await apiJson('/api/studio/ws-ticket', { method: 'POST' });
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = proto + '//' + window.location.host + '/api/studio/ws?ticket=' + encodeURIComponent(ticketResp.ticket);
+    const sock = new WebSocket(wsUrl);
+    state.ws = sock;
+    sock.addEventListener('open', () => {
+      state.wsReconnectAttempt = 0;
+      if (state.wsReconnectTimer) {
+        clearTimeout(state.wsReconnectTimer);
+        state.wsReconnectTimer = null;
+      }
+      setWsStatus('WS: Live');
+      if (!state.heartbeatTimer) {
+        state.heartbeatTimer = setInterval(sendPresenceHeartbeat, 25000);
+      }
+    });
+    sock.addEventListener('close', () => {
+      setWsStatus('WS: Offline');
+      if (state.ws === sock) {
+        state.ws = null;
+      }
+      if (state.heartbeatTimer) {
+        clearInterval(state.heartbeatTimer);
+        state.heartbeatTimer = null;
+      }
+      scheduleWsReconnect();
+    });
+    sock.addEventListener('message', ev => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.event_type === 'presence_updated') {
+          refreshCollaborationOnly();
+        } else if (
+          msg.event_type === 'element_created' ||
+          msg.event_type === 'element_updated' ||
+          msg.event_type === 'element_deleted' ||
+          msg.event_type === 'scene_changed' ||
+          msg.event_type === 'section_box_updated' ||
+          msg.event_type === 'cloud_synced' ||
+          msg.event_type === 'resync_required'
+        ) {
+          refreshAll();
+        }
+      } catch (_err) {
+        // Ignore malformed frame
+      }
+    });
+  } catch (_e) {
+    setWsStatus('WS: Offline');
+    scheduleWsReconnect();
+  }
+}
+
+function activeWorksetForSelection() {
+  if (!state.scene || state.selectedId == null) return 'Architecture';
+  const el = state.scene.elements.find(e => e.id === state.selectedId);
+  if (!el) return 'Architecture';
+  const d = disciplineOf(el.category);
+  if (d === 'struct') return 'Structure';
+  if (d === 'mep') return 'MEP';
+  return 'Architecture';
+}
+
+function cursorPositionForSelection() {
+  if (state.scene && state.selectedId != null) {
+    const el = state.scene.elements.find(e => e.id === state.selectedId);
+    if (el) {
+      return [
+        (el.bbox_min_m[0] + el.bbox_max_m[0]) * 0.5,
+        (el.bbox_min_m[1] + el.bbox_max_m[1]) * 0.5,
+        el.bbox_max_m[2] + 0.35,
+      ];
+    }
+  }
+  return state.cam.target.slice();
+}
+
+async function sendPresenceHeartbeat() {
+  if (!state.token) return;
+  try {
+    state.collab = await apiJson('/api/studio/presence', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        active_workset: activeWorksetForSelection(),
+        active_view: state.activeView,
+        selected_element_id: state.selectedId,
+        cursor_m: cursorPositionForSelection(),
+        ttl_s: 60,
+      }),
+    });
+    renderCloud();
+    render3d();
+  } catch (_e) {
+    // Non-fatal if unauthenticated
   }
 }
 
@@ -112,6 +313,7 @@ function selectElement(id) {
   renderElementList();
   renderProperties();
   render3d();
+  sendPresenceHeartbeat();
 }
 
 function renderElementList() {
@@ -150,6 +352,59 @@ function renderElementList() {
   }
 }
 
+async function applySelectedTransform(elId) {
+  try {
+    const payload = {
+      x_m: parseFiniteInput('edit-x', 'X', -10000, 10000),
+      y_m: parseFiniteInput('edit-y', 'Y', -10000, 10000),
+      z_m: parseFiniteInput('edit-z', 'Z', -10000, 10000),
+      length_x_m: parseFiniteInput('edit-dx', 'Len X', 0.01, 500),
+      width_y_m: parseFiniteInput('edit-dy', 'Wid Y', 0.01, 500),
+      height_z_m: parseFiniteInput('edit-dz', 'Hgt Z', 0.01, 500),
+    };
+    await apiJson('/api/studio/elements/' + elId, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    await refreshAll();
+    setStatus('Updated Element #' + elId);
+  } catch (e) {
+    setStatus('Transform failed: ' + e.message);
+  }
+}
+
+async function deleteSelectedElement(elId) {
+  try {
+    await apiJson('/api/studio/elements/' + elId, { method: 'DELETE' });
+    state.selectedId = null;
+    await refreshAll();
+    setStatus('Deleted Element #' + elId + ' (Ctrl+Z to undo)');
+  } catch (e) {
+    setStatus('Delete failed: ' + e.message);
+  }
+}
+
+async function undoAction() {
+  try {
+    const res = await apiJson('/api/studio/undo', { method: 'POST' });
+    await refreshAll();
+    setStatus('Undid action on #' + res.element_id + ' (' + res.undo_depth + ' left)');
+  } catch (e) {
+    setStatus('Undo: ' + e.message);
+  }
+}
+
+async function redoAction() {
+  try {
+    const res = await apiJson('/api/studio/redo', { method: 'POST' });
+    await refreshAll();
+    setStatus('Redid action on #' + res.element_id + ' (' + res.redo_depth + ' left)');
+  } catch (e) {
+    setStatus('Redo: ' + e.message);
+  }
+}
+
 function renderProperties() {
   const box = document.getElementById('tab-props');
   box.textContent = '';
@@ -160,7 +415,7 @@ function renderProperties() {
   if (!el) {
     const empty = document.createElement('div');
     empty.className = 'card';
-    empty.textContent = 'Click any 3D element or list row to inspect its properties.';
+    empty.textContent = 'Click any 3D element or list row to inspect, transform, or delete it.';
     box.appendChild(empty);
     return;
   }
@@ -193,6 +448,51 @@ function renderProperties() {
   }
   card.appendChild(kv);
   box.appendChild(card);
+
+  // Direct 3D Transform & Delete Card
+  const editCard = document.createElement('div');
+  editCard.className = 'card';
+  const eh = document.createElement('h4');
+  eh.textContent = 'Direct 3D Transform (Move / Resize)';
+  editCard.appendChild(eh);
+  const grid = document.createElement('div');
+  grid.className = 'form-grid';
+  const fields = [
+    ['edit-x', 'X (m)', el.bbox_min_m[0], -10000, 10000, 0.25],
+    ['edit-y', 'Y (m)', el.bbox_min_m[1], -10000, 10000, 0.25],
+    ['edit-z', 'Z (m)', el.bbox_min_m[2], -10000, 10000, 0.25],
+    ['edit-dx', 'Len X (m)', dx, 0.01, 500, 0.1],
+    ['edit-dy', 'Wid Y (m)', dy, 0.01, 500, 0.1],
+    ['edit-dz', 'Hgt Z (m)', dz, 0.01, 500, 0.1],
+  ];
+  for (const [id, labelText, val, min, max, step] of fields) {
+    const lbl = document.createElement('label');
+    lbl.textContent = labelText;
+    const inp = document.createElement('input');
+    inp.type = 'number';
+    inp.id = id;
+    inp.value = val.toFixed(2);
+    inp.min = String(min);
+    inp.max = String(max);
+    inp.step = String(step);
+    lbl.appendChild(inp);
+    grid.appendChild(lbl);
+  }
+  const applyBtn = document.createElement('button');
+  applyBtn.type = 'button';
+  applyBtn.className = 'primary';
+  applyBtn.textContent = 'Apply Transform';
+  applyBtn.addEventListener('click', () => applySelectedTransform(el.id));
+  const delBtn = document.createElement('button');
+  delBtn.type = 'button';
+  delBtn.textContent = 'Delete Element';
+  delBtn.style.borderColor = 'var(--err)';
+  delBtn.style.color = '#fca5a5';
+  delBtn.addEventListener('click', () => deleteSelectedElement(el.id));
+  grid.appendChild(applyBtn);
+  grid.appendChild(delBtn);
+  editCard.appendChild(grid);
+  box.appendChild(editCard);
 }
 
 function renderAnalytics() {
@@ -281,6 +581,51 @@ function renderCloud() {
   }
   card.appendChild(kv);
   box.appendChild(card);
+
+  if (state.collab) {
+    const presCard = document.createElement('div');
+    presCard.className = 'card';
+    const ph = document.createElement('h4');
+    ph.textContent = 'Live Collaborators (' + state.collab.presence.length + ')';
+    presCard.appendChild(ph);
+    if (state.collab.presence.length === 0) {
+      const none = document.createElement('div');
+      none.style.color = 'var(--muted)';
+      none.textContent = 'No active collaborators yet.';
+      presCard.appendChild(none);
+    } else {
+      for (const p of state.collab.presence) {
+        const line = document.createElement('div');
+        line.style.marginBottom = '4px';
+        const sw = document.createElement('span');
+        sw.className = 'swatch';
+        sw.style.background = p.color_hex;
+        line.appendChild(sw);
+        const desc = p.user + ' · ' + (p.active_workset || 'General') +
+          (p.selected_element_id ? ' · #' + p.selected_element_id : '');
+        line.appendChild(document.createTextNode(desc));
+        presCard.appendChild(line);
+      }
+    }
+    box.appendChild(presCard);
+
+    const lockCard = document.createElement('div');
+    lockCard.className = 'card';
+    const lh = document.createElement('h4');
+    lh.textContent = 'Workset Locks';
+    lockCard.appendChild(lh);
+    for (const l of state.collab.workset_locks) {
+      const line = document.createElement('div');
+      line.style.marginBottom = '4px';
+      const sw = document.createElement('span');
+      sw.className = 'swatch';
+      sw.style.background = l.color_hex || '#475569';
+      line.appendChild(sw);
+      line.appendChild(document.createTextNode(l.workset + ': ' + (l.owner ? 'Locked by ' + l.owner : 'Unlocked')));
+      lockCard.appendChild(line);
+    }
+    box.appendChild(lockCard);
+  }
 }
 
 async function loadSheetPreview() {
@@ -331,6 +676,57 @@ function parseFiniteInput(id, label, min, max) {
     throw new Error(label + ' must be between ' + min + ' and ' + max + ' m');
   }
   return val;
+}
+
+function readSectionBoxFromInputs() {
+  const min_m = [
+    parseFiniteInput('sb-min-x', 'Min X', -10000, 10000),
+    parseFiniteInput('sb-min-y', 'Min Y', -10000, 10000),
+    parseFiniteInput('sb-min-z', 'Min Z', -10000, 10000),
+  ];
+  const max_m = [
+    parseFiniteInput('sb-max-x', 'Max X', -10000, 10000),
+    parseFiniteInput('sb-max-y', 'Max Y', -10000, 10000),
+    parseFiniteInput('sb-max-z', 'Max Z', -10000, 10000),
+  ];
+  if (min_m[0] >= max_m[0] || min_m[1] >= max_m[1] || min_m[2] >= max_m[2]) {
+    throw new Error('Section box Min must be strictly less than Max on every axis');
+  }
+  return { enabled: Boolean(document.getElementById('sb-enabled').checked), min_m, max_m };
+}
+
+function previewSectionBoxLocal() {
+  try {
+    state.sectionBox = readSectionBoxFromInputs();
+    render3d();
+  } catch (_e) {
+    // Wait for valid user input
+  }
+}
+
+async function syncSectionBox() {
+  try {
+    const sb = readSectionBoxFromInputs();
+    state.sectionBox = await apiJson('/api/studio/section-box', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(sb),
+    });
+    syncSectionBoxInputs();
+    render3d();
+    setStatus('Synced 3D Section Box (' + (state.sectionBox.enabled ? 'Enabled' : 'Disabled') + ')');
+  } catch (e) {
+    setStatus('Section Box error: ' + e.message);
+  }
+}
+
+async function resetSectionBox() {
+  state.sectionBox = { enabled: false, min_m: [-1, -1, -1], max_m: [12, 10, 5] };
+  syncSectionBoxInputs();
+  render3d();
+  if (state.token) {
+    await syncSectionBox();
+  }
 }
 
 async function addElement() {
@@ -420,15 +816,60 @@ function pointInQuad(px, py, quad) {
   return inside;
 }
 
-function setCam(yaw, pitch) {
+function clipAabbToSectionBox(minM, maxM, sb) {
+  if (!sb || !sb.enabled) return [minM, maxM, false];
+  const cmin = [Math.max(minM[0], sb.min_m[0]), Math.max(minM[1], sb.min_m[1]), Math.max(minM[2], sb.min_m[2])];
+  const cmax = [Math.min(maxM[0], sb.max_m[0]), Math.min(maxM[1], sb.max_m[1]), Math.min(maxM[2], sb.max_m[2])];
+  if (cmin[0] >= cmax[0] || cmin[1] >= cmax[1] || cmin[2] >= cmax[2]) return null;
+  const clipped = cmin[0] !== minM[0] || cmin[1] !== minM[1] || cmin[2] !== minM[2] ||
+    cmax[0] !== maxM[0] || cmax[1] !== maxM[1] || cmax[2] !== maxM[2];
+  return [cmin, cmax, clipped];
+}
+
+function pointInSectionBox(pt, sb) {
+  if (!sb || !sb.enabled) return true;
+  return pt[0] >= sb.min_m[0] && pt[0] <= sb.max_m[0] &&
+    pt[1] >= sb.min_m[1] && pt[1] <= sb.max_m[1] &&
+    pt[2] >= sb.min_m[2] && pt[2] <= sb.max_m[2];
+}
+
+function setCam(yaw, pitch, label) {
   state.cam.yaw = yaw;
   state.cam.pitch = pitch;
+  if (label) state.activeView = label;
   render3d();
+  sendPresenceHeartbeat();
 }
 
 function resetCam() {
   state.cam = { yaw: -0.68, pitch: 0.52, zoom: 34, panX: 0, panY: 0, target: [5, 4, 1.5] };
+  state.activeView = '3D Isometric';
   render3d();
+}
+
+function drawWireBox(ctx, minM, maxM, w, h, strokeStyle) {
+  const [x0, y0, z0] = minM;
+  const [x1, y1, z1] = maxM;
+  const pts = [
+    [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+    [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+  ].map(p => projectPoint(p, w, h));
+  const edges = [
+    [0, 1], [1, 2], [2, 3], [3, 0],
+    [4, 5], [5, 6], [6, 7], [7, 4],
+    [0, 4], [1, 5], [2, 6], [3, 7],
+  ];
+  ctx.save();
+  ctx.strokeStyle = strokeStyle;
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([5, 4]);
+  for (const [a, b] of edges) {
+    ctx.beginPath();
+    ctx.moveTo(pts[a][0], pts[a][1]);
+    ctx.lineTo(pts[b][0], pts[b][1]);
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 function render3d() {
@@ -464,8 +905,11 @@ function render3d() {
 
   for (const el of state.scene.elements) {
     if (!isVisible(el)) continue;
-    const [x0, y0, z0] = el.bbox_min_m;
-    const [x1, y1, z1] = el.bbox_max_m;
+    const clipped = clipAabbToSectionBox(el.bbox_min_m, el.bbox_max_m, state.sectionBox);
+    if (!clipped) continue;
+    const [cmin, cmax, wasClipped] = clipped;
+    const [x0, y0, z0] = cmin;
+    const [x1, y1, z1] = cmax;
     const pts = [
       [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
       [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
@@ -473,12 +917,12 @@ function render3d() {
     for (const f of faces) {
       const quad = [pts[f[0]], pts[f[1]], pts[f[2]], pts[f[3]]];
       const fd = (quad[0][2] + quad[1][2] + quad[2][2] + quad[3][2]) * 0.25;
-      drawList.push({ el, quad, shade: f[4], depth: fd });
+      drawList.push({ el, quad, shade: f[4], depth: fd, wasClipped });
     }
   }
   drawList.sort((a, b) => a.depth - b.depth);
   for (const item of drawList) {
-    const { el, quad, shade } = item;
+    const { el, quad, shade, wasClipped } = item;
     ctx.beginPath();
     ctx.moveTo(quad[0][0], quad[0][1]);
     ctx.lineTo(quad[1][0], quad[1][1]);
@@ -489,17 +933,52 @@ function render3d() {
     ctx.globalAlpha = el.id === state.selectedId ? 0.95 : 0.72 * shade;
     ctx.fill();
     ctx.globalAlpha = 1.0;
-    ctx.strokeStyle = el.id === state.selectedId ? '#fbbf24' : 'rgba(15,23,42,0.55)';
-    ctx.lineWidth = el.id === state.selectedId ? 1.8 : 0.75;
+    ctx.strokeStyle = el.id === state.selectedId
+      ? '#fbbf24'
+      : (wasClipped ? '#22d3ee' : 'rgba(15,23,42,0.55)');
+    ctx.lineWidth = el.id === state.selectedId ? 1.8 : (wasClipped ? 1.1 : 0.75);
     ctx.stroke();
     state.renderedQuads.push({ id: el.id, quad });
+  }
+
+  if (state.sectionBox && state.sectionBox.enabled) {
+    drawWireBox(ctx, state.sectionBox.min_m, state.sectionBox.max_m, w, h, '#22d3ee');
   }
 
   if (document.getElementById('vis-pc').checked && state.scene.point_cloud_samples_m) {
     ctx.fillStyle = '#38bdf8';
     for (const pt of state.scene.point_cloud_samples_m) {
+      if (!pointInSectionBox(pt, state.sectionBox)) continue;
       const p = projectPoint(pt, w, h);
       ctx.beginPath(); ctx.arc(p[0], p[1], 3, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  // Render live remote collaborator 3D cursors & workset badges
+  if (state.collab && state.collab.presence) {
+    ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    for (const p of state.collab.presence) {
+      if (!p.cursor_m) continue;
+      const proj = projectPoint(p.cursor_m, w, h);
+      ctx.save();
+      ctx.fillStyle = p.color_hex;
+      ctx.strokeStyle = '#0f1318';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(proj[0], proj[1] - 7);
+      ctx.lineTo(proj[0] + 6, proj[1]);
+      ctx.lineTo(proj[0], proj[1] + 7);
+      ctx.lineTo(proj[0] - 6, proj[1]);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      const label = p.user + (p.active_workset ? ' [' + p.active_workset + ']' : '');
+      const tw = ctx.measureText(label).width;
+      ctx.fillStyle = 'rgba(15,19,24,0.85)';
+      ctx.fillRect(proj[0] + 9, proj[1] - 9, tw + 8, 16);
+      ctx.fillStyle = p.color_hex;
+      ctx.fillText(label, proj[0] + 13, proj[1] + 3);
+      ctx.restore();
     }
   }
 }
@@ -508,18 +987,27 @@ function bindEvents() {
   for (const btn of document.querySelectorAll('[data-export-kind]')) {
     btn.addEventListener('click', () => downloadExport(btn.dataset.exportKind, btn.dataset.exportFilename));
   }
+  document.getElementById('btn-undo').addEventListener('click', undoAction);
+  document.getElementById('btn-redo').addEventListener('click', redoAction);
   document.getElementById('btn-sync-cloud').addEventListener('click', syncToCloud);
   document.getElementById('btn-open-auth').addEventListener('click', openAuthModal);
   document.getElementById('btn-auth-cancel').addEventListener('click', closeAuthModal);
   document.getElementById('btn-auth-save').addEventListener('click', saveAuthToken);
   document.getElementById('btn-place-elem').addEventListener('click', addElement);
 
+  document.getElementById('sb-enabled').addEventListener('change', previewSectionBoxLocal);
+  for (const id of ['sb-min-x', 'sb-max-x', 'sb-min-y', 'sb-max-y', 'sb-min-z', 'sb-max-z']) {
+    document.getElementById(id).addEventListener('input', previewSectionBoxLocal);
+  }
+  document.getElementById('btn-sb-apply').addEventListener('click', syncSectionBox);
+  document.getElementById('btn-sb-reset').addEventListener('click', resetSectionBox);
+
   for (const id of ['vis-arch', 'vis-struct', 'vis-mep', 'vis-pc']) {
     document.getElementById(id).addEventListener('change', render3d);
   }
-  document.getElementById('cam-iso').addEventListener('click', () => setCam(-0.68, 0.52));
-  document.getElementById('cam-top').addEventListener('click', () => setCam(0.0, 1.55));
-  document.getElementById('cam-front').addEventListener('click', () => setCam(0.0, 0.02));
+  document.getElementById('cam-iso').addEventListener('click', () => setCam(-0.68, 0.52, '3D Isometric'));
+  document.getElementById('cam-top').addEventListener('click', () => setCam(0.0, 1.55, 'Top Plan'));
+  document.getElementById('cam-front').addEventListener('click', () => setCam(0.0, 0.02, 'Front Elevation'));
   document.getElementById('cam-reset').addEventListener('click', resetCam);
 
   for (const btn of document.querySelectorAll('.tabs button[data-tab]')) {
@@ -532,19 +1020,52 @@ function bindEvents() {
   window.addEventListener('keydown', e => {
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
+      return;
+    }
+    const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      undoAction();
+    } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) {
+      e.preventDefault();
+      redoAction();
     }
   });
 
   const vp = document.getElementById('viewport');
   vp.addEventListener('mousedown', e => {
-    state.drag = { x: e.clientX, y: e.clientY, shift: e.shiftKey, moved: false };
+    const moveElem = e.shiftKey && state.selectedId != null && state.scene
+      ? state.scene.elements.find(el => el.id === state.selectedId)
+      : null;
+    const origMin = moveElem ? moveElem.bbox_min_m.slice() : null;
+    const origMax = moveElem ? moveElem.bbox_max_m.slice() : null;
+    state.drag = { x: e.clientX, y: e.clientY, shift: e.shiftKey, moved: false, moveElem, origMin, origMax };
   });
   window.addEventListener('mousemove', e => {
     if (!state.drag) return;
     const dx = e.clientX - state.drag.x;
     const dy = e.clientY - state.drag.y;
     if (Math.abs(dx) + Math.abs(dy) > 3) state.drag.moved = true;
-    if (state.drag.shift) {
+    if (state.drag.moveElem) {
+      const zoom = Math.max(8, state.cam.zoom);
+      const cy = Math.cos(state.cam.yaw);
+      const sy = Math.sin(state.cam.yaw);
+      const spRaw = Math.sin(state.cam.pitch);
+      const sp = Math.abs(spRaw) < 0.2 ? (spRaw < 0 ? -0.2 : 0.2) : spRaw;
+      const rx = dx / zoom;
+      const ry = dy / (zoom * sp);
+      const wx = rx * cy + ry * sy;
+      const wy = -rx * sy + ry * cy;
+      state.drag.moveElem.bbox_min_m[0] += wx;
+      state.drag.moveElem.bbox_max_m[0] += wx;
+      state.drag.moveElem.bbox_min_m[1] += wy;
+      state.drag.moveElem.bbox_max_m[1] += wy;
+      const editX = document.getElementById('edit-x');
+      const editY = document.getElementById('edit-y');
+      if (editX) editX.value = state.drag.moveElem.bbox_min_m[0].toFixed(2);
+      if (editY) editY.value = state.drag.moveElem.bbox_min_m[1].toFixed(2);
+    } else if (state.drag.shift) {
       state.cam.panX += dx;
       state.cam.panY += dy;
     } else {
@@ -556,7 +1077,24 @@ function bindEvents() {
     render3d();
   });
   window.addEventListener('mouseup', e => {
-    if (state.drag && !state.drag.moved) {
+    if (state.drag && state.drag.moveElem && state.drag.moved) {
+      const el = state.drag.moveElem;
+      const rollbackMin = state.drag.origMin;
+      const rollbackMax = state.drag.origMax;
+      apiJson('/api/studio/elements/' + el.id, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ x_m: el.bbox_min_m[0], y_m: el.bbox_min_m[1] }),
+      }).then(() => refreshAll()).catch(err => {
+        if (rollbackMin && rollbackMax) {
+          el.bbox_min_m = rollbackMin;
+          el.bbox_max_m = rollbackMax;
+          renderProperties();
+          render3d();
+        }
+        setStatus('Move failed: ' + err.message);
+      });
+    } else if (state.drag && !state.drag.moved) {
       const rect = vp.getBoundingClientRect();
       const mx = e.clientX - rect.left;
       const my = e.clientY - rect.top;
@@ -580,4 +1118,9 @@ function bindEvents() {
 }
 
 bindEvents();
-refreshAll();
+refreshAll().then(() => {
+  if (state.token) {
+    connectStudioWs();
+    sendPresenceHeartbeat();
+  }
+});

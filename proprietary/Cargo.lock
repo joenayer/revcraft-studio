@@ -1570,6 +1570,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "revcraft-studio-ui"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "revcraft-cloud-workshare",
+ "revcraft-rvt-writer",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.26.2",
+]
+
+[[package]]
 name = "rhai"
 version = "1.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

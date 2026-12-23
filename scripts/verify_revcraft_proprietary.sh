@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Mechanical guardrails for RevCraft Studio proprietary crates
-# (revcraft-rvt-writer + revcraft-cloud-workshare).
+# (revcraft-rvt-writer + revcraft-cloud-workshare + revcraft-studio-ui).
 # Enforces:
 #   1. Upstream isolation: 0 diff in crates/core, crates/rvt, crates/cowork, root Cargo.toml vs upstream/main
 #   2. Clean-room hygiene: zero binary .rvt/.rfa files committed anywhere in proprietary/ or docs/
