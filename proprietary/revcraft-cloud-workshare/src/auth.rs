@@ -5,6 +5,7 @@
 //! - Scoped API keys stored exclusively as SHA-256 hex digests (never plaintext)
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, RwLock};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -142,11 +143,16 @@ pub struct ApiKeyRecord {
     pub revoked: bool,
 }
 
+/// Authentication configuration for HS256 JWTs, API keys, and federated OIDC/JWKS providers.
+///
+/// Cloning `AuthConfig` clones `jwt_secret` and `api_key_hashes` by value while sharing
+/// `oidc_providers` via `Arc<RwLock<...>>`, so live background JWKS rotations are immediately
+/// visible across all clones without restarting the server.
 #[derive(Debug, Clone)]
 pub struct AuthConfig {
     jwt_secret: Vec<u8>,
     api_key_hashes: BTreeMap<String, ApiKeyRecord>,
-    oidc_providers: BTreeMap<String, OidcProviderConfig>,
+    oidc_providers: Arc<RwLock<BTreeMap<String, OidcProviderConfig>>>,
 }
 
 impl AuthConfig {
@@ -155,7 +161,7 @@ impl AuthConfig {
         if secret.len() < MIN_JWT_SECRET_BYTES {
             return Err(WorkshareError::InvalidInput(format!("JWT secret must be at least {MIN_JWT_SECRET_BYTES} bytes")));
         }
-        Ok(Self { jwt_secret: secret, api_key_hashes: BTreeMap::new(), oidc_providers: BTreeMap::new() })
+        Ok(Self { jwt_secret: secret, api_key_hashes: BTreeMap::new(), oidc_providers: Arc::new(RwLock::new(BTreeMap::new())) })
     }
 
     /// Registers or rotates an enterprise OIDC Identity Provider from an RFC 7517 JWKS JSON document
@@ -167,97 +173,32 @@ impl AuthConfig {
         user_claim: Option<&str>,
         jwks_json: &str,
     ) -> Result<usize, WorkshareError> {
-        let issuer = issuer.into().trim().to_string();
-        let audience = audience.into().trim().to_string();
-        if issuer.is_empty() || issuer == JWT_ISSUER {
-            return Err(WorkshareError::InvalidInput("OIDC issuer must be non-empty and distinct from internal issuer".to_string()));
-        }
-        if audience.is_empty() {
-            return Err(WorkshareError::InvalidInput("OIDC audience must be non-empty".to_string()));
-        }
-        let claim = user_claim.unwrap_or("sub").trim().to_string();
-        if !matches!(claim.as_str(), "sub" | "email" | "preferred_username") {
-            return Err(WorkshareError::InvalidInput(format!(
-                "unsupported OIDC user_claim `{claim}` (expected sub, email, or preferred_username)"
-            )));
-        }
-        let doc: JwksDocument =
-            serde_json::from_str(jwks_json).map_err(|e| WorkshareError::InvalidInput(format!("invalid JWKS JSON: {e}")))?;
-        let mut keys = BTreeMap::new();
-        for entry in doc.keys {
-            if let Some(u) = entry.key_use.as_deref()
-                && u != "sig"
-            {
-                continue;
-            }
-            let Some(kid) = entry.kid.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            if keys.contains_key(kid) {
-                return Err(WorkshareError::InvalidInput(format!("duplicate JWKS kid `{kid}`")));
-            }
-            match entry.kty.as_str() {
-                "RSA" => {
-                    if let Some(alg) = entry.alg.as_deref()
-                        && alg != "RS256"
-                    {
-                        continue;
-                    }
-                    let (Some(n_b64), Some(e_b64)) = (entry.n.as_deref(), entry.e.as_deref()) else {
-                        return Err(WorkshareError::InvalidInput(format!("RSA JWK `{kid}` missing n/e")));
-                    };
-                    let n_raw = URL_SAFE_NO_PAD
-                        .decode(n_b64)
-                        .map_err(|_| WorkshareError::InvalidInput(format!("RSA JWK `{kid}` invalid base64url n")))?;
-                    let e_raw = URL_SAFE_NO_PAD
-                        .decode(e_b64)
-                        .map_err(|_| WorkshareError::InvalidInput(format!("RSA JWK `{kid}` invalid base64url e")))?;
-                    let n_trimmed = n_raw.iter().skip_while(|&&b| b == 0).copied().collect::<Vec<u8>>();
-                    let e_trimmed = e_raw.iter().skip_while(|&&b| b == 0).copied().collect::<Vec<u8>>();
-                    if n_trimmed.len() < MIN_RSA_MODULUS_BYTES {
-                        return Err(WorkshareError::InvalidInput(format!("RSA JWK `{kid}` modulus must be >= 2048 bits")));
-                    }
-                    let valid_exp = !e_trimmed.is_empty()
-                        && (e_trimmed.len() > 1 || e_trimmed[0] >= 3)
-                        && e_trimmed.last().is_some_and(|&b| b & 1 == 1);
-                    if !valid_exp {
-                        return Err(WorkshareError::InvalidInput(format!("RSA JWK `{kid}` exponent must be odd and >= 3")));
-                    }
-                    keys.insert(kid.to_string(), JwkPublicKey::Rsa { n: n_trimmed, e: e_trimmed });
-                }
-                "EC" => {
-                    if let Some(alg) = entry.alg.as_deref()
-                        && alg != "ES256"
-                    {
-                        continue;
-                    }
-                    if entry.crv.as_deref() != Some("P-256") {
-                        continue;
-                    }
-                    let (Some(x_b64), Some(y_b64)) = (entry.x.as_deref(), entry.y.as_deref()) else {
-                        return Err(WorkshareError::InvalidInput(format!("EC JWK `{kid}` missing x/y")));
-                    };
-                    let x_raw = URL_SAFE_NO_PAD
-                        .decode(x_b64)
-                        .map_err(|_| WorkshareError::InvalidInput(format!("EC JWK `{kid}` invalid base64url x")))?;
-                    let y_raw = URL_SAFE_NO_PAD
-                        .decode(y_b64)
-                        .map_err(|_| WorkshareError::InvalidInput(format!("EC JWK `{kid}` invalid base64url y")))?;
-                    let x: [u8; 32] =
-                        x_raw.try_into().map_err(|_| WorkshareError::InvalidInput(format!("EC JWK `{kid}` x must be 32 bytes")))?;
-                    let y: [u8; 32] =
-                        y_raw.try_into().map_err(|_| WorkshareError::InvalidInput(format!("EC JWK `{kid}` y must be 32 bytes")))?;
-                    keys.insert(kid.to_string(), JwkPublicKey::EcP256 { x, y });
-                }
-                _ => {}
-            }
-        }
-        if keys.is_empty() {
-            return Err(WorkshareError::InvalidInput("JWKS contains no supported RS256/ES256 signing keys with kid".to_string()));
-        }
-        let count = keys.len();
-        self.oidc_providers.insert(issuer.clone(), OidcProviderConfig { issuer, audience, user_claim: claim, keys });
+        self.rotate_oidc_provider_jwks_json(issuer, audience, user_claim, jwks_json)
+    }
+
+    /// Atomically validates and installs/rotates an enterprise OIDC Identity Provider's JWKS keys
+    /// behind an interior `RwLock` so live servers and WebSocket sessions pick up rotated keys
+    /// with zero downtime. Fails closed without modifying existing keys if validation fails.
+    pub fn rotate_oidc_provider_jwks_json(
+        &self,
+        issuer: impl Into<String>,
+        audience: impl Into<String>,
+        user_claim: Option<&str>,
+        jwks_json: &str,
+    ) -> Result<usize, WorkshareError> {
+        let provider = parse_oidc_provider_jwks_json(issuer, audience, user_claim, jwks_json)?;
+        let count = provider.keys.len();
+        let mut guard = self.oidc_providers.write().map_err(|_| WorkshareError::Persistence("OIDC provider lock poisoned".to_string()))?;
+        guard.insert(provider.issuer.clone(), provider);
         Ok(count)
+    }
+
+    /// Returns the currently loaded `kid` list for an OIDC issuer (empty if unknown).
+    pub fn oidc_provider_kids(&self, issuer: &str) -> Vec<String> {
+        let Ok(guard) = self.oidc_providers.read() else {
+            return Vec::new();
+        };
+        guard.get(issuer).map(|p| p.keys.keys().cloned().collect()).unwrap_or_default()
     }
 
     /// Registers a raw API key by storing only its SHA-256 digest.
@@ -377,18 +318,25 @@ impl AuthConfig {
                     .map_err(|_| WorkshareError::Unauthenticated("invalid OIDC JWT claims encoding".to_string()))?;
                 let claims: OidcClaims = serde_json::from_slice(&claims_bytes)
                     .map_err(|_| WorkshareError::Unauthenticated("invalid OIDC JWT claims JSON".to_string()))?;
-                let provider = self
-                    .oidc_providers
-                    .get(&claims.iss)
-                    .ok_or_else(|| WorkshareError::Unauthenticated("untrusted OIDC issuer".to_string()))?;
-                let jwk = provider.keys.get(kid).ok_or_else(|| WorkshareError::Unauthenticated("unknown OIDC JWKS kid".to_string()))?;
+                let (provider_audience, provider_user_claim, jwk) = {
+                    let guard =
+                        self.oidc_providers.read().map_err(|_| WorkshareError::Persistence("OIDC provider lock poisoned".to_string()))?;
+                    let provider =
+                        guard.get(&claims.iss).ok_or_else(|| WorkshareError::Unauthenticated("untrusted OIDC issuer".to_string()))?;
+                    let jwk = provider
+                        .keys
+                        .get(kid)
+                        .cloned()
+                        .ok_or_else(|| WorkshareError::Unauthenticated("unknown OIDC JWKS kid".to_string()))?;
+                    (provider.audience.clone(), provider.user_claim.clone(), jwk)
+                };
 
                 let sig_bytes = URL_SAFE_NO_PAD
                     .decode(parts[2])
                     .map_err(|_| WorkshareError::Unauthenticated("invalid OIDC JWT signature encoding".to_string()))?;
                 let signing_input = format!("{}.{}", parts[0], parts[1]);
 
-                match (header.alg.as_str(), jwk) {
+                match (header.alg.as_str(), &jwk) {
                     ("RS256", JwkPublicKey::Rsa { n, e }) => {
                         let rsa = signature::RsaPublicKeyComponents { n: n.as_slice(), e: e.as_slice() };
                         rsa.verify(&signature::RSA_PKCS1_2048_8192_SHA256, signing_input.as_bytes(), &sig_bytes)
@@ -409,7 +357,7 @@ impl AuthConfig {
                     }
                 }
 
-                if !claims.aud.contains(&provider.audience) {
+                if !claims.aud.contains(&provider_audience) {
                     return Err(WorkshareError::Unauthenticated("invalid OIDC JWT audience".to_string()));
                 }
                 if claims.exp <= now_s {
@@ -425,7 +373,7 @@ impl AuthConfig {
                 {
                     return Err(WorkshareError::Unauthenticated("OIDC JWT issued in the future".to_string()));
                 }
-                let user = match provider.user_claim.as_str() {
+                let user = match provider_user_claim.as_str() {
                     "email" => claims.email.unwrap_or_default(),
                     "preferred_username" => claims.preferred_username.unwrap_or_default(),
                     _ => claims.sub,
@@ -490,6 +438,101 @@ impl AuthConfig {
         }
         Err(WorkshareError::Unauthenticated("missing Authorization or X-API-Key header".to_string()))
     }
+}
+
+fn parse_oidc_provider_jwks_json(
+    issuer: impl Into<String>,
+    audience: impl Into<String>,
+    user_claim: Option<&str>,
+    jwks_json: &str,
+) -> Result<OidcProviderConfig, WorkshareError> {
+    let issuer = issuer.into().trim().to_string();
+    let audience = audience.into().trim().to_string();
+    if issuer.is_empty() || issuer == JWT_ISSUER {
+        return Err(WorkshareError::InvalidInput("OIDC issuer must be non-empty and distinct from internal issuer".to_string()));
+    }
+    if audience.is_empty() {
+        return Err(WorkshareError::InvalidInput("OIDC audience must be non-empty".to_string()));
+    }
+    let claim = user_claim.unwrap_or("sub").trim().to_string();
+    if !matches!(claim.as_str(), "sub" | "email" | "preferred_username") {
+        return Err(WorkshareError::InvalidInput(format!(
+            "unsupported OIDC user_claim `{claim}` (expected sub, email, or preferred_username)"
+        )));
+    }
+    let doc: JwksDocument = serde_json::from_str(jwks_json).map_err(|e| WorkshareError::InvalidInput(format!("invalid JWKS JSON: {e}")))?;
+    let mut keys = BTreeMap::new();
+    for entry in doc.keys {
+        if let Some(u) = entry.key_use.as_deref()
+            && u != "sig"
+        {
+            continue;
+        }
+        let Some(kid) = entry.kid.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if keys.contains_key(kid) {
+            return Err(WorkshareError::InvalidInput(format!("duplicate JWKS kid `{kid}`")));
+        }
+        match entry.kty.as_str() {
+            "RSA" => {
+                if let Some(alg) = entry.alg.as_deref()
+                    && alg != "RS256"
+                {
+                    continue;
+                }
+                let (Some(n_b64), Some(e_b64)) = (entry.n.as_deref(), entry.e.as_deref()) else {
+                    return Err(WorkshareError::InvalidInput(format!("RSA JWK `{kid}` missing n/e")));
+                };
+                let n_raw = URL_SAFE_NO_PAD
+                    .decode(n_b64)
+                    .map_err(|_| WorkshareError::InvalidInput(format!("RSA JWK `{kid}` invalid base64url n")))?;
+                let e_raw = URL_SAFE_NO_PAD
+                    .decode(e_b64)
+                    .map_err(|_| WorkshareError::InvalidInput(format!("RSA JWK `{kid}` invalid base64url e")))?;
+                let n_trimmed = n_raw.iter().skip_while(|&&b| b == 0).copied().collect::<Vec<u8>>();
+                let e_trimmed = e_raw.iter().skip_while(|&&b| b == 0).copied().collect::<Vec<u8>>();
+                if n_trimmed.len() < MIN_RSA_MODULUS_BYTES {
+                    return Err(WorkshareError::InvalidInput(format!("RSA JWK `{kid}` modulus must be >= 2048 bits")));
+                }
+                let valid_exp =
+                    !e_trimmed.is_empty() && (e_trimmed.len() > 1 || e_trimmed[0] >= 3) && e_trimmed.last().is_some_and(|&b| b & 1 == 1);
+                if !valid_exp {
+                    return Err(WorkshareError::InvalidInput(format!("RSA JWK `{kid}` exponent must be odd and >= 3")));
+                }
+                keys.insert(kid.to_string(), JwkPublicKey::Rsa { n: n_trimmed, e: e_trimmed });
+            }
+            "EC" => {
+                if let Some(alg) = entry.alg.as_deref()
+                    && alg != "ES256"
+                {
+                    continue;
+                }
+                if entry.crv.as_deref() != Some("P-256") {
+                    continue;
+                }
+                let (Some(x_b64), Some(y_b64)) = (entry.x.as_deref(), entry.y.as_deref()) else {
+                    return Err(WorkshareError::InvalidInput(format!("EC JWK `{kid}` missing x/y")));
+                };
+                let x_raw = URL_SAFE_NO_PAD
+                    .decode(x_b64)
+                    .map_err(|_| WorkshareError::InvalidInput(format!("EC JWK `{kid}` invalid base64url x")))?;
+                let y_raw = URL_SAFE_NO_PAD
+                    .decode(y_b64)
+                    .map_err(|_| WorkshareError::InvalidInput(format!("EC JWK `{kid}` invalid base64url y")))?;
+                let x: [u8; 32] =
+                    x_raw.try_into().map_err(|_| WorkshareError::InvalidInput(format!("EC JWK `{kid}` x must be 32 bytes")))?;
+                let y: [u8; 32] =
+                    y_raw.try_into().map_err(|_| WorkshareError::InvalidInput(format!("EC JWK `{kid}` y must be 32 bytes")))?;
+                keys.insert(kid.to_string(), JwkPublicKey::EcP256 { x, y });
+            }
+            _ => {}
+        }
+    }
+    if keys.is_empty() {
+        return Err(WorkshareError::InvalidInput("JWKS contains no supported RS256/ES256 signing keys with kid".to_string()));
+    }
+    Ok(OidcProviderConfig { issuer, audience, user_claim: claim, keys })
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

@@ -14,6 +14,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use revcraft_cloud_workshare::auth::AuthConfig;
 use revcraft_cloud_workshare::blob_store::SnapshotBlobStore;
+use revcraft_cloud_workshare::oidc_discovery::{
+    DEFAULT_OIDC_REFRESH_SECS, MAX_OIDC_REFRESH_SECS, MIN_OIDC_REFRESH_SECS, OidcJwksRefresher, RemoteOidcSource,
+};
 use revcraft_cloud_workshare::server::{WorkshareServerState, build_router};
 use revcraft_cloud_workshare::sqlite_store::SqliteWorkshareStore;
 
@@ -44,10 +47,14 @@ fn usage() -> &'static str {
        --ttl-s <seconds>           Token TTL for --issue-token (default: 3600)\n\
        --project <project_id>      Optional project scope for --issue-token (repeatable)\n\
        -h, --help                  Show this help\n\n\
-     OPTIONAL ENTERPRISE OIDC/JWKS ENV VARS (RS256 & ES256 SSO; REVCRAFT_JWT_SECRET remains mandatory):\n\
+     OPTIONAL ENTERPRISE OIDC/JWKS ENV VARS (RS256 & ES256 SSO; REVCRAFT_JWT_SECRET remains mandatory;\n\
+       set exactly ONE of JWKS_JSON, DISCOVERY_URL, or JWKS_URL):\n\
        REVCRAFT_OIDC_ISSUER        Expected OIDC `iss` claim (e.g. https://login.microsoftonline.com/.../v2.0)\n\
        REVCRAFT_OIDC_AUDIENCE      Expected OIDC `aud` claim (client/app ID)\n\
-       REVCRAFT_OIDC_JWKS_JSON     Static JWKS JSON document containing RSA/EC P-256 public keys\n\
+       REVCRAFT_OIDC_JWKS_JSON     Static JWKS JSON document\n\
+       REVCRAFT_OIDC_DISCOVERY_URL Live HTTPS /.well-known/openid-configuration URL (auto-discovers jwks_uri)\n\
+       REVCRAFT_OIDC_JWKS_URL      Live HTTPS JWKS endpoint URL (direct fetch without discovery)\n\
+       REVCRAFT_OIDC_REFRESH_SECS  Optional background JWKS refresh interval (30..=86400, default: 300)\n\
        REVCRAFT_OIDC_USER_CLAIM    Optional claim mapped to username (sub|email|preferred_username, default: sub)\n"
 }
 
@@ -195,11 +202,28 @@ async fn main() -> ExitCode {
     let oidc_iss = std::env::var("REVCRAFT_OIDC_ISSUER").ok().filter(|s| !s.trim().is_empty());
     let oidc_aud = std::env::var("REVCRAFT_OIDC_AUDIENCE").ok().filter(|s| !s.trim().is_empty());
     let oidc_jwks = std::env::var("REVCRAFT_OIDC_JWKS_JSON").ok().filter(|s| !s.trim().is_empty());
+    let oidc_discovery_url = std::env::var("REVCRAFT_OIDC_DISCOVERY_URL").ok().filter(|s| !s.trim().is_empty());
+    let oidc_jwks_url = std::env::var("REVCRAFT_OIDC_JWKS_URL").ok().filter(|s| !s.trim().is_empty());
+    let oidc_refresh_secs = std::env::var("REVCRAFT_OIDC_REFRESH_SECS").ok().filter(|s| !s.trim().is_empty());
     let oidc_claim = std::env::var("REVCRAFT_OIDC_USER_CLAIM").ok().filter(|s| !s.trim().is_empty());
-    if let Err(e) = configure_oidc_from_env(&mut auth, oidc_iss, oidc_aud, oidc_jwks, oidc_claim) {
-        eprintln!("error: {e}");
-        return ExitCode::from(2);
-    }
+    let oidc_mode = match configure_oidc_from_env(
+        &mut auth,
+        OidcEnvVars {
+            issuer: oidc_iss,
+            audience: oidc_aud,
+            jwks_json: oidc_jwks,
+            discovery_url: oidc_discovery_url,
+            jwks_url: oidc_jwks_url,
+            refresh_secs: oidc_refresh_secs,
+            user_claim: oidc_claim,
+        },
+    ) {
+        Ok(mode) => mode,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
 
     let store = match SqliteWorkshareStore::open(&cfg.db) {
         Ok(s) => s,
@@ -222,6 +246,24 @@ async fn main() -> ExitCode {
         WorkshareServerState::new(store, auth)
     };
 
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let oidc_refresh_handle = if let OidcEnvMode::Remote(remote_source) = oidc_mode {
+        let mut refresher = match OidcJwksRefresher::new(remote_source, state.auth.clone()) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("error: invalid remote OIDC configuration: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        if let Err(e) = refresher.bootstrap().await {
+            eprintln!("error: initial OIDC discovery/JWKS bootstrap failed: {e}");
+            return ExitCode::from(2);
+        }
+        Some(refresher.spawn_background_refresh(shutdown_rx))
+    } else {
+        None
+    };
+
     let app = build_router(state);
     let listener = match tokio::net::TcpListener::bind(cfg.bind).await {
         Ok(l) => l,
@@ -234,7 +276,7 @@ async fn main() -> ExitCode {
     let actual_addr = listener.local_addr().unwrap_or(cfg.bind);
     eprintln!("revcraft-cloud-server listening on http://{actual_addr} (db={:?}, blobs={:?})", cfg.db, cfg.blobs_dir);
 
-    let shutdown = async {
+    let shutdown = async move {
         #[cfg(unix)]
         {
             match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
@@ -253,35 +295,107 @@ async fn main() -> ExitCode {
         {
             let _ = tokio::signal::ctrl_c().await;
         }
+        let _ = shutdown_tx.send(true);
         eprintln!("revcraft-cloud-server shutting down cleanly");
     };
 
-    if let Err(e) = axum::serve(listener, app).with_graceful_shutdown(shutdown).await {
+    let serve_res = axum::serve(listener, app).with_graceful_shutdown(shutdown).await;
+    if let Some(handle) = oidc_refresh_handle {
+        let _ = handle.await;
+    }
+    if let Err(e) = serve_res {
         eprintln!("error: server exited with error: {e}");
         return ExitCode::from(1);
     }
     ExitCode::SUCCESS
 }
 
-fn configure_oidc_from_env(
-    auth: &mut AuthConfig,
-    oidc_iss: Option<String>,
-    oidc_aud: Option<String>,
-    oidc_jwks: Option<String>,
-    oidc_claim: Option<String>,
-) -> Result<bool, String> {
-    match (oidc_iss, oidc_aud, oidc_jwks, oidc_claim) {
-        (Some(iss), Some(aud), Some(jwks), claim) => {
-            auth.add_oidc_provider_jwks_json(iss, aud, claim.as_deref(), &jwks)
-                .map_err(|e| format!("invalid OIDC/JWKS configuration: {e}"))?;
-            Ok(true)
-        }
-        (None, None, None, None) => Ok(false),
-        _ => {
-            Err("partial OIDC configuration; set all of REVCRAFT_OIDC_ISSUER, REVCRAFT_OIDC_AUDIENCE, and REVCRAFT_OIDC_JWKS_JSON"
-                .to_string())
-        }
+#[derive(Default)]
+struct OidcEnvVars {
+    issuer: Option<String>,
+    audience: Option<String>,
+    jwks_json: Option<String>,
+    discovery_url: Option<String>,
+    jwks_url: Option<String>,
+    refresh_secs: Option<String>,
+    user_claim: Option<String>,
+}
+
+enum OidcEnvMode {
+    Disabled,
+    Static,
+    Remote(RemoteOidcSource),
+}
+
+fn configure_oidc_from_env(auth: &mut AuthConfig, env: OidcEnvVars) -> Result<OidcEnvMode, String> {
+    let any_set = env.issuer.is_some()
+        || env.audience.is_some()
+        || env.jwks_json.is_some()
+        || env.discovery_url.is_some()
+        || env.jwks_url.is_some()
+        || env.refresh_secs.is_some()
+        || env.user_claim.is_some();
+    if !any_set {
+        return Ok(OidcEnvMode::Disabled);
     }
+
+    let Some(iss) = env.issuer else {
+        return Err("partial OIDC configuration; REVCRAFT_OIDC_ISSUER is required".to_string());
+    };
+    let Some(aud) = env.audience else {
+        return Err("partial OIDC configuration; REVCRAFT_OIDC_AUDIENCE is required".to_string());
+    };
+
+    let source_count =
+        usize::from(env.jwks_json.is_some()) + usize::from(env.discovery_url.is_some()) + usize::from(env.jwks_url.is_some());
+    if source_count == 0 {
+        return Err(
+            "partial OIDC configuration; set exactly one of REVCRAFT_OIDC_JWKS_JSON, REVCRAFT_OIDC_DISCOVERY_URL, or REVCRAFT_OIDC_JWKS_URL"
+                .to_string(),
+        );
+    }
+    if source_count > 1 {
+        return Err(
+            "conflicting OIDC configuration; set only one of REVCRAFT_OIDC_JWKS_JSON, REVCRAFT_OIDC_DISCOVERY_URL, or REVCRAFT_OIDC_JWKS_URL"
+                .to_string(),
+        );
+    }
+
+    if let Some(jwks) = env.jwks_json {
+        if env.refresh_secs.is_some() {
+            return Err("REVCRAFT_OIDC_REFRESH_SECS is only valid with REVCRAFT_OIDC_DISCOVERY_URL or REVCRAFT_OIDC_JWKS_URL".to_string());
+        }
+        auth.add_oidc_provider_jwks_json(iss, aud, env.user_claim.as_deref(), &jwks)
+            .map_err(|e| format!("invalid OIDC/JWKS configuration: {e}"))?;
+        return Ok(OidcEnvMode::Static);
+    }
+
+    let refresh_interval_s = match env.refresh_secs {
+        Some(raw) => {
+            let parsed =
+                raw.trim().parse::<u64>().map_err(|_| format!("invalid REVCRAFT_OIDC_REFRESH_SECS `{raw}` (expected integer seconds)"))?;
+            if !(MIN_OIDC_REFRESH_SECS..=MAX_OIDC_REFRESH_SECS).contains(&parsed) {
+                return Err(format!("REVCRAFT_OIDC_REFRESH_SECS must be within {MIN_OIDC_REFRESH_SECS}..={MAX_OIDC_REFRESH_SECS}"));
+            }
+            parsed
+        }
+        None => DEFAULT_OIDC_REFRESH_SECS,
+    };
+
+    let remote = RemoteOidcSource {
+        issuer: iss,
+        audience: aud,
+        user_claim: env.user_claim,
+        discovery_url: env.discovery_url,
+        jwks_url: env.jwks_url,
+        refresh_interval_s,
+        allow_loopback_http: false,
+        tls_config: None,
+    };
+    // Validate syntax/SSRF eagerly before returning Remote mode.
+    let probe_auth = std::sync::Arc::new(auth.clone());
+    OidcJwksRefresher::new(remote.clone(), probe_auth).map_err(|e| format!("invalid remote OIDC configuration: {e}"))?;
+    Ok(OidcEnvMode::Remote(remote))
 }
 
 #[cfg(test)]
@@ -291,21 +405,135 @@ mod tests {
     #[test]
     fn configure_oidc_from_env_fails_closed_on_partial_or_invalid_config() {
         let mut auth = AuthConfig::new(b"0123456789abcdef0123456789abcdef".to_vec()).unwrap();
-        assert!(!configure_oidc_from_env(&mut auth, None, None, None, None).unwrap());
-        // Stray REVCRAFT_OIDC_USER_CLAIM without issuer/audience/jwks must fail closed.
-        assert!(configure_oidc_from_env(&mut auth, None, None, None, Some("email".into())).is_err());
-        // Partial issuer without jwks must fail closed.
-        assert!(configure_oidc_from_env(&mut auth, Some("https://idp.example".into()), Some("app".into()), None, None).is_err());
-        // Invalid JWKS must fail closed.
+        assert!(matches!(configure_oidc_from_env(&mut auth, OidcEnvVars::default()).unwrap(), OidcEnvMode::Disabled));
+        // Stray REVCRAFT_OIDC_USER_CLAIM or REFRESH_SECS without issuer/audience must fail closed.
+        assert!(configure_oidc_from_env(&mut auth, OidcEnvVars { user_claim: Some("email".into()), ..Default::default() }).is_err());
+        assert!(configure_oidc_from_env(&mut auth, OidcEnvVars { refresh_secs: Some("60".into()), ..Default::default() }).is_err());
+        // Partial issuer+audience without JWKS/discovery source must fail closed.
         assert!(
             configure_oidc_from_env(
                 &mut auth,
-                Some("https://idp.example".into()),
-                Some("app".into()),
-                Some("{\"keys\":[]}".into()),
-                Some("email".into()),
+                OidcEnvVars { issuer: Some("https://idp.example".into()), audience: Some("app".into()), ..Default::default() }
             )
             .is_err()
         );
+        // Conflicting static + remote sources must fail closed.
+        assert!(
+            configure_oidc_from_env(
+                &mut auth,
+                OidcEnvVars {
+                    issuer: Some("https://idp.example".into()),
+                    audience: Some("app".into()),
+                    jwks_json: Some("{\"keys\":[]}".into()),
+                    discovery_url: Some("https://idp.example/.well-known/openid-configuration".into()),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        // Conflicting discovery_url + jwks_url must fail closed.
+        assert!(
+            configure_oidc_from_env(
+                &mut auth,
+                OidcEnvVars {
+                    issuer: Some("https://idp.example".into()),
+                    audience: Some("app".into()),
+                    discovery_url: Some("https://idp.example/.well-known/openid-configuration".into()),
+                    jwks_url: Some("https://idp.example/keys".into()),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        // REFRESH_SECS paired with static JWKS_JSON must fail closed.
+        assert!(
+            configure_oidc_from_env(
+                &mut auth,
+                OidcEnvVars {
+                    issuer: Some("https://idp.example".into()),
+                    audience: Some("app".into()),
+                    jwks_json: Some("{\"keys\":[]}".into()),
+                    refresh_secs: Some("60".into()),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        // Out-of-range REFRESH_SECS (< 30, > 86400) and non-numeric must fail closed.
+        for bad_refresh in ["5", "86401", "abc"] {
+            assert!(
+                configure_oidc_from_env(
+                    &mut auth,
+                    OidcEnvVars {
+                        issuer: Some("https://idp.example".into()),
+                        audience: Some("app".into()),
+                        discovery_url: Some("https://idp.example/.well-known/openid-configuration".into()),
+                        refresh_secs: Some(bad_refresh.into()),
+                        ..Default::default()
+                    }
+                )
+                .is_err(),
+                "expected error for REVCRAFT_OIDC_REFRESH_SECS={bad_refresh}"
+            );
+        }
+        // SSRF private/HTTP discovery URL must fail closed.
+        assert!(
+            configure_oidc_from_env(
+                &mut auth,
+                OidcEnvVars {
+                    issuer: Some("https://idp.example".into()),
+                    audience: Some("app".into()),
+                    discovery_url: Some("http://169.254.169.254/latest/meta-data".into()),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        // Valid remote discovery config succeeds.
+        assert!(matches!(
+            configure_oidc_from_env(
+                &mut auth,
+                OidcEnvVars {
+                    issuer: Some("https://idp.example".into()),
+                    audience: Some("app".into()),
+                    discovery_url: Some("https://idp.example/.well-known/openid-configuration".into()),
+                    refresh_secs: Some("120".into()),
+                    user_claim: Some("email".into()),
+                    ..Default::default()
+                }
+            )
+            .unwrap(),
+            OidcEnvMode::Remote(_)
+        ));
+        // Valid direct remote JWKS URL config succeeds.
+        assert!(matches!(
+            configure_oidc_from_env(
+                &mut auth,
+                OidcEnvVars {
+                    issuer: Some("https://idp.example".into()),
+                    audience: Some("app".into()),
+                    jwks_url: Some("https://idp.example/oauth2/v1/keys".into()),
+                    refresh_secs: Some("86400".into()),
+                    ..Default::default()
+                }
+            )
+            .unwrap(),
+            OidcEnvMode::Remote(_)
+        ));
+        // Valid static JWKS JSON config succeeds.
+        let valid_static_jwks = r#"{"keys":[{"kty":"EC","crv":"P-256","use":"sig","alg":"ES256","kid":"s1","x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU","y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}]}"#;
+        assert!(matches!(
+            configure_oidc_from_env(
+                &mut auth,
+                OidcEnvVars {
+                    issuer: Some("https://idp.example".into()),
+                    audience: Some("app".into()),
+                    jwks_json: Some(valid_static_jwks.into()),
+                    ..Default::default()
+                }
+            )
+            .unwrap(),
+            OidcEnvMode::Static
+        ));
     }
 }

@@ -161,6 +161,10 @@ impl WebhookTlsConfig {
         Self::from_root_store(roots)
     }
 
+    pub(crate) fn client_config(&self) -> Arc<ClientConfig> {
+        self.client_config.clone()
+    }
+
     fn from_root_store(roots: RootCertStore) -> Result<Self, WorkshareError> {
         #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());

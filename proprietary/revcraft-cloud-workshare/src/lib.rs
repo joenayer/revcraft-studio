@@ -13,6 +13,7 @@ pub mod auth;
 pub mod bcf_zip;
 pub mod blob_store;
 pub mod client;
+pub mod oidc_discovery;
 pub mod phase4;
 pub mod phase5;
 pub mod phase6;
@@ -3963,10 +3964,11 @@ mod tests {
         let err_nbf = auth.verify_jwt(&future_nbf, now_s).unwrap_err();
         assert!(matches!(&err_nbf, WorkshareError::Unauthenticated(m) if m.contains("not yet valid")), "got {err_nbf:?}");
 
-        // Adversarial 6: tampered ES256 signature rejected.
-        let mut tampered = tok1.clone();
-        tampered.pop();
-        tampered.push(if tok1.ends_with('A') { 'B' } else { 'A' });
+        // Adversarial 6: tampered ES256 signature rejected (flip bit 0 of decoded signature bytes).
+        let parts: Vec<&str> = tok1.split('.').collect();
+        let mut sig_bytes = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();
+        sig_bytes[0] ^= 0x01;
+        let tampered = format!("{}.{}.{}", parts[0], parts[1], URL_SAFE_NO_PAD.encode(&sig_bytes));
         let err_tamper = auth.verify_jwt(&tampered, now_s).unwrap_err();
         assert!(
             matches!(&err_tamper, WorkshareError::Unauthenticated(m) if m.contains("invalid ES256 OIDC signature")),
@@ -4252,6 +4254,488 @@ mod tests {
                 resp_str.lines().next().unwrap_or("")
             );
         }
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn phase8_live_https_oidc_discovery_etag_304_and_zero_downtime_key_rotation_e2e() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use ring::rand::SystemRandom;
+        use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::sync::RwLock;
+
+        use crate::auth::AuthConfig;
+        use crate::client::WorkshareClient;
+        use crate::oidc_discovery::{
+            JwksRefreshOutcome, OidcJwksRefresher, RemoteOidcSource, default_discovery_url_for_issuer, parse_cache_control_max_age,
+        };
+        use crate::server::{WorkshareServerState, build_router};
+        use crate::sqlite_store::SqliteWorkshareStore;
+        use crate::webhook_worker::WebhookTlsConfig;
+
+        assert_eq!(
+            default_discovery_url_for_issuer("https://idp.example.com/tenant/"),
+            "https://idp.example.com/tenant/.well-known/openid-configuration"
+        );
+        assert_eq!(parse_cache_control_max_age("public, max-age=120, must-revalidate"), Some(120));
+        assert_eq!(parse_cache_control_max_age("max-age=5"), Some(30)); // clamped to MIN_OIDC_REFRESH_SECS
+        assert_eq!(parse_cache_control_max_age("max-age=999999"), Some(86_400)); // clamped to MAX_OIDC_REFRESH_SECS
+        assert_eq!(parse_cache_control_max_age("no-cache"), None);
+
+        // Generate two ES256 keypairs (kid-1 -> rotated kid-2).
+        let rng = SystemRandom::new();
+        let pkcs8_1 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let kp1 = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8_1.as_ref(), &rng).unwrap();
+        let pkcs8_2 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let kp2 = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8_2.as_ref(), &rng).unwrap();
+
+        let make_es_jwk = |kp: &EcdsaKeyPair, kid: &str| {
+            let pub_bytes = kp.public_key().as_ref();
+            serde_json::json!({
+                "kty": "EC",
+                "crv": "P-256",
+                "use": "sig",
+                "alg": "ES256",
+                "kid": kid,
+                "x": URL_SAFE_NO_PAD.encode(&pub_bytes[1..33]),
+                "y": URL_SAFE_NO_PAD.encode(&pub_bytes[33..65]),
+            })
+        };
+        let sign_es256 = |kp: &EcdsaKeyPair, kid: &str, claims: serde_json::Value| -> String {
+            let hdr = serde_json::json!({ "alg": "ES256", "typ": "JWT", "kid": kid });
+            let h_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&hdr).unwrap());
+            let c_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
+            let input = format!("{h_b64}.{c_b64}");
+            let sig = kp.sign(&rng, input.as_bytes()).unwrap();
+            format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref()))
+        };
+
+        let jwks_v1 = serde_json::json!({ "keys": [make_es_jwk(&kp1, "k1")] }).to_string();
+        let jwks_v2 = serde_json::json!({ "keys": [make_es_jwk(&kp2, "k2")] }).to_string();
+
+        // Self-signed TLS cert for 127.0.0.1 mock OIDC IdP.
+        let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
+        let cert_der = cert.cert.der().to_vec();
+        let key_der = cert.key_pair.serialize_der();
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let tls_server_cfg = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![rustls_pki_types::CertificateDer::from(cert_der.clone())],
+                rustls_pki_types::PrivateKeyDer::Pkcs8(rustls_pki_types::PrivatePkcs8KeyDer::from(key_der)),
+            )
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_server_cfg));
+
+        let idp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let idp_addr = idp_listener.local_addr().unwrap();
+        let issuer = format!("https://127.0.0.1:{}", idp_addr.port());
+        let discovery_url = default_discovery_url_for_issuer(&issuer);
+        let jwks_url = format!("{issuer}/jwks.json");
+
+        // Shared mutable mock IdP state: (etag, jwks_body, fail_mode).
+        let idp_state = Arc::new(RwLock::new((String::from("\"etag-v1\""), jwks_v1.clone(), false)));
+        let jwks_fetches = Arc::new(AtomicUsize::new(0));
+        let idp_state_srv = idp_state.clone();
+        let jwks_fetches_srv = jwks_fetches.clone();
+        let issuer_srv = issuer.clone();
+        let jwks_url_srv = jwks_url.clone();
+
+        let idp_srv = tokio::spawn(async move {
+            while let Ok((tcp, _)) = idp_listener.accept().await {
+                let acc = acceptor.clone();
+                let st = idp_state_srv.clone();
+                let fetches = jwks_fetches_srv.clone();
+                let iss = issuer_srv.clone();
+                let jurl = jwks_url_srv.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acc.accept(tcp).await else {
+                        return;
+                    };
+                    let mut buf = vec![0u8; 4096];
+                    let n = tls.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
+                    let inm = req.lines().find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.trim().eq_ignore_ascii_case("if-none-match").then(|| v.trim().to_string())
+                    });
+
+                    let response = if path == "/.well-known/openid-configuration" {
+                        let body = serde_json::json!({ "issuer": iss, "jwks_uri": jurl }).to_string();
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    } else if path == "/jwks.json" {
+                        fetches.fetch_add(1, Ordering::SeqCst);
+                        let (etag, body, fail_500) = st.read().await.clone();
+                        if fail_500 {
+                            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nboom".to_string()
+                        } else if inm.as_deref() == Some(etag.as_str()) {
+                            format!("HTTP/1.1 304 Not Modified\r\nETag: {etag}\r\nCache-Control: max-age=180\r\nConnection: close\r\n\r\n")
+                        } else {
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: {etag}\r\nCache-Control: max-age=180\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            )
+                        }
+                    } else {
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                    };
+                    let _ = tls.write_all(response.as_bytes()).await;
+                    let _ = tls.shutdown().await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteWorkshareStore::open(dir.path().join("p8.db")).unwrap();
+        let auth = AuthConfig::new(b"phase8-super-secret-jwt-key-32bytes!".to_vec()).unwrap();
+        let auth_clone = auth.clone();
+        let state = WorkshareServerState::new(store, auth);
+
+        let tls_cfg = WebhookTlsConfig::with_custom_root_ca_der(cert_der.clone()).unwrap();
+        let mut refresher = OidcJwksRefresher::new(
+            RemoteOidcSource {
+                issuer: issuer.clone(),
+                audience: "revcraft-app".to_string(),
+                user_claim: Some("email".to_string()),
+                discovery_url: Some(discovery_url.clone()),
+                jwks_url: None,
+                refresh_interval_s: 300,
+                allow_loopback_http: true,
+                tls_config: Some(tls_cfg),
+            },
+            state.auth.clone(),
+        )
+        .unwrap();
+
+        // 1. Initial bootstrap discovers jwks_uri and loads k1.
+        let boot = refresher.bootstrap().await.unwrap();
+        assert_eq!(
+            boot,
+            JwksRefreshOutcome::Updated {
+                jwks_url: jwks_url.clone(),
+                key_count: 1,
+                etag: Some("\"etag-v1\"".to_string()),
+                cache_max_age_s: Some(180),
+            }
+        );
+        assert_eq!(state.auth.oidc_provider_kids(&issuer), vec!["k1".to_string()]);
+        assert_eq!(refresher.next_refresh_delay(Some(&boot)), std::time::Duration::from_secs(180));
+
+        // 2. Second refresh with unchanged ETag returns NotModified (304).
+        let not_mod = refresher.refresh_once().await.unwrap();
+        assert_eq!(
+            not_mod,
+            JwksRefreshOutcome::NotModified {
+                jwks_url: jwks_url.clone(),
+                etag: Some("\"etag-v1\"".to_string()),
+                cache_max_age_s: Some(180),
+            }
+        );
+
+        // Start live Axum HTTP server sharing `state.auth`.
+        let app = build_router(state.clone());
+        let http_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_addr = http_listener.local_addr().unwrap();
+        let http_srv = tokio::spawn(async move {
+            axum::serve(http_listener, app).await.unwrap();
+        });
+
+        let now_s = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let tok_k1 = sign_es256(
+            &kp1,
+            "k1",
+            serde_json::json!({
+                "iss": issuer,
+                "aud": "revcraft-app",
+                "sub": "oid-alice",
+                "email": "alice@studio.test",
+                "iat": now_s - 5,
+                "exp": now_s + 600
+            }),
+        );
+        let tok_k2 = sign_es256(
+            &kp2,
+            "k2",
+            serde_json::json!({
+                "iss": issuer,
+                "aud": "revcraft-app",
+                "sub": "oid-alice",
+                "email": "alice@studio.test",
+                "iat": now_s - 5,
+                "exp": now_s + 600
+            }),
+        );
+
+        // Live server accepts tok_k1 and rejects tok_k2 before rotation.
+        let client_k1 = WorkshareClient::new(format!("http://{http_addr}"), tok_k1.clone()).unwrap();
+        let client_k2 = WorkshareClient::new(format!("http://{http_addr}"), tok_k2.clone()).unwrap();
+        client_k1.create_project("p8-proj", "Phase 8 OIDC Project", &[]).await.unwrap();
+        assert!(matches!(client_k2.list_revisions("p8-proj", None, 10).await, Err(WorkshareError::Unauthenticated(_))));
+
+        // 3. Transient IdP 500 during refresh fails cleanly AND preserves k1 in live server!
+        idp_state.write().await.2 = true;
+        assert!(refresher.refresh_once().await.is_err());
+        assert_eq!(state.auth.oidc_provider_kids(&issuer), vec!["k1".to_string()]);
+        assert!(client_k1.list_revisions("p8-proj", None, 10).await.unwrap().is_empty());
+
+        // 4. Rotate IdP to k2 + new ETag; live server immediately accepts tok_k2 and rejects tok_k1 with zero restart!
+        {
+            let mut w = idp_state.write().await;
+            w.0 = "\"etag-v2\"".to_string();
+            w.1 = jwks_v2;
+            w.2 = false;
+        }
+        let rotated = refresher.refresh_once().await.unwrap();
+        assert_eq!(
+            rotated,
+            JwksRefreshOutcome::Updated {
+                jwks_url: jwks_url.clone(),
+                key_count: 1,
+                etag: Some("\"etag-v2\"".to_string()),
+                cache_max_age_s: Some(180),
+            }
+        );
+        assert_eq!(state.auth.oidc_provider_kids(&issuer), vec!["k2".to_string()]);
+        // Cloned AuthConfig instances share the same underlying RwLock map and observe live rotations.
+        assert_eq!(auth_clone.oidc_provider_kids(&issuer), vec!["k2".to_string()]);
+        assert!(client_k2.list_revisions("p8-proj", None, 10).await.unwrap().is_empty());
+        assert!(matches!(client_k1.list_revisions("p8-proj", None, 10).await, Err(WorkshareError::Unauthenticated(_))));
+        assert!(jwks_fetches.load(Ordering::SeqCst) >= 4);
+
+        // Verify background refresh task shuts down cleanly on watch signal.
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let handle = refresher.spawn_background_refresh(rx);
+        tx.send(true).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), handle).await.unwrap().unwrap();
+
+        // 5. Direct `jwks_url` mode (without discovery_url) bootstraps, caches ETag -> 304, and exits cleanly when shutdown sender is dropped.
+        let direct_auth = Arc::new(AuthConfig::new(b"phase8-direct-jwks-jwt-key-32bytes!!".to_vec()).unwrap());
+        let direct_tls = WebhookTlsConfig::with_custom_root_ca_der(cert_der).unwrap();
+        let mut direct_refresher = OidcJwksRefresher::new(
+            RemoteOidcSource {
+                issuer: issuer.clone(),
+                audience: "revcraft-app".to_string(),
+                user_claim: Some("email".to_string()),
+                discovery_url: None,
+                jwks_url: Some(jwks_url.clone()),
+                refresh_interval_s: 300,
+                allow_loopback_http: true,
+                tls_config: Some(direct_tls),
+            },
+            direct_auth.clone(),
+        )
+        .unwrap();
+        let direct_boot = direct_refresher.bootstrap().await.unwrap();
+        assert_eq!(
+            direct_boot,
+            JwksRefreshOutcome::Updated {
+                jwks_url: jwks_url.clone(),
+                key_count: 1,
+                etag: Some("\"etag-v2\"".to_string()),
+                cache_max_age_s: Some(180),
+            }
+        );
+        assert_eq!(direct_auth.oidc_provider_kids(&issuer), vec!["k2".to_string()]);
+        let direct_not_mod = direct_refresher.refresh_once().await.unwrap();
+        assert_eq!(
+            direct_not_mod,
+            JwksRefreshOutcome::NotModified {
+                jwks_url: jwks_url.clone(),
+                etag: Some("\"etag-v2\"".to_string()),
+                cache_max_age_s: Some(180),
+            }
+        );
+        let (tx2, rx2) = tokio::sync::watch::channel(false);
+        let handle2 = direct_refresher.spawn_background_refresh(rx2);
+        drop(tx2);
+        tokio::time::timeout(std::time::Duration::from_secs(2), handle2).await.unwrap().unwrap();
+
+        http_srv.abort();
+        idp_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn phase8_oidc_discovery_adversarial_issuer_ssrf_redirect_tls_and_size_caps() {
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        use crate::auth::AuthConfig;
+        use crate::oidc_discovery::{MAX_OIDC_RESPONSE_BYTES, OidcJwksRefresher, RemoteOidcSource, discover_oidc_document};
+        use crate::webhook_worker::WebhookTlsConfig;
+
+        let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
+        let cert_der = cert.cert.der().to_vec();
+        let key_der = cert.key_pair.serialize_der();
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let tls_server_cfg = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![rustls_pki_types::CertificateDer::from(cert_der.clone())],
+                rustls_pki_types::PrivateKeyDer::Pkcs8(rustls_pki_types::PrivatePkcs8KeyDer::from(key_der)),
+            )
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_server_cfg));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("https://127.0.0.1:{}", addr.port());
+        let base_srv = base.clone();
+
+        let srv = tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let acc = acceptor.clone();
+                let b = base_srv.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acc.accept(tcp).await else {
+                        return;
+                    };
+                    let mut buf = vec![0u8; 4096];
+                    let n = tls.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
+                    let resp = match path {
+                        "/bad-issuer" => {
+                            let body = serde_json::json!({
+                                "issuer": "https://evil-idp.example",
+                                "jwks_uri": format!("{b}/keys")
+                            })
+                            .to_string();
+                            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body)
+                        }
+                        "/ssrf-jwks" => {
+                            let body = serde_json::json!({
+                                "issuer": b,
+                                "jwks_uri": "http://169.254.169.254/latest/meta-data"
+                            })
+                            .to_string();
+                            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body)
+                        }
+                        "/redirect" => {
+                            "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                .to_string()
+                        }
+                        "/oversized" => {
+                            let big = "a".repeat(MAX_OIDC_RESPONSE_BYTES + 128);
+                            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", big.len(), big)
+                        }
+                        _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                    };
+                    let _ = tls.write_all(resp.as_bytes()).await;
+                    let _ = tls.shutdown().await;
+                });
+            }
+        });
+
+        let tls_cfg = WebhookTlsConfig::with_custom_root_ca_der(cert_der).unwrap();
+
+        // 1. Issuer mismatch in discovery document fails closed (RFC 8414 mix-up defense).
+        let err_iss = discover_oidc_document(&format!("{base}/bad-issuer"), &base, true, Some(tls_cfg.clone())).await.unwrap_err();
+        assert!(matches!(&err_iss, WorkshareError::InvalidInput(m) if m.contains("issuer mismatch")), "got {err_iss:?}");
+
+        // 2. SSRF metadata IP in discovered jwks_uri fails closed.
+        let err_ssrf = discover_oidc_document(&format!("{base}/ssrf-jwks"), &base, true, Some(tls_cfg.clone())).await.unwrap_err();
+        assert!(matches!(err_ssrf, WorkshareError::InvalidInput(_)), "got {err_ssrf:?}");
+
+        // 3. HTTP 302 redirect fails closed (no redirect following).
+        let err_redir = discover_oidc_document(&format!("{base}/redirect"), &base, true, Some(tls_cfg.clone())).await.unwrap_err();
+        assert!(matches!(&err_redir, WorkshareError::InvalidInput(m) if m.contains("redirect")), "got {err_redir:?}");
+
+        // 4. Oversized response (> 512 KiB) fails closed.
+        let err_big = discover_oidc_document(&format!("{base}/oversized"), &base, true, Some(tls_cfg.clone())).await.unwrap_err();
+        assert!(matches!(&err_big, WorkshareError::InvalidInput(m) if m.contains("byte limit")), "got {err_big:?}");
+
+        // 5. Untrusted TLS certificate (default webpki roots vs self-signed cert) fails closed.
+        let err_tls = discover_oidc_document(&format!("{base}/bad-issuer"), &base, true, None).await.unwrap_err();
+        assert!(matches!(&err_tls, WorkshareError::Persistence(m) if m.contains("TLS handshake failed")), "got {err_tls:?}");
+
+        // 6. Loopback SSRF rejected when allow_loopback_http == false.
+        let auth = Arc::new(AuthConfig::new(b"phase8-super-secret-jwt-key-32bytes!".to_vec()).unwrap());
+        assert!(
+            OidcJwksRefresher::new(
+                RemoteOidcSource {
+                    issuer: base.clone(),
+                    audience: "app".to_string(),
+                    user_claim: None,
+                    discovery_url: Some(format!("{base}/.well-known/openid-configuration")),
+                    jwks_url: None,
+                    refresh_interval_s: 300,
+                    allow_loopback_http: false,
+                    tls_config: Some(tls_cfg.clone()),
+                },
+                auth.clone(),
+            )
+            .is_err()
+        );
+
+        // 7. Conflicting discovery_url + jwks_url and invalid refresh interval fail closed.
+        assert!(
+            OidcJwksRefresher::new(
+                RemoteOidcSource {
+                    issuer: "https://idp.example".to_string(),
+                    audience: "app".to_string(),
+                    user_claim: None,
+                    discovery_url: Some("https://idp.example/.well-known/openid-configuration".to_string()),
+                    jwks_url: Some("https://idp.example/keys".to_string()),
+                    refresh_interval_s: 300,
+                    allow_loopback_http: false,
+                    tls_config: None,
+                },
+                auth.clone(),
+            )
+            .is_err()
+        );
+        assert!(
+            OidcJwksRefresher::new(
+                RemoteOidcSource {
+                    issuer: "https://idp.example".to_string(),
+                    audience: "app".to_string(),
+                    user_claim: None,
+                    discovery_url: Some("https://idp.example/.well-known/openid-configuration".to_string()),
+                    jwks_url: None,
+                    refresh_interval_s: 5,
+                    allow_loopback_http: false,
+                    tls_config: None,
+                },
+                auth.clone(),
+            )
+            .is_err()
+        );
+        // 8. Reserved local issuer rejected eagerly at OidcJwksRefresher::new().
+        assert!(
+            OidcJwksRefresher::new(
+                RemoteOidcSource {
+                    issuer: "revcraft-cloud-workshare".to_string(),
+                    audience: "app".to_string(),
+                    user_claim: None,
+                    discovery_url: None,
+                    jwks_url: Some("https://idp.example/keys".to_string()),
+                    refresh_interval_s: 300,
+                    allow_loopback_http: false,
+                    tls_config: None,
+                },
+                auth,
+            )
+            .is_err()
+        );
 
         srv.abort();
     }
