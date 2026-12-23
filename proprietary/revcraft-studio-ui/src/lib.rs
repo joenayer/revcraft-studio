@@ -17,7 +17,9 @@ use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use revcraft_cloud_workshare::auth::{AuthConfig, AuthenticatedPrincipal};
 use revcraft_cloud_workshare::blob_store::{SnapshotBlobStore, sha256_hex};
-use revcraft_cloud_workshare::phase4::{CreateIssueInput, IssueKind, IssuePriority, IssueStatus};
+use revcraft_cloud_workshare::phase4::{
+    CoordinationIssue, CreateIssueInput, IssueKind, IssuePriority, IssueStatus, IssueViewpoint, TransitionIssueInput,
+};
 use revcraft_cloud_workshare::phase5::{ArtifactKind, AttachArtifactInput};
 use revcraft_cloud_workshare::phase9::HeartbeatPresenceInput;
 use revcraft_cloud_workshare::server::{WorkshareServerState, build_router as build_workshare_router};
@@ -52,6 +54,10 @@ const MAX_WS_TICKETS: usize = 1024;
 const MAX_WS_TICKETS_PER_USER: usize = 16;
 const MAX_ACTIVE_CURSORS: usize = 256;
 const MAX_PRESENCE_LABEL_LEN: usize = 128;
+const MAX_BCF_TITLE_LEN: usize = 160;
+const MAX_BCF_DESC_LEN: usize = 2_000;
+const MAX_BCF_NOTE_LEN: usize = 512;
+const MAX_BCF_ELEMENT_IDS: usize = 32;
 const STUDIO_EVENT_BUS_CAPACITY: usize = 256;
 
 const STUDIO_APP_HTML: &str = include_str!("studio_app.html");
@@ -681,6 +687,8 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/section-box", get(get_section_box).put(update_section_box))
         .route("/api/studio/collaboration", get(get_studio_collaboration))
         .route("/api/studio/presence", post(post_studio_presence))
+        .route("/api/studio/bcf/pins", get(list_studio_bcf_pins).post(create_studio_bcf_pin))
+        .route("/api/studio/bcf/pins/{id}/transition", post(transition_studio_bcf_pin))
         .route("/api/studio/ws-ticket", post(mint_studio_ws_ticket))
         .route("/api/studio/ws", get(studio_ws_subscribe))
         .route("/api/studio/export/rvt", get(export_studio_rvt))
@@ -2405,6 +2413,259 @@ async fn import_studio_rvt(
     Ok(Json(resp))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StudioBcfPinDto {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub kind: IssueKind,
+    pub priority: IssuePriority,
+    pub status: IssueStatus,
+    pub created_by: String,
+    pub created_at_s: u64,
+    pub element_ids: Vec<String>,
+    pub pin_m: [f64; 3],
+    pub camera_position_m: Option<[f64; 3]>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateStudioBcfPinRequest {
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_bcf_kind")]
+    pub kind: IssueKind,
+    #[serde(default = "default_bcf_priority")]
+    pub priority: IssuePriority,
+    #[serde(default)]
+    pub element_ids: Vec<String>,
+    pub pin_m: [f64; 3],
+    #[serde(default)]
+    pub camera_position_m: Option<[f64; 3]>,
+}
+
+const fn default_bcf_kind() -> IssueKind {
+    IssueKind::Clash
+}
+
+const fn default_bcf_priority() -> IssuePriority {
+    IssuePriority::High
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TransitionStudioBcfPinRequest {
+    pub status: IssueStatus,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+fn map_workshare_error(err: WorkshareError) -> (StatusCode, String) {
+    match err {
+        WorkshareError::Unauthenticated(m) => (StatusCode::UNAUTHORIZED, m),
+        WorkshareError::Unauthorized { .. } => (StatusCode::FORBIDDEN, err.to_string()),
+        WorkshareError::ProjectNotFound(_)
+        | WorkshareError::WorksetNotFound(_)
+        | WorkshareError::SnapshotNotFound(_)
+        | WorkshareError::NotFound(_) => (StatusCode::NOT_FOUND, err.to_string()),
+        WorkshareError::ProjectAlreadyExists(_)
+        | WorkshareError::WorksetAlreadyExists(_)
+        | WorkshareError::WorksetLocked { .. }
+        | WorkshareError::InvalidBaseRevision { .. }
+        | WorkshareError::Conflicts(_)
+        | WorkshareError::SnapshotAlreadyExists(_)
+        | WorkshareError::Conflict(_) => (StatusCode::CONFLICT, err.to_string()),
+        WorkshareError::InvalidInput(m) => (StatusCode::BAD_REQUEST, m),
+        WorkshareError::Persistence(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal storage error".to_string()),
+    }
+}
+
+fn validate_bcf_title(raw: &str) -> Result<String, (StatusCode, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_BCF_TITLE_LEN {
+        return Err((StatusCode::BAD_REQUEST, format!("title must be 1..={MAX_BCF_TITLE_LEN} bytes")));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err((StatusCode::BAD_REQUEST, "title must not contain control characters".to_string()));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_bcf_text(name: &str, raw: &str, max_len: usize) -> Result<String, (StatusCode, String)> {
+    let trimmed = raw.trim();
+    if trimmed.len() > max_len {
+        return Err((StatusCode::BAD_REQUEST, format!("{name} exceeds {max_len} bytes")));
+    }
+    if trimmed.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+        return Err((StatusCode::BAD_REQUEST, format!("{name} must not contain control characters")));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_bcf_element_ids(raw: &[String]) -> Result<Vec<String>, (StatusCode, String)> {
+    if raw.len() > MAX_BCF_ELEMENT_IDS {
+        return Err((StatusCode::BAD_REQUEST, format!("element_ids exceeds {MAX_BCF_ELEMENT_IDS} entries")));
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    let mut seen = BTreeSet::new();
+    for id in raw {
+        let trimmed = id.trim();
+        if trimmed.is_empty() || trimmed.len() > 64 || trimmed.chars().any(char::is_control) {
+            return Err((StatusCode::BAD_REQUEST, "element_ids entries must be 1..=64 printable bytes".to_string()));
+        }
+        if seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    Ok(out)
+}
+
+fn build_pin_viewpoint(pin_m: [f64; 3], camera_position_m: Option<[f64; 3]>) -> Result<IssueViewpoint, (StatusCode, String)> {
+    validate_coord("pin_m.x", pin_m[0])?;
+    validate_coord("pin_m.y", pin_m[1])?;
+    validate_coord("pin_m.z", pin_m[2])?;
+    let cam = if let Some(c) = camera_position_m {
+        validate_coord("camera_position_m.x", c[0])?;
+        validate_coord("camera_position_m.y", c[1])?;
+        validate_coord("camera_position_m.z", c[2])?;
+        let dx = c[0] - pin_m[0];
+        let dy = c[1] - pin_m[1];
+        let dz = c[2] - pin_m[2];
+        if (dx * dx + dy * dy + dz * dz) <= 1e-6 {
+            return Err((StatusCode::BAD_REQUEST, "camera_position_m must be distinct from pin_m".to_string()));
+        }
+        c
+    } else {
+        let cx = if pin_m[0] + 4.0 <= MAX_COORD_M { pin_m[0] + 4.0 } else { pin_m[0] - 4.0 };
+        let cy = if pin_m[1] - 4.0 >= -MAX_COORD_M { pin_m[1] - 4.0 } else { pin_m[1] + 4.0 };
+        let cz = if pin_m[2] + 3.0 <= MAX_COORD_M { pin_m[2] + 3.0 } else { pin_m[2] - 3.0 };
+        [cx, cy, cz]
+    };
+    let vp = IssueViewpoint {
+        camera_position_m: cam,
+        camera_target_m: pin_m,
+        camera_up: [0.0, 0.0, 1.0],
+        section_box_min_m: None,
+        section_box_max_m: None,
+    };
+    vp.validate().map_err(map_workshare_error)?;
+    Ok(vp)
+}
+
+fn issue_to_pin_dto(issue: CoordinationIssue, element_centers: &BTreeMap<String, [f64; 3]>) -> StudioBcfPinDto {
+    let (pin_m, camera_position_m) = if let Some(vp) = issue.viewpoint {
+        (vp.camera_target_m, Some(vp.camera_position_m))
+    } else {
+        let mut sum = [0.0_f64; 3];
+        let mut count = 0_usize;
+        for eid in &issue.element_ids {
+            if let Some(c) = element_centers.get(eid) {
+                sum[0] += c[0];
+                sum[1] += c[1];
+                sum[2] += c[2];
+                count += 1;
+            }
+        }
+        let fallback = if count > 0 { [sum[0] / count as f64, sum[1] / count as f64, sum[2] / count as f64] } else { [5.0, 4.0, 2.0] };
+        (fallback, None)
+    };
+    StudioBcfPinDto {
+        id: issue.id,
+        title: issue.title,
+        description: issue.description,
+        kind: issue.kind,
+        priority: issue.priority,
+        status: issue.status,
+        created_by: issue.created_by,
+        created_at_s: issue.created_at_s,
+        element_ids: issue.element_ids,
+        pin_m,
+        camera_position_m,
+    }
+}
+
+fn collect_element_centers_m(state: &StudioState) -> Result<BTreeMap<String, [f64; 3]>, (StatusCode, String)> {
+    let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+    let mut map = BTreeMap::new();
+    for e in &w.elements {
+        if e.placed && is_3d_model_category(e.category) {
+            let cx = ft_to_m((e.bbox.min[0] + e.bbox.max[0]) * 0.5);
+            let cy = ft_to_m((e.bbox.min[1] + e.bbox.max[1]) * 0.5);
+            let cz = ft_to_m(e.bbox.max[2]);
+            map.insert(format!("el-{}", e.id), [cx, cy, cz]);
+        }
+    }
+    Ok(map)
+}
+
+async fn list_studio_bcf_pins(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<StudioBcfPinDto>>, (StatusCode, String)> {
+    let _principal = require_studio_role(&state, &headers, Role::Viewer)?;
+    let project = state.workshare.store.load_project(&state.project_id).map_err(map_workshare_error)?;
+    let mut issues: Vec<_> = project.issues.into_values().collect();
+    issues.sort_by(|a, b| b.updated_at_s.cmp(&a.updated_at_s).then_with(|| a.id.cmp(&b.id)));
+    let centers = collect_element_centers_m(&state)?;
+    let pins = issues.into_iter().map(|i| issue_to_pin_dto(i, &centers)).collect();
+    Ok(Json(pins))
+}
+
+async fn create_studio_bcf_pin(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateStudioBcfPinRequest>,
+) -> Result<(StatusCode, Json<StudioBcfPinDto>), (StatusCode, String)> {
+    let principal = require_studio_role(&state, &headers, Role::Reviewer)?;
+    let title = validate_bcf_title(&req.title)?;
+    let description = validate_bcf_text("description", &req.description, MAX_BCF_DESC_LEN)?;
+    let element_ids = validate_bcf_element_ids(&req.element_ids)?;
+    let viewpoint = build_pin_viewpoint(req.pin_m, req.camera_position_m)?;
+
+    let input = CreateIssueInput {
+        title,
+        description,
+        kind: req.kind,
+        priority: req.priority,
+        assignee: None,
+        due_date: None,
+        element_ids,
+        viewpoint: Some(viewpoint),
+    };
+    let issue = state.workshare.store.create_issue(&state.project_id, &principal.user, input, unix_now_s()).map_err(map_workshare_error)?;
+    state.emit_studio_event("bcf_pin_created", &principal.user, None, Some(issue.id.clone()));
+    let centers = collect_element_centers_m(&state)?;
+    Ok((StatusCode::CREATED, Json(issue_to_pin_dto(issue, &centers))))
+}
+
+async fn transition_studio_bcf_pin(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<TransitionStudioBcfPinRequest>,
+) -> Result<Json<StudioBcfPinDto>, (StatusCode, String)> {
+    let principal = require_studio_role(&state, &headers, Role::Reviewer)?;
+    let clean_id = id.trim();
+    if clean_id.is_empty() || clean_id.len() > 64 || clean_id.chars().any(char::is_control) {
+        return Err((StatusCode::BAD_REQUEST, "invalid BCF issue id".to_string()));
+    }
+    let note = match req.note {
+        Some(n) => {
+            let clean = validate_bcf_text("note", &n, MAX_BCF_NOTE_LEN)?;
+            if clean.is_empty() { None } else { Some(clean) }
+        }
+        None => None,
+    };
+    let input = TransitionIssueInput { status: req.status, assignee: None, note };
+    let issue = state
+        .workshare
+        .store
+        .transition_issue(&state.project_id, &principal.user, clean_id, input, unix_now_s())
+        .map_err(map_workshare_error)?;
+    state.emit_studio_event("bcf_pin_updated", &principal.user, None, Some(format!("{}:{:?}", issue.id, issue.status)));
+    let centers = collect_element_centers_m(&state)?;
+    Ok(Json(issue_to_pin_dto(issue, &centers)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3434,6 +3695,234 @@ mod tests {
         }
         for forbidden_js in ["innerHTML", "outerHTML", "eval(", "document.write"] {
             assert!(!STUDIO_APP_JS.contains(forbidden_js), "forbidden JS sink: {forbidden_js}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase4_bcf_pins_crud_rbac_validation_and_ws_events() {
+        let s = spawn_test_studio().await;
+        let mut rx = s.state.studio_events.subscribe();
+
+        // Unauthenticated requests -> 401 across all Phase 4 BCF routes
+        let sample_create = serde_json::json!({
+            "title": "Unauth Clash",
+            "pin_m": [5.0, 4.0, 2.75],
+            "element_ids": ["el-2010"]
+        })
+        .to_string();
+        let sample_trans = serde_json::json!({ "status": "resolved", "note": "fixed" }).to_string();
+        let (st, _, _) = http_call(s.addr, Method::GET, "/api/studio/bcf/pins", None, None).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/bcf/pins", None, Some(&sample_create)).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/bcf/pins/issue-1/transition", None, Some(&sample_trans)).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // Non-member & wrong-scope tokens -> 403
+        for tok in [&s.outsider_tok, &s.wrong_scope_tok] {
+            let (st, _, _) = http_call(s.addr, Method::GET, "/api/studio/bcf/pins", Some(tok), None).await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+            let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/bcf/pins", Some(tok), Some(&sample_create)).await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+        }
+
+        // Viewer can list seeded BCF pins
+        let (st, _, list_b) = http_call(s.addr, Method::GET, "/api/studio/bcf/pins", Some(&s.viewer_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let initial_pins: Vec<StudioBcfPinDto> = serde_json::from_slice(&list_b).unwrap();
+        assert!(!initial_pins.is_empty(), "expected seeded showcase BCF pin");
+
+        // Viewer cannot create a BCF pin (403)
+        let bad_create = serde_json::json!({
+            "title": "Viewer Clash",
+            "pin_m": [5.0, 4.0, 2.75],
+            "element_ids": ["el-2010", "el-2012"]
+        })
+        .to_string();
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/bcf/pins", Some(&s.viewer_tok), Some(&bad_create)).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Validation guards: empty/oversized title, control chars, oversized desc, out-of-range pin/camera,
+        // identical camera_position_m, >32 / empty / oversized / control-char element_ids
+        let over_title = "T".repeat(MAX_BCF_TITLE_LEN + 1);
+        let over_desc = "D".repeat(MAX_BCF_DESC_LEN + 1);
+        let over_el = "e".repeat(65);
+        for invalid in [
+            serde_json::json!({ "title": "   ", "pin_m": [1.0, 2.0, 3.0] }),
+            serde_json::json!({ "title": over_title, "pin_m": [1.0, 2.0, 3.0] }),
+            serde_json::json!({ "title": "Bad\x07Title", "pin_m": [1.0, 2.0, 3.0] }),
+            serde_json::json!({ "title": "Over desc", "description": over_desc, "pin_m": [1.0, 2.0, 3.0] }),
+            serde_json::json!({ "title": "Ctrl desc", "description": "ok\x00bad", "pin_m": [1.0, 2.0, 3.0] }),
+            serde_json::json!({ "title": "Out of bounds", "pin_m": [20000.0, 0.0, 0.0] }),
+            serde_json::json!({ "title": "Out of bounds cam", "pin_m": [1.0, 2.0, 3.0], "camera_position_m": [25000.0, 0.0, 0.0] }),
+            serde_json::json!({ "title": "Same cam", "pin_m": [1.0, 2.0, 3.0], "camera_position_m": [1.0, 2.0, 3.0] }),
+            serde_json::json!({ "title": "Empty el", "pin_m": [1.0, 2.0, 3.0], "element_ids": ["   "] }),
+            serde_json::json!({ "title": "Over el", "pin_m": [1.0, 2.0, 3.0], "element_ids": [over_el] }),
+            serde_json::json!({ "title": "Ctrl el", "pin_m": [1.0, 2.0, 3.0], "element_ids": ["el-\x07"] }),
+            serde_json::json!({
+                "title": "Too many elements",
+                "pin_m": [1.0, 2.0, 3.0],
+                "element_ids": (0..33).map(|i| format!("el-{i}")).collect::<Vec<_>>()
+            }),
+        ] {
+            let body = invalid.to_string();
+            let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/bcf/pins", Some(&s.reviewer_tok), Some(&body)).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected 400 for invalid payload: {invalid}");
+        }
+
+        // Reviewer (minimum required role) creates a 3D BCF clash pin -> 201 Created + WS event
+        let create_req = serde_json::json!({
+            "title": "Beam 2010 / Pipe 2012 Clearance",
+            "description": "Reroute chilled water pipe 150mm below beam soffit.",
+            "kind": "clash",
+            "priority": "critical",
+            "element_ids": ["el-2010", "el-2012", "el-2010"],
+            "pin_m": [5.08, 4.0, 2.78],
+            "camera_position_m": [9.0, 0.5, 5.2]
+        })
+        .to_string();
+        let (st, _, created_b) = http_call(s.addr, Method::POST, "/api/studio/bcf/pins", Some(&s.reviewer_tok), Some(&create_req)).await;
+        assert_eq!(st, StatusCode::CREATED, "create pin failed: {}", String::from_utf8_lossy(&created_b));
+        let created: StudioBcfPinDto = serde_json::from_slice(&created_b).unwrap();
+        assert_eq!(created.title, "Beam 2010 / Pipe 2012 Clearance");
+        assert_eq!(created.kind, IssueKind::Clash);
+        assert_eq!(created.priority, IssuePriority::Critical);
+        assert_eq!(created.status, IssueStatus::Open);
+        assert_eq!(created.element_ids, vec!["el-2010".to_string(), "el-2012".to_string()]);
+        assert_eq!(created.pin_m, [5.08, 4.0, 2.78]);
+        assert_eq!(created.camera_position_m, Some([9.0, 0.5, 5.2]));
+
+        let ev = rx.try_recv().expect("expected bcf_pin_created WS event");
+        assert_eq!(ev.event_type, "bcf_pin_created");
+        assert_eq!(ev.detail.as_deref(), Some(created.id.as_str()));
+
+        // Viewer cannot transition pin (403); invalid id & oversized/control-char note -> 400; unknown id -> 404
+        let trans_body = serde_json::json!({ "status": "resolved", "note": "Pipe lowered" }).to_string();
+        let (st, _, _) = http_call(
+            s.addr,
+            Method::POST,
+            &format!("/api/studio/bcf/pins/{}/transition", created.id),
+            Some(&s.viewer_tok),
+            Some(&trans_body),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        let over_id = "x".repeat(65);
+        let (st, _, _) = http_call(
+            s.addr,
+            Method::POST,
+            &format!("/api/studio/bcf/pins/{over_id}/transition"),
+            Some(&s.reviewer_tok),
+            Some(&trans_body),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        for bad_note in ["N".repeat(MAX_BCF_NOTE_LEN + 1), "bad\x07note".to_string()] {
+            let bad_trans = serde_json::json!({ "status": "resolved", "note": bad_note }).to_string();
+            let (st, _, _) = http_call(
+                s.addr,
+                Method::POST,
+                &format!("/api/studio/bcf/pins/{}/transition", created.id),
+                Some(&s.reviewer_tok),
+                Some(&bad_trans),
+            )
+            .await;
+            assert_eq!(st, StatusCode::BAD_REQUEST);
+        }
+
+        let (st, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/bcf/pins/nonexistent-pin/transition", Some(&s.reviewer_tok), Some(&trans_body))
+                .await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        // Reviewer resolves pin -> 200 OK + WS event
+        let (st, _, trans_b) = http_call(
+            s.addr,
+            Method::POST,
+            &format!("/api/studio/bcf/pins/{}/transition", created.id),
+            Some(&s.reviewer_tok),
+            Some(&trans_body),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "transition failed: {}", String::from_utf8_lossy(&trans_b));
+        let resolved: StudioBcfPinDto = serde_json::from_slice(&trans_b).unwrap();
+        assert_eq!(resolved.status, IssueStatus::Resolved);
+
+        let ev2 = rx.try_recv().expect("expected bcf_pin_updated WS event");
+        assert_eq!(ev2.event_type, "bcf_pin_updated");
+
+        // List pins now reflects the new pin with Resolved status
+        let (st, _, list_b2) = http_call(s.addr, Method::GET, "/api/studio/bcf/pins", Some(&s.viewer_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let all_pins: Vec<StudioBcfPinDto> = serde_json::from_slice(&list_b2).unwrap();
+        assert_eq!(all_pins.len(), initial_pins.len() + 1);
+        let found = all_pins.iter().find(|p| p.id == created.id).unwrap();
+        assert_eq!(found.status, IssueStatus::Resolved);
+    }
+
+    #[test]
+    fn phase4_bcf_pin_viewpoint_and_error_mapping_guards() {
+        assert_eq!(build_pin_viewpoint([f64::NAN, 0.0, 0.0], None).unwrap_err().0, StatusCode::BAD_REQUEST);
+        assert_eq!(build_pin_viewpoint([0.0, f64::INFINITY, 0.0], None).unwrap_err().0, StatusCode::BAD_REQUEST);
+        assert_eq!(build_pin_viewpoint([1.0, 2.0, 3.0], Some([f64::NEG_INFINITY, 0.0, 0.0])).unwrap_err().0, StatusCode::BAD_REQUEST);
+
+        assert_eq!(map_workshare_error(WorkshareError::Unauthenticated("expired".into())).0, StatusCode::UNAUTHORIZED);
+        assert_eq!(map_workshare_error(WorkshareError::Unauthorized { user: "u".into(), action: "edit" }).0, StatusCode::FORBIDDEN);
+        assert_eq!(map_workshare_error(WorkshareError::ProjectNotFound("p".into())).0, StatusCode::NOT_FOUND);
+        assert_eq!(map_workshare_error(WorkshareError::WorksetNotFound("w".into())).0, StatusCode::NOT_FOUND);
+        assert_eq!(map_workshare_error(WorkshareError::SnapshotNotFound("s".into())).0, StatusCode::NOT_FOUND);
+        assert_eq!(map_workshare_error(WorkshareError::ProjectAlreadyExists("p".into())).0, StatusCode::CONFLICT);
+        assert_eq!(
+            map_workshare_error(WorkshareError::WorksetLocked { workset: "w".into(), owner: "a".into(), expires_at_s: 1 }).0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(map_workshare_error(WorkshareError::InvalidInput("bad".into())).0, StatusCode::BAD_REQUEST);
+        let (st, msg) = map_workshare_error(WorkshareError::Persistence("sqlite error at /secret/path.db".into()));
+        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(msg, "internal storage error");
+        assert!(!msg.contains("/secret/path.db"));
+    }
+
+    #[test]
+    fn phase4_ui_webgl2_split_views_snap_and_bcf_static_contract() {
+        // WebGL2 shaded 3D canvas + HUD overlay + render mode toggle
+        assert!(STUDIO_APP_HTML.contains("id=\"viewport-gl\""));
+        assert!(STUDIO_APP_HTML.contains("id=\"btn-toggle-render\""));
+        assert!(STUDIO_APP_JS.contains("getContext('webgl2'"));
+        assert!(STUDIO_APP_JS.contains("DEPTH_TEST"));
+        assert!(STUDIO_APP_JS.contains("webglcontextlost"));
+        assert!(STUDIO_APP_JS.contains("webglcontextrestored"));
+
+        // Synchronized Plan / Section / Elevation split views
+        assert!(STUDIO_APP_HTML.contains("id=\"btn-split-view\""));
+        assert!(STUDIO_APP_HTML.contains("id=\"view-plan\""));
+        assert!(STUDIO_APP_HTML.contains("id=\"view-section\""));
+        assert!(STUDIO_APP_HTML.contains("id=\"view-elev\""));
+        assert!(STUDIO_APP_JS.contains("renderOrthoViews"));
+
+        // Snap-to-grid / endpoint alignment + temporary dimensions
+        assert!(STUDIO_APP_HTML.contains("id=\"snap-enabled\""));
+        assert!(STUDIO_APP_HTML.contains("id=\"snap-step\""));
+        assert!(STUDIO_APP_JS.contains("computeSnapTransform"));
+        assert!(STUDIO_APP_JS.contains("drawTemporaryDimensions"));
+
+        // 3D click-to-place BCF clash pins
+        assert!(STUDIO_APP_HTML.contains("id=\"btn-bcf-pin-mode\""));
+        assert!(STUDIO_APP_HTML.contains("id=\"bcf-pin-modal\""));
+        assert!(STUDIO_APP_JS.contains("/api/studio/bcf/pins"));
+        assert!(STUDIO_APP_JS.contains("bcf_pin_created"));
+        assert!(STUDIO_APP_JS.contains("bcf_pin_updated"));
+
+        // Strict CSP & zero-CDN invariants preserved
+        for forbidden_html in ["onclick=", "onchange=", "oninput=", "ondrop=", "<script>", "http://", "https://"] {
+            assert!(!STUDIO_APP_HTML.contains(forbidden_html), "forbidden HTML construct: {forbidden_html}");
+        }
+        for forbidden_js in
+            ["innerHTML", "outerHTML", "insertAdjacentHTML", "eval(", "new Function", "document.write", "http://", "https://"]
+        {
+            assert!(!STUDIO_APP_JS.contains(forbidden_js), "forbidden JS construct: {forbidden_js}");
         }
     }
 }

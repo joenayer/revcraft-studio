@@ -1,4 +1,4 @@
-// RevCraft Studio — Zero-CDN Interactive 3D BIM & Cloud Workshare Client (Phase 3)
+// RevCraft Studio — Zero-CDN Interactive 3D BIM & Cloud Workshare Client (Phase 4)
 'use strict';
 
 const state = {
@@ -8,10 +8,23 @@ const state = {
   analytics: null,
   cloud: null,
   collab: null,
+  bcfPins: [],
+  selectedPinId: null,
+  bcfPinMode: false,
+  pendingPin: null,
+  renderedPins: [],
   sectionBox: { enabled: false, min_m: [-1, -1, -1], max_m: [12, 10, 5] },
   selectedId: null,
   activeView: '3D Isometric',
   cam: { yaw: -0.68, pitch: 0.52, zoom: 34, panX: 0, panY: 0, target: [5, 4, 1.5] },
+  useWebGl: true,
+  glState: null,
+  splitView: false,
+  orthoHits: { plan: [], section: [], elev: [] },
+  snapEnabled: true,
+  snapStep: 0.25,
+  snapGuides: [],
+  tempDims: [],
   renderedQuads: [],
   gizmoHandles: [],
   hoveredGizmo: null,
@@ -126,19 +139,28 @@ function updateUndoRedoButtons() {
   }
 }
 
+let refreshSeq = 0;
+
 async function refreshAll() {
+  const seq = ++refreshSeq;
   try {
     setStatus('Loading live BIM model & Cloud Workshare...');
-    const [scene, analytics, cloud, collab] = await Promise.all([
+    const [scene, analytics, cloud, collab, bcfPins] = await Promise.all([
       apiJson('/api/studio/scene'),
       apiJson('/api/studio/analytics/summary'),
       apiJson('/api/studio/cloud/status'),
       apiJson('/api/studio/collaboration'),
+      apiJson('/api/studio/bcf/pins').catch(err => {
+        if (err && /401|auth/i.test(String(err.message || ''))) throw err;
+        return null;
+      }),
     ]);
+    if (seq !== refreshSeq) return;
     state.scene = scene;
     state.analytics = analytics;
     state.cloud = cloud;
     state.collab = collab;
+    if (Array.isArray(bcfPins)) state.bcfPins = bcfPins;
     if (scene.section_box) {
       state.sectionBox = scene.section_box;
       syncSectionBoxInputs();
@@ -240,6 +262,8 @@ async function connectStudioWs() {
           msg.event_type === 'model_imported' ||
           msg.event_type === 'section_box_updated' ||
           msg.event_type === 'cloud_synced' ||
+          msg.event_type === 'bcf_pin_created' ||
+          msg.event_type === 'bcf_pin_updated' ||
           msg.event_type === 'resync_required'
         ) {
           refreshAll();
@@ -629,6 +653,70 @@ function renderCloud() {
     }
     box.appendChild(lockCard);
   }
+
+  // Phase 4: 3D BCF Coordination Pins List
+  const pinCard = document.createElement('div');
+  pinCard.className = 'card';
+  const bph = document.createElement('h4');
+  bph.textContent = '3D BCF Clash & Coordination Pins (' + state.bcfPins.length + ')';
+  pinCard.appendChild(bph);
+  if (state.bcfPins.length === 0) {
+    const empty = document.createElement('div');
+    empty.style.color = 'var(--muted)';
+    empty.textContent = 'No BCF pins yet. Click "Pin BCF" in the 3D toolbar to drop a pin.';
+    pinCard.appendChild(empty);
+  } else {
+    for (const pin of state.bcfPins) {
+      const row = document.createElement('div');
+      row.style.borderTop = '1px solid var(--border)';
+      row.style.padding = '6px 0';
+      const head = document.createElement('div');
+      head.style.display = 'flex';
+      head.style.justifyContent = 'space-between';
+      head.style.alignItems = 'center';
+      head.style.gap = '6px';
+      const titleSpan = document.createElement('span');
+      const sw = document.createElement('span');
+      sw.className = 'swatch';
+      sw.style.background = pinColorHex(pin);
+      titleSpan.appendChild(sw);
+      titleSpan.appendChild(document.createTextNode(pin.title));
+      head.appendChild(titleSpan);
+      const stBadge = document.createElement('span');
+      stBadge.className = 'badge';
+      stBadge.textContent = String(pin.status).toUpperCase();
+      head.appendChild(stBadge);
+      row.appendChild(head);
+
+      const meta = document.createElement('div');
+      meta.style.color = 'var(--muted)';
+      meta.style.fontSize = '11px';
+      meta.style.margin = '2px 0 4px';
+      const pCoords = pin.pin_m ? pin.pin_m.map(v => Number(v).toFixed(2)).join(', ') : '0, 0, 0';
+      meta.textContent = pin.kind + ' · ' + pin.priority + ' · (' + pCoords + ') m';
+      row.appendChild(meta);
+
+      const actions = document.createElement('div');
+      actions.style.display = 'flex';
+      actions.style.gap = '6px';
+      const focusBtn = document.createElement('button');
+      focusBtn.type = 'button';
+      focusBtn.textContent = 'Focus 3D';
+      focusBtn.addEventListener('click', () => focusBcfPin(pin));
+      actions.appendChild(focusBtn);
+
+      const nextStatus = (pin.status === 'resolved' || pin.status === 'closed') ? 'open' : 'resolved';
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.textContent = nextStatus === 'resolved' ? 'Resolve' : 'Reopen';
+      toggleBtn.addEventListener('click', () => transitionBcfPin(pin.id, nextStatus));
+      actions.appendChild(toggleBtn);
+
+      row.appendChild(actions);
+      pinCard.appendChild(row);
+    }
+  }
+  box.appendChild(pinCard);
 }
 
 async function loadSheetPreview() {
@@ -914,6 +1002,777 @@ function drawWireBox(ctx, minM, maxM, w, h, strokeStyle) {
   ctx.restore();
 }
 
+function hexToRgb01(hex) {
+  const clean = (hex || '#94a3b8').replace('#', '');
+  const n = parseInt(clean.length === 3
+    ? clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2]
+    : clean.slice(0, 6), 16);
+  if (!Number.isFinite(n)) return [0.58, 0.64, 0.72];
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+
+function pinColorHex(pin) {
+  if (!pin) return '#f59e0b';
+  if (pin.status === 'resolved' || pin.status === 'closed') return '#22c55e';
+  if (pin.priority === 'critical') return '#ef4444';
+  if (pin.priority === 'high') return '#f59e0b';
+  return '#38bdf8';
+}
+
+function cameraWorldPosition() {
+  const c = state.cam;
+  const dist = Math.max(4.0, 260.0 / Math.max(8.0, c.zoom));
+  const cy = Math.cos(c.yaw), sy = Math.sin(c.yaw);
+  const cp = Math.cos(c.pitch), sp = Math.sin(c.pitch);
+  const vx = sy * cp * dist;
+  const vy = cy * cp * dist;
+  const vz = sp * dist;
+  return [
+    Math.max(-9999, Math.min(9999, c.target[0] + vx)),
+    Math.max(-9999, Math.min(9999, c.target[1] + vy)),
+    Math.max(-9999, Math.min(9999, c.target[2] + vz)),
+  ];
+}
+
+function unprojectGroundPoint(mx, my, w, h) {
+  const c = state.cam;
+  const zoom = Math.max(8, c.zoom);
+  const cy = Math.cos(c.yaw), sy = Math.sin(c.yaw);
+  const spRaw = Math.sin(c.pitch);
+  const sp = Math.abs(spRaw) < 0.2 ? (spRaw < 0 ? -0.2 : 0.2) : spRaw;
+  const rx = (mx - (w * 0.5 + c.panX)) / zoom;
+  const rz = ((h * 0.5 + c.panY) - my) / zoom;
+  const ry = -rz / sp;
+  const wx = c.target[0] + rx * cy + ry * sy;
+  const wy = c.target[1] - rx * sy + ry * cy;
+  return [
+    Math.max(-10000, Math.min(10000, wx)),
+    Math.max(-10000, Math.min(10000, wy)),
+    0.0,
+  ];
+}
+
+function openBcfPinModal(pinM, elementIds) {
+  state.pendingPin = {
+    pin_m: pinM.map(v => Number(v.toFixed(3))),
+    element_ids: elementIds || [],
+    camera_position_m: cameraWorldPosition(),
+  };
+  const coordsEl = document.getElementById('bcf-pin-coords');
+  if (coordsEl) {
+    const tag = state.pendingPin.element_ids.length > 0 ? ' · ' + state.pendingPin.element_ids.join(', ') : '';
+    coordsEl.textContent = 'Point: (' + state.pendingPin.pin_m.map(v => v.toFixed(2)).join(', ') + ') m' + tag;
+  }
+  const titleEl = document.getElementById('bcf-pin-title');
+  const descEl = document.getElementById('bcf-pin-desc');
+  if (titleEl) titleEl.value = state.pendingPin.element_ids.length > 0
+    ? 'Coordination issue on ' + state.pendingPin.element_ids[0]
+    : '';
+  if (descEl) descEl.value = '';
+  const modal = document.getElementById('bcf-pin-modal');
+  if (modal) modal.classList.add('open');
+  if (titleEl) {
+    titleEl.focus();
+    titleEl.select();
+  }
+}
+
+function closeBcfPinModal() {
+  state.pendingPin = null;
+  const modal = document.getElementById('bcf-pin-modal');
+  if (modal) modal.classList.remove('open');
+}
+
+async function submitBcfPinModal() {
+  if (!state.pendingPin) return;
+  const titleEl = document.getElementById('bcf-pin-title');
+  const kindEl = document.getElementById('bcf-pin-kind');
+  const prioEl = document.getElementById('bcf-pin-priority');
+  const descEl = document.getElementById('bcf-pin-desc');
+  const title = titleEl ? titleEl.value.trim() : '';
+  if (!title) {
+    setStatus('BCF Pin: title is required');
+    return;
+  }
+  const payload = {
+    title,
+    description: descEl ? descEl.value.trim() : '',
+    kind: kindEl ? kindEl.value : 'clash',
+    priority: prioEl ? prioEl.value : 'high',
+    element_ids: state.pendingPin.element_ids,
+    pin_m: state.pendingPin.pin_m,
+    camera_position_m: state.pendingPin.camera_position_m,
+  };
+  try {
+    const created = await apiJson('/api/studio/bcf/pins', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    closeBcfPinModal();
+    state.bcfPinMode = false;
+    updateBcfPinModeButton();
+    state.selectedPinId = created.id;
+    await refreshAll();
+    setStatus('Placed 3D BCF pin "' + created.title + '"');
+  } catch (e) {
+    setStatus('BCF Pin failed: ' + e.message);
+  }
+}
+
+async function transitionBcfPin(pinId, nextStatus) {
+  try {
+    await apiJson('/api/studio/bcf/pins/' + encodeURIComponent(pinId) + '/transition', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: nextStatus, note: 'Updated from 3D Studio' }),
+    });
+    await refreshAll();
+    setStatus('BCF pin ' + pinId + ' -> ' + nextStatus);
+  } catch (e) {
+    setStatus('BCF transition failed: ' + e.message);
+  }
+}
+
+function focusBcfPin(pin) {
+  if (!pin || !pin.pin_m) return;
+  state.selectedPinId = pin.id;
+  state.cam.target = pin.pin_m.slice();
+  state.cam.panX = 0;
+  state.cam.panY = 0;
+  if (Array.isArray(pin.camera_position_m) && pin.camera_position_m.length === 3) {
+    const dx = pin.camera_position_m[0] - pin.pin_m[0];
+    const dy = pin.camera_position_m[1] - pin.pin_m[1];
+    const dz = pin.camera_position_m[2] - pin.pin_m[2];
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist > 1e-3) {
+      state.cam.yaw = Math.atan2(dx, dy);
+      state.cam.pitch = Math.max(-1.45, Math.min(1.55, Math.asin(Math.max(-1, Math.min(1, dz / dist)))));
+      state.cam.zoom = Math.max(6, Math.min(160, 260 / Math.max(4, dist)));
+    } else {
+      state.cam.zoom = Math.max(state.cam.zoom, 42);
+    }
+  } else {
+    state.cam.zoom = Math.max(state.cam.zoom, 42);
+  }
+  renderCloud();
+  render3d();
+  setStatus('Focused BCF pin: ' + pin.title);
+}
+
+function updateBcfPinModeButton() {
+  const btn = document.getElementById('btn-bcf-pin-mode');
+  if (!btn) return;
+  btn.classList.toggle('active-mode', state.bcfPinMode);
+  btn.textContent = state.bcfPinMode ? 'Pin BCF: ON' : 'Pin BCF';
+}
+
+function updateRenderModeButton() {
+  const btn = document.getElementById('btn-toggle-render');
+  if (!btn) return;
+  const activeGl = state.useWebGl && state.glState && !state.glState.lost;
+  btn.textContent = activeGl ? 'WebGL2' : '2D Fallback';
+  btn.classList.toggle('active-mode', activeGl);
+}
+
+function compileGlShader(gl, type, src) {
+  const sh = gl.createShader(type);
+  if (!sh) return null;
+  gl.shaderSource(sh, src);
+  gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+    gl.deleteShader(sh);
+    return null;
+  }
+  return sh;
+}
+
+function createGlProgram(gl, vsSrc, fsSrc) {
+  const vs = compileGlShader(gl, gl.VERTEX_SHADER, vsSrc);
+  const fs = compileGlShader(gl, gl.FRAGMENT_SHADER, fsSrc);
+  if (!vs || !fs) {
+    if (vs) gl.deleteShader(vs);
+    if (fs) gl.deleteShader(fs);
+    return null;
+  }
+  const prog = gl.createProgram();
+  gl.attachShader(prog, vs);
+  gl.attachShader(prog, fs);
+  gl.linkProgram(prog);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    gl.deleteProgram(prog);
+    return null;
+  }
+  return prog;
+}
+
+function initWebGl2() {
+  const canvas = document.getElementById('viewport-gl');
+  if (!canvas) return null;
+  let gl = null;
+  try {
+    gl = canvas.getContext('webgl2', { antialias: true, alpha: true, depth: true, preserveDrawingBuffer: false });
+  } catch (_e) {
+    gl = null;
+  }
+  if (!gl) {
+    state.glState = null;
+    updateRenderModeButton();
+    return null;
+  }
+  const meshVs = `#version 300 es
+    precision highp float;
+    in vec3 a_pos;
+    in vec3 a_norm;
+    in vec4 a_color;
+    uniform vec3 u_target;
+    uniform float u_yaw;
+    uniform float u_pitch;
+    uniform float u_zoom;
+    uniform vec2 u_pan;
+    uniform vec2 u_viewport;
+    uniform float u_depth_span;
+    out vec3 v_norm;
+    out vec4 v_color;
+    void main() {
+      vec3 d = a_pos - u_target;
+      float cy = cos(u_yaw), sy = sin(u_yaw);
+      float cp = cos(u_pitch), sp = sin(u_pitch);
+      float rx = d.x * cy - d.y * sy;
+      float ry = d.x * sy + d.y * cy;
+      float rz = d.z * cp - ry * sp;
+      float depth = d.z * sp + ry * cp;
+      float ndcX = (2.0 * u_pan.x + 2.0 * rx * u_zoom) / max(1.0, u_viewport.x);
+      float ndcY = (-2.0 * u_pan.y + 2.0 * rz * u_zoom) / max(1.0, u_viewport.y);
+      float ndcZ = clamp(-depth / u_depth_span, -0.999, 0.999);
+      gl_Position = vec4(ndcX, ndcY, ndcZ, 1.0);
+      gl_PointSize = 6.0;
+      v_norm = a_norm;
+      v_color = a_color;
+    }`;
+  const meshFs = `#version 300 es
+    precision highp float;
+    in vec3 v_norm;
+    in vec4 v_color;
+    uniform float u_lit;
+    out vec4 outColor;
+    void main() {
+      if (u_lit > 0.5) {
+        vec3 n = normalize(v_norm);
+        vec3 keyDir = normalize(vec3(0.45, -0.55, 0.72));
+        vec3 fillDir = normalize(vec3(-0.60, 0.40, 0.35));
+        float key = max(dot(n, keyDir), 0.0);
+        float fill = max(dot(n, fillDir), 0.0);
+        float shade = clamp(0.40 + 0.50 * key + 0.18 * fill, 0.28, 1.08);
+        outColor = vec4(v_color.rgb * shade, v_color.a);
+      } else {
+        outColor = v_color;
+      }
+    }`;
+  const prog = createGlProgram(gl, meshVs, meshFs);
+  if (!prog) {
+    state.glState = null;
+    updateRenderModeButton();
+    return null;
+  }
+  const vbo = gl.createBuffer();
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  const stride = 10 * 4;
+  const aPos = gl.getAttribLocation(prog, 'a_pos');
+  const aNorm = gl.getAttribLocation(prog, 'a_norm');
+  const aColor = gl.getAttribLocation(prog, 'a_color');
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, stride, 0);
+  gl.enableVertexAttribArray(aNorm);
+  gl.vertexAttribPointer(aNorm, 3, gl.FLOAT, false, stride, 3 * 4);
+  gl.enableVertexAttribArray(aColor);
+  gl.vertexAttribPointer(aColor, 4, gl.FLOAT, false, stride, 6 * 4);
+  gl.bindVertexArray(null);
+
+  state.glState = {
+    gl,
+    prog,
+    vbo,
+    vao,
+    lost: false,
+    uTarget: gl.getUniformLocation(prog, 'u_target'),
+    uYaw: gl.getUniformLocation(prog, 'u_yaw'),
+    uPitch: gl.getUniformLocation(prog, 'u_pitch'),
+    uZoom: gl.getUniformLocation(prog, 'u_zoom'),
+    uPan: gl.getUniformLocation(prog, 'u_pan'),
+    uViewport: gl.getUniformLocation(prog, 'u_viewport'),
+    uDepthSpan: gl.getUniformLocation(prog, 'u_depth_span'),
+    uLit: gl.getUniformLocation(prog, 'u_lit'),
+  };
+
+  if (!canvas.dataset.glListenersBound) {
+    canvas.dataset.glListenersBound = '1';
+    canvas.addEventListener('webglcontextlost', e => {
+      e.preventDefault();
+      if (state.glState) state.glState.lost = true;
+      updateRenderModeButton();
+      render3d();
+    });
+    canvas.addEventListener('webglcontextrestored', () => {
+      initWebGl2();
+      render3d();
+    });
+  }
+  updateRenderModeButton();
+  return state.glState;
+}
+
+function pushBoxTriangles(out, cmin, cmax, rgb, alpha) {
+  const [x0, y0, z0] = cmin;
+  const [x1, y1, z1] = cmax;
+  const p = [
+    [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+    [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+  ];
+  const quads = [
+    [0, 3, 2, 1, 0, 0, -1],
+    [4, 5, 6, 7, 0, 0, 1],
+    [0, 1, 5, 4, 0, -1, 0],
+    [2, 3, 7, 6, 0, 1, 0],
+    [1, 2, 6, 5, 1, 0, 0],
+    [3, 0, 4, 7, -1, 0, 0],
+  ];
+  for (const q of quads) {
+    const idx = [q[0], q[1], q[2], q[0], q[2], q[3]];
+    for (const vi of idx) {
+      const v = p[vi];
+      out.push(v[0], v[1], v[2], q[4], q[5], q[6], rgb[0], rgb[1], rgb[2], alpha);
+    }
+  }
+}
+
+function pushBoxEdges(out, cmin, cmax, rgb, alpha) {
+  const [x0, y0, z0] = cmin;
+  const [x1, y1, z1] = cmax;
+  const p = [
+    [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+    [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+  ];
+  const edges = [
+    [0, 1], [1, 2], [2, 3], [3, 0],
+    [4, 5], [5, 6], [6, 7], [7, 4],
+    [0, 4], [1, 5], [2, 6], [3, 7],
+  ];
+  for (const [a, b] of edges) {
+    const pa = p[a], pb = p[b];
+    out.push(pa[0], pa[1], pa[2], 0, 0, 1, rgb[0], rgb[1], rgb[2], alpha);
+    out.push(pb[0], pb[1], pb[2], 0, 0, 1, rgb[0], rgb[1], rgb[2], alpha);
+  }
+}
+
+function renderWebGl2Scene(w, h, dpr, visibleClipped) {
+  const st = state.glState;
+  const canvas = document.getElementById('viewport-gl');
+  if (!st || st.lost || !canvas) return false;
+  const gl = st.gl;
+  const pw = Math.max(1, Math.floor(w * dpr));
+  const ph = Math.max(1, Math.floor(h * dpr));
+  if (canvas.width !== pw || canvas.height !== ph) {
+    canvas.width = pw;
+    canvas.height = ph;
+  }
+  gl.viewport(0, 0, pw, ph);
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LEQUAL);
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+  gl.useProgram(st.prog);
+  gl.bindVertexArray(st.vao);
+  gl.uniform3f(st.uTarget, state.cam.target[0], state.cam.target[1], state.cam.target[2]);
+  gl.uniform1f(st.uYaw, state.cam.yaw);
+  gl.uniform1f(st.uPitch, state.cam.pitch);
+  gl.uniform1f(st.uZoom, state.cam.zoom);
+  gl.uniform2f(st.uPan, state.cam.panX, state.cam.panY);
+  gl.uniform2f(st.uViewport, w, h);
+  gl.uniform1f(st.uDepthSpan, 40000.0);
+
+  // 1. Ground grid lines (unlit, blended)
+  const gridVerts = [];
+  for (let i = -4; i <= 16; i += 2) {
+    gridVerts.push(i, -4, 0, 0, 0, 1, 0.58, 0.64, 0.72, 0.16);
+    gridVerts.push(i, 16, 0, 0, 0, 1, 0.58, 0.64, 0.72, 0.16);
+    gridVerts.push(-4, i, 0, 0, 0, 1, 0.58, 0.64, 0.72, 0.16);
+    gridVerts.push(16, i, 0, 0, 0, 1, 0.58, 0.64, 0.72, 0.16);
+  }
+  gl.uniform1f(st.uLit, 0.0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, st.vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(gridVerts), gl.DYNAMIC_DRAW);
+  gl.drawArrays(gl.LINES, 0, gridVerts.length / 10);
+
+  // 2. Shaded 3D BIM element boxes (opaque with GPU z-buffer + polygon offset)
+  const triVerts = [];
+  const edgeVerts = [];
+  for (const item of visibleClipped) {
+    const rgb = hexToRgb01(item.el.color_hex);
+    const isSel = item.el.id === state.selectedId;
+    pushBoxTriangles(triVerts, item.cmin, item.cmax, rgb, 1.0);
+    const edgeRgb = isSel ? [0.98, 0.75, 0.14] : (item.wasClipped ? [0.13, 0.83, 0.93] : [0.06, 0.09, 0.16]);
+    pushBoxEdges(edgeVerts, item.cmin, item.cmax, edgeRgb, isSel ? 1.0 : 0.7);
+  }
+  if (triVerts.length > 0) {
+    gl.disable(gl.BLEND);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(1.0, 1.0);
+    gl.uniform1f(st.uLit, 1.0);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(triVerts), gl.DYNAMIC_DRAW);
+    gl.drawArrays(gl.TRIANGLES, 0, triVerts.length / 10);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.enable(gl.BLEND);
+  }
+  if (edgeVerts.length > 0) {
+    gl.uniform1f(st.uLit, 0.0);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(edgeVerts), gl.DYNAMIC_DRAW);
+    gl.drawArrays(gl.LINES, 0, edgeVerts.length / 10);
+  }
+
+  // 3. Scan-to-BIM point cloud samples
+  const pcCb = document.getElementById('vis-pc');
+  if (pcCb && pcCb.checked && state.scene && state.scene.point_cloud_samples_m) {
+    const ptVerts = [];
+    for (const pt of state.scene.point_cloud_samples_m) {
+      if (!pointInSectionBox(pt, state.sectionBox)) continue;
+      ptVerts.push(pt[0], pt[1], pt[2], 0, 0, 1, 0.22, 0.74, 0.97, 0.95);
+    }
+    if (ptVerts.length > 0) {
+      gl.uniform1f(st.uLit, 0.0);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(ptVerts), gl.DYNAMIC_DRAW);
+      gl.drawArrays(gl.POINTS, 0, ptVerts.length / 10);
+    }
+  }
+  gl.bindVertexArray(null);
+  return true;
+}
+
+function clearWebGl2Canvas() {
+  const st = state.glState;
+  if (!st || st.lost) return;
+  st.gl.clearColor(0, 0, 0, 0);
+  st.gl.clear(st.gl.COLOR_BUFFER_BIT | st.gl.DEPTH_BUFFER_BIT);
+}
+
+function computeSnapTransform(el, rawMin, rawMax, origMin, mode) {
+  const outMin = rawMin.slice();
+  const outMax = rawMax.slice();
+  const guides = [];
+  const threshold = 0.18;
+  const step = Math.max(0.05, Number(state.snapStep) || 0.25);
+
+  if (state.snapEnabled && state.scene) {
+    const others = state.scene.elements.filter(o => o.id !== el.id && isVisible(o));
+    const axes = mode === 'scale' ? [0, 1] : [0, 1, 2];
+    for (const axis of axes) {
+      let snapped = false;
+      let bestDist = threshold;
+      let bestDelta = 0;
+      let snapVal = null;
+      let snapPeer = null;
+
+      if (mode === 'scale') {
+        const edge = outMax[axis];
+        for (const o of others) {
+          for (const target of [o.bbox_min_m[axis], o.bbox_max_m[axis]]) {
+            const d = Math.abs(target - edge);
+            if (d < bestDist) {
+              bestDist = d;
+              bestDelta = target - edge;
+              snapVal = target;
+              snapPeer = o;
+              snapped = true;
+            }
+          }
+        }
+        if (snapped && (outMax[axis] + bestDelta - outMin[axis]) >= 0.05) {
+          outMax[axis] += bestDelta;
+        } else {
+          const dim = Math.max(0.05, Math.min(500, Math.round((outMax[axis] - outMin[axis]) / step) * step));
+          outMax[axis] = outMin[axis] + dim;
+          snapped = false;
+        }
+      } else {
+        const span = outMax[axis] - outMin[axis];
+        for (const o of others) {
+          for (const target of [o.bbox_min_m[axis], o.bbox_max_m[axis]]) {
+            for (const edge of [outMin[axis], outMax[axis]]) {
+              const d = Math.abs(target - edge);
+              if (d < bestDist) {
+                bestDist = d;
+                bestDelta = target - edge;
+                snapVal = target;
+                snapPeer = o;
+                snapped = true;
+              }
+            }
+          }
+        }
+        if (snapped) {
+          outMin[axis] += bestDelta;
+          outMax[axis] = outMin[axis] + span;
+        } else {
+          const snappedMin = Math.round(outMin[axis] / step) * step;
+          outMin[axis] = snappedMin;
+          outMax[axis] = snappedMin + span;
+        }
+      }
+
+      if (snapped && snapPeer && snapVal !== null) {
+        const a = [
+          axis === 0 ? snapVal : Math.min(outMin[0], snapPeer.bbox_min_m[0]) - 0.6,
+          axis === 1 ? snapVal : Math.min(outMin[1], snapPeer.bbox_min_m[1]) - 0.6,
+          axis === 2 ? snapVal : outMin[2],
+        ];
+        const b = [
+          axis === 0 ? snapVal : Math.max(outMax[0], snapPeer.bbox_max_m[0]) + 0.6,
+          axis === 1 ? snapVal : Math.max(outMax[1], snapPeer.bbox_max_m[1]) + 0.6,
+          axis === 2 ? snapVal : Math.max(outMax[2], snapPeer.bbox_max_m[2]),
+        ];
+        guides.push({ a, b, axis, value: snapVal });
+      }
+    }
+  }
+
+  const tempDims = [];
+  const dx = outMax[0] - outMin[0];
+  const dy = outMax[1] - outMin[1];
+  const dz = outMax[2] - outMin[2];
+  tempDims.push({
+    a: [outMin[0], outMin[1], outMax[2] + 0.15],
+    b: [outMax[0], outMin[1], outMax[2] + 0.15],
+    label: dx.toFixed(2) + ' m × ' + dy.toFixed(2) + ' m × ' + dz.toFixed(2) + ' m',
+  });
+  if (origMin) {
+    const mx = outMin[0] - origMin[0];
+    const my = outMin[1] - origMin[1];
+    const mz = outMin[2] - origMin[2];
+    if (Math.abs(mx) + Math.abs(my) + Math.abs(mz) > 0.005) {
+      tempDims.push({
+        a: [origMin[0], origMin[1], origMin[2]],
+        b: [outMin[0], outMin[1], outMin[2]],
+        label: 'Δ (' + (mx >= 0 ? '+' : '') + mx.toFixed(2) + ', ' + (my >= 0 ? '+' : '') + my.toFixed(2) + ', ' + (mz >= 0 ? '+' : '') + mz.toFixed(2) + ') m',
+      });
+    }
+  }
+  return { min: outMin, max: outMax, guides, tempDims };
+}
+
+function drawTemporaryDimensions(ctx, w, h) {
+  if ((!state.snapGuides || state.snapGuides.length === 0) && (!state.tempDims || state.tempDims.length === 0)) {
+    return;
+  }
+  ctx.save();
+  ctx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  // Endpoint snap alignment guides
+  ctx.strokeStyle = '#22d3ee';
+  ctx.lineWidth = 1.4;
+  ctx.setLineDash([4, 4]);
+  for (const g of state.snapGuides) {
+    const p0 = projectPoint(g.a, w, h);
+    const p1 = projectPoint(g.b, w, h);
+    ctx.beginPath();
+    ctx.moveTo(p0[0], p0[1]);
+    ctx.lineTo(p1[0], p1[1]);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  // Temporary dimension callouts
+  for (const td of state.tempDims) {
+    const p0 = projectPoint(td.a, w, h);
+    const p1 = projectPoint(td.b, w, h);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(p0[0], p0[1]);
+    ctx.lineTo(p1[0], p1[1]);
+    ctx.stroke();
+
+    const midX = (p0[0] + p1[0]) * 0.5;
+    const midY = (p0[1] + p1[1]) * 0.5 - 10;
+    const tw = ctx.measureText(td.label).width;
+    ctx.fillStyle = 'rgba(15,23,42,0.92)';
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1;
+    ctx.fillRect(midX - tw * 0.5 - 5, midY - 9, tw + 10, 17);
+    ctx.strokeRect(midX - tw * 0.5 - 5, midY - 9, tw + 10, 17);
+    ctx.fillStyle = '#e0f2fe';
+    ctx.fillText(td.label, midX - tw * 0.5, midY + 3);
+  }
+  ctx.restore();
+}
+
+function drawBcfPins(ctx, w, h) {
+  state.renderedPins = [];
+  if (!state.bcfPins || state.bcfPins.length === 0) return;
+  ctx.save();
+  ctx.font = 'bold 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  for (const pin of state.bcfPins) {
+    if (!pin.pin_m) continue;
+    const proj = projectPoint(pin.pin_m, w, h);
+    const color = pinColorHex(pin);
+    const isSel = pin.id === state.selectedPinId;
+    ctx.fillStyle = color;
+    ctx.strokeStyle = isSel ? '#ffffff' : '#0f1318';
+    ctx.lineWidth = isSel ? 2.2 : 1.5;
+    ctx.beginPath();
+    ctx.arc(proj[0], proj[1] - 12, isSel ? 8.5 : 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(proj[0] - 4, proj[1] - 6);
+    ctx.lineTo(proj[0] + 4, proj[1] - 6);
+    ctx.lineTo(proj[0], proj[1]);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#0f1318';
+    ctx.fillText('!', proj[0] - 1.8, proj[1] - 8.5);
+
+    const shortTitle = pin.title.length > 26 ? pin.title.slice(0, 25) + '…' : pin.title;
+    const tw = ctx.measureText(shortTitle).width;
+    ctx.fillStyle = 'rgba(15,19,24,0.88)';
+    ctx.fillRect(proj[0] + 10, proj[1] - 20, tw + 8, 16);
+    ctx.fillStyle = color;
+    ctx.fillText(shortTitle, proj[0] + 14, proj[1] - 9);
+
+    state.renderedPins.push({ id: pin.id, x: proj[0], y: proj[1] - 10, radius: 13, pin });
+  }
+  ctx.restore();
+}
+
+function hitTestBcfPin(mx, my) {
+  for (let i = state.renderedPins.length - 1; i >= 0; i--) {
+    const p = state.renderedPins[i];
+    const dx = mx - p.x;
+    const dy = my - p.y;
+    if (dx * dx + dy * dy <= p.radius * p.radius) return p.pin;
+  }
+  return null;
+}
+
+function renderSingleOrtho(canvasId, kind) {
+  const canvas = document.getElementById(canvasId);
+  if (!canvas || !state.scene) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth || 320;
+  const h = canvas.clientHeight || 220;
+  if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const scale = Math.max(10, Math.min(w, h) / 14);
+  const cx = w * 0.5;
+  const cy = kind === 'plan' ? h * 0.5 : h * 0.78;
+  const tx = state.cam.target[0];
+  const ty = state.cam.target[1];
+
+  const toScreen = (u, v) => {
+    if (kind === 'plan') return [cx + (u - tx) * scale, cy - (v - ty) * scale];
+    if (kind === 'section') return [cx + (u - tx) * scale, cy - v * scale];
+    return [cx + (u - ty) * scale, cy - v * scale];
+  };
+
+  // Grid / Level datum lines
+  ctx.strokeStyle = 'rgba(148,163,184,0.14)';
+  ctx.lineWidth = 1;
+  ctx.font = '10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  if (kind === 'plan') {
+    for (let i = -4; i <= 16; i += 2) {
+      const [x0, y0] = toScreen(i, -4), [x1, y1] = toScreen(i, 16);
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+      const [a0, b0] = toScreen(-4, i), [a1, b1] = toScreen(16, i);
+      ctx.beginPath(); ctx.moveTo(a0, b0); ctx.lineTo(a1, b1); ctx.stroke();
+    }
+  } else {
+    for (let z = 0; z <= 8; z += 3.2) {
+      const [, sy] = toScreen(0, z);
+      ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(w, sy); ctx.stroke();
+      ctx.fillStyle = '#64748b';
+      ctx.fillText('L ' + z.toFixed(1) + 'm', 6, sy - 3);
+    }
+  }
+
+  const selElem = state.selectedId != null
+    ? state.scene.elements.find(e => e.id === state.selectedId)
+    : null;
+  const cutY = selElem ? (selElem.bbox_min_m[1] + selElem.bbox_max_m[1]) * 0.5 : ty;
+
+  const hits = [];
+  for (const el of state.scene.elements) {
+    if (!isVisible(el)) continue;
+    const clipped = clipAabbToSectionBox(el.bbox_min_m, el.bbox_max_m, state.sectionBox);
+    if (!clipped) continue;
+    const [cmin, cmax] = clipped;
+    let u0, u1, v0, v1, isCut = false;
+    if (kind === 'plan') {
+      u0 = cmin[0]; u1 = cmax[0]; v0 = cmin[1]; v1 = cmax[1];
+    } else if (kind === 'section') {
+      u0 = cmin[0]; u1 = cmax[0]; v0 = cmin[2]; v1 = cmax[2];
+      isCut = cmin[1] <= cutY + 1.5 && cmax[1] >= cutY - 1.5;
+    } else {
+      u0 = cmin[1]; u1 = cmax[1]; v0 = cmin[2]; v1 = cmax[2];
+    }
+    const [sx0, sy0] = toScreen(u0, v1);
+    const [sx1, sy1] = toScreen(u1, v0);
+    const rw = Math.max(2, sx1 - sx0);
+    const rh = Math.max(2, sy1 - sy0);
+    const isSel = el.id === state.selectedId;
+    ctx.fillStyle = el.color_hex;
+    ctx.globalAlpha = isSel ? 0.92 : (kind === 'section' ? (isCut ? 0.78 : 0.22) : 0.65);
+    ctx.fillRect(sx0, sy0, rw, rh);
+    ctx.globalAlpha = 1.0;
+    ctx.strokeStyle = isSel ? '#fbbf24' : (kind === 'section' && isCut ? '#22d3ee' : 'rgba(226,232,240,0.45)');
+    ctx.lineWidth = isSel ? 2.0 : (isCut ? 1.4 : 0.8);
+    ctx.strokeRect(sx0, sy0, rw, rh);
+    hits.push({ id: el.id, x: sx0, y: sy0, w: rw, h: rh });
+  }
+  state.orthoHits[kind] = hits;
+  state.orthoMeta = state.orthoMeta || {};
+  state.orthoMeta[kind] = { cx, cy, scale, tx, ty };
+
+  // Draw BCF pins on synchronized ortho views and record hit targets
+  state.orthoPinHits = state.orthoPinHits || {};
+  const pinHits = [];
+  for (const pin of state.bcfPins) {
+    if (!pin.pin_m) continue;
+    const [px, py] = kind === 'plan'
+      ? toScreen(pin.pin_m[0], pin.pin_m[1])
+      : (kind === 'section'
+        ? toScreen(pin.pin_m[0], pin.pin_m[2])
+        : toScreen(pin.pin_m[1], pin.pin_m[2]));
+    const isSelPin = state.selectedPinId === pin.id;
+    ctx.fillStyle = pinColorHex(pin);
+    ctx.strokeStyle = isSelPin ? '#ffffff' : '#0f1318';
+    ctx.lineWidth = isSelPin ? 2.2 : 1.4;
+    ctx.beginPath();
+    ctx.arc(px, py, isSelPin ? 6.5 : 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    pinHits.push({ pin, x: px, y: py, r: 9 });
+  }
+  state.orthoPinHits[kind] = pinHits;
+}
+
+function renderOrthoViews() {
+  if (!state.splitView) return;
+  renderSingleOrtho('view-plan', 'plan');
+  renderSingleOrtho('view-section', 'section');
+  renderSingleOrtho('view-elev', 'elev');
+}
+
 function render3d() {
   const canvas = document.getElementById('viewport');
   const dpr = window.devicePixelRatio || 1;
@@ -927,31 +1786,30 @@ function render3d() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
 
-  ctx.strokeStyle = 'rgba(148,163,184,0.12)';
-  ctx.lineWidth = 1;
-  for (let i = -4; i <= 16; i += 2) {
-    const a = projectPoint([i, -4, 0], w, h), b = projectPoint([i, 16, 0], w, h);
-    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
-    const c = projectPoint([-4, i, 0], w, h), d = projectPoint([16, i, 0], w, h);
-    ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.lineTo(d[0], d[1]); ctx.stroke();
+  state.renderedQuads = [];
+  if (!state.scene) {
+    clearWebGl2Canvas();
+    return;
   }
 
-  state.renderedQuads = [];
-  if (!state.scene) return;
+  const visibleClipped = [];
+  for (const el of state.scene.elements) {
+    if (!isVisible(el)) continue;
+    const clipped = clipAabbToSectionBox(el.bbox_min_m, el.bbox_max_m, state.sectionBox);
+    if (!clipped) continue;
+    visibleClipped.push({ el, cmin: clipped[0], cmax: clipped[1], wasClipped: clipped[2] });
+  }
+
+  // Always compute sorted 2D pick quads so hit-testing works identically in WebGL2 & 2D modes
   const faces = [
     [0, 1, 2, 3, 0.72], [4, 5, 6, 7, 1.0],
     [0, 1, 5, 4, 0.85], [2, 3, 7, 6, 0.78],
     [1, 2, 6, 5, 0.92], [3, 0, 4, 7, 0.80],
   ];
   const drawList = [];
-
-  for (const el of state.scene.elements) {
-    if (!isVisible(el)) continue;
-    const clipped = clipAabbToSectionBox(el.bbox_min_m, el.bbox_max_m, state.sectionBox);
-    if (!clipped) continue;
-    const [cmin, cmax, wasClipped] = clipped;
-    const [x0, y0, z0] = cmin;
-    const [x1, y1, z1] = cmax;
+  for (const item of visibleClipped) {
+    const [x0, y0, z0] = item.cmin;
+    const [x1, y1, z1] = item.cmax;
     const pts = [
       [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
       [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
@@ -959,41 +1817,58 @@ function render3d() {
     for (const f of faces) {
       const quad = [pts[f[0]], pts[f[1]], pts[f[2]], pts[f[3]]];
       const fd = (quad[0][2] + quad[1][2] + quad[2][2] + quad[3][2]) * 0.25;
-      drawList.push({ el, quad, shade: f[4], depth: fd, wasClipped });
+      drawList.push({ el: item.el, quad, shade: f[4], depth: fd, wasClipped: item.wasClipped });
     }
   }
   drawList.sort((a, b) => a.depth - b.depth);
   for (const item of drawList) {
-    const { el, quad, shade, wasClipped } = item;
-    ctx.beginPath();
-    ctx.moveTo(quad[0][0], quad[0][1]);
-    ctx.lineTo(quad[1][0], quad[1][1]);
-    ctx.lineTo(quad[2][0], quad[2][1]);
-    ctx.lineTo(quad[3][0], quad[3][1]);
-    ctx.closePath();
-    ctx.fillStyle = el.color_hex;
-    ctx.globalAlpha = el.id === state.selectedId ? 0.95 : 0.72 * shade;
-    ctx.fill();
-    ctx.globalAlpha = 1.0;
-    ctx.strokeStyle = el.id === state.selectedId
-      ? '#fbbf24'
-      : (wasClipped ? '#22d3ee' : 'rgba(15,23,42,0.55)');
-    ctx.lineWidth = el.id === state.selectedId ? 1.8 : (wasClipped ? 1.1 : 0.75);
-    ctx.stroke();
-    state.renderedQuads.push({ id: el.id, quad });
+    state.renderedQuads.push({ id: item.el.id, quad: item.quad });
+  }
+
+  const usedGl = state.useWebGl && state.glState && !state.glState.lost
+    ? renderWebGl2Scene(w, h, dpr, visibleClipped)
+    : false;
+
+  if (!usedGl) {
+    clearWebGl2Canvas();
+    ctx.strokeStyle = 'rgba(148,163,184,0.12)';
+    ctx.lineWidth = 1;
+    for (let i = -4; i <= 16; i += 2) {
+      const a = projectPoint([i, -4, 0], w, h), b = projectPoint([i, 16, 0], w, h);
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      const c = projectPoint([-4, i, 0], w, h), d = projectPoint([16, i, 0], w, h);
+      ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.lineTo(d[0], d[1]); ctx.stroke();
+    }
+    for (const item of drawList) {
+      const { el, quad, shade, wasClipped } = item;
+      ctx.beginPath();
+      ctx.moveTo(quad[0][0], quad[0][1]);
+      ctx.lineTo(quad[1][0], quad[1][1]);
+      ctx.lineTo(quad[2][0], quad[2][1]);
+      ctx.lineTo(quad[3][0], quad[3][1]);
+      ctx.closePath();
+      ctx.fillStyle = el.color_hex;
+      ctx.globalAlpha = el.id === state.selectedId ? 0.95 : 0.72 * shade;
+      ctx.fill();
+      ctx.globalAlpha = 1.0;
+      ctx.strokeStyle = el.id === state.selectedId
+        ? '#fbbf24'
+        : (wasClipped ? '#22d3ee' : 'rgba(15,23,42,0.55)');
+      ctx.lineWidth = el.id === state.selectedId ? 1.8 : (wasClipped ? 1.1 : 0.75);
+      ctx.stroke();
+    }
+    if (document.getElementById('vis-pc').checked && state.scene.point_cloud_samples_m) {
+      ctx.fillStyle = '#38bdf8';
+      for (const pt of state.scene.point_cloud_samples_m) {
+        if (!pointInSectionBox(pt, state.sectionBox)) continue;
+        const p = projectPoint(pt, w, h);
+        ctx.beginPath(); ctx.arc(p[0], p[1], 3, 0, Math.PI * 2); ctx.fill();
+      }
+    }
   }
 
   if (state.sectionBox && state.sectionBox.enabled) {
     drawWireBox(ctx, state.sectionBox.min_m, state.sectionBox.max_m, w, h, '#22d3ee');
-  }
-
-  if (document.getElementById('vis-pc').checked && state.scene.point_cloud_samples_m) {
-    ctx.fillStyle = '#38bdf8';
-    for (const pt of state.scene.point_cloud_samples_m) {
-      if (!pointInSectionBox(pt, state.sectionBox)) continue;
-      const p = projectPoint(pt, w, h);
-      ctx.beginPath(); ctx.arc(p[0], p[1], 3, 0, Math.PI * 2); ctx.fill();
-    }
   }
 
   // Render interactive 3D transform gizmo handles on the selected element
@@ -1004,6 +1879,12 @@ function render3d() {
       drawTransformGizmo(ctx, sel, w, h);
     }
   }
+
+  // Render snap alignment guides & live temporary dimension callouts
+  drawTemporaryDimensions(ctx, w, h);
+
+  // Render 3D BCF clash & coordination pins
+  drawBcfPins(ctx, w, h);
 
   // Render live remote collaborator 3D cursors & workset badges
   if (state.collab && state.collab.presence) {
@@ -1032,6 +1913,9 @@ function render3d() {
       ctx.restore();
     }
   }
+
+  // Keep synchronized Plan / Section / Elevation panes updated
+  renderOrthoViews();
 }
 
 function drawTransformGizmo(ctx, el, w, h) {
@@ -1178,6 +2062,122 @@ function bindEvents() {
   document.getElementById('cam-front').addEventListener('click', () => setCam(0.0, 0.02, 'Front Elevation'));
   document.getElementById('cam-reset').addEventListener('click', resetCam);
 
+  // Phase 4: WebGL2 toggle, 4-View Split toggle, Snap controls, and BCF Pin controls
+  const renderBtn = document.getElementById('btn-toggle-render');
+  if (renderBtn) {
+    renderBtn.addEventListener('click', () => {
+      state.useWebGl = !state.useWebGl;
+      if (state.useWebGl && (!state.glState || state.glState.lost)) {
+        initWebGl2();
+      }
+      updateRenderModeButton();
+      render3d();
+    });
+  }
+  const splitBtn = document.getElementById('btn-split-view');
+  if (splitBtn) {
+    splitBtn.addEventListener('click', () => {
+      state.splitView = !state.splitView;
+      const grid = document.getElementById('viewport-grid');
+      if (grid) grid.classList.toggle('split', state.splitView);
+      splitBtn.classList.toggle('active-mode', state.splitView);
+      splitBtn.textContent = state.splitView ? 'Single 3D' : '4-View Split';
+      render3d();
+    });
+  }
+  const snapCb = document.getElementById('snap-enabled');
+  if (snapCb) {
+    snapCb.addEventListener('change', () => {
+      state.snapEnabled = Boolean(snapCb.checked);
+      setStatus('Snap ' + (state.snapEnabled ? 'ON (' + state.snapStep + 'm)' : 'OFF'));
+    });
+  }
+  const snapSel = document.getElementById('snap-step');
+  if (snapSel) {
+    snapSel.addEventListener('change', () => {
+      const v = Number(snapSel.value);
+      if (Number.isFinite(v) && v >= 0.05 && v <= 10) {
+        state.snapStep = v;
+        setStatus('Snap grid set to ' + v.toFixed(2) + ' m');
+      }
+    });
+  }
+  const pinModeBtn = document.getElementById('btn-bcf-pin-mode');
+  if (pinModeBtn) {
+    pinModeBtn.addEventListener('click', () => {
+      state.bcfPinMode = !state.bcfPinMode;
+      updateBcfPinModeButton();
+      const vpEl = document.getElementById('viewport');
+      if (vpEl) vpEl.style.cursor = state.bcfPinMode ? 'crosshair' : 'grab';
+      setStatus(state.bcfPinMode ? 'BCF Pin mode active — click model to drop pin' : 'BCF Pin mode off');
+    });
+  }
+  const bcfCancelBtn = document.getElementById('btn-bcf-cancel');
+  if (bcfCancelBtn) bcfCancelBtn.addEventListener('click', closeBcfPinModal);
+  const bcfSubmitBtn = document.getElementById('btn-bcf-submit');
+  if (bcfSubmitBtn) bcfSubmitBtn.addEventListener('click', submitBcfPinModal);
+  const bcfTitleInp = document.getElementById('bcf-pin-title');
+  if (bcfTitleInp) {
+    bcfTitleInp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); submitBcfPinModal(); }
+    });
+  }
+
+  for (const [cid, kind] of [['view-plan', 'plan'], ['view-section', 'section'], ['view-elev', 'elev']]) {
+    const oc = document.getElementById(cid);
+    if (!oc) continue;
+    oc.addEventListener('click', e => {
+      const rect = oc.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      if (!state.bcfPinMode) {
+        const pinHits = (state.orthoPinHits && state.orthoPinHits[kind]) || [];
+        for (let i = pinHits.length - 1; i >= 0; i--) {
+          const ph = pinHits[i];
+          if (Math.hypot(mx - ph.x, my - ph.y) <= ph.r) {
+            focusBcfPin(ph.pin);
+            return;
+          }
+        }
+      }
+      const hits = state.orthoHits[kind] || [];
+      let hitId = null;
+      for (let i = hits.length - 1; i >= 0; i--) {
+        const b = hits[i];
+        if (mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h) {
+          hitId = b.id;
+          break;
+        }
+      }
+      if (state.bcfPinMode) {
+        if (hitId != null && state.scene) {
+          const el = state.scene.elements.find(item => item.id === hitId);
+          if (el) {
+            openBcfPinModal([
+              (el.bbox_min_m[0] + el.bbox_max_m[0]) * 0.5,
+              (el.bbox_min_m[1] + el.bbox_max_m[1]) * 0.5,
+              el.bbox_max_m[2],
+            ], ['el-' + el.id]);
+            return;
+          }
+        }
+        const meta = state.orthoMeta && state.orthoMeta[kind];
+        if (meta && meta.scale > 0) {
+          const u = (mx - meta.cx) / meta.scale;
+          const v = (meta.cy - my) / meta.scale;
+          const pt = kind === 'plan'
+            ? [meta.tx + u, meta.ty + v, 0]
+            : (kind === 'section'
+              ? [meta.tx + u, meta.ty, v]
+              : [meta.tx, meta.ty + u, v]);
+          openBcfPinModal(pt, []);
+          return;
+        }
+      }
+      selectElement(hitId);
+    });
+  }
+
   for (const btn of document.querySelectorAll('.tabs button[data-tab]')) {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   }
@@ -1192,6 +2192,8 @@ function bindEvents() {
       renderProperties();
       setStatus('Transform cancelled');
     }
+    state.snapGuides = [];
+    state.tempDims = [];
     state.drag = null;
     render3d();
   }
@@ -1202,6 +2204,19 @@ function bindEvents() {
   window.addEventListener('keydown', e => {
     if (e.key === 'Escape' && state.drag) {
       cancelActiveDrag();
+      return;
+    }
+    const bcfModal = document.getElementById('bcf-pin-modal');
+    if (e.key === 'Escape' && bcfModal && bcfModal.classList.contains('open')) {
+      closeBcfPinModal();
+      return;
+    }
+    if (e.key === 'Escape' && state.bcfPinMode) {
+      state.bcfPinMode = false;
+      updateBcfPinModeButton();
+      const vpEl = document.getElementById('viewport');
+      if (vpEl) vpEl.style.cursor = 'grab';
+      setStatus('BCF Pin mode cancelled');
       return;
     }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
@@ -1228,7 +2243,7 @@ function bindEvents() {
     const selElem = state.selectedId != null && state.scene
       ? state.scene.elements.find(el => el.id === state.selectedId)
       : null;
-    if (gizmoHit && selElem) {
+    if (gizmoHit && selElem && !state.bcfPinMode) {
       state.drag = {
         x: e.clientX,
         y: e.clientY,
@@ -1239,22 +2254,35 @@ function bindEvents() {
         moveElem: selElem,
         origMin: selElem.bbox_min_m.slice(),
         origMax: selElem.bbox_max_m.slice(),
+        rawMin: selElem.bbox_min_m.slice(),
+        rawMax: selElem.bbox_max_m.slice(),
       };
       return;
     }
-    const moveElem = e.shiftKey && selElem ? selElem : null;
+    const moveElem = e.shiftKey && selElem && !state.bcfPinMode ? selElem : null;
     const origMin = moveElem ? moveElem.bbox_min_m.slice() : null;
     const origMax = moveElem ? moveElem.bbox_max_m.slice() : null;
-    state.drag = { x: e.clientX, y: e.clientY, shift: e.shiftKey, moved: false, gizmo: null, moveElem, origMin, origMax };
+    state.drag = {
+      x: e.clientX,
+      y: e.clientY,
+      shift: e.shiftKey,
+      moved: false,
+      gizmo: null,
+      moveElem,
+      origMin,
+      origMax,
+      rawMin: origMin ? origMin.slice() : null,
+      rawMax: origMax ? origMax.slice() : null,
+    };
   });
   window.addEventListener('mousemove', e => {
     if (!state.drag) {
       const rect = vp.getBoundingClientRect();
-      const hit = hitTestGizmoHandle(e.clientX - rect.left, e.clientY - rect.top);
+      const hit = state.bcfPinMode ? null : hitTestGizmoHandle(e.clientX - rect.left, e.clientY - rect.top);
       const nextHover = hit ? hit.kind : null;
       if (nextHover !== state.hoveredGizmo) {
         state.hoveredGizmo = nextHover;
-        vp.style.cursor = nextHover ? 'move' : 'grab';
+        vp.style.cursor = state.bcfPinMode ? 'crosshair' : (nextHover ? 'move' : 'grab');
         render3d();
       }
       return;
@@ -1276,11 +2304,19 @@ function bindEvents() {
         const ry = dy / (zoom * sp);
         const deltaX = rx * cy + ry * sy;
         const deltaY = -rx * sy + ry * cy;
-        const curLx = Math.max(0.05, Math.min(500, (el.bbox_max_m[0] - el.bbox_min_m[0]) + deltaX));
-        const curWy = Math.max(0.05, Math.min(500, (el.bbox_max_m[1] - el.bbox_min_m[1]) + deltaY));
-        el.bbox_max_m[0] = el.bbox_min_m[0] + curLx;
-        el.bbox_max_m[1] = el.bbox_min_m[1] + curWy;
-        setStatus('Resize #' + el.id + ': ' + curLx.toFixed(2) + 'm x ' + curWy.toFixed(2) + 'm');
+        const curLx = Math.max(0.05, Math.min(500, (state.drag.rawMax[0] - state.drag.rawMin[0]) + deltaX));
+        const curWy = Math.max(0.05, Math.min(500, (state.drag.rawMax[1] - state.drag.rawMin[1]) + deltaY));
+        state.drag.rawMax[0] = state.drag.rawMin[0] + curLx;
+        state.drag.rawMax[1] = state.drag.rawMin[1] + curWy;
+        const snapped = computeSnapTransform(el, state.drag.rawMin, state.drag.rawMax, state.drag.origMin, 'scale');
+        el.bbox_min_m = snapped.min;
+        el.bbox_max_m = snapped.max;
+        state.snapGuides = snapped.guides;
+        state.tempDims = snapped.tempDims;
+        setStatus(
+          'Resize #' + el.id + ': ' + (el.bbox_max_m[0] - el.bbox_min_m[0]).toFixed(2) +
+          'm x ' + (el.bbox_max_m[1] - el.bbox_min_m[1]).toFixed(2) + 'm'
+        );
       } else {
         const axis = state.drag.gizmoVec;
         const p0 = projectPoint([0, 0, 0], w, h);
@@ -1290,8 +2326,13 @@ function bindEvents() {
         const denom = sx * sx + sy * sy;
         const deltaM = denom >= 36 ? ((dx * sx + dy * sy) / denom) : 0;
         const idx = state.drag.gizmo === 'x' ? 0 : (state.drag.gizmo === 'y' ? 1 : 2);
-        el.bbox_min_m[idx] += deltaM;
-        el.bbox_max_m[idx] += deltaM;
+        state.drag.rawMin[idx] += deltaM;
+        state.drag.rawMax[idx] += deltaM;
+        const snapped = computeSnapTransform(el, state.drag.rawMin, state.drag.rawMax, state.drag.origMin, 'move');
+        el.bbox_min_m = snapped.min;
+        el.bbox_max_m = snapped.max;
+        state.snapGuides = snapped.guides;
+        state.tempDims = snapped.tempDims;
         setStatus('Move #' + el.id + ' ' + state.drag.gizmo.toUpperCase() + ' = ' + el.bbox_min_m[idx].toFixed(2) + 'm');
       }
       const editX = document.getElementById('edit-x');
@@ -1305,6 +2346,7 @@ function bindEvents() {
       if (editDx) editDx.value = (el.bbox_max_m[0] - el.bbox_min_m[0]).toFixed(2);
       if (editDy) editDy.value = (el.bbox_max_m[1] - el.bbox_min_m[1]).toFixed(2);
     } else if (state.drag.moveElem) {
+      const el = state.drag.moveElem;
       const zoom = Math.max(8, state.cam.zoom);
       const cy = Math.cos(state.cam.yaw);
       const sy = Math.sin(state.cam.yaw);
@@ -1314,14 +2356,19 @@ function bindEvents() {
       const ry = dy / (zoom * sp);
       const wx = rx * cy + ry * sy;
       const wy = -rx * sy + ry * cy;
-      state.drag.moveElem.bbox_min_m[0] += wx;
-      state.drag.moveElem.bbox_max_m[0] += wx;
-      state.drag.moveElem.bbox_min_m[1] += wy;
-      state.drag.moveElem.bbox_max_m[1] += wy;
+      state.drag.rawMin[0] += wx;
+      state.drag.rawMax[0] += wx;
+      state.drag.rawMin[1] += wy;
+      state.drag.rawMax[1] += wy;
+      const snapped = computeSnapTransform(el, state.drag.rawMin, state.drag.rawMax, state.drag.origMin, 'move');
+      el.bbox_min_m = snapped.min;
+      el.bbox_max_m = snapped.max;
+      state.snapGuides = snapped.guides;
+      state.tempDims = snapped.tempDims;
       const editX = document.getElementById('edit-x');
       const editY = document.getElementById('edit-y');
-      if (editX) editX.value = state.drag.moveElem.bbox_min_m[0].toFixed(2);
-      if (editY) editY.value = state.drag.moveElem.bbox_min_m[1].toFixed(2);
+      if (editX) editX.value = el.bbox_min_m[0].toFixed(2);
+      if (editY) editY.value = el.bbox_min_m[1].toFixed(2);
     } else if (state.drag.shift) {
       state.cam.panX += dx;
       state.cam.panY += dy;
@@ -1334,6 +2381,8 @@ function bindEvents() {
     render3d();
   });
   window.addEventListener('mouseup', e => {
+    state.snapGuides = [];
+    state.tempDims = [];
     if (state.drag && state.drag.moveElem && state.drag.moved) {
       const el = state.drag.moveElem;
       const rollbackMin = state.drag.origMin;
@@ -1365,16 +2414,47 @@ function bindEvents() {
       const rect = vp.getBoundingClientRect();
       const mx = e.clientX - rect.left;
       const my = e.clientY - rect.top;
-      let hitId = null;
-      for (let i = state.renderedQuads.length - 1; i >= 0; i--) {
-        if (pointInQuad(mx, my, state.renderedQuads[i].quad)) {
-          hitId = state.renderedQuads[i].id;
-          break;
+      if (state.bcfPinMode) {
+        let hitId = null;
+        for (let i = state.renderedQuads.length - 1; i >= 0; i--) {
+          if (pointInQuad(mx, my, state.renderedQuads[i].quad)) {
+            hitId = state.renderedQuads[i].id;
+            break;
+          }
+        }
+        if (hitId != null && state.scene) {
+          const el = state.scene.elements.find(item => item.id === hitId);
+          if (el) {
+            openBcfPinModal([
+              (el.bbox_min_m[0] + el.bbox_max_m[0]) * 0.5,
+              (el.bbox_min_m[1] + el.bbox_max_m[1]) * 0.5,
+              el.bbox_max_m[2],
+            ], ['el-' + el.id]);
+          }
+        } else {
+          const w = vp.clientWidth || 800;
+          const h = vp.clientHeight || 600;
+          openBcfPinModal(unprojectGroundPoint(mx, my, w, h), []);
+        }
+      } else {
+        const hitPin = hitTestBcfPin(mx, my);
+        if (hitPin) {
+          focusBcfPin(hitPin);
+          switchTab('cloud');
+        } else {
+          let hitId = null;
+          for (let i = state.renderedQuads.length - 1; i >= 0; i--) {
+            if (pointInQuad(mx, my, state.renderedQuads[i].quad)) {
+              hitId = state.renderedQuads[i].id;
+              break;
+            }
+          }
+          selectElement(hitId);
         }
       }
-      selectElement(hitId);
     }
     state.drag = null;
+    render3d();
   });
   vp.addEventListener('wheel', e => {
     e.preventDefault();
@@ -1384,6 +2464,7 @@ function bindEvents() {
   window.addEventListener('resize', render3d);
 }
 
+initWebGl2();
 bindEvents();
 refreshAll().then(() => {
   if (state.token) {

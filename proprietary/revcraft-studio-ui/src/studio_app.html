@@ -41,12 +41,25 @@
   aside.right { border-right: none; border-left: 1px solid var(--border); }
   .section-title { padding: 8px 10px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); border-bottom: 1px solid var(--border); background: rgba(255,255,255,0.02); }
   .scroll { flex: 1; overflow-y: auto; padding: 8px 10px; }
-  .viewport-wrap { position: relative; background: radial-gradient(circle at 50% 35%, #1b2432 0%, #0d1117 100%); overflow: hidden; }
+  .viewport-wrap { position: relative; background: radial-gradient(circle at 50% 35%, #1b2432 0%, #0d1117 100%); overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
   .viewport-wrap.drop-active { outline: 2px dashed var(--accent); outline-offset: -4px; }
-  canvas { display: block; width: 100%; height: 100%; cursor: grab; }
-  canvas:active { cursor: grabbing; }
-  .hud-top { position: absolute; top: 10px; left: 10px; display: flex; gap: 6px; z-index: 2; }
-  .hud-bottom { position: absolute; bottom: 10px; left: 10px; background: rgba(15,19,24,0.82); border: 1px solid var(--border); border-radius: 4px; padding: 5px 8px; font-size: 11px; color: var(--muted); }
+  .viewport-grid { flex: 1; display: grid; grid-template-columns: 1fr; grid-template-rows: 1fr; min-height: 0; height: 100%; }
+  .viewport-grid.split { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 2px; background: var(--border); }
+  .pane-3d { position: relative; min-width: 0; min-height: 0; background: radial-gradient(circle at 50% 35%, #1b2432 0%, #0d1117 100%); overflow: hidden; }
+  .pane-3d canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #viewport-gl { pointer-events: none; z-index: 0; }
+  #viewport { z-index: 1; cursor: grab; }
+  #viewport:active { cursor: grabbing; }
+  .ortho-pane { display: none; position: relative; min-width: 0; min-height: 0; background: #101620; overflow: hidden; }
+  .viewport-grid.split .ortho-pane { display: block; }
+  .ortho-pane canvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
+  .pane-label { position: absolute; top: 6px; left: 8px; z-index: 2; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: #93c5fd; background: rgba(15,19,24,0.82); border: 1px solid var(--border); border-radius: 3px; padding: 2px 6px; pointer-events: none; }
+  .hud-top { position: absolute; top: 10px; left: 10px; right: 10px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; z-index: 3; pointer-events: none; }
+  .hud-top > * { pointer-events: auto; }
+  .hud-pill { display: inline-flex; align-items: center; gap: 4px; background: var(--panel-alt); border: 1px solid var(--border); border-radius: 4px; padding: 3px 7px; font-size: 12px; color: var(--text); }
+  .hud-pill select { padding: 1px 4px; border: none; background: transparent; font-size: 12px; }
+  button.active-mode { background: #b45309; border-color: #f59e0b; color: #fff; font-weight: 600; }
+  .hud-bottom { position: absolute; bottom: 10px; left: 10px; z-index: 3; background: rgba(15,19,24,0.82); border: 1px solid var(--border); border-radius: 4px; padding: 5px 8px; font-size: 11px; color: var(--muted); }
   .tabs { display: flex; border-bottom: 1px solid var(--border); }
   .tabs button { flex: 1; border: none; border-radius: 0; background: transparent; padding: 8px 4px; font-size: 12px; color: var(--muted); border-bottom: 2px solid transparent; }
   .tabs button.active { color: var(--text); border-bottom-color: var(--accent); background: rgba(59,130,246,0.08); }
@@ -153,14 +166,44 @@
     </aside>
 
     <main class="viewport-wrap">
-      <div class="hud-top">
-        <button type="button" id="cam-iso">Iso</button>
-        <button type="button" id="cam-top">Top Plan</button>
-        <button type="button" id="cam-front">Front</button>
-        <button type="button" id="cam-reset">Reset</button>
+      <div class="viewport-grid" id="viewport-grid">
+        <div class="pane-3d">
+          <div class="hud-top">
+            <button type="button" id="cam-iso">Iso</button>
+            <button type="button" id="cam-top">Top Plan</button>
+            <button type="button" id="cam-front">Front</button>
+            <button type="button" id="cam-reset">Reset</button>
+            <button type="button" id="btn-toggle-render" title="Toggle WebGL2 Shaded vs 2D Canvas Fallback">WebGL2</button>
+            <button type="button" id="btn-split-view" title="Toggle Synchronized 4-View Split (3D / Plan / Section / Elevation)">4-View Split</button>
+            <label class="hud-pill" title="Snap-to-Grid and Endpoint Alignment">
+              <input type="checkbox" id="snap-enabled" checked />
+              <span>Snap</span>
+              <select id="snap-step" aria-label="Snap grid increment">
+                <option value="0.1">0.10m</option>
+                <option value="0.25" selected>0.25m</option>
+                <option value="0.5">0.50m</option>
+                <option value="1.0">1.00m</option>
+              </select>
+            </label>
+            <button type="button" id="btn-bcf-pin-mode" title="Click 3D model to place a BCF clash/coordination pin">Pin BCF</button>
+          </div>
+          <canvas id="viewport-gl"></canvas>
+          <canvas id="viewport"></canvas>
+          <div class="hud-bottom">Drag: Orbit &middot; Gizmo X/Y/Z/S: Move/Resize (Snap+Dims) &middot; Pin BCF: Click Model &middot; Drop .IFC/.RVT &middot; Ctrl+Z/Y: Undo/Redo</div>
+        </div>
+        <div class="ortho-pane">
+          <span class="pane-label">Plan (XY)</span>
+          <canvas id="view-plan"></canvas>
+        </div>
+        <div class="ortho-pane">
+          <span class="pane-label">Section Cut (XZ)</span>
+          <canvas id="view-section"></canvas>
+        </div>
+        <div class="ortho-pane">
+          <span class="pane-label">Elevation (YZ)</span>
+          <canvas id="view-elev"></canvas>
+        </div>
       </div>
-      <canvas id="viewport"></canvas>
-      <div class="hud-bottom">Drag: Orbit &middot; Gizmo X/Y/Z/S: Move/Resize Selected &middot; Shift+Drag: Move/Pan &middot; Drop .IFC/.RVT to Import &middot; Wheel: Zoom &middot; Ctrl+Z/Y: Undo/Redo</div>
     </main>
 
     <aside class="right">
@@ -195,6 +238,38 @@
     <div style="display:flex;justify-content:flex-end;gap:8px;">
       <button type="button" id="btn-auth-cancel">Cancel</button>
       <button type="button" class="primary" id="btn-auth-save">Connect</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="bcf-pin-modal" role="dialog" aria-modal="true" aria-labelledby="bcf-modal-title">
+  <div class="modal">
+    <h3 id="bcf-modal-title">Place 3D BCF Coordination Pin</h3>
+    <p id="bcf-pin-coords" style="margin:0 0 8px;color:var(--muted);font-size:12px;">Point: (0.00, 0.00, 0.00) m</p>
+    <input type="text" id="bcf-pin-title" maxlength="160" placeholder="Issue title (e.g. Pipe / Beam clearance clash)" />
+    <div class="form-grid" style="margin:0 0 8px;">
+      <label>Kind
+        <select id="bcf-pin-kind">
+          <option value="clash" selected>Clash</option>
+          <option value="design">Design</option>
+          <option value="constructability">Constructability</option>
+          <option value="rfi">RFI</option>
+          <option value="safety">Safety</option>
+        </select>
+      </label>
+      <label>Priority
+        <select id="bcf-pin-priority">
+          <option value="critical">Critical</option>
+          <option value="high" selected>High</option>
+          <option value="medium">Medium</option>
+          <option value="low">Low</option>
+        </select>
+      </label>
+    </div>
+    <input type="text" id="bcf-pin-desc" maxlength="2000" placeholder="Optional description or corrective action..." />
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+      <button type="button" id="btn-bcf-cancel">Cancel</button>
+      <button type="button" class="primary" id="btn-bcf-submit">Create BCF Pin</button>
     </div>
   </div>
 </div>
