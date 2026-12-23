@@ -13,6 +13,7 @@ use revcraft_rvt_writer::{CategoryId, RvtWriter};
 use serde::{Deserialize, Serialize};
 
 use crate::phase5::{StudioCatalog, canonical_category_name, default_mark_for_element, escape_csv_text, pdf_escape_ascii};
+use crate::phase7::{build_native_yaw_map, obb_world_aabb, resolve_element_yaw_rad_with_map};
 use crate::{
     MAX_BCF_DESC_LEN, MAX_BCF_TITLE_LEN, StudioState, build_pin_viewpoint, ft_to_m, is_3d_model_category, map_workshare_error,
     require_studio_role, unix_now_s, workset_for_category,
@@ -210,6 +211,8 @@ pub struct StudioClashReport {
     pub total_clashes: usize,
     pub hard_clashes: usize,
     pub clearance_clashes: usize,
+    #[serde(default)]
+    pub rotated_obb_clashes: usize,
     pub linked_bcf_count: usize,
     pub truncated: bool,
     pub clashes: Vec<StudioClashItem>,
@@ -327,10 +330,99 @@ struct ElementBoxSnapshot {
     mark: String,
     min_m: [f64; 3],
     max_m: [f64; 3],
+    yaw_rad: f64,
+    broad_min_m: [f64; 3],
+    broad_max_m: [f64; 3],
+}
+
+fn obb_xy_corners(min_m: [f64; 3], max_m: [f64; 3], yaw_rad: f64) -> [[f64; 2]; 4] {
+    let cx = (min_m[0] + max_m[0]) * 0.5;
+    let cy = (min_m[1] + max_m[1]) * 0.5;
+    let hx = ((max_m[0] - min_m[0]) * 0.5).abs();
+    let hy = ((max_m[1] - min_m[1]) * 0.5).abs();
+    let (s, c) = yaw_rad.sin_cos();
+    let ux = [c * hx, s * hx];
+    let uy = [-s * hy, c * hy];
+    [
+        [cx - ux[0] - uy[0], cy - ux[1] - uy[1]],
+        [cx + ux[0] - uy[0], cy + ux[1] - uy[1]],
+        [cx + ux[0] + uy[0], cy + ux[1] + uy[1]],
+        [cx - ux[0] + uy[0], cy - ux[1] + uy[1]],
+    ]
+}
+
+/// Exact 2D convex-polygon intersection area and centroid of two Z-rotated OBB footprints
+/// via Sutherland-Hodgman clipping (max 8 vertices).
+fn obb_xy_overlap_area_and_centroid(
+    min_a: [f64; 3],
+    max_a: [f64; 3],
+    yaw_a: f64,
+    min_b: [f64; 3],
+    max_b: [f64; 3],
+    yaw_b: f64,
+) -> Option<(f64, [f64; 2])> {
+    let mut poly: Vec<[f64; 2]> = obb_xy_corners(min_a, max_a, yaw_a).to_vec();
+    let clip = obb_xy_corners(min_b, max_b, yaw_b);
+    for edge_idx in 0..4 {
+        if poly.is_empty() {
+            return None;
+        }
+        let cp1 = clip[edge_idx];
+        let cp2 = clip[(edge_idx + 1) % 4];
+        let ex = cp2[0] - cp1[0];
+        let ey = cp2[1] - cp1[1];
+        let inside = |p: [f64; 2]| ex * (p[1] - cp1[1]) - ey * (p[0] - cp1[0]) >= -1e-12;
+        let intersect = |a: [f64; 2], b: [f64; 2]| -> [f64; 2] {
+            let dx = b[0] - a[0];
+            let dy = b[1] - a[1];
+            let denom = ex * dy - ey * dx;
+            if denom.abs() < 1e-15 {
+                return a;
+            }
+            let t = ((cp1[0] - a[0]) * ey - (cp1[1] - a[1]) * ex) / -denom;
+            let tc = t.clamp(0.0, 1.0);
+            [a[0] + tc * dx, a[1] + tc * dy]
+        };
+        let mut next = Vec::with_capacity(poly.len() + 2);
+        let mut s = *poly.last().unwrap();
+        for &e in &poly {
+            if inside(e) {
+                if !inside(s) {
+                    next.push(intersect(s, e));
+                }
+                next.push(e);
+            } else if inside(s) {
+                next.push(intersect(s, e));
+            }
+            s = e;
+        }
+        poly = next;
+    }
+    if poly.len() < 3 {
+        return None;
+    }
+    let mut area2 = 0.0;
+    let mut cx_acc = 0.0;
+    let mut cy_acc = 0.0;
+    for i in 0..poly.len() {
+        let p0 = poly[i];
+        let p1 = poly[(i + 1) % poly.len()];
+        let cross = p0[0] * p1[1] - p1[0] * p0[1];
+        area2 += cross;
+        cx_acc += (p0[0] + p1[0]) * cross;
+        cy_acc += (p0[1] + p1[1]) * cross;
+    }
+    let area = area2.abs() * 0.5;
+    if area <= 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / (3.0 * area2);
+    Some((area, [cx_acc * inv, cy_acc * inv]))
 }
 
 fn snapshot_3d_elements(writer: &RvtWriter, catalog: &StudioCatalog) -> (String, Vec<ElementBoxSnapshot>) {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(writer.elements.len());
+    let native_yaws = build_native_yaw_map(writer);
     for el in &writer.elements {
         if !el.placed || !is_3d_model_category(el.category) {
             continue;
@@ -340,6 +432,8 @@ fn snapshot_3d_elements(writer: &RvtWriter, catalog: &StudioCatalog) -> (String,
         if !min_m.iter().all(|v| v.is_finite()) || !max_m.iter().all(|v| v.is_finite()) {
             continue;
         }
+        let yaw_rad = resolve_element_yaw_rad_with_map(&native_yaws, catalog, el.id);
+        let (broad_min_m, broad_max_m) = obb_world_aabb(min_m, max_m, yaw_rad);
         let mark = catalog
             .element_meta
             .get(&el.id)
@@ -354,10 +448,13 @@ fn snapshot_3d_elements(writer: &RvtWriter, catalog: &StudioCatalog) -> (String,
             mark,
             min_m,
             max_m,
+            yaw_rad,
+            broad_min_m,
+            broad_max_m,
         });
     }
-    // Sort by X min for sweep-and-prune acceleration, tie-breaking deterministically by element ID.
-    out.sort_by(|a, b| a.min_m[0].total_cmp(&b.min_m[0]).then_with(|| a.id.cmp(&b.id)));
+    // Sort by conservative rotated X min for sweep-and-prune acceleration, tie-breaking deterministically by element ID.
+    out.sort_by(|a, b| a.broad_min_m[0].total_cmp(&b.broad_min_m[0]).then_with(|| a.id.cmp(&b.id)));
     (writer.info.last_save_path.clone(), out)
 }
 
@@ -370,38 +467,62 @@ fn matches_discipline_pair(ws_a: &str, ws_b: &str, filter_a: Option<&str>, filte
     }
 }
 
-fn detect_pair_clash(a: &ElementBoxSnapshot, b: &ElementBoxSnapshot, tolerance_m: f64) -> Option<(String, f64, f64, [f64; 3])> {
-    // Fast Y/Z broad-phase rejection before SAT
-    if b.min_m[1] > a.max_m[1] + tolerance_m
-        || a.min_m[1] > b.max_m[1] + tolerance_m
-        || b.min_m[2] > a.max_m[2] + tolerance_m
-        || a.min_m[2] > b.max_m[2] + tolerance_m
+fn detect_pair_clash(
+    a: &ElementBoxSnapshot,
+    b: &ElementBoxSnapshot,
+    tolerance_m: f64,
+) -> Option<(&'static str, String, f64, f64, [f64; 3])> {
+    // Fast Y/Z conservative broad-phase rejection before SAT (using rotated world AABBs)
+    if b.broad_min_m[1] > a.broad_max_m[1] + tolerance_m
+        || a.broad_min_m[1] > b.broad_max_m[1] + tolerance_m
+        || b.broad_min_m[2] > a.broad_max_m[2] + tolerance_m
+        || a.broad_min_m[2] > b.broad_max_m[2] + tolerance_m
     {
         return None;
     }
 
-    let obb_a = OrientedBox3D::from_aabb_m(a.min_m, a.max_m, 0.0);
-    let obb_b = OrientedBox3D::from_aabb_m(b.min_m, b.max_m, 0.0);
+    let is_rotated = a.yaw_rad.abs() > 1e-6 || b.yaw_rad.abs() > 1e-6;
+    let obb_a = OrientedBox3D::from_aabb_m(a.min_m, a.max_m, a.yaw_rad);
+    let obb_b = OrientedBox3D::from_aabb_m(b.min_m, b.max_m, b.yaw_rad);
     let (metric_m, is_hard) = obb_sat_test(&obb_a, &obb_b, tolerance_m)?;
 
-    let ix0 = a.min_m[0].max(b.min_m[0]);
-    let ix1 = a.max_m[0].min(b.max_m[0]);
-    let iy0 = a.min_m[1].max(b.min_m[1]);
-    let iy1 = a.max_m[1].min(b.max_m[1]);
-    let iz0 = a.min_m[2].max(b.min_m[2]);
-    let iz1 = a.max_m[2].min(b.max_m[2]);
+    let ix0 = a.broad_min_m[0].max(b.broad_min_m[0]);
+    let ix1 = a.broad_max_m[0].min(b.broad_max_m[0]);
+    let iy0 = a.broad_min_m[1].max(b.broad_min_m[1]);
+    let iy1 = a.broad_max_m[1].min(b.broad_max_m[1]);
+    let iz0 = a.broad_min_m[2].max(b.broad_min_m[2]);
+    let iz1 = a.broad_max_m[2].min(b.broad_max_m[2]);
 
-    let centroid_m = [(ix0 + ix1) * 0.5, (iy0 + iy1) * 0.5, (iz0 + iz1) * 0.5];
-    let (severity, volume_m3) = if is_hard {
-        let dx = (ix1 - ix0).max(0.0);
-        let dy = (iy1 - iy0).max(0.0);
-        let dz = (iz1 - iz0).max(0.0);
-        ("Hard".to_string(), dx * dy * dz)
+    let (severity, volume_m3, centroid_m) = if is_rotated {
+        if is_hard {
+            let dz = (iz1 - iz0).max(0.0);
+            if let Some((xy_area, xy_centroid)) = obb_xy_overlap_area_and_centroid(a.min_m, a.max_m, a.yaw_rad, b.min_m, b.max_m, b.yaw_rad)
+            {
+                ("Hard".to_string(), xy_area * dz, [xy_centroid[0], xy_centroid[1], (iz0 + iz1) * 0.5])
+            } else {
+                let pa = closest_point_on_obb(&obb_a, obb_b.center);
+                let pb = closest_point_on_obb(&obb_b, obb_a.center);
+                ("Hard".to_string(), 0.0, [(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, (pa[2] + pb[2]) * 0.5])
+            }
+        } else {
+            let pa = closest_point_on_obb(&obb_a, obb_b.center);
+            let pb = closest_point_on_obb(&obb_b, obb_a.center);
+            ("Clearance".to_string(), 0.0, [(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, (pa[2] + pb[2]) * 0.5])
+        }
     } else {
-        ("Clearance".to_string(), 0.0)
+        let centroid = [(ix0 + ix1) * 0.5, (iy0 + iy1) * 0.5, (iz0 + iz1) * 0.5];
+        if is_hard {
+            let dx = (ix1 - ix0).max(0.0);
+            let dy = (iy1 - iy0).max(0.0);
+            let dz = (iz1 - iz0).max(0.0);
+            ("Hard".to_string(), dx * dy * dz, centroid)
+        } else {
+            ("Clearance".to_string(), 0.0, centroid)
+        }
     };
+    let geometry_mode = if is_rotated { "OBB/SAT" } else { "AABB/SAT" };
 
-    Some((severity, metric_m, volume_m3, centroid_m))
+    Some((geometry_mode, severity, metric_m, volume_m3, centroid_m))
 }
 
 fn round3(v: f64) -> f64 {
@@ -424,15 +545,16 @@ fn sweep_clashes_cpu(
     let mut clashes = Vec::new();
     let mut hard_clashes = 0usize;
     let mut clearance_clashes = 0usize;
+    let mut rotated_obb_clashes = 0usize;
     let mut linked_bcf_count = 0usize;
     let mut truncated = false;
 
     'outer: for i in 0..elements.len() {
         let a = &elements[i];
-        let max_x_reach = a.max_m[0] + tolerance_m;
+        let max_x_reach = a.broad_max_m[0] + tolerance_m;
         for b in &elements[(i + 1)..] {
-            // Sweep-and-prune on sorted X-axis: all subsequent elements have min_m[0] >= b.min_m[0]
-            if b.min_m[0] > max_x_reach {
+            // Sweep-and-prune on sorted conservative X-axis: all subsequent elements have broad_min_m[0] >= b.broad_min_m[0]
+            if b.broad_min_m[0] > max_x_reach {
                 break;
             }
             if !include_hosted_openings && is_expected_hosted_opening(a.category, b.category) {
@@ -441,7 +563,7 @@ fn sweep_clashes_cpu(
             if !matches_discipline_pair(a.workset, b.workset, disc_a, disc_b) {
                 continue;
             }
-            if let Some((severity, metric_m, vol_m3, centroid_m)) = detect_pair_clash(a, b, tolerance_m) {
+            if let Some((geometry_mode, severity, metric_m, vol_m3, centroid_m)) = detect_pair_clash(a, b, tolerance_m) {
                 if clashes.len() >= MAX_CLASH_RESULTS {
                     truncated = true;
                     break 'outer;
@@ -452,6 +574,9 @@ fn sweep_clashes_cpu(
                     hard_clashes += 1;
                 } else {
                     clearance_clashes += 1;
+                }
+                if geometry_mode == "OBB/SAT" {
+                    rotated_obb_clashes += 1;
                 }
                 if existing_bcf_issue_id.is_some() {
                     linked_bcf_count += 1;
@@ -469,7 +594,7 @@ fn sweep_clashes_cpu(
                     element_b_category: eb.category_name.to_string(),
                     element_b_workset: eb.workset.to_string(),
                     severity,
-                    geometry_mode: "AABB/SAT".to_string(),
+                    geometry_mode: geometry_mode.to_string(),
                     penetration_m: round4(metric_m),
                     overlap_volume_m3: round4(vol_m3),
                     centroid_m: [round3(centroid_m[0]), round3(centroid_m[1]), round3(centroid_m[2])],
@@ -495,6 +620,7 @@ fn sweep_clashes_cpu(
         total_clashes: clashes.len(),
         hard_clashes,
         clearance_clashes,
+        rotated_obb_clashes,
         linked_bcf_count,
         truncated,
         clashes,
@@ -714,7 +840,7 @@ pub(crate) fn export_clash_pdf(report: &StudioClashReport) -> Vec<u8> {
 
         // Footer
         s.push_str("0.75 0.78 0.84 RG 0.5 w 36 44 m 756 44 l S\n");
-        s.push_str("0.40 0.45 0.52 rg BT /F1 7.5 Tf 36 30 Td (Generated by RevCraft Studio Phase 6 - AABB/SAT Clash Detection Engine - Clean-Room Native Export) Tj ET\n");
+        s.push_str("0.40 0.45 0.52 rg BT /F1 7.5 Tf 36 30 Td (Generated by RevCraft Studio - AABB/OBB SAT Clash Detection Engine - Clean-Room Native Export) Tj ET\n");
         page_streams.push(s);
     }
 

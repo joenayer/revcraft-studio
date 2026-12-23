@@ -1,10 +1,13 @@
-// RevCraft Studio — Zero-CDN Interactive 3D BIM & Cloud Workshare Client (Phase 6)
+// RevCraft Studio — Zero-CDN Interactive 3D BIM & Cloud Workshare Client (Phase 7)
 'use strict';
 
 const state = {
   token: sessionStorage.getItem('revcraft_token') || '',
   authMode: sessionStorage.getItem('revcraft_auth_mode') === 'api_key' ? 'api_key' : 'bearer',
   scene: null,
+  lodMode: 'auto',
+  lodStats: { tier: 'high', instanced: 0, edges: 0, drawCalls: 0, streamedTotal: 0 },
+  sceneStreamSeq: 0,
   analytics: null,
   cloud: null,
   collab: null,
@@ -91,11 +94,20 @@ function closeAuthModal() {
   if (modal) modal.classList.remove('open');
 }
 
+function cancelActiveSceneStream() {
+  state.sceneStreamSeq += 1;
+  if (state.sceneStreamAbort) {
+    try { state.sceneStreamAbort.abort(); } catch (_e) {}
+    state.sceneStreamAbort = null;
+  }
+}
+
 function saveAuthToken() {
   const modeSel = document.getElementById('auth-mode-select');
   const input = document.getElementById('auth-token-input');
   state.authMode = modeSel && modeSel.value === 'api_key' ? 'api_key' : 'bearer';
   state.token = input ? input.value.trim() : '';
+  cancelActiveSceneStream();
   state.worksetConflictOverride = null;
   state.worksetConflictWorkset = null;
   state.highlightedClash = null;
@@ -171,6 +183,7 @@ let clashScanSeq = 0;
 async function refreshAll() {
   const seq = ++refreshSeq;
   const cSeq = ++clashScanSeq;
+  cancelActiveSceneStream();
   try {
     setStatus('Loading live BIM model & Cloud Workshare...');
     const [scene, analytics, cloud, collab, bcfPins, families, schedule, clashes] = await Promise.all([
@@ -197,6 +210,9 @@ async function refreshAll() {
     ]);
     if (seq !== refreshSeq) return;
     state.scene = scene;
+    state.lodStats.streamedTotal = Array.isArray(scene.elements) ? scene.elements.length : 0;
+    state.lodStats.pointCloudStride = null;
+    state.lodStats.summary = null;
     state.analytics = analytics;
     state.cloud = cloud;
     state.collab = collab;
@@ -379,6 +395,7 @@ async function sendPresenceHeartbeat() {
         ttl_s: 60,
       }),
     });
+    clearStaleWorksetConflictOverride();
     renderCollabPresenceBar();
     renderWorksetConflictBanner();
     renderCloud();
@@ -460,6 +477,7 @@ async function applySelectedTransform(elId) {
       length_x_m: parseFiniteInput('edit-dx', 'Len X', 0.01, 500),
       width_y_m: parseFiniteInput('edit-dy', 'Wid Y', 0.01, 500),
       height_z_m: parseFiniteInput('edit-dz', 'Hgt Z', 0.01, 500),
+      yaw_deg: parseFiniteInput('edit-yaw', 'Yaw', -360, 360),
     };
     await apiJson('/api/studio/elements/' + elId, {
       method: 'PATCH',
@@ -532,6 +550,7 @@ function renderProperties() {
     ['Min (m)', el.bbox_min_m.map(v => v.toFixed(2)).join(', ')],
     ['Max (m)', el.bbox_max_m.map(v => v.toFixed(2)).join(', ')],
     ['Dimensions', dx.toFixed(2) + ' × ' + dy.toFixed(2) + ' × ' + dz.toFixed(2) + ' m'],
+    ['Yaw', (((Number(el.yaw_rad) || 0) * 180) / Math.PI).toFixed(1) + '°'],
     ['Volume', (dx * dy * dz).toFixed(3) + ' m³'],
     ['Phase Created', el.phase_created || 'Existing'],
     ['Demolished', el.phase_demolished || 'None'],
@@ -563,6 +582,7 @@ function renderProperties() {
     ['edit-dx', 'Len X (m)', dx, 0.01, 500, 0.1],
     ['edit-dy', 'Wid Y (m)', dy, 0.01, 500, 0.1],
     ['edit-dz', 'Hgt Z (m)', dz, 0.01, 500, 0.1],
+    ['edit-yaw', 'Yaw (°)', ((Number(el.yaw_rad) || 0) * 180) / Math.PI, -360, 360, 5],
   ];
   for (const [id, labelText, val, min, max, step] of fields) {
     const lbl = document.createElement('label');
@@ -1425,6 +1445,7 @@ async function addElement() {
       length_x_m: parseFiniteInput('add-dx', 'Len X', 0.01, 500),
       width_y_m: parseFiniteInput('add-dy', 'Wid Y', 0.01, 500),
       height_z_m: parseFiniteInput('add-dz', 'Hgt Z', 0.01, 500),
+      yaw_deg: document.getElementById('add-yaw') ? parseFiniteInput('add-yaw', 'Yaw', -360, 360) : 0,
     };
     const created = await apiJson('/api/studio/elements', {
       method: 'POST',
@@ -1871,6 +1892,60 @@ function initWebGl2() {
     updateRenderModeButton();
     return null;
   }
+
+  // Phase 7: GPU-Instanced WebGL2 shader for rotated OBB BIM solids & wireframe edges
+  const instVs = `#version 300 es
+    precision highp float;
+    in vec3 a_unit_pos;
+    in vec3 a_unit_norm;
+    in vec3 a_inst_center;
+    in vec3 a_inst_size;
+    in float a_inst_yaw;
+    in vec4 a_inst_color;
+    uniform vec3 u_target;
+    uniform float u_yaw;
+    uniform float u_pitch;
+    uniform float u_zoom;
+    uniform vec2 u_pan;
+    uniform vec2 u_viewport;
+    uniform float u_depth_span;
+    out vec3 v_norm;
+    out vec4 v_color;
+    void main() {
+      vec3 scaled = a_unit_pos * a_inst_size;
+      float ic = cos(a_inst_yaw), is = sin(a_inst_yaw);
+      vec3 worldPos = vec3(
+        scaled.x * ic - scaled.y * is + a_inst_center.x,
+        scaled.x * is + scaled.y * ic + a_inst_center.y,
+        scaled.z + a_inst_center.z
+      );
+      vec3 worldNorm = vec3(
+        a_unit_norm.x * ic - a_unit_norm.y * is,
+        a_unit_norm.x * is + a_unit_norm.y * ic,
+        a_unit_norm.z
+      );
+      vec3 d = worldPos - u_target;
+      float cy = cos(u_yaw), sy = sin(u_yaw);
+      float cp = cos(u_pitch), sp = sin(u_pitch);
+      float rx = d.x * cy - d.y * sy;
+      float ry = d.x * sy + d.y * cy;
+      float rz = d.z * cp - ry * sp;
+      float depth = d.z * sp + ry * cp;
+      float ndcX = (2.0 * u_pan.x + 2.0 * rx * u_zoom) / max(1.0, u_viewport.x);
+      float ndcY = (-2.0 * u_pan.y + 2.0 * rz * u_zoom) / max(1.0, u_viewport.y);
+      float ndcZ = clamp(-depth / u_depth_span, -0.999, 0.999);
+      gl_Position = vec4(ndcX, ndcY, ndcZ, 1.0);
+      v_norm = worldNorm;
+      v_color = a_inst_color;
+    }`;
+  const instProg = createGlProgram(gl, instVs, meshFs);
+  if (!instProg) {
+    gl.deleteProgram(prog);
+    state.glState = null;
+    updateRenderModeButton();
+    return null;
+  }
+
   const vbo = gl.createBuffer();
   const vao = gl.createVertexArray();
   gl.bindVertexArray(vao);
@@ -1887,11 +1962,93 @@ function initWebGl2() {
   gl.vertexAttribPointer(aColor, 4, gl.FLOAT, false, stride, 6 * 4);
   gl.bindVertexArray(null);
 
+  // Build static unit-cube solid (36 verts) and wireframe edge (24 verts) buffers ONCE
+  const unitCorners = [
+    [-0.5, -0.5, -0.5], [0.5, -0.5, -0.5], [0.5, 0.5, -0.5], [-0.5, 0.5, -0.5],
+    [-0.5, -0.5,  0.5], [0.5, -0.5,  0.5], [0.5, 0.5,  0.5], [-0.5, 0.5,  0.5],
+  ];
+  const unitQuads = [
+    [0, 3, 2, 1, 0, 0, -1], [4, 5, 6, 7, 0, 0, 1],
+    [0, 1, 5, 4, 0, -1, 0], [2, 3, 7, 6, 0, 1, 0],
+    [1, 2, 6, 5, 1, 0, 0], [3, 0, 4, 7, -1, 0, 0],
+  ];
+  const unitSolidArr = [];
+  for (const q of unitQuads) {
+    for (const vi of [q[0], q[1], q[2], q[0], q[2], q[3]]) {
+      const p = unitCorners[vi];
+      unitSolidArr.push(p[0], p[1], p[2], q[4], q[5], q[6]);
+    }
+  }
+  const unitEdgePairs = [
+    [0, 1], [1, 2], [2, 3], [3, 0],
+    [4, 5], [5, 6], [6, 7], [7, 4],
+    [0, 4], [1, 5], [2, 6], [3, 7],
+  ];
+  const unitEdgeArr = [];
+  for (const [a, b] of unitEdgePairs) {
+    const pa = unitCorners[a], pb = unitCorners[b];
+    unitEdgeArr.push(pa[0], pa[1], pa[2], 0, 0, 1, pb[0], pb[1], pb[2], 0, 0, 1);
+  }
+
+  const unitSolidVbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, unitSolidVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(unitSolidArr), gl.STATIC_DRAW);
+
+  const unitEdgeVbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, unitEdgeVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(unitEdgeArr), gl.STATIC_DRAW);
+
+  const instSolidVbo = gl.createBuffer();
+  const instEdgeVbo = gl.createBuffer();
+  const bindInstancedVao = (unitVbo, instanceVbo) => {
+    const ivao = gl.createVertexArray();
+    gl.bindVertexArray(ivao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, unitVbo);
+    const uPos = gl.getAttribLocation(instProg, 'a_unit_pos');
+    const uNorm = gl.getAttribLocation(instProg, 'a_unit_norm');
+    gl.enableVertexAttribArray(uPos);
+    gl.vertexAttribPointer(uPos, 3, gl.FLOAT, false, 6 * 4, 0);
+    gl.enableVertexAttribArray(uNorm);
+    gl.vertexAttribPointer(uNorm, 3, gl.FLOAT, false, 6 * 4, 3 * 4);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, instanceVbo);
+    const iStride = 11 * 4;
+    const iCenter = gl.getAttribLocation(instProg, 'a_inst_center');
+    const iSize = gl.getAttribLocation(instProg, 'a_inst_size');
+    const iYaw = gl.getAttribLocation(instProg, 'a_inst_yaw');
+    const iColor = gl.getAttribLocation(instProg, 'a_inst_color');
+    gl.enableVertexAttribArray(iCenter);
+    gl.vertexAttribPointer(iCenter, 3, gl.FLOAT, false, iStride, 0);
+    gl.vertexAttribDivisor(iCenter, 1);
+    gl.enableVertexAttribArray(iSize);
+    gl.vertexAttribPointer(iSize, 3, gl.FLOAT, false, iStride, 3 * 4);
+    gl.vertexAttribDivisor(iSize, 1);
+    gl.enableVertexAttribArray(iYaw);
+    gl.vertexAttribPointer(iYaw, 1, gl.FLOAT, false, iStride, 6 * 4);
+    gl.vertexAttribDivisor(iYaw, 1);
+    gl.enableVertexAttribArray(iColor);
+    gl.vertexAttribPointer(iColor, 4, gl.FLOAT, false, iStride, 7 * 4);
+    gl.vertexAttribDivisor(iColor, 1);
+    gl.bindVertexArray(null);
+    return ivao;
+  };
+  const instSolidVao = bindInstancedVao(unitSolidVbo, instSolidVbo);
+  const instEdgeVao = bindInstancedVao(unitEdgeVbo, instEdgeVbo);
+
   state.glState = {
     gl,
     prog,
     vbo,
     vao,
+    instProg,
+    unitSolidVbo,
+    unitEdgeVbo,
+    instSolidVbo,
+    instEdgeVbo,
+    instSolidVao,
+    instEdgeVao,
+    solidScratch: new Float32Array(256 * 11),
+    edgeScratch: new Float32Array(256 * 11),
     lost: false,
     uTarget: gl.getUniformLocation(prog, 'u_target'),
     uYaw: gl.getUniformLocation(prog, 'u_yaw'),
@@ -1901,6 +2058,14 @@ function initWebGl2() {
     uViewport: gl.getUniformLocation(prog, 'u_viewport'),
     uDepthSpan: gl.getUniformLocation(prog, 'u_depth_span'),
     uLit: gl.getUniformLocation(prog, 'u_lit'),
+    iuTarget: gl.getUniformLocation(instProg, 'u_target'),
+    iuYaw: gl.getUniformLocation(instProg, 'u_yaw'),
+    iuPitch: gl.getUniformLocation(instProg, 'u_pitch'),
+    iuZoom: gl.getUniformLocation(instProg, 'u_zoom'),
+    iuPan: gl.getUniformLocation(instProg, 'u_pan'),
+    iuViewport: gl.getUniformLocation(instProg, 'u_viewport'),
+    iuDepthSpan: gl.getUniformLocation(instProg, 'u_depth_span'),
+    iuLit: gl.getUniformLocation(instProg, 'u_lit'),
   };
 
   if (!canvas.dataset.glListenersBound) {
@@ -1963,6 +2128,98 @@ function pushBoxEdges(out, cmin, cmax, rgb, alpha) {
   }
 }
 
+function updateLodHudBadge() {
+  const badge = document.getElementById('lod-hud-badge');
+  if (!badge) return;
+  const s = state.lodStats;
+  const modeLabel = state.useWebGl && state.glState && !state.glState.lost ? 'GPU Instanced' : '2D Fallback';
+  const drawWord = s.drawCalls === 1 ? 'draw' : 'draws';
+  badge.textContent = modeLabel + ' · LOD ' + s.tier.toUpperCase() + ' · ' + s.instanced + ' els · ' + s.drawCalls + ' ' + drawWord;
+}
+
+function resolveEffectiveLodTier(visibleCount) {
+  if (state.lodMode === 'high' || state.lodMode === 'medium' || state.lodMode === 'low') {
+    return state.lodMode;
+  }
+  if (visibleCount > 1200) return 'low';
+  if (visibleCount > 300) return 'medium';
+  return 'high';
+}
+
+function resolvePointCloudStride(tier) {
+  if (state.lodStats && Number.isInteger(state.lodStats.pointCloudStride) && state.lodStats.pointCloudStride >= 1) {
+    return state.lodStats.pointCloudStride;
+  }
+  return tier === 'low' ? 4 : (tier === 'medium' ? 2 : 1);
+}
+
+async function streamSceneChunks(lodMode) {
+  if (!state.token) return;
+  cancelActiveSceneStream();
+  const seq = state.sceneStreamSeq;
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  state.sceneStreamAbort = ctrl;
+  const lod = lodMode || state.lodMode || 'auto';
+  const cam = state.cam.target || [5, 4, 1.5];
+  let offset = 0;
+  const limit = 500;
+  const collected = [];
+  let total = 0;
+  let lastChunk = null;
+  try {
+    while (true) {
+      const qs = new URLSearchParams({
+        offset: String(offset),
+        limit: String(limit),
+        lod,
+        cam_x_m: String(Number(cam[0]).toFixed(2)),
+        cam_y_m: String(Number(cam[1]).toFixed(2)),
+        cam_z_m: String(Number(cam[2]).toFixed(2)),
+      });
+      const fetchOpts = ctrl ? { signal: ctrl.signal } : {};
+      const chunk = await apiJson('/api/studio/scene/chunks?' + qs.toString(), fetchOpts);
+      if (seq !== state.sceneStreamSeq) return;
+      lastChunk = chunk;
+      total = chunk.total_elements;
+      if (Array.isArray(chunk.elements)) {
+        for (const el of chunk.elements) collected.push(el);
+      }
+      if (state.scene) {
+        state.scene.elements = collected;
+        state.lodStats.streamedTotal = total;
+        if (Number.isInteger(chunk.point_cloud_stride) && chunk.point_cloud_stride >= 1) {
+          state.lodStats.pointCloudStride = chunk.point_cloud_stride;
+        }
+        if (chunk.lod_summary) {
+          state.lodStats.summary = chunk.lod_summary;
+        }
+        render3d();
+      }
+      if (!chunk.has_more || chunk.next_offset == null) break;
+      offset = chunk.next_offset;
+    }
+    if (seq === state.sceneStreamSeq && lastChunk) {
+      if (state.sceneStreamAbort === ctrl) state.sceneStreamAbort = null;
+      renderElementList();
+      renderProperties();
+      setStatus('Streamed ' + collected.length + '/' + total + ' elements (LOD ' + lastChunk.lod_tier.toUpperCase() + ')');
+    }
+  } catch (e) {
+    if (e && e.name === 'AbortError') return;
+    if (seq === state.sceneStreamSeq) {
+      if (state.sceneStreamAbort === ctrl) state.sceneStreamAbort = null;
+      setStatus('LOD chunk stream failed: ' + e.message);
+    }
+  }
+}
+
+function rotateBoxPointZ(pt, cx, cy, yawRad) {
+  if (!yawRad || Math.abs(yawRad) < 1e-6) return pt;
+  const c = Math.cos(yawRad), s = Math.sin(yawRad);
+  const dx = pt[0] - cx, dy = pt[1] - cy;
+  return [cx + dx * c - dy * s, cy + dx * s + dy * c, pt[2]];
+}
+
 function renderWebGl2Scene(w, h, dpr, visibleClipped) {
   const st = state.glState;
   const canvas = document.getElementById('viewport-gl');
@@ -1982,6 +2239,9 @@ function renderWebGl2Scene(w, h, dpr, visibleClipped) {
   gl.clearColor(0, 0, 0, 0);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
+  let drawCalls = 0;
+
+  // 1. Ground grid lines (unlit, blended)
   gl.useProgram(st.prog);
   gl.bindVertexArray(st.vao);
   gl.uniform3f(st.uTarget, state.cam.target[0], state.cam.target[1], state.cam.target[2]);
@@ -1992,7 +2252,6 @@ function renderWebGl2Scene(w, h, dpr, visibleClipped) {
   gl.uniform2f(st.uViewport, w, h);
   gl.uniform1f(st.uDepthSpan, 40000.0);
 
-  // 1. Ground grid lines (unlit, blended)
   const gridVerts = [];
   for (let i = -4; i <= 16; i += 2) {
     gridVerts.push(i, -4, 0, 0, 0, 1, 0.58, 0.64, 0.72, 0.16);
@@ -2004,48 +2263,116 @@ function renderWebGl2Scene(w, h, dpr, visibleClipped) {
   gl.bindBuffer(gl.ARRAY_BUFFER, st.vbo);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(gridVerts), gl.DYNAMIC_DRAW);
   gl.drawArrays(gl.LINES, 0, gridVerts.length / 10);
+  drawCalls += 1;
 
-  // 2. Shaded 3D BIM element boxes (opaque with GPU z-buffer + polygon offset)
-  const triVerts = [];
-  const edgeVerts = [];
+  // 2. Phase 7 GPU-Instanced Shaded 3D BIM Elements (1 draw call for all solids + 1 for LOD0 edges)
+  const tier = resolveEffectiveLodTier(visibleClipped.length);
+  const neededFloats = Math.max(1, visibleClipped.length) * 11;
+  if (!st.solidScratch || st.solidScratch.length < neededFloats) {
+    st.solidScratch = new Float32Array(Math.max(neededFloats, (st.solidScratch ? st.solidScratch.length : 256 * 11) * 2));
+  }
+  if (!st.edgeScratch || st.edgeScratch.length < neededFloats) {
+    st.edgeScratch = new Float32Array(Math.max(neededFloats, (st.edgeScratch ? st.edgeScratch.length : 256 * 11) * 2));
+  }
+  const solidData = st.solidScratch;
+  const edgeData = st.edgeScratch;
+  let solidCount = 0;
+  let edgeCount = 0;
   for (const item of visibleClipped) {
+    const [x0, y0, z0] = item.cmin;
+    const [x1, y1, z1] = item.cmax;
+    const elCx = (item.el.bbox_min_m[0] + item.el.bbox_max_m[0]) * 0.5;
+    const elCy = (item.el.bbox_min_m[1] + item.el.bbox_max_m[1]) * 0.5;
+    const yaw = Number.isFinite(Number(item.el.yaw_rad)) ? Number(item.el.yaw_rad) : 0.0;
+    const clippedCenter = rotateBoxPointZ([(x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5], elCx, elCy, yaw);
+    const cx = clippedCenter[0], cy = clippedCenter[1], cz = clippedCenter[2];
+    const sx = Math.max(0.005, x1 - x0), sy = Math.max(0.005, y1 - y0), sz = Math.max(0.005, z1 - z0);
     const rgb = hexToRgb01(item.el.color_hex);
     const isSel = item.el.id === state.selectedId;
-    pushBoxTriangles(triVerts, item.cmin, item.cmax, rgb, 1.0);
-    const edgeRgb = isSel ? [0.98, 0.75, 0.14] : (item.wasClipped ? [0.13, 0.83, 0.93] : [0.06, 0.09, 0.16]);
-    pushBoxEdges(edgeVerts, item.cmin, item.cmax, edgeRgb, isSel ? 1.0 : 0.7);
+    const off = solidCount * 11;
+    solidData[off] = cx; solidData[off + 1] = cy; solidData[off + 2] = cz;
+    solidData[off + 3] = sx; solidData[off + 4] = sy; solidData[off + 5] = sz;
+    solidData[off + 6] = yaw;
+    solidData[off + 7] = rgb[0]; solidData[off + 8] = rgb[1]; solidData[off + 9] = rgb[2]; solidData[off + 10] = 1.0;
+    solidCount += 1;
+
+    // 3-tier LOD edge culling: always draw edges for selected/clipped, skip distant tiny edges in medium/low
+    const screenPx = Math.max(sx, sy, sz) * state.cam.zoom;
+    const drawEdge = isSel || item.wasClipped || (tier === 'high' && screenPx >= 4) || (tier === 'medium' && screenPx >= 18);
+    if (drawEdge) {
+      const edgeRgb = isSel ? [0.98, 0.75, 0.14] : (item.wasClipped ? [0.13, 0.83, 0.93] : [0.06, 0.09, 0.16]);
+      const eOff = edgeCount * 11;
+      edgeData[eOff] = cx; edgeData[eOff + 1] = cy; edgeData[eOff + 2] = cz;
+      edgeData[eOff + 3] = sx; edgeData[eOff + 4] = sy; edgeData[eOff + 5] = sz;
+      edgeData[eOff + 6] = yaw;
+      edgeData[eOff + 7] = edgeRgb[0]; edgeData[eOff + 8] = edgeRgb[1]; edgeData[eOff + 9] = edgeRgb[2]; edgeData[eOff + 10] = isSel ? 1.0 : 0.7;
+      edgeCount += 1;
+    }
   }
-  if (triVerts.length > 0) {
+
+  gl.useProgram(st.instProg);
+  gl.uniform3f(st.iuTarget, state.cam.target[0], state.cam.target[1], state.cam.target[2]);
+  gl.uniform1f(st.iuYaw, state.cam.yaw);
+  gl.uniform1f(st.iuPitch, state.cam.pitch);
+  gl.uniform1f(st.iuZoom, state.cam.zoom);
+  gl.uniform2f(st.iuPan, state.cam.panX, state.cam.panY);
+  gl.uniform2f(st.iuViewport, w, h);
+  gl.uniform1f(st.iuDepthSpan, 40000.0);
+
+  if (solidCount > 0) {
     gl.disable(gl.BLEND);
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(1.0, 1.0);
-    gl.uniform1f(st.uLit, 1.0);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(triVerts), gl.DYNAMIC_DRAW);
-    gl.drawArrays(gl.TRIANGLES, 0, triVerts.length / 10);
+    gl.uniform1f(st.iuLit, 1.0);
+    gl.bindVertexArray(st.instSolidVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, st.instSolidVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, solidData.subarray(0, solidCount * 11), gl.DYNAMIC_DRAW);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, solidCount);
+    drawCalls += 1;
     gl.disable(gl.POLYGON_OFFSET_FILL);
     gl.enable(gl.BLEND);
   }
-  if (edgeVerts.length > 0) {
-    gl.uniform1f(st.uLit, 0.0);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(edgeVerts), gl.DYNAMIC_DRAW);
-    gl.drawArrays(gl.LINES, 0, edgeVerts.length / 10);
+  if (edgeCount > 0) {
+    gl.uniform1f(st.iuLit, 0.0);
+    gl.bindVertexArray(st.instEdgeVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, st.instEdgeVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, edgeData.subarray(0, edgeCount * 11), gl.DYNAMIC_DRAW);
+    gl.drawArraysInstanced(gl.LINES, 0, 24, edgeCount);
+    drawCalls += 1;
   }
 
-  // 3. Scan-to-BIM point cloud samples
+  // 3. Scan-to-BIM point cloud samples (LOD-decimated stride: 1 / 2 / 4)
   const pcCb = document.getElementById('vis-pc');
+  const pcStride = resolvePointCloudStride(tier);
   if (pcCb && pcCb.checked && state.scene && state.scene.point_cloud_samples_m) {
+    const samples = state.scene.point_cloud_samples_m;
     const ptVerts = [];
-    for (const pt of state.scene.point_cloud_samples_m) {
+    for (let i = 0; i < samples.length; i += pcStride) {
+      const pt = samples[i];
       if (!pointInSectionBox(pt, state.sectionBox)) continue;
       ptVerts.push(pt[0], pt[1], pt[2], 0, 0, 1, 0.22, 0.74, 0.97, 0.95);
     }
     if (ptVerts.length > 0) {
+      gl.useProgram(st.prog);
+      gl.bindVertexArray(st.vao);
       gl.uniform1f(st.uLit, 0.0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, st.vbo);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(ptVerts), gl.DYNAMIC_DRAW);
       gl.drawArrays(gl.POINTS, 0, ptVerts.length / 10);
+      drawCalls += 1;
     }
   }
   gl.bindVertexArray(null);
+  state.lodStats = {
+    tier,
+    instanced: solidCount,
+    edges: edgeCount,
+    drawCalls,
+    streamedTotal: state.lodStats.streamedTotal || solidCount,
+    pointCloudStride: state.lodStats.pointCloudStride || null,
+    summary: state.lodStats.summary || null,
+  };
+  updateLodHudBadge();
   return true;
 }
 
@@ -2519,10 +2846,13 @@ function render3d() {
   for (const item of visibleClipped) {
     const [x0, y0, z0] = item.cmin;
     const [x1, y1, z1] = item.cmax;
+    const elCx = (item.el.bbox_min_m[0] + item.el.bbox_max_m[0]) * 0.5;
+    const elCy = (item.el.bbox_min_m[1] + item.el.bbox_max_m[1]) * 0.5;
+    const yaw = Number.isFinite(Number(item.el.yaw_rad)) ? Number(item.el.yaw_rad) : 0.0;
     const pts = [
       [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
       [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
-    ].map(p => projectPoint(p, w, h));
+    ].map(p => projectPoint(rotateBoxPointZ(p, elCx, elCy, yaw), w, h));
     for (const f of faces) {
       const quad = [pts[f[0]], pts[f[1]], pts[f[2]], pts[f[3]]];
       const fd = (quad[0][2] + quad[1][2] + quad[2][2] + quad[3][2]) * 0.25;
@@ -2539,6 +2869,17 @@ function render3d() {
     : false;
 
   if (!usedGl) {
+    const fbTier = resolveEffectiveLodTier(visibleClipped.length);
+    state.lodStats = {
+      tier: fbTier,
+      instanced: visibleClipped.length,
+      edges: visibleClipped.length,
+      drawCalls: 1,
+      streamedTotal: state.lodStats.streamedTotal || visibleClipped.length,
+      pointCloudStride: state.lodStats.pointCloudStride || null,
+      summary: state.lodStats.summary || null,
+    };
+    updateLodHudBadge();
     clearWebGl2Canvas();
     ctx.strokeStyle = 'rgba(148,163,184,0.12)';
     ctx.lineWidth = 1;
@@ -2567,8 +2908,11 @@ function render3d() {
       ctx.stroke();
     }
     if (document.getElementById('vis-pc').checked && state.scene.point_cloud_samples_m) {
+      const fbStride = resolvePointCloudStride(fbTier);
+      const samples = state.scene.point_cloud_samples_m;
       ctx.fillStyle = '#38bdf8';
-      for (const pt of state.scene.point_cloud_samples_m) {
+      for (let i = 0; i < samples.length; i += fbStride) {
+        const pt = samples[i];
         if (!pointInSectionBox(pt, state.sectionBox)) continue;
         const p = projectPoint(pt, w, h);
         ctx.beginPath(); ctx.arc(p[0], p[1], 3, 0, Math.PI * 2); ctx.fill();
@@ -2701,8 +3045,15 @@ function drawTransformGizmo(ctx, el, w, h) {
     });
   }
 
-  // Corner resize grip ("S") at bbox_max_m
-  const cornerWorld = [el.bbox_max_m[0], el.bbox_max_m[1], el.bbox_max_m[2]];
+  // Corner resize grip ("S") at rotated bbox_max_m
+  const elCx = (el.bbox_min_m[0] + el.bbox_max_m[0]) * 0.5;
+  const elCy = (el.bbox_min_m[1] + el.bbox_max_m[1]) * 0.5;
+  const cornerWorld = rotateBoxPointZ(
+    [el.bbox_max_m[0], el.bbox_max_m[1], el.bbox_max_m[2]],
+    elCx,
+    elCy,
+    Number(el.yaw_rad) || 0,
+  );
   const c2 = projectPoint(cornerWorld, w, h);
   const sActive = state.hoveredGizmo === 'scale' || (state.drag && state.drag.gizmo === 'scale');
   ctx.fillStyle = sActive ? '#ffffff' : '#f59e0b';
@@ -2809,6 +3160,14 @@ function bindEvents() {
       }
       updateRenderModeButton();
       render3d();
+    });
+  }
+  const lodSel = document.getElementById('lod-mode-select');
+  if (lodSel) {
+    lodSel.addEventListener('change', () => {
+      state.lodMode = lodSel.value || 'auto';
+      render3d();
+      streamSceneChunks(state.lodMode);
     });
   }
   const splitBtn = document.getElementById('btn-split-view');
@@ -3527,8 +3886,13 @@ function focusClash(clash) {
     setStatus('Cleared clash highlight');
     return;
   }
+  const prevWs = activeWorksetForSelection();
   state.highlightedClash = clash;
   state.selectedId = clash.element_a_id;
+  if (activeWorksetForSelection() !== prevWs) {
+    state.worksetConflictOverride = null;
+    state.worksetConflictWorkset = null;
+  }
   if (Array.isArray(clash.centroid_m) && clash.centroid_m.length === 3 && clash.centroid_m.every(Number.isFinite)) {
     state.cam.target = clash.centroid_m.slice();
     state.cam.zoom = Math.max(state.cam.zoom, 48);

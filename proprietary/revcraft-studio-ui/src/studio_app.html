@@ -176,6 +176,7 @@
           <label>Wid Y (m)<input type="number" id="add-dy" value="0.25" step="0.05" min="0.01" max="500" required /></label>
           <label>Hgt Z (m)<input type="number" id="add-dz" value="3.0" step="0.2" min="0.01" max="500" required /></label>
           <label>Base Z (m)<input type="number" id="add-z" value="0.0" step="0.5" min="-10000" max="10000" required /></label>
+          <label class="full">Yaw (&deg;)<input type="number" id="add-yaw" value="0.0" step="5" min="-360" max="360" /></label>
           <div class="form-err full" id="add-form-err" role="alert"></div>
           <button type="button" class="primary full" id="btn-place-elem">Place Element</button>
         </div>
@@ -192,6 +193,16 @@
             <button type="button" id="cam-front">Front</button>
             <button type="button" id="cam-reset">Reset</button>
             <button type="button" id="btn-toggle-render" title="Toggle WebGL2 Shaded vs 2D Canvas Fallback">WebGL2</button>
+            <label class="hud-pill" title="GPU Instancing & Large-Model LOD Mode">
+              <span>LOD</span>
+              <select id="lod-mode-select" aria-label="LOD mode">
+                <option value="auto" selected>Auto</option>
+                <option value="high">High</option>
+                <option value="medium">Med</option>
+                <option value="low">Low</option>
+              </select>
+            </label>
+            <span class="hud-pill" id="lod-hud-badge" aria-live="polite">WebGL2 Instanced</span>
             <button type="button" id="btn-split-view" title="Toggle Synchronized 4-View Split (3D / Plan / Section / Elevation)">4-View Split</button>
             <label class="hud-pill" title="Snap-to-Grid and Endpoint Alignment">
               <input type="checkbox" id="snap-enabled" checked />

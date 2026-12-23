@@ -53,6 +53,8 @@ pub struct StudioElementMetadata {
     pub level_name: String,
     pub comments: String,
     pub unit_cost_override_usd: Option<f64>,
+    #[serde(default)]
+    pub yaw_rad: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -367,6 +369,7 @@ pub(crate) fn seed_default_catalog(writer: &mut RvtWriter) -> StudioCatalog {
                     level_name: default_level_for_z(z_m),
                     comments: String::new(),
                     unit_cost_override_usd: None,
+                    yaw_rad: None,
                 },
             );
         }
@@ -938,6 +941,7 @@ pub(crate) async fn update_studio_element_meta(
         level_name: default_level_for_z(z_m),
         comments: String::new(),
         unit_cost_override_usd: None,
+        yaw_rad: None,
     });
     if let Some(tid) = req.type_id {
         entry.type_id = Some(tid);
@@ -959,7 +963,12 @@ pub(crate) async fn update_studio_element_meta(
     if let Some(new_box) = new_bbox_opt {
         let before = el.clone();
         el.bbox = new_box;
-        h.push_undo(StudioCommand::Updated { before, after: el.clone() });
+        h.push_undo(StudioCommand::Updated {
+            before,
+            after: el.clone(),
+            before_yaw: updated_meta.yaw_rad,
+            after_yaw: updated_meta.yaw_rad,
+        });
     }
 
     drop(cat);

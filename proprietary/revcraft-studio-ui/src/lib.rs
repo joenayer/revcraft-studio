@@ -41,8 +41,10 @@ use tokio::sync::broadcast;
 
 mod phase5;
 mod phase6;
+mod phase7;
 pub use phase5::*;
 pub use phase6::*;
+pub use phase7::*;
 
 const FT_PER_M: f64 = 1.0 / 0.3048;
 const M_PER_FT: f64 = 0.3048;
@@ -202,10 +204,13 @@ pub(crate) enum StudioCommand {
     Created {
         element: ElementSpec,
         phase: Option<ElementPhaseSpec>,
+        yaw_rad: Option<f64>,
     },
     Updated {
         before: ElementSpec,
         after: ElementSpec,
+        before_yaw: Option<f64>,
+        after_yaw: Option<f64>,
     },
     BatchUpdated {
         changes: Vec<(ElementSpec, ElementSpec)>,
@@ -213,6 +218,7 @@ pub(crate) enum StudioCommand {
     Deleted {
         element: ElementSpec,
         phase: Option<ElementPhaseSpec>,
+        meta: Option<StudioElementMetadata>,
     },
     Imported {
         replaced_elements: Vec<ElementSpec>,
@@ -696,6 +702,7 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/app.js", get(serve_studio_js))
         .route("/api/studio/health", get(studio_health))
         .route("/api/studio/scene", get(get_studio_scene))
+        .route("/api/studio/scene/chunks", get(get_studio_scene_chunks))
         .route("/api/studio/elements", post(create_studio_element))
         .route("/api/studio/elements/{id}", patch(update_studio_element).delete(delete_studio_element))
         .route("/api/studio/elements/{id}/meta", patch(update_studio_element_meta))
@@ -811,6 +818,8 @@ pub struct SceneElementDto {
     pub category: String,
     pub bbox_min_m: [f64; 3],
     pub bbox_max_m: [f64; 3],
+    #[serde(default)]
+    pub yaw_rad: f64,
     pub color_hex: String,
     pub phase_created: Option<String>,
     pub phase_demolished: Option<String>,
@@ -858,6 +867,7 @@ async fn get_studio_scene(State(state): State<StudioState>, headers: HeaderMap) 
         })
         .collect();
 
+    let native_yaws = build_native_yaw_map(&w);
     let elements = w
         .elements
         .iter()
@@ -870,6 +880,7 @@ async fn get_studio_scene(State(state): State<StudioState>, headers: HeaderMap) 
                 category: format!("{:?}", e.category),
                 bbox_min_m: [ft_to_m(e.bbox.min[0]), ft_to_m(e.bbox.min[1]), ft_to_m(e.bbox.min[2])],
                 bbox_max_m: [ft_to_m(e.bbox.max[0]), ft_to_m(e.bbox.max[1]), ft_to_m(e.bbox.max[2])],
+                yaw_rad: resolve_element_yaw_rad_with_map(&native_yaws, &cat, e.id),
                 color_hex: category_color_hex(e.category).to_string(),
                 phase_created: pc,
                 phase_demolished: pd,
@@ -923,6 +934,8 @@ pub struct CreateElementRequest {
     pub length_x_m: f64,
     pub width_y_m: f64,
     pub height_z_m: f64,
+    #[serde(default)]
+    pub yaw_deg: Option<f64>,
 }
 
 pub(crate) fn parse_supported_category(raw: &str) -> Result<CategoryId, (StatusCode, String)> {
@@ -967,6 +980,10 @@ async fn create_studio_element(
     validate_dim("length_x_m", req.length_x_m)?;
     validate_dim("width_y_m", req.width_y_m)?;
     validate_dim("height_z_m", req.height_z_m)?;
+    let yaw_rad_opt = match req.yaw_deg {
+        Some(deg) => Some(validate_yaw_deg(deg)?),
+        None => None,
+    };
     ensure_workset_not_locked_by_other(&state, &principal.user, workset_for_category(category))?;
 
     let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
@@ -1015,21 +1032,23 @@ async fn create_studio_element(
     let _ = w.assign_element_phase(new_id, DEFAULT_PHASE_ID, None);
     let assigned_phase = w.element_phases.iter().find(|ep| ep.element_id == new_id).cloned();
     let phase_created = w.phases.iter().find(|p| p.id == DEFAULT_PHASE_ID).map(|p| p.name.clone());
-    if let Some(tid) = req.type_id {
+    if req.type_id.is_some() || yaw_rad_opt.is_some() {
         let level_name = w.levels.iter().find(|l| l.id == level_id).map(|l| l.name.clone()).unwrap_or_else(|| "Level 1".to_string());
         cat.element_meta.insert(
             new_id,
             StudioElementMetadata {
-                type_id: Some(tid),
+                type_id: req.type_id,
                 mark: default_mark_for_element(category, new_id),
                 level_name,
                 comments: String::new(),
                 unit_cost_override_usd: None,
+                yaw_rad: yaw_rad_opt,
             },
         );
     }
     let (mark, type_id, type_name, level_name, comments) = resolve_element_display_meta(&cat, &spec);
-    hist.push_undo(StudioCommand::Created { element: spec, phase: assigned_phase });
+    let resolved_yaw_rad = resolve_element_yaw_rad(&w, &cat, new_id);
+    hist.push_undo(StudioCommand::Created { element: spec, phase: assigned_phase, yaw_rad: yaw_rad_opt });
     drop(cat);
     drop(hist);
     drop(w);
@@ -1042,6 +1061,7 @@ async fn create_studio_element(
             category: format!("{category:?}"),
             bbox_min_m: min_m,
             bbox_max_m: max_m,
+            yaw_rad: resolved_yaw_rad,
             color_hex: category_color_hex(category).to_string(),
             phase_created,
             phase_demolished: None,
@@ -1062,6 +1082,8 @@ pub struct UpdateElementRequest {
     pub length_x_m: Option<f64>,
     pub width_y_m: Option<f64>,
     pub height_z_m: Option<f64>,
+    #[serde(default)]
+    pub yaw_deg: Option<f64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1094,6 +1116,7 @@ fn scene_element_dto_from_writer(w: &RvtWriter, cat: &StudioCatalog, e: &Element
         category: format!("{:?}", e.category),
         bbox_min_m: [ft_to_m(e.bbox.min[0]), ft_to_m(e.bbox.min[1]), ft_to_m(e.bbox.min[2])],
         bbox_max_m: [ft_to_m(e.bbox.max[0]), ft_to_m(e.bbox.max[1]), ft_to_m(e.bbox.max[2])],
+        yaw_rad: resolve_element_yaw_rad(w, cat, e.id),
         color_hex: category_color_hex(e.category).to_string(),
         phase_created: pc,
         phase_demolished: pd,
@@ -1130,15 +1153,35 @@ async fn update_studio_element(
     if let Some(v) = req.height_z_m {
         validate_dim("height_z_m", v)?;
     }
+    let new_yaw_opt = match req.yaw_deg {
+        Some(deg) => Some(validate_yaw_deg(deg)?),
+        None => None,
+    };
+
+    // Perform synchronous SQLite workset-lease check outside the writer/history/catalog write locks.
+    let target_ws = {
+        let w_ro = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+        let el = w_ro
+            .elements
+            .iter()
+            .find(|e| e.id == id && e.placed && is_3d_model_category(e.category))
+            .ok_or_else(|| (StatusCode::NOT_FOUND, format!("element id {id} not found")))?;
+        workset_for_category(el.category)
+    };
+    ensure_workset_not_locked_by_other(&state, &principal.user, target_ws)?;
 
     let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
     let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+    let mut cat = state.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
     let idx = w
         .elements
         .iter()
         .position(|e| e.id == id && e.placed && is_3d_model_category(e.category))
         .ok_or_else(|| (StatusCode::NOT_FOUND, format!("element id {id} not found")))?;
-    ensure_workset_not_locked_by_other(&state, &principal.user, workset_for_category(w.elements[idx].category))?;
+    let actual_ws = workset_for_category(w.elements[idx].category);
+    if actual_ws != target_ws {
+        ensure_workset_not_locked_by_other(&state, &principal.user, actual_ws)?;
+    }
 
     let before = w.elements[idx].clone();
     let cur_min = [ft_to_m(before.bbox.min[0]), ft_to_m(before.bbox.min[1]), ft_to_m(before.bbox.min[2])];
@@ -1159,10 +1202,24 @@ async fn update_studio_element(
         max: [m_to_ft(new_max[0]), m_to_ft(new_max[1]), m_to_ft(new_max[2])],
     };
     let after = w.elements[idx].clone();
-    let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+    let before_yaw = cat.element_meta.get(&id).and_then(|m| m.yaw_rad);
+    let after_yaw = if let Some(new_yaw) = new_yaw_opt {
+        let entry = cat.element_meta.entry(id).or_insert_with(|| StudioElementMetadata {
+            type_id: None,
+            mark: default_mark_for_element(after.category, id),
+            level_name: "Level 1".to_string(),
+            comments: String::new(),
+            unit_cost_override_usd: None,
+            yaw_rad: None,
+        });
+        entry.yaw_rad = Some(new_yaw);
+        Some(new_yaw)
+    } else {
+        before_yaw
+    };
     let dto = scene_element_dto_from_writer(&w, &cat, &after);
+    hist.push_undo(StudioCommand::Updated { before, after, before_yaw, after_yaw });
     drop(cat);
-    hist.push_undo(StudioCommand::Updated { before, after });
     drop(hist);
     drop(w);
     state.emit_studio_event("element_updated", &principal.user, Some(id), None);
@@ -1175,6 +1232,17 @@ async fn delete_studio_element(
     Path(id): Path<u32>,
 ) -> Result<Json<DeleteElementResponse>, (StatusCode, String)> {
     let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    let target_ws = {
+        let w_ro = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+        let el = w_ro
+            .elements
+            .iter()
+            .find(|e| e.id == id && e.placed && is_3d_model_category(e.category))
+            .ok_or_else(|| (StatusCode::NOT_FOUND, format!("element id {id} not found")))?;
+        workset_for_category(el.category)
+    };
+    ensure_workset_not_locked_by_other(&state, &principal.user, target_ws)?;
+
     let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
     let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
     let mut cat = state.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
@@ -1183,11 +1251,14 @@ async fn delete_studio_element(
         .iter()
         .position(|e| e.id == id && e.placed && is_3d_model_category(e.category))
         .ok_or_else(|| (StatusCode::NOT_FOUND, format!("element id {id} not found")))?;
-    ensure_workset_not_locked_by_other(&state, &principal.user, workset_for_category(w.elements[idx].category))?;
+    let actual_ws = workset_for_category(w.elements[idx].category);
+    if actual_ws != target_ws {
+        ensure_workset_not_locked_by_other(&state, &principal.user, actual_ws)?;
+    }
     let removed = w.elements.remove(idx);
     let phase = w.element_phases.iter().position(|ep| ep.element_id == id).map(|p_idx| w.element_phases.remove(p_idx));
-    cat.element_meta.remove(&id);
-    hist.push_undo(StudioCommand::Deleted { element: removed, phase });
+    let meta = cat.element_meta.remove(&id);
+    hist.push_undo(StudioCommand::Deleted { element: removed, phase, meta });
     let (undo_depth, redo_depth) = (hist.undo_stack.len(), hist.redo_stack.len());
     drop(cat);
     drop(hist);
@@ -1204,11 +1275,28 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             cat.element_meta.remove(&element.id);
             element.id
         }
-        StudioCommand::Updated { before, .. } => {
+        StudioCommand::Updated { before, before_yaw, after_yaw, .. } => {
             if let Some(existing) = w.elements.iter_mut().find(|e| e.id == before.id) {
                 *existing = before.clone();
             } else {
                 w.elements.push(before.clone());
+            }
+            if before_yaw != after_yaw {
+                if let Some(entry) = cat.element_meta.get_mut(&before.id) {
+                    entry.yaw_rad = *before_yaw;
+                } else if let Some(y) = before_yaw {
+                    cat.element_meta.insert(
+                        before.id,
+                        StudioElementMetadata {
+                            type_id: None,
+                            mark: default_mark_for_element(before.category, before.id),
+                            level_name: "Level 1".to_string(),
+                            comments: String::new(),
+                            unit_cost_override_usd: None,
+                            yaw_rad: Some(*y),
+                        },
+                    );
+                }
             }
             before.id
         }
@@ -1222,12 +1310,15 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             }
             changes.first().map_or(0, |(b, _)| b.id)
         }
-        StudioCommand::Deleted { element, phase } => {
+        StudioCommand::Deleted { element, phase, meta } => {
             w.elements.retain(|e| e.id != element.id);
             w.elements.push(element.clone());
             if let Some(ep) = phase {
                 w.element_phases.retain(|x| x.element_id != ep.element_id);
                 w.element_phases.push(*ep);
+            }
+            if let Some(m) = meta {
+                cat.element_meta.insert(element.id, m.clone());
             }
             element.id
         }
@@ -1253,20 +1344,50 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
 
 fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &StudioCommand) -> u32 {
     match cmd {
-        StudioCommand::Created { element, phase } => {
+        StudioCommand::Created { element, phase, yaw_rad } => {
             w.elements.retain(|e| e.id != element.id);
             w.elements.push(element.clone());
             if let Some(ep) = phase {
                 w.element_phases.retain(|x| x.element_id != ep.element_id);
                 w.element_phases.push(*ep);
             }
+            if let Some(y) = yaw_rad {
+                cat.element_meta
+                    .entry(element.id)
+                    .or_insert_with(|| StudioElementMetadata {
+                        type_id: None,
+                        mark: default_mark_for_element(element.category, element.id),
+                        level_name: "Level 1".to_string(),
+                        comments: String::new(),
+                        unit_cost_override_usd: None,
+                        yaw_rad: None,
+                    })
+                    .yaw_rad = Some(*y);
+            }
             element.id
         }
-        StudioCommand::Updated { after, .. } => {
+        StudioCommand::Updated { after, before_yaw, after_yaw, .. } => {
             if let Some(existing) = w.elements.iter_mut().find(|e| e.id == after.id) {
                 *existing = after.clone();
             } else {
                 w.elements.push(after.clone());
+            }
+            if before_yaw != after_yaw {
+                if let Some(entry) = cat.element_meta.get_mut(&after.id) {
+                    entry.yaw_rad = *after_yaw;
+                } else if let Some(y) = after_yaw {
+                    cat.element_meta.insert(
+                        after.id,
+                        StudioElementMetadata {
+                            type_id: None,
+                            mark: default_mark_for_element(after.category, after.id),
+                            level_name: "Level 1".to_string(),
+                            comments: String::new(),
+                            unit_cost_override_usd: None,
+                            yaw_rad: Some(*y),
+                        },
+                    );
+                }
             }
             after.id
         }
@@ -4731,6 +4852,7 @@ mod tests {
             total_clashes: 1,
             hard_clashes: 1,
             clearance_clashes: 0,
+            rotated_obb_clashes: 0,
             linked_bcf_count: 0,
             truncated: false,
             clashes: vec![StudioClashItem {
@@ -4783,6 +4905,7 @@ mod tests {
             total_clashes: clashes.len(),
             hard_clashes: clashes.len(),
             clearance_clashes: 0,
+            rotated_obb_clashes: 0,
             linked_bcf_count: 0,
             truncated: false,
             clashes,
@@ -4810,5 +4933,315 @@ mod tests {
         assert!(STUDIO_APP_JS.contains("clash-csv"));
         assert!(STUDIO_APP_JS.contains("clash-pdf"));
         assert!(STUDIO_APP_JS.contains("clashes_synced"));
+    }
+
+    #[tokio::test]
+    async fn phase7_rotated_yaw_authoring_undo_redo_and_obb_sat_http_clash_sweep() {
+        let s = spawn_test_studio().await;
+
+        // Invalid yaw_deg (positive and negative out of bounds) -> 400
+        for bad_yaw in [400.0, -400.0] {
+            let body = format!(
+                r#"{{"category":"Beam","x_m":100.0,"y_m":100.0,"z_m":2.0,"length_x_m":2.0,"width_y_m":0.3,"height_z_m":0.4,"yaw_deg":{bad_yaw}}}"#
+            );
+            let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.editor_tok), Some(&body)).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected 400 for yaw_deg={bad_yaw}");
+        }
+
+        // Boundary yaw_deg (±360.0) normalizes to 0.0
+        let (st_bnd, _, bnd_raw) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/elements",
+            Some(&s.editor_tok),
+            Some(r#"{"category":"Beam","x_m":150.0,"y_m":150.0,"z_m":2.0,"length_x_m":1.0,"width_y_m":0.2,"height_z_m":0.3,"yaw_deg":-360.0}"#),
+        )
+        .await;
+        assert_eq!(st_bnd, StatusCode::CREATED);
+        let bnd_el: SceneElementDto = serde_json::from_slice(&bnd_raw).unwrap();
+        assert!(bnd_el.yaw_rad.abs() < 1e-6);
+
+        // PATCH with invalid yaw_deg -> 400
+        let (st_bad_patch, _, _) = http_call(
+            s.addr,
+            Method::PATCH,
+            &format!("/api/studio/elements/{}", bnd_el.id),
+            Some(&s.editor_tok),
+            Some(r#"{"yaw_deg":540.0}"#),
+        )
+        .await;
+        assert_eq!(st_bad_patch, StatusCode::BAD_REQUEST);
+
+        // Place two 45-degree rotated slender beams near each other in an isolated region (x~100, y~100):
+        // Each is 2.0m x 0.2m x 0.4m rotated 45 deg.
+        // Element A center (100.0, 100.0, 2.0), Element B center (100.7, 99.3, 2.0).
+        // Their world AABBs overlap strongly (rotated half-extents ~0.778m each => overlap > 0.8m on X and Y),
+        // yet along the rotated perpendicular axis (45 deg normal), center separation is ~0.99m > 0.2m width -> NO clash under true OBB/SAT!
+        let (st_a, _, body_a) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/elements",
+            Some(&s.editor_tok),
+            Some(
+                r#"{"category":"Beam","x_m":100.0,"y_m":100.0,"z_m":2.0,"length_x_m":2.0,"width_y_m":0.2,"height_z_m":0.4,"yaw_deg":45.0}"#,
+            ),
+        )
+        .await;
+        assert_eq!(st_a, StatusCode::CREATED);
+        let el_a: SceneElementDto = serde_json::from_slice(&body_a).unwrap();
+        assert!((el_a.yaw_rad - std::f64::consts::FRAC_PI_4).abs() < 1e-6);
+
+        let (st_b, _, body_b) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/elements",
+            Some(&s.editor_tok),
+            Some(
+                r#"{"category":"Pipe","x_m":100.7,"y_m":99.3,"z_m":2.0,"length_x_m":2.0,"width_y_m":0.2,"height_z_m":0.4,"yaw_deg":45.0}"#,
+            ),
+        )
+        .await;
+        assert_eq!(st_b, StatusCode::CREATED);
+        let el_b: SceneElementDto = serde_json::from_slice(&body_b).unwrap();
+        assert!((el_b.yaw_rad - std::f64::consts::FRAC_PI_4).abs() < 1e-6);
+
+        // Verify GET /api/studio/clashes does NOT falsely flag the separated 45-deg pair
+        let (st_c0, _, c0_raw) = http_call(s.addr, Method::GET, "/api/studio/clashes?tolerance_m=0.0", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_c0, StatusCode::OK);
+        let rep0: StudioClashReport = serde_json::from_slice(&c0_raw).unwrap();
+        let pair_key = format!("el-{}:el-{}", el_a.id.min(el_b.id), el_a.id.max(el_b.id));
+        assert!(
+            !rep0.clashes.iter().any(|c| c.clash_key == pair_key),
+            "Separated 45-deg OBB pair must not be falsely flagged by SAT even though world AABBs overlap"
+        );
+
+        // Now PATCH el_b to -45 deg (crossing el_a) and move closer so they genuinely intersect as rotated OBBs
+        let (st_p, _, p_raw) = http_call(
+            s.addr,
+            Method::PATCH,
+            &format!("/api/studio/elements/{}", el_b.id),
+            Some(&s.editor_tok),
+            Some(r#"{"x_m":100.1,"y_m":99.9,"yaw_deg":-45.0}"#),
+        )
+        .await;
+        assert_eq!(st_p, StatusCode::OK);
+        let el_b_patched: SceneElementDto = serde_json::from_slice(&p_raw).unwrap();
+        assert!((el_b_patched.yaw_rad + std::f64::consts::FRAC_PI_4).abs() < 1e-6);
+
+        // Verify HTTP clash sweep reports true OBB/SAT clash with rotated_obb_clashes >= 1
+        let (st_c1, _, c1_raw) = http_call(s.addr, Method::GET, "/api/studio/clashes?tolerance_m=0.0", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_c1, StatusCode::OK);
+        let rep1: StudioClashReport = serde_json::from_slice(&c1_raw).unwrap();
+        let hit = rep1.clashes.iter().find(|c| c.clash_key == pair_key).expect("intersecting rotated OBBs must clash");
+        assert_eq!(hit.geometry_mode, "OBB/SAT");
+        assert_eq!(hit.severity, "Hard");
+        assert!(rep1.rotated_obb_clashes >= 1);
+        // True Sutherland-Hodgman OBB overlap volume for two perpendicular 0.2m-wide x 0.4m-tall bars is ~0.016 m3
+        // (far smaller than the conservative world-AABB overlap!)
+        assert!(
+            hit.overlap_volume_m3 > 0.005 && hit.overlap_volume_m3 < 0.05,
+            "rotated OBB overlap_volume_m3 should reflect true clipped polygon area, got {}",
+            hit.overlap_volume_m3
+        );
+
+        // Undo PATCH -> restores el_b yaw back to +45 deg and separated position
+        let (st_u, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.editor_tok), None).await;
+        assert_eq!(st_u, StatusCode::OK);
+        let (st_sc, _, sc_raw) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_sc, StatusCode::OK);
+        let scene: StudioSceneResponse = serde_json::from_slice(&sc_raw).unwrap();
+        let restored = scene.elements.iter().find(|e| e.id == el_b.id).unwrap();
+        assert!((restored.yaw_rad - std::f64::consts::FRAC_PI_4).abs() < 1e-6, "Undo must restore yaw_rad");
+
+        // Redo PATCH -> reapplies -45 deg yaw
+        let (st_r, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.editor_tok), None).await;
+        assert_eq!(st_r, StatusCode::OK);
+        let (st_sc2, _, sc2_raw) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_sc2, StatusCode::OK);
+        let scene2: StudioSceneResponse = serde_json::from_slice(&sc2_raw).unwrap();
+        let redone = scene2.elements.iter().find(|e| e.id == el_b.id).unwrap();
+        assert!((redone.yaw_rad + std::f64::consts::FRAC_PI_4).abs() < 1e-6, "Redo must reapply yaw_rad");
+
+        // Delete rotated el_b -> Undo Delete must restore yaw_rad & metadata
+        let (st_del, _, _) =
+            http_call(s.addr, Method::DELETE, &format!("/api/studio/elements/{}", el_b.id), Some(&s.editor_tok), None).await;
+        assert_eq!(st_del, StatusCode::OK);
+        let (st_ud, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.editor_tok), None).await;
+        assert_eq!(st_ud, StatusCode::OK);
+        let (_, _, sc_ud_raw) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let sc_ud: StudioSceneResponse = serde_json::from_slice(&sc_ud_raw).unwrap();
+        let undel = sc_ud.elements.iter().find(|e| e.id == el_b.id).expect("Undo Delete must restore element");
+        assert!((undel.yaw_rad + std::f64::consts::FRAC_PI_4).abs() < 1e-6, "Undo Delete must preserve yaw_rad");
+
+        // StudioCommand::Created Undo + Redo preserves yaw_rad
+        let (st_cr, _, cr_raw) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/elements",
+            Some(&s.editor_tok),
+            Some(
+                r#"{"category":"Beam","x_m":180.0,"y_m":180.0,"z_m":2.0,"length_x_m":1.5,"width_y_m":0.2,"height_z_m":0.3,"yaw_deg":60.0}"#,
+            ),
+        )
+        .await;
+        assert_eq!(st_cr, StatusCode::CREATED);
+        let cr_el: SceneElementDto = serde_json::from_slice(&cr_raw).unwrap();
+        let (st_uc, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.editor_tok), None).await;
+        assert_eq!(st_uc, StatusCode::OK);
+        let (st_rc, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.editor_tok), None).await;
+        assert_eq!(st_rc, StatusCode::OK);
+        let (_, _, sc_rc_raw) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let sc_rc: StudioSceneResponse = serde_json::from_slice(&sc_rc_raw).unwrap();
+        let rc_el = sc_rc.elements.iter().find(|e| e.id == cr_el.id).expect("Redo Created must restore element");
+        assert!((rc_el.yaw_rad - 60.0_f64.to_radians()).abs() < 1e-6, "Redo Created must preserve yaw_rad");
+
+        // Native RvtWriter::placed_family_geometries Transform3D yaw ingestion test + live HTTP clash sweep
+        let (native_a_id, native_b_id) = {
+            let mut w = s.state.writer.write().unwrap();
+            let mut cat = s.state.catalog.write().unwrap();
+            let native_a = 99_101u32;
+            let native_b = 99_102u32;
+            w.add_element(ElementSpec {
+                id: native_a,
+                category: CategoryId::StructuralColumn,
+                placed: true,
+                bbox: FeetBox { min: [m_to_ft(200.0), m_to_ft(200.0), 0.0], max: [m_to_ft(202.0), m_to_ft(200.2), m_to_ft(3.0)] },
+                refs: vec![1001],
+            });
+            w.add_element(ElementSpec {
+                id: native_b,
+                category: CategoryId::Pipe,
+                placed: true,
+                bbox: FeetBox { min: [m_to_ft(200.0), m_to_ft(200.0), 0.0], max: [m_to_ft(202.0), m_to_ft(200.2), m_to_ft(3.0)] },
+                refs: vec![1001],
+            });
+            let theta = 30.0_f64.to_radians();
+            let (sin_t, cos_t) = theta.sin_cos();
+            let xform = revcraft_rvt_writer::Transform3D {
+                origin_m: [201.0, 200.1, 1.5],
+                axes: [[cos_t, sin_t, 0.0], [-sin_t, cos_t, 0.0], [0.0, 0.0, 1.0]],
+            };
+            w.add_placed_family_geometry(revcraft_rvt_writer::PlacedFamilyGeometrySpec {
+                id: native_a,
+                symbol_id: 1,
+                level_id: 1001,
+                transform: xform,
+                partition_id: None,
+            });
+            // Ensure no catalog yaw_rad override exists for native_a
+            cat.element_meta.remove(&native_a);
+            let resolved = resolve_element_yaw_rad(&w, &cat, native_a);
+            assert!((resolved - theta).abs() < 1e-6, "Must ingest native Transform3D yaw from placed_family_geometries");
+            (native_a, native_b)
+        };
+        let (st_nc, _, nc_raw) = http_call(s.addr, Method::GET, "/api/studio/clashes?tolerance_m=0.0", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_nc, StatusCode::OK);
+        let nc_rep: StudioClashReport = serde_json::from_slice(&nc_raw).unwrap();
+        let native_key = format!("el-{native_a_id}:el-{native_b_id}");
+        let native_hit = nc_rep.clashes.iter().find(|c| c.clash_key == native_key).expect("native rotated pair must clash via HTTP");
+        assert_eq!(native_hit.geometry_mode, "OBB/SAT");
+    }
+
+    #[tokio::test]
+    async fn phase7_scene_chunks_lod_streaming_camera_sort_and_validation() {
+        let s = spawn_test_studio().await;
+
+        // Unauthenticated -> 401
+        let (st, _, _) = http_call(s.addr, Method::GET, "/api/studio/scene/chunks", None, None).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // Validation: limit=0, limit=2001, bad lod, partial camera coords, out-of-bounds camera coord -> 400
+        for bad_url in [
+            "/api/studio/scene/chunks?limit=0",
+            "/api/studio/scene/chunks?limit=2001",
+            "/api/studio/scene/chunks?lod=ultra",
+            "/api/studio/scene/chunks?cam_x_m=1.0",
+            "/api/studio/scene/chunks?cam_x_m=1.0&cam_y_m=2.0",
+            "/api/studio/scene/chunks?cam_x_m=99999.0&cam_y_m=0.0&cam_z_m=0.0",
+        ] {
+            let (st_bad, _, _) = http_call(s.addr, Method::GET, bad_url, Some(&s.viewer_tok), None).await;
+            assert_eq!(st_bad, StatusCode::BAD_REQUEST, "expected 400 for {bad_url}");
+        }
+
+        // Valid paginated chunk request sorted by camera proximity
+        let (st1, _, raw1) = http_call(
+            s.addr,
+            Method::GET,
+            "/api/studio/scene/chunks?offset=0&limit=3&lod=high&cam_x_m=0.0&cam_y_m=0.0&cam_z_m=0.0",
+            Some(&s.viewer_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st1, StatusCode::OK);
+        let chunk1: StudioSceneChunkResponse = serde_json::from_slice(&raw1).unwrap();
+        assert_eq!(chunk1.offset, 0);
+        assert_eq!(chunk1.limit, 3);
+        assert_eq!(chunk1.elements.len(), 3);
+        assert!(chunk1.total_elements >= 3);
+        assert_eq!(chunk1.lod_tier, "high");
+        assert_eq!(chunk1.point_cloud_stride, 1);
+        assert_eq!(chunk1.lod_summary.total_elements, chunk1.total_elements);
+        assert_eq!(chunk1.has_more, chunk1.total_elements > 3);
+        if chunk1.has_more {
+            assert_eq!(chunk1.next_offset, Some(3));
+        }
+
+        // Verify monotonic non-decreasing squared distance from camera (0, 0, 0)
+        let dist2 = |e: &SceneElementDto| {
+            let cx = 0.5 * (e.bbox_min_m[0] + e.bbox_max_m[0]);
+            let cy = 0.5 * (e.bbox_min_m[1] + e.bbox_max_m[1]);
+            let cz = 0.5 * (e.bbox_min_m[2] + e.bbox_max_m[2]);
+            cx * cx + cy * cy + cz * cz
+        };
+        assert!(dist2(&chunk1.elements[0]) <= dist2(&chunk1.elements[1]) + 1e-6);
+        assert!(dist2(&chunk1.elements[1]) <= dist2(&chunk1.elements[2]) + 1e-6);
+
+        // Low LOD -> point_cloud_stride == 4
+        let (st2, _, raw2) =
+            http_call(s.addr, Method::GET, "/api/studio/scene/chunks?offset=3&limit=3&lod=low", Some(&s.viewer_tok), None).await;
+        assert_eq!(st2, StatusCode::OK);
+        let chunk2: StudioSceneChunkResponse = serde_json::from_slice(&raw2).unwrap();
+        assert_eq!(chunk2.lod_tier, "low");
+        assert_eq!(chunk2.point_cloud_stride, 4);
+
+        // Medium LOD -> point_cloud_stride == 2, Auto LOD -> recommended tier
+        let (st_med, _, med_raw) =
+            http_call(s.addr, Method::GET, "/api/studio/scene/chunks?offset=0&limit=5&lod=medium", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_med, StatusCode::OK);
+        let chunk_med: StudioSceneChunkResponse = serde_json::from_slice(&med_raw).unwrap();
+        assert_eq!(chunk_med.lod_tier, "medium");
+        assert_eq!(chunk_med.point_cloud_stride, 2);
+
+        let (st_auto, _, auto_raw) =
+            http_call(s.addr, Method::GET, "/api/studio/scene/chunks?offset=0&limit=5&lod=auto", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_auto, StatusCode::OK);
+        let chunk_auto: StudioSceneChunkResponse = serde_json::from_slice(&auto_raw).unwrap();
+        assert_eq!(chunk_auto.lod_tier, chunk_auto.lod_summary.recommended_tier);
+        assert!(chunk_auto.elements.iter().all(|e| e.yaw_rad.is_finite()));
+
+        // Out-of-range offset > total_elements -> empty elements, has_more == false, next_offset == None, echoes offset
+        let (st_oor, _, oor_raw) =
+            http_call(s.addr, Method::GET, "/api/studio/scene/chunks?offset=9999&limit=5", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_oor, StatusCode::OK);
+        let chunk_oor: StudioSceneChunkResponse = serde_json::from_slice(&oor_raw).unwrap();
+        assert_eq!(chunk_oor.offset, 9999);
+        assert!(chunk_oor.elements.is_empty());
+        assert!(!chunk_oor.has_more);
+        assert_eq!(chunk_oor.next_offset, None);
+    }
+
+    #[test]
+    fn phase7_ui_gpu_instancing_lod_and_yaw_static_contract() {
+        assert!(STUDIO_APP_HTML.contains("id=\"add-yaw\""));
+        assert!(STUDIO_APP_HTML.contains("id=\"lod-mode-select\""));
+        assert!(STUDIO_APP_HTML.contains("id=\"lod-hud-badge\""));
+        assert!(STUDIO_APP_JS.contains("drawArraysInstanced"));
+        assert!(STUDIO_APP_JS.contains("vertexAttribDivisor"));
+        assert!(STUDIO_APP_JS.contains("streamSceneChunks"));
+        assert!(STUDIO_APP_JS.contains("sceneStreamSeq"));
+        assert!(STUDIO_APP_JS.contains("/api/studio/scene/chunks"));
+        assert!(STUDIO_APP_JS.contains("rotateBoxPointZ"));
+        assert!(STUDIO_APP_JS.contains("edit-yaw"));
+        assert!(STUDIO_APP_JS.contains("yaw_deg"));
     }
 }
