@@ -21,6 +21,10 @@ use crate::phase5::{
     WebhookSubscription,
 };
 use crate::phase6::{CdeState, CreateSubmittalInput, ReviewSubmittalInput, SubmittalRecord};
+use crate::phase9::{
+    ClashExclusionRule, ClashMatrixReport, ClashTriageRecord, CreateClashExclusionRuleInput, CreateTransmittalInput,
+    HeartbeatPresenceInput, PresenceEntry, ServerMetricsSnapshot, SetClashTriageInput, TransmittalPackage,
+};
 use crate::webhook_worker::{
     DEFAULT_WEBHOOK_MAX_ATTEMPTS, DispatchBatchSummary, WebhookDeliveryRecord, WebhookDeliveryStatus, dispatch_signed_webhook_http,
     webhook_backoff_secs,
@@ -1336,5 +1340,211 @@ impl SqliteWorkshareStore {
             tx.commit().map_err(|e| WorkshareError::Persistence(format!("commit failed: {e}")))?;
         }
         Ok(summary)
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 9: Clash Matrix & Rules, ISO 19650 Transmittals, Presence & Metrics
+    // -------------------------------------------------------------------------
+
+    pub fn add_clash_exclusion_rule(
+        &self,
+        project_id: &str,
+        actor: &str,
+        input: CreateClashExclusionRuleInput,
+        now_s: u64,
+    ) -> Result<ClashExclusionRule, WorkshareError> {
+        self.mutate_project(project_id, actor, "clash_exclusion_rule_added", now_s, |hub| {
+            let rule = hub.add_clash_exclusion_rule(project_id, actor, input, now_s)?;
+            let detail = format!("id={}", rule.id);
+            Ok((rule, detail))
+        })
+    }
+
+    pub fn list_clash_exclusion_rules(&self, project_id: &str, actor: &str) -> Result<Vec<ClashExclusionRule>, WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        hub.list_clash_exclusion_rules(project_id, actor)
+    }
+
+    pub fn delete_clash_exclusion_rule(&self, project_id: &str, actor: &str, rule_id: &str, now_s: u64) -> Result<(), WorkshareError> {
+        self.mutate_project(project_id, actor, "clash_exclusion_rule_deleted", now_s, |hub| {
+            hub.delete_clash_exclusion_rule(project_id, actor, rule_id, now_s)?;
+            Ok(((), format!("id={rule_id}")))
+        })
+    }
+
+    pub fn set_clash_triage(
+        &self,
+        project_id: &str,
+        actor: &str,
+        input: SetClashTriageInput,
+        now_s: u64,
+    ) -> Result<ClashTriageRecord, WorkshareError> {
+        self.mutate_project(project_id, actor, "clash_triage_updated", now_s, |hub| {
+            let rec = hub.set_clash_triage(project_id, actor, input, now_s)?;
+            let detail = format!("fp={} status={:?}", rec.fingerprint, rec.status);
+            Ok((rec, detail))
+        })
+    }
+
+    pub fn compute_clash_matrix(&self, project_id: &str, actor: &str, tolerance_m: f64) -> Result<ClashMatrixReport, WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        hub.compute_clash_matrix(project_id, actor, tolerance_m)
+    }
+
+    pub fn create_transmittal(
+        &self,
+        project_id: &str,
+        actor: &str,
+        input: CreateTransmittalInput,
+        now_s: u64,
+    ) -> Result<TransmittalPackage, WorkshareError> {
+        self.mutate_project(project_id, actor, "transmittal_created", now_s, |hub| {
+            let pkg = hub.create_transmittal(project_id, actor, input, now_s)?;
+            let detail = format!("id={} purpose={}", pkg.id, pkg.purpose_code);
+            Ok((pkg, detail))
+        })
+    }
+
+    pub fn acknowledge_transmittal(
+        &self,
+        project_id: &str,
+        actor: &str,
+        transmittal_id: &str,
+        note: &str,
+        now_s: u64,
+    ) -> Result<TransmittalPackage, WorkshareError> {
+        self.mutate_project(project_id, actor, "transmittal_acknowledged", now_s, |hub| {
+            let pkg = hub.acknowledge_transmittal(project_id, actor, transmittal_id, note, now_s)?;
+            let detail = format!("id={transmittal_id}");
+            Ok((pkg, detail))
+        })
+    }
+
+    pub fn list_transmittals(&self, project_id: &str, actor: &str) -> Result<Vec<TransmittalPackage>, WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        hub.list_transmittals(project_id, actor)
+    }
+
+    pub fn heartbeat_presence(
+        &self,
+        project_id: &str,
+        actor: &str,
+        input: HeartbeatPresenceInput,
+        now_s: u64,
+    ) -> Result<Vec<PresenceEntry>, WorkshareError> {
+        self.mutate_project(project_id, actor, "presence_heartbeat", now_s, |hub| {
+            let active = hub.heartbeat_presence(project_id, actor, input, now_s)?;
+            let detail = format!("active_users={}", active.len());
+            Ok((active, detail))
+        })
+    }
+
+    pub fn list_presence(&self, project_id: &str, actor: &str, now_s: u64) -> Result<Vec<PresenceEntry>, WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        hub.list_presence(project_id, actor, now_s)
+    }
+
+    /// Aggregates non-PII server telemetry across all hosted projects and webhook queues
+    /// for Prometheus `/v1/metrics` scraping inside a consistent read transaction using a
+    /// lightweight serde projection (skipping heavy elements/history/snapshots). Requires
+    /// the caller to hold `Role::Admin` on at least one hosted project.
+    pub fn collect_metrics_snapshot_for_admin(
+        &self,
+        actor: &str,
+        now_s: u64,
+        oidc_providers_configured: usize,
+        uptime_seconds: u64,
+    ) -> Result<ServerMetricsSnapshot, WorkshareError> {
+        #[derive(Deserialize)]
+        struct MetricsWorksetProjection {
+            #[serde(default)]
+            lease: Option<WorksetLease>,
+        }
+        #[derive(Deserialize)]
+        struct MetricsIssueProjection {
+            status: IssueStatus,
+        }
+        #[derive(Deserialize)]
+        struct MetricsPresenceProjection {
+            expires_at_s: u64,
+        }
+        #[derive(Deserialize)]
+        struct MetricsProjectProjection {
+            #[serde(default)]
+            members: std::collections::BTreeMap<String, Role>,
+            #[serde(default)]
+            worksets: std::collections::BTreeMap<String, MetricsWorksetProjection>,
+            #[serde(default)]
+            issues: std::collections::BTreeMap<String, MetricsIssueProjection>,
+            #[serde(default)]
+            transmittals: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
+            #[serde(default)]
+            presence: std::collections::BTreeMap<String, MetricsPresenceProjection>,
+        }
+
+        let mut conn = self.connect()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(|e| WorkshareError::Persistence(format!("begin metrics read tx failed: {e}")))?;
+        let mut snap = ServerMetricsSnapshot { oidc_providers_configured, uptime_seconds, ..Default::default() };
+        let mut is_admin = false;
+
+        {
+            let mut stmt = tx
+                .prepare("SELECT payload_json FROM projects")
+                .map_err(|e| WorkshareError::Persistence(format!("prepare metrics projects failed: {e}")))?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| WorkshareError::Persistence(format!("query metrics projects failed: {e}")))?;
+            for row in rows {
+                let raw = row.map_err(|e| WorkshareError::Persistence(format!("read project payload_json failed: {e}")))?;
+                let proj: MetricsProjectProjection =
+                    serde_json::from_str(&raw).map_err(|e| WorkshareError::Persistence(format!("decode project failed: {e}")))?;
+                if proj.members.get(actor).copied().is_some_and(Role::can_admin) {
+                    is_admin = true;
+                }
+                snap.projects_total += 1;
+                snap.active_leases_total +=
+                    proj.worksets.values().filter(|w| w.lease.as_ref().is_some_and(|l| l.expires_at_s > now_s)).count();
+                snap.open_issues_total +=
+                    proj.issues.values().filter(|i| matches!(i.status, IssueStatus::Open | IssueStatus::InProgress)).count();
+                snap.transmittals_total += proj.transmittals.len();
+                snap.active_presence_total += proj.presence.values().filter(|p| p.expires_at_s > now_s).count();
+            }
+        }
+
+        if !is_admin {
+            return Err(WorkshareError::Unauthorized { user: actor.to_string(), action: "scrape server metrics" });
+        }
+
+        {
+            let mut stmt = tx
+                .prepare("SELECT status, COUNT(*) FROM webhook_deliveries GROUP BY status")
+                .map_err(|e| WorkshareError::Persistence(format!("prepare metrics webhooks failed: {e}")))?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+                .map_err(|e| WorkshareError::Persistence(format!("query metrics webhooks failed: {e}")))?;
+            for row in rows {
+                let (status, count) = row.map_err(|e| WorkshareError::Persistence(format!("read webhook metric failed: {e}")))?;
+                let c = usize::try_from(count.max(0)).unwrap_or(0);
+                match status.as_str() {
+                    "pending" => snap.webhook_pending = c,
+                    "in_flight" => snap.webhook_in_flight = c,
+                    "delivered" => snap.webhook_delivered = c,
+                    "dead_letter" => snap.webhook_dead_letter = c,
+                    _ => {}
+                }
+            }
+        }
+
+        Ok(snap)
     }
 }

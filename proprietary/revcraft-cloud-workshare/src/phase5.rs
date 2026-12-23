@@ -39,6 +39,9 @@ const ALLOWED_WEBHOOK_EVENTS: &[&str] = &[
     "submittal_reviewed",
     "submittal_published",
     "bcf_imported",
+    "clash_triage_updated",
+    "transmittal_created",
+    "transmittal_acknowledged",
 ];
 
 // ============================================================================

@@ -201,6 +201,11 @@ impl AuthConfig {
         guard.get(issuer).map(|p| p.keys.keys().cloned().collect()).unwrap_or_default()
     }
 
+    /// Returns the number of configured OIDC providers.
+    pub fn oidc_provider_count(&self) -> usize {
+        self.oidc_providers.read().map(|g| g.len()).unwrap_or(0)
+    }
+
     /// Registers a raw API key by storing only its SHA-256 digest.
     pub fn register_api_key(
         &mut self,

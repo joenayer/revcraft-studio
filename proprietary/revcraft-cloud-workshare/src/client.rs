@@ -33,6 +33,10 @@ use crate::phase5::{
     ArtifactKind, AuditChainEntry, AuditChainReport, CreateWebhookInput, LinkModelInput, LinkedModelRef, ModelArtifact, WebhookSubscription,
 };
 use crate::phase6::{CdeState, CreateSubmittalInput, ReviewSubmittalInput, SubmittalRecord};
+use crate::phase9::{
+    ClashExclusionRule, ClashMatrixReport, ClashTriageRecord, CreateClashExclusionRuleInput, CreateTransmittalInput,
+    HeartbeatPresenceInput, PresenceEntry, SetClashTriageInput, TransmittalPackage,
+};
 use crate::server::WorkshareEvent;
 use crate::webhook_worker::{DispatchBatchSummary, WebhookDeliveryRecord};
 use crate::{
@@ -631,6 +635,79 @@ impl WorkshareClient {
         let req = serde_json::json!({ "limit": limit });
         let path = format!("/v1/projects/{}/webhooks/dispatch", pct_encode_segment(project_id));
         self.request_json(Method::POST, &path, Some(&req), true).await
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 9 Client Methods: Clash Matrix, Transmittals, Presence & Metrics
+    // -------------------------------------------------------------------------
+
+    pub async fn compute_clash_matrix(&self, project_id: &str, tolerance_m: f64) -> Result<ClashMatrixReport, WorkshareError> {
+        let path = format!("/v1/projects/{}/clash-matrix?tolerance_m={tolerance_m}", pct_encode_segment(project_id));
+        self.request_json::<(), _>(Method::GET, &path, None, true).await
+    }
+
+    pub async fn add_clash_exclusion_rule(
+        &self,
+        project_id: &str,
+        input: &CreateClashExclusionRuleInput,
+    ) -> Result<ClashExclusionRule, WorkshareError> {
+        let path = format!("/v1/projects/{}/clash-matrix/rules", pct_encode_segment(project_id));
+        self.request_json(Method::POST, &path, Some(input), true).await
+    }
+
+    pub async fn list_clash_exclusion_rules(&self, project_id: &str) -> Result<Vec<ClashExclusionRule>, WorkshareError> {
+        let path = format!("/v1/projects/{}/clash-matrix/rules", pct_encode_segment(project_id));
+        self.request_json::<(), _>(Method::GET, &path, None, true).await
+    }
+
+    pub async fn delete_clash_exclusion_rule(&self, project_id: &str, rule_id: &str) -> Result<(), WorkshareError> {
+        let path = format!("/v1/projects/{}/clash-matrix/rules/{}", pct_encode_segment(project_id), pct_encode_segment(rule_id));
+        self.request_empty::<()>(Method::DELETE, &path, None).await
+    }
+
+    pub async fn set_clash_triage(&self, project_id: &str, input: &SetClashTriageInput) -> Result<ClashTriageRecord, WorkshareError> {
+        let path = format!("/v1/projects/{}/clash-matrix/triage", pct_encode_segment(project_id));
+        self.request_json(Method::POST, &path, Some(input), true).await
+    }
+
+    pub async fn create_transmittal(&self, project_id: &str, input: &CreateTransmittalInput) -> Result<TransmittalPackage, WorkshareError> {
+        let path = format!("/v1/projects/{}/transmittals", pct_encode_segment(project_id));
+        self.request_json(Method::POST, &path, Some(input), true).await
+    }
+
+    pub async fn acknowledge_transmittal(
+        &self,
+        project_id: &str,
+        transmittal_id: &str,
+        note: &str,
+    ) -> Result<TransmittalPackage, WorkshareError> {
+        let req = serde_json::json!({ "note": note });
+        let path = format!("/v1/projects/{}/transmittals/{}/ack", pct_encode_segment(project_id), pct_encode_segment(transmittal_id));
+        self.request_json(Method::POST, &path, Some(&req), true).await
+    }
+
+    pub async fn list_transmittals(&self, project_id: &str) -> Result<Vec<TransmittalPackage>, WorkshareError> {
+        let path = format!("/v1/projects/{}/transmittals", pct_encode_segment(project_id));
+        self.request_json::<(), _>(Method::GET, &path, None, true).await
+    }
+
+    pub async fn heartbeat_presence(&self, project_id: &str, input: &HeartbeatPresenceInput) -> Result<Vec<PresenceEntry>, WorkshareError> {
+        let path = format!("/v1/projects/{}/presence", pct_encode_segment(project_id));
+        self.request_json(Method::POST, &path, Some(input), true).await
+    }
+
+    pub async fn list_presence(&self, project_id: &str) -> Result<Vec<PresenceEntry>, WorkshareError> {
+        let path = format!("/v1/projects/{}/presence", pct_encode_segment(project_id));
+        self.request_json::<(), _>(Method::GET, &path, None, true).await
+    }
+
+    /// Fetches authenticated Prometheus text-exposition metrics from `GET /v1/metrics`.
+    pub async fn get_prometheus_metrics(&self) -> Result<String, WorkshareError> {
+        let (status, _, bytes) = self.send_raw(Method::GET, "/v1/metrics", None, true).await?;
+        if !status.is_success() {
+            return Err(map_http_error(status, &bytes));
+        }
+        String::from_utf8(bytes).map_err(|e| WorkshareError::Persistence(format!("metrics utf8 decode failed: {e}")))
     }
 
     async fn request_json<B: Serialize, R: DeserializeOwned>(

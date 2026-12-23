@@ -27,6 +27,10 @@ use crate::phase5::{
     WebhookSubscription, validate_artifact_bytes,
 };
 use crate::phase6::{CdeState, CreateSubmittalInput, ReviewSubmittalInput, SubmittalRecord};
+use crate::phase9::{
+    ClashExclusionRule, ClashMatrixReport, ClashTriageRecord, CreateClashExclusionRuleInput, CreateTransmittalInput,
+    HeartbeatPresenceInput, PresenceEntry, SetClashTriageInput, TransmittalPackage,
+};
 use crate::sqlite_store::SqliteWorkshareStore;
 use crate::webhook_worker::{DispatchBatchSummary, WebhookDeliveryRecord};
 use crate::{ConflictResolution, DeltaOp, RevisionEntry, Role, SyncOutcome, WorksetLease, WorkshareError};
@@ -56,17 +60,18 @@ pub struct WorkshareServerState {
     pub auth: Arc<AuthConfig>,
     pub blobs: Option<Arc<SnapshotBlobStore>>,
     pub events: broadcast::Sender<WorkshareEvent>,
+    pub started_at_s: u64,
 }
 
 impl WorkshareServerState {
     pub fn new(store: SqliteWorkshareStore, auth: AuthConfig) -> Self {
         let (events, _) = broadcast::channel(EVENT_BUS_CAPACITY);
-        Self { store: Arc::new(store), auth: Arc::new(auth), blobs: None, events }
+        Self { store: Arc::new(store), auth: Arc::new(auth), blobs: None, events, started_at_s: unix_now_s() }
     }
 
     pub fn with_blob_store(store: SqliteWorkshareStore, auth: AuthConfig, blobs: SnapshotBlobStore) -> Self {
         let (events, _) = broadcast::channel(EVENT_BUS_CAPACITY);
-        Self { store: Arc::new(store), auth: Arc::new(auth), blobs: Some(Arc::new(blobs)), events }
+        Self { store: Arc::new(store), auth: Arc::new(auth), blobs: Some(Arc::new(blobs)), events, started_at_s: unix_now_s() }
     }
 
     fn emit(&self, event: WorkshareEvent) {
@@ -94,6 +99,7 @@ impl WorkshareServerState {
 pub fn build_router(state: WorkshareServerState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/v1/metrics", get(get_prometheus_metrics))
         .route("/v1/projects", post(create_project))
         .route("/v1/projects/{project_id}/model", get(get_live_model))
         .route("/v1/projects/{project_id}/members", post(set_member_role))
@@ -136,6 +142,13 @@ pub fn build_router(state: WorkshareServerState) -> Router {
         .route("/v1/projects/{project_id}/submittals/{submittal_id}/archive", post(archive_submittal))
         .route("/v1/projects/{project_id}/bcf/export", get(export_bcfzip))
         .route("/v1/projects/{project_id}/bcf/import", post(import_bcfzip).layer(DefaultBodyLimit::max(MAX_BCF_BODY_BYTES)))
+        .route("/v1/projects/{project_id}/clash-matrix", get(compute_clash_matrix))
+        .route("/v1/projects/{project_id}/clash-matrix/rules", get(list_clash_exclusion_rules).post(add_clash_exclusion_rule))
+        .route("/v1/projects/{project_id}/clash-matrix/rules/{rule_id}", delete(delete_clash_exclusion_rule))
+        .route("/v1/projects/{project_id}/clash-matrix/triage", post(set_clash_triage))
+        .route("/v1/projects/{project_id}/transmittals", get(list_transmittals).post(create_transmittal))
+        .route("/v1/projects/{project_id}/transmittals/{transmittal_id}/ack", post(acknowledge_transmittal))
+        .route("/v1/projects/{project_id}/presence", get(list_presence).post(heartbeat_presence))
         .route("/v1/projects/{project_id}/snapshots", post(publish_snapshot))
         .route("/v1/projects/{project_id}/snapshots/{tag}", get(get_snapshot))
         .route("/v1/projects/{project_id}/snapshots/{tag}/blob", get(get_snapshot_blob))
@@ -1819,4 +1832,268 @@ async fn dispatch_project_webhooks(
     .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
     let summary = state.store.dispatch_due_webhooks(Some(&project_id), now_s, req.limit).await?;
     Ok(Json(summary))
+}
+
+// -----------------------------------------------------------------------------
+// Phase 9 HTTP Handlers: Clash Matrix & Rules, Transmittals, Presence & Metrics
+// -----------------------------------------------------------------------------
+
+async fn get_prometheus_metrics(State(state): State<WorkshareServerState>, headers: HeaderMap) -> Result<Response, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    if principal.allowed_projects.is_some() {
+        return Err(ApiError::from(WorkshareError::Unauthorized {
+            user: principal.user,
+            action: "scrape global metrics with project-scoped token",
+        }));
+    }
+    let store = state.store.clone();
+    let actor = principal.user;
+    let oidc_count = state.auth.oidc_provider_count();
+    let uptime_s = now_s.saturating_sub(state.started_at_s);
+    let snap = tokio::task::spawn_blocking(move || store.collect_metrics_snapshot_for_admin(&actor, now_s, oidc_count, uptime_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    let body = snap.render_prometheus();
+    Ok(([(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")], body).into_response())
+}
+
+#[derive(Deserialize, Default)]
+struct ClashMatrixQuery {
+    #[serde(default)]
+    tolerance_m: f64,
+}
+
+async fn compute_clash_matrix(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    Query(q): Query<ClashMatrixQuery>,
+    headers: HeaderMap,
+) -> Result<Json<ClashMatrixReport>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user;
+    let report = tokio::task::spawn_blocking(move || store.compute_clash_matrix(&project_id, &actor, q.tolerance_m))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    Ok(Json(report))
+}
+
+async fn add_clash_exclusion_rule(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<CreateClashExclusionRuleInput>,
+) -> Result<(StatusCode, Json<ClashExclusionRule>), ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user.clone();
+    let pid = project_id.clone();
+    let rule = tokio::task::spawn_blocking(move || store.add_clash_exclusion_rule(&pid, &actor, input, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state.emit(WorkshareEvent {
+        project_id,
+        event_type: "clash_exclusion_rule_added".to_string(),
+        actor: principal.user,
+        revision: None,
+        detail: rule.id.clone(),
+        timestamp_s: now_s,
+    });
+    Ok((StatusCode::CREATED, Json(rule)))
+}
+
+async fn list_clash_exclusion_rules(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ClashExclusionRule>>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user;
+    let rules = tokio::task::spawn_blocking(move || store.list_clash_exclusion_rules(&project_id, &actor))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    Ok(Json(rules))
+}
+
+async fn delete_clash_exclusion_rule(
+    State(state): State<WorkshareServerState>,
+    Path((project_id, rule_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user.clone();
+    let pid = project_id.clone();
+    let rid = rule_id.clone();
+    tokio::task::spawn_blocking(move || store.delete_clash_exclusion_rule(&pid, &actor, &rid, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state.emit(WorkshareEvent {
+        project_id,
+        event_type: "clash_exclusion_rule_deleted".to_string(),
+        actor: principal.user,
+        revision: None,
+        detail: rule_id,
+        timestamp_s: now_s,
+    });
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_clash_triage(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<SetClashTriageInput>,
+) -> Result<Json<ClashTriageRecord>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user.clone();
+    let pid = project_id.clone();
+    let rec = tokio::task::spawn_blocking(move || store.set_clash_triage(&pid, &actor, input, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state
+        .emit_and_enqueue(WorkshareEvent {
+            project_id,
+            event_type: "clash_triage_updated".to_string(),
+            actor: principal.user,
+            revision: None,
+            detail: format!("{}:{:?}", rec.fingerprint, rec.status),
+            timestamp_s: now_s,
+        })
+        .await;
+    Ok(Json(rec))
+}
+
+async fn create_transmittal(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<CreateTransmittalInput>,
+) -> Result<(StatusCode, Json<TransmittalPackage>), ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user.clone();
+    let pid = project_id.clone();
+    let pkg = tokio::task::spawn_blocking(move || store.create_transmittal(&pid, &actor, input, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state
+        .emit_and_enqueue(WorkshareEvent {
+            project_id,
+            event_type: "transmittal_created".to_string(),
+            actor: principal.user,
+            revision: None,
+            detail: format!("{} ({})", pkg.id, pkg.purpose_code),
+            timestamp_s: now_s,
+        })
+        .await;
+    Ok((StatusCode::CREATED, Json(pkg)))
+}
+
+#[derive(Deserialize, Default)]
+struct AcknowledgeTransmittalReq {
+    #[serde(default)]
+    note: String,
+}
+
+async fn acknowledge_transmittal(
+    State(state): State<WorkshareServerState>,
+    Path((project_id, transmittal_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(req): Json<AcknowledgeTransmittalReq>,
+) -> Result<Json<TransmittalPackage>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user.clone();
+    let pid = project_id.clone();
+    let tid = transmittal_id.clone();
+    let pkg = tokio::task::spawn_blocking(move || store.acknowledge_transmittal(&pid, &actor, &tid, &req.note, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state
+        .emit_and_enqueue(WorkshareEvent {
+            project_id,
+            event_type: "transmittal_acknowledged".to_string(),
+            actor: principal.user,
+            revision: None,
+            detail: transmittal_id,
+            timestamp_s: now_s,
+        })
+        .await;
+    Ok(Json(pkg))
+}
+
+async fn list_transmittals(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<TransmittalPackage>>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user;
+    let items = tokio::task::spawn_blocking(move || store.list_transmittals(&project_id, &actor))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    Ok(Json(items))
+}
+
+async fn heartbeat_presence(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<HeartbeatPresenceInput>,
+) -> Result<Json<Vec<PresenceEntry>>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user.clone();
+    let pid = project_id.clone();
+    let active = tokio::task::spawn_blocking(move || store.heartbeat_presence(&pid, &actor, input, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state.emit(WorkshareEvent {
+        project_id,
+        event_type: "presence_heartbeat".to_string(),
+        actor: principal.user,
+        revision: None,
+        detail: format!("active={}", active.len()),
+        timestamp_s: now_s,
+    });
+    Ok(Json(active))
+}
+
+async fn list_presence(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<PresenceEntry>>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user;
+    let active = tokio::task::spawn_blocking(move || store.list_presence(&project_id, &actor, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    Ok(Json(active))
 }

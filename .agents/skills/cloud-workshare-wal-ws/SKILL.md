@@ -1,6 +1,6 @@
 ---
 name: cloud-workshare-wal-ws
-description: Self-hosted RevCraft Cloud Worksharing Phase 2–8 invariants: SQLite WAL BEGIN IMMEDIATE concurrency, HS256 JWT + Enterprise OIDC/JWKS RS256/ES256 SSO & SHA-256 hashed API-key auth, pre-upgrade & live WebSocket RBAC enforcement, content-addressed SHA-256 snapshot/artifact blob offloading, async WorkshareClient & revcraft-cloud CLI, Phase 4 coordination/history, Phase 5 native artifacts/linked models/audit chain/webhooks, Phase 6 ISO 19650 submittals & durable webhook worker, Phase 7 native rustls TLS webhook egress & BCF 2.1/3.0 + ClippingPlanes section-box parity, and Phase 8 live HTTPS OIDC discovery & background JWKS auto-refresh.
+description: Self-hosted RevCraft Cloud Worksharing Phase 2–9 invariants: SQLite WAL BEGIN IMMEDIATE concurrency, HS256 JWT + Enterprise OIDC/JWKS RS256/ES256 SSO & SHA-256 hashed API-key auth, pre-upgrade & live WebSocket RBAC enforcement, content-addressed SHA-256 snapshot/artifact blob offloading, async WorkshareClient & revcraft-cloud CLI, Phase 4 coordination/history, Phase 5 native artifacts/linked models/audit chain/webhooks, Phase 6 ISO 19650 submittals & durable webhook worker, Phase 7 native rustls TLS webhook egress & BCF 2.1/3.0 + ClippingPlanes section-box parity, Phase 8 live HTTPS OIDC discovery & background JWKS auto-refresh, and Phase 9 ACC clash matrix, ISO 19650 transmittals, live presence & unscoped-Admin Prometheus /v1/metrics.
 ---
 
 # Cloud Worksharing SQLite WAL, WebSocket, Blob Store & Server Skill
@@ -34,6 +34,11 @@ description: Self-hosted RevCraft Cloud Worksharing Phase 2–8 invariants: SQLi
 10. **Phase 8 Live HTTPS OIDC Discovery & Background JWKS Auto-Refresh (`src/oidc_discovery.rs`, `src/auth.rs`, `src/bin/revcraft_cloud_server.rs`)**:
    - **SSRF-Safe Live Discovery & JWKS Fetch**: Reuse `resolve_and_pin_webhook_target` inside a 5s timeout with native `rustls` TLS 1.2/1.3, no redirects (3xx rejected), 512 KiB response cap, RFC 8414 exact `doc.issuer == expected_issuer` mix-up defense, SSRF validation on discovered `jwks_uri`, `If-None-Match` ETag `304 Not Modified`, and clamped `Cache-Control: max-age` (`30..=86400s`).
    - **Zero-Downtime Key Rotation & Fail-Safe Resilience**: Store `oidc_providers` behind `Arc<RwLock<...>>` in `AuthConfig` (`rotate_oidc_provider_jwks_json(&self, ...)`), fail closed on startup `bootstrap()`, preserve last-known-good keys on transient background refresh errors, enforce mutual exclusivity among `REVCRAFT_OIDC_JWKS_JSON`, `REVCRAFT_OIDC_DISCOVERY_URL`, and `REVCRAFT_OIDC_JWKS_URL`, and stop the background refresh task cleanly via `watch::channel` on `SIGINT`/`SIGTERM`.
+
+11. **Phase 9 Model Coordination Clash Matrix, ISO 19650 Transmittals & Live Presence / Prometheus Metrics (`src/phase9.rs`, `src/server.rs`, `src/sqlite_store.rs`, `src/client.rs`)**:
+   - **Clash Matrix & Exclusion Rules**: Compute deterministic cross-workset 3D AABB clash matrices (`truncated: bool` on cap) with duplicate-checked workset/category exclusion rules (max 256) and capped canonical `a::b` `ClashTriageStatus` tracking (max 2,000), audit-chained on every rule or triage mutation.
+   - **ISO 19650 Transmittals**: Restrict creation to `Admin`, require at least 1 valid item (rejecting `Wip`/`Shared` submittals), compute deterministic SHA-256 `manifest_sha256` (including `cover_note` and submittal content identity), scope `Viewer` listing strictly to addressed transmittals, and allow addressed project members (including `Viewer`) to acknowledge receipt.
+   - **Presence & Unscoped-Admin `/v1/metrics`**: Enforce `10..=600s` TTL bounds on live presence heartbeats with expiry pruning, and require an unscoped (`allowed_projects == None`) `Admin` token on `GET /v1/metrics`, reading a consistent SQLite transaction via a lightweight serde projection to emit zero-PII Prometheus `0.0.4` telemetry.
 
 ## Verification Bar
 - Run `bash scripts/verify_revcraft_proprietary.sh` (6/6 guardrails PASS).

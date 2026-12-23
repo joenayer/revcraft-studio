@@ -17,6 +17,7 @@ pub mod oidc_discovery;
 pub mod phase4;
 pub mod phase5;
 pub mod phase6;
+pub mod phase9;
 pub mod server;
 pub mod sqlite_store;
 pub mod webhook_worker;
@@ -236,6 +237,14 @@ pub struct HostedProject {
     #[serde(default)]
     pub submittals: BTreeMap<String, phase6::SubmittalRecord>,
     #[serde(default)]
+    pub clash_exclusion_rules: BTreeMap<String, phase9::ClashExclusionRule>,
+    #[serde(default)]
+    pub clash_triages: BTreeMap<String, phase9::ClashTriageRecord>,
+    #[serde(default)]
+    pub transmittals: BTreeMap<String, phase9::TransmittalPackage>,
+    #[serde(default)]
+    pub presence: BTreeMap<String, phase9::PresenceEntry>,
+    #[serde(default)]
     pub next_seq: u64,
 }
 
@@ -403,6 +412,10 @@ impl CentralHub {
             audit_chain: Vec::new(),
             webhooks: BTreeMap::new(),
             submittals: BTreeMap::new(),
+            clash_exclusion_rules: BTreeMap::new(),
+            clash_triages: BTreeMap::new(),
+            transmittals: BTreeMap::new(),
+            presence: BTreeMap::new(),
             next_seq: 0,
         };
         self.projects.insert(id.clone(), project);
@@ -4738,5 +4751,663 @@ mod tests {
         );
 
         srv.abort();
+    }
+
+    #[test]
+    fn phase9_clash_matrix_transmittals_presence_and_adversarial_validation() {
+        use crate::phase6::{CreateSubmittalInput, ReviewSubmittalInput, SubmittalReviewDecision};
+        use crate::phase9::{
+            ClashTriageStatus, CreateClashExclusionRuleInput, CreateTransmittalInput, HeartbeatPresenceInput, SetClashTriageInput,
+        };
+
+        let mut hub = CentralHub::new_in_memory();
+        hub.create_project("p9-tower", "Tower P9", "admin", 1000).unwrap();
+        hub.set_member_role("p9-tower", "admin", "coord", Role::Editor).unwrap();
+        hub.set_member_role("p9-tower", "admin", "rev", Role::Reviewer).unwrap();
+        hub.set_member_role("p9-tower", "admin", "client_v", Role::Viewer).unwrap();
+        hub.set_member_role("p9-tower", "admin", "other_v", Role::Viewer).unwrap();
+
+        // Sync 3 elements across Architecture, Structure, MEP that mutually overlap.
+        hub.borrow_workset("p9-tower", "coord", "Architecture", 1000, 600).unwrap();
+        hub.borrow_workset("p9-tower", "coord", "Structure", 1000, 600).unwrap();
+        hub.borrow_workset("p9-tower", "coord", "MEP", 1000, 600).unwrap();
+
+        let mk_box = |id: &str, cat: &str, ws: &str, min: [f64; 3], max: [f64; 3]| {
+            let mut props = BTreeMap::new();
+            props.insert("bbox_min".to_string(), serde_json::json!(min));
+            props.insert("bbox_max".to_string(), serde_json::json!(max));
+            DeltaOp::Upsert { id: id.to_string(), category: cat.to_string(), workset: ws.to_string(), properties: props }
+        };
+        hub.sync_delta(
+            "p9-tower",
+            "coord",
+            0,
+            "seed 3 overlapping elements",
+            vec![
+                mk_box("wall-1", "Wall", "Architecture", [0.0, 0.0, 0.0], [2.0, 2.0, 3.0]),
+                mk_box("beam-1", "StructuralFraming", "Structure", [0.5, 0.5, 0.5], [2.5, 2.5, 2.5]),
+                mk_box("duct-1", "Duct", "MEP", [1.0, 1.0, 1.0], [3.0, 3.0, 2.0]),
+            ],
+            &BTreeMap::new(),
+            1001,
+        )
+        .unwrap();
+
+        // 1. Clash Matrix baseline: 3 pairwise clashes (Arch-Struct, Arch-MEP, Struct-MEP).
+        let m0 = hub.compute_clash_matrix("p9-tower", "rev", 0.0).unwrap();
+        assert_eq!(m0.total_clashes, 3);
+        assert_eq!(m0.excluded_pairs_count, 0);
+        assert!(!m0.truncated);
+        assert_eq!(m0.triage_counts.get(&ClashTriageStatus::New), Some(&3));
+        // Viewer & non-member cannot read live clash matrix, rules, or presence, or triage/create transmittals.
+        assert!(matches!(hub.compute_clash_matrix("p9-tower", "client_v", 0.0), Err(WorkshareError::Unauthorized { .. })));
+        assert!(matches!(hub.compute_clash_matrix("p9-tower", "outsider", 0.0), Err(WorkshareError::Unauthorized { .. })));
+        assert!(matches!(hub.list_clash_exclusion_rules("p9-tower", "client_v"), Err(WorkshareError::Unauthorized { .. })));
+        assert!(matches!(hub.list_presence("p9-tower", "client_v", 1005), Err(WorkshareError::Unauthorized { .. })));
+        assert!(matches!(
+            hub.set_clash_triage(
+                "p9-tower",
+                "client_v",
+                SetClashTriageInput { fingerprint: "beam-1::duct-1".to_string(), status: ClashTriageStatus::Active, note: String::new() },
+                1005,
+            ),
+            Err(WorkshareError::Unauthorized { .. })
+        ));
+        // Invalid tolerances rejected (negative, NaN, Inf, > MAX_CLASH_TOLERANCE_M).
+        assert!(matches!(hub.compute_clash_matrix("p9-tower", "rev", -0.1), Err(WorkshareError::InvalidInput(_))));
+        assert!(matches!(hub.compute_clash_matrix("p9-tower", "rev", f64::NAN), Err(WorkshareError::InvalidInput(_))));
+        assert!(matches!(hub.compute_clash_matrix("p9-tower", "rev", f64::INFINITY), Err(WorkshareError::InvalidInput(_))));
+        assert!(matches!(hub.compute_clash_matrix("p9-tower", "rev", 10.1), Err(WorkshareError::InvalidInput(_))));
+
+        // 2. Add category-pair exclusion rule (Wall vs StructuralFraming) -> suppresses 1 pair.
+        let rule = hub
+            .add_clash_exclusion_rule(
+                "p9-tower",
+                "coord",
+                CreateClashExclusionRuleInput {
+                    workset_a: None,
+                    workset_b: None,
+                    category_a: Some("Wall".to_string()),
+                    category_b: Some("StructuralFraming".to_string()),
+                    reason: "Architectural drywall finishes wrap structural beams".to_string(),
+                },
+                1010,
+            )
+            .unwrap();
+        assert_eq!(hub.list_clash_exclusion_rules("p9-tower", "rev").unwrap().len(), 1);
+        let m1 = hub.compute_clash_matrix("p9-tower", "rev", 0.0).unwrap();
+        assert_eq!(m1.total_clashes, 2);
+        assert_eq!(m1.excluded_pairs_count, 1);
+
+        // Adversarial rule checks: duplicate canonical rule, empty rule, half-specified pair, same workset, Reviewer/Viewer forbidden.
+        assert!(matches!(
+            hub.add_clash_exclusion_rule(
+                "p9-tower",
+                "coord",
+                CreateClashExclusionRuleInput {
+                    workset_a: None,
+                    workset_b: None,
+                    category_a: Some("StructuralFraming".to_string()),
+                    category_b: Some("Wall".to_string()),
+                    reason: "Duplicate reversed category pair".to_string(),
+                },
+                1011,
+            ),
+            Err(WorkshareError::Conflict(_))
+        ));
+        assert!(matches!(
+            hub.add_clash_exclusion_rule(
+                "p9-tower",
+                "coord",
+                CreateClashExclusionRuleInput {
+                    workset_a: Some("Architecture".to_string()),
+                    workset_b: Some("Architecture".to_string()),
+                    category_a: None,
+                    category_b: None,
+                    reason: "same workset".to_string(),
+                },
+                1011,
+            ),
+            Err(WorkshareError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            hub.add_clash_exclusion_rule(
+                "p9-tower",
+                "coord",
+                CreateClashExclusionRuleInput {
+                    workset_a: Some("Architecture".to_string()),
+                    workset_b: None,
+                    category_a: None,
+                    category_b: None,
+                    reason: "half-specified".to_string(),
+                },
+                1011,
+            ),
+            Err(WorkshareError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            hub.delete_clash_exclusion_rule("p9-tower", "client_v", &rule.id, 1011),
+            Err(WorkshareError::Unauthorized { .. })
+        ));
+        assert!(matches!(hub.delete_clash_exclusion_rule("p9-tower", "coord", "CXR-99999", 1011), Err(WorkshareError::NotFound(_))));
+        assert!(matches!(
+            hub.add_clash_exclusion_rule(
+                "p9-tower",
+                "coord",
+                CreateClashExclusionRuleInput {
+                    workset_a: None,
+                    workset_b: None,
+                    category_a: None,
+                    category_b: None,
+                    reason: "empty".to_string(),
+                },
+                1011,
+            ),
+            Err(WorkshareError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            hub.add_clash_exclusion_rule(
+                "p9-tower",
+                "rev",
+                CreateClashExclusionRuleInput {
+                    workset_a: Some("Architecture".to_string()),
+                    workset_b: Some("MEP".to_string()),
+                    category_a: None,
+                    category_b: None,
+                    reason: "reviewer forbidden".to_string(),
+                },
+                1011,
+            ),
+            Err(WorkshareError::Unauthorized { .. })
+        ));
+
+        // 3. Triage clash `beam-1::duct-1` (even when passed reversed as `duct-1::beam-1` -> canonicalized).
+        let triage = hub
+            .set_clash_triage(
+                "p9-tower",
+                "rev",
+                SetClashTriageInput {
+                    fingerprint: "duct-1::beam-1".to_string(),
+                    status: ClashTriageStatus::NotAnIssue,
+                    note: "Approved sleeve penetration".to_string(),
+                },
+                1020,
+            )
+            .unwrap();
+        assert_eq!(triage.fingerprint, "beam-1::duct-1");
+        let m2 = hub.compute_clash_matrix("p9-tower", "rev", 0.0).unwrap();
+        assert_eq!(m2.triage_counts.get(&ClashTriageStatus::NotAnIssue), Some(&1));
+        assert_eq!(m2.triage_counts.get(&ClashTriageStatus::New), Some(&1));
+        let mep_struct_cell = m2.cells.iter().find(|c| c.workset_a == "MEP" && c.workset_b == "Structure").unwrap();
+        assert_eq!(mep_struct_cell.total_clashes, 1);
+        assert_eq!(mep_struct_cell.active_clashes, 0);
+        assert_eq!(mep_struct_cell.resolved_or_ignored_clashes, 1);
+        // Invalid fingerprint rejected.
+        assert!(matches!(
+            hub.set_clash_triage(
+                "p9-tower",
+                "rev",
+                SetClashTriageInput { fingerprint: "bad-fp".to_string(), status: ClashTriageStatus::Active, note: String::new() },
+                1021,
+            ),
+            Err(WorkshareError::InvalidInput(_))
+        ));
+
+        // Delete exclusion rule -> back to 3 clashes.
+        hub.delete_clash_exclusion_rule("p9-tower", "coord", &rule.id, 1025).unwrap();
+        assert_eq!(hub.compute_clash_matrix("p9-tower", "rev", 0.0).unwrap().total_clashes, 3);
+
+        // 4. ISO 19650 Formal Transmittals: publish snapshot + submittal.
+        hub.publish_snapshot("p9-tower", "admin", "IFC-100", "Issued for Construction", 1030).unwrap();
+        let sub = hub
+            .create_submittal(
+                "p9-tower",
+                "coord",
+                CreateSubmittalInput {
+                    title: "MEP Coordination Set".to_string(),
+                    description: "Level 1-3".to_string(),
+                    discipline: "MEP".to_string(),
+                    suitability_code: "S3".to_string(),
+                    snapshot_tag: Some("IFC-100".to_string()),
+                    artifact_ids: vec![],
+                    required_approvers: vec!["rev".to_string()],
+                    submit_for_review: true,
+                },
+                1031,
+            )
+            .unwrap();
+        // Cannot transmit a Shared (un-published) submittal!
+        assert!(matches!(
+            hub.create_transmittal(
+                "p9-tower",
+                "admin",
+                CreateTransmittalInput {
+                    title: "Premature Issue".to_string(),
+                    cover_note: String::new(),
+                    purpose_code: "A1".to_string(),
+                    snapshot_tags: vec![],
+                    submittal_ids: vec![sub.id.clone()],
+                    artifact_ids: vec![],
+                    recipients: vec!["client_v".to_string()],
+                },
+                1032,
+            ),
+            Err(WorkshareError::Conflict(_))
+        ));
+        // Approve & publish submittal, then create transmittal.
+        hub.review_submittal(
+            "p9-tower",
+            "rev",
+            &sub.id,
+            ReviewSubmittalInput { decision: SubmittalReviewDecision::Approved, comment: "LGTM".to_string() },
+            1033,
+        )
+        .unwrap();
+        hub.publish_submittal("p9-tower", "admin", &sub.id, 1034).unwrap();
+
+        // Non-member recipient, Editor/Viewer create_transmittal, invalid purpose, missing artifact/snapshot/submittal, and Wip submittal rejected.
+        let wip_sub = hub
+            .create_submittal(
+                "p9-tower",
+                "coord",
+                CreateSubmittalInput {
+                    title: "WIP Draft".to_string(),
+                    description: String::new(),
+                    discipline: "Architecture".to_string(),
+                    suitability_code: "S0".to_string(),
+                    snapshot_tag: None,
+                    artifact_ids: vec![],
+                    required_approvers: vec!["rev".to_string()],
+                    submit_for_review: false,
+                },
+                1034,
+            )
+            .unwrap();
+        assert!(matches!(
+            hub.create_transmittal(
+                "p9-tower",
+                "admin",
+                CreateTransmittalInput {
+                    title: "WIP Rejected".to_string(),
+                    cover_note: String::new(),
+                    purpose_code: "A1".to_string(),
+                    snapshot_tags: vec![],
+                    submittal_ids: vec![wip_sub.id.clone()],
+                    artifact_ids: vec![],
+                    recipients: vec!["client_v".to_string()],
+                },
+                1035,
+            ),
+            Err(WorkshareError::Conflict(_))
+        ));
+        assert!(matches!(
+            hub.create_transmittal(
+                "p9-tower",
+                "coord",
+                CreateTransmittalInput {
+                    title: "Editor Forbidden".to_string(),
+                    cover_note: String::new(),
+                    purpose_code: "A1".to_string(),
+                    snapshot_tags: vec!["IFC-100".to_string()],
+                    submittal_ids: vec![],
+                    artifact_ids: vec![],
+                    recipients: vec!["client_v".to_string()],
+                },
+                1035,
+            ),
+            Err(WorkshareError::Unauthorized { .. })
+        ));
+        assert!(matches!(
+            hub.create_transmittal(
+                "p9-tower",
+                "admin",
+                CreateTransmittalInput {
+                    title: "Missing Art".to_string(),
+                    cover_note: String::new(),
+                    purpose_code: "A1".to_string(),
+                    snapshot_tags: vec![],
+                    submittal_ids: vec![],
+                    artifact_ids: vec!["ART-MISSING".to_string()],
+                    recipients: vec!["client_v".to_string()],
+                },
+                1035,
+            ),
+            Err(WorkshareError::NotFound(_))
+        ));
+        assert!(matches!(
+            hub.create_transmittal(
+                "p9-tower",
+                "admin",
+                CreateTransmittalInput {
+                    title: "Bad Rcpt".to_string(),
+                    cover_note: String::new(),
+                    purpose_code: "A1".to_string(),
+                    snapshot_tags: vec!["IFC-100".to_string()],
+                    submittal_ids: vec![],
+                    artifact_ids: vec![],
+                    recipients: vec!["ghost".to_string()],
+                },
+                1035,
+            ),
+            Err(WorkshareError::InvalidInput(_))
+        ));
+
+        // Attach a PDF artifact and bundle snapshot + published submittal + artifact into transmittal.
+        let art = hub
+            .attach_artifact(
+                "p9-tower",
+                "coord",
+                crate::phase5::AttachArtifactInput {
+                    name: "IFC-100-Cover.pdf".to_string(),
+                    kind: crate::phase5::ArtifactKind::Pdf,
+                    snapshot_tag: Some("IFC-100".to_string()),
+                    package_id: None,
+                },
+                crate::blob_store::sha256_hex(b"%PDF-1.7\n%%EOF\n"),
+                15,
+                1038,
+            )
+            .unwrap();
+
+        let trn = hub
+            .create_transmittal(
+                "p9-tower",
+                "admin",
+                CreateTransmittalInput {
+                    title: "IFC-100 Formal Issue".to_string(),
+                    cover_note: "For construction execution".to_string(),
+                    purpose_code: "A1".to_string(),
+                    snapshot_tags: vec!["IFC-100".to_string()],
+                    submittal_ids: vec![sub.id.clone()],
+                    artifact_ids: vec![art.id.clone()],
+                    recipients: vec!["client_v".to_string()],
+                },
+                1040,
+            )
+            .unwrap();
+        assert_eq!(trn.manifest_sha256.len(), 64);
+        assert_eq!(trn.artifact_ids, vec![art.id.clone()]);
+        // Different cover_note produces a distinct manifest_sha256 (tamper-evident cover instructions).
+        let trn_alt_cover = hub
+            .create_transmittal(
+                "p9-tower",
+                "admin",
+                CreateTransmittalInput {
+                    title: "IFC-100 Formal Issue".to_string(),
+                    cover_note: "Revised cover note".to_string(),
+                    purpose_code: "A1".to_string(),
+                    snapshot_tags: vec!["IFC-100".to_string()],
+                    submittal_ids: vec![sub.id.clone()],
+                    artifact_ids: vec![art.id.clone()],
+                    recipients: vec!["client_v".to_string()],
+                },
+                1040,
+            )
+            .unwrap();
+        assert_ne!(trn.manifest_sha256, trn_alt_cover.manifest_sha256);
+        // Viewer `client_v` sees both addressed transmittals; unaddressed Viewer `other_v` sees 0.
+        assert_eq!(hub.list_transmittals("p9-tower", "client_v").unwrap().len(), 2);
+        assert_eq!(hub.list_transmittals("p9-tower", "other_v").unwrap().len(), 0);
+        // Unaddressed Viewer cannot acknowledge.
+        assert!(matches!(
+            hub.acknowledge_transmittal("p9-tower", "other_v", &trn.id, "nope", 1041),
+            Err(WorkshareError::Unauthorized { .. })
+        ));
+        // Addressed Viewer acknowledges receipt.
+        let acked = hub.acknowledge_transmittal("p9-tower", "client_v", &trn.id, "Received IFC-100", 1045).unwrap();
+        assert!(acked.acknowledgments.contains_key("client_v"));
+
+        // 5. Live Presence heartbeats & TTL expiry pruning.
+        let p1 = hub
+            .heartbeat_presence(
+                "p9-tower",
+                "coord",
+                HeartbeatPresenceInput {
+                    active_workset: Some("MEP".to_string()),
+                    active_view: Some("Level 1 Plan".to_string()),
+                    ttl_s: 30,
+                },
+                1050,
+            )
+            .unwrap();
+        assert_eq!(p1.len(), 1);
+        // Out-of-bounds TTL (< 10 and > 600), Viewer heartbeat, and unknown workset rejected.
+        assert!(matches!(
+            hub.heartbeat_presence(
+                "p9-tower",
+                "coord",
+                HeartbeatPresenceInput { active_workset: None, active_view: None, ttl_s: 5 },
+                1051,
+            ),
+            Err(WorkshareError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            hub.heartbeat_presence(
+                "p9-tower",
+                "coord",
+                HeartbeatPresenceInput { active_workset: None, active_view: None, ttl_s: 601 },
+                1051,
+            ),
+            Err(WorkshareError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            hub.heartbeat_presence(
+                "p9-tower",
+                "client_v",
+                HeartbeatPresenceInput { active_workset: None, active_view: None, ttl_s: 60 },
+                1051,
+            ),
+            Err(WorkshareError::Unauthorized { .. })
+        ));
+        assert!(matches!(
+            hub.heartbeat_presence(
+                "p9-tower",
+                "coord",
+                HeartbeatPresenceInput { active_workset: Some("UnknownWS".to_string()), active_view: None, ttl_s: 60 },
+                1051,
+            ),
+            Err(WorkshareError::WorksetNotFound(_))
+        ));
+        // At t=1085 (past 1050+30), coord's presence is pruned.
+        assert!(hub.list_presence("p9-tower", "rev", 1085).unwrap().is_empty());
+
+        // 6. Verify SHA-256 audit chain integrity across all Phase 9 mutations.
+        let report = hub.verify_audit_chain("p9-tower", "admin").unwrap();
+        assert!(report.valid);
+        assert!(report.entry_count >= 6);
+    }
+
+    #[tokio::test]
+    async fn phase9_http_e2e_clash_matrix_transmittals_presence_and_prometheus_metrics() {
+        use crate::auth::AuthConfig;
+        use crate::client::WorkshareClient;
+        use crate::phase9::{
+            ClashTriageStatus, CreateClashExclusionRuleInput, CreateTransmittalInput, HeartbeatPresenceInput, SetClashTriageInput,
+        };
+        use crate::server::{WorkshareServerState, build_router};
+        use crate::sqlite_store::SqliteWorkshareStore;
+
+        let dir = std::env::temp_dir().join(format!("revcraft_phase9_http_e2e_{}_{}", std::process::id(), 9991));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("p9.db");
+        let store = SqliteWorkshareStore::open(&db).unwrap();
+        let auth = AuthConfig::new("phase9-super-secret-jwt-key-at-least-32-bytes!").unwrap();
+        let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let admin_tok = auth.issue_jwt("admin", 3600, now_s, None).unwrap();
+        let scoped_admin_tok = auth.issue_jwt("admin", 3600, now_s, Some(vec!["p9-http".to_string()])).unwrap();
+        let viewer_tok = auth.issue_jwt("client_v", 3600, now_s, None).unwrap();
+
+        let state = WorkshareServerState::new(store, auth);
+        let router = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let base = format!("http://{addr}");
+        let admin = WorkshareClient::new(&base, &admin_tok).unwrap();
+        let scoped_admin = WorkshareClient::new(&base, &scoped_admin_tok).unwrap();
+        let viewer = WorkshareClient::new(&base, &viewer_tok).unwrap();
+
+        admin.create_project("p9-http", "P9 HTTP Tower", &["Architecture", "MEP"]).await.unwrap();
+        admin.set_member_role("p9-http", "client_v", Role::Viewer).await.unwrap();
+        admin.borrow_workset("p9-http", "Architecture", 600).await.unwrap();
+        admin.borrow_workset("p9-http", "MEP", 600).await.unwrap();
+
+        let mut p1 = BTreeMap::new();
+        p1.insert("bbox_min".to_string(), serde_json::json!([0.0, 0.0, 0.0]));
+        p1.insert("bbox_max".to_string(), serde_json::json!([2.0, 2.0, 2.0]));
+        let mut p2 = BTreeMap::new();
+        p2.insert("bbox_min".to_string(), serde_json::json!([1.0, 1.0, 1.0]));
+        p2.insert("bbox_max".to_string(), serde_json::json!([3.0, 3.0, 3.0]));
+        admin
+            .sync_delta(
+                "p9-http",
+                0,
+                vec![
+                    DeltaOp::Upsert {
+                        id: "w1".to_string(),
+                        category: "Wall".to_string(),
+                        workset: "Architecture".to_string(),
+                        properties: p1,
+                    },
+                    DeltaOp::Upsert { id: "d1".to_string(), category: "Duct".to_string(), workset: "MEP".to_string(), properties: p2 },
+                ],
+                BTreeMap::new(),
+                "seed clash",
+            )
+            .await
+            .unwrap();
+
+        // Clash matrix + triage + exclusion rule over HTTP (plus HTTP 400/403/409 error mapping).
+        let m0 = admin.compute_clash_matrix("p9-http", 0.0).await.unwrap();
+        assert_eq!(m0.total_clashes, 1);
+        assert!(!m0.truncated);
+        assert!(matches!(viewer.compute_clash_matrix("p9-http", 0.0).await, Err(WorkshareError::Unauthorized { .. })));
+        assert!(matches!(admin.compute_clash_matrix("p9-http", 10.5).await, Err(WorkshareError::InvalidInput(_))));
+        let tri = admin
+            .set_clash_triage(
+                "p9-http",
+                &SetClashTriageInput {
+                    fingerprint: "w1::d1".to_string(),
+                    status: ClashTriageStatus::Reviewed,
+                    note: "Under MEP review".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(tri.fingerprint, "d1::w1");
+        let rule = admin
+            .add_clash_exclusion_rule(
+                "p9-http",
+                &CreateClashExclusionRuleInput {
+                    workset_a: Some("Architecture".to_string()),
+                    workset_b: Some("MEP".to_string()),
+                    category_a: None,
+                    category_b: None,
+                    reason: "Temporary suppression".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        // Duplicate rule over HTTP returns 409 Conflict.
+        assert!(matches!(
+            admin
+                .add_clash_exclusion_rule(
+                    "p9-http",
+                    &CreateClashExclusionRuleInput {
+                        workset_a: Some("MEP".to_string()),
+                        workset_b: Some("Architecture".to_string()),
+                        category_a: None,
+                        category_b: None,
+                        reason: "Duplicate".to_string(),
+                    },
+                )
+                .await,
+            Err(WorkshareError::Conflict(_))
+        ));
+        assert_eq!(admin.compute_clash_matrix("p9-http", 0.0).await.unwrap().total_clashes, 0);
+        admin.delete_clash_exclusion_rule("p9-http", &rule.id).await.unwrap();
+        assert_eq!(admin.compute_clash_matrix("p9-http", 0.0).await.unwrap().total_clashes, 1);
+        // Keep one category rule persisted for SQLite reopen verification.
+        let _persisted_rule = admin
+            .add_clash_exclusion_rule(
+                "p9-http",
+                &CreateClashExclusionRuleInput {
+                    workset_a: None,
+                    workset_b: None,
+                    category_a: Some("Furniture".to_string()),
+                    category_b: Some("Floor".to_string()),
+                    reason: "Furniture rests on floors".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+
+        // Transmittal create + viewer acknowledge over HTTP.
+        admin.publish_snapshot("p9-http", "DD-90", "90% Design Development").await.unwrap();
+        let trn = admin
+            .create_transmittal(
+                "p9-http",
+                &CreateTransmittalInput {
+                    title: "DD-90 Formal Transmittal".to_string(),
+                    cover_note: "Client review package".to_string(),
+                    purpose_code: "S3".to_string(),
+                    snapshot_tags: vec!["DD-90".to_string()],
+                    submittal_ids: vec![],
+                    artifact_ids: vec![],
+                    recipients: vec!["client_v".to_string()],
+                },
+            )
+            .await
+            .unwrap();
+        let v_list = viewer.list_transmittals("p9-http").await.unwrap();
+        assert_eq!(v_list.len(), 1);
+        let acked = viewer.acknowledge_transmittal("p9-http", &trn.id, "Acknowledged DD-90").await.unwrap();
+        assert!(acked.acknowledgments.contains_key("client_v"));
+
+        // Presence heartbeat + list over HTTP.
+        let pres = admin
+            .heartbeat_presence(
+                "p9-http",
+                &HeartbeatPresenceInput {
+                    active_workset: Some("Architecture".to_string()),
+                    active_view: Some("3D Coordination".to_string()),
+                    ttl_s: 120,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(pres.len(), 1);
+        assert_eq!(admin.list_presence("p9-http").await.unwrap().len(), 1);
+
+        // Authenticated unscoped Admin Prometheus `/v1/metrics` scrape.
+        let metrics = admin.get_prometheus_metrics().await.unwrap();
+        assert!(metrics.contains("revcraft_projects_total 1\n"));
+        assert!(metrics.contains("revcraft_active_leases_total 2\n"));
+        assert!(metrics.contains("revcraft_transmittals_total 1\n"));
+        assert!(metrics.contains("revcraft_active_presence_total 1\n"));
+        assert!(metrics.contains("revcraft_webhook_deliveries{status=\"pending\"} 0\n"));
+        assert!(metrics.contains("revcraft_oidc_providers_configured 0\n"));
+        assert!(!metrics.contains("client_v"));
+        // Project-scoped Admin token and non-Admin Viewer token rejected with 403 Forbidden.
+        assert!(matches!(scoped_admin.get_prometheus_metrics().await, Err(WorkshareError::Unauthorized { .. })));
+        assert!(matches!(viewer.get_prometheus_metrics().await, Err(WorkshareError::Unauthorized { .. })));
+        // Unauthenticated `/v1/metrics` rejected with 401.
+        let unauth_client = WorkshareClient::new(&base, "not-a-valid-jwt").unwrap();
+        assert!(matches!(unauth_client.get_prometheus_metrics().await, Err(WorkshareError::Unauthenticated(_))));
+
+        // Reopen SQLite and verify ALL Phase 9 state persisted cleanly (transmittals, rules, triages, presence, audit chain).
+        srv.abort();
+        let reopened = SqliteWorkshareStore::open(&db).unwrap();
+        assert_eq!(reopened.list_transmittals("p9-http", "admin").unwrap().len(), 1);
+        assert_eq!(reopened.list_clash_exclusion_rules("p9-http", "admin").unwrap().len(), 1);
+        let reopened_matrix = reopened.compute_clash_matrix("p9-http", "admin", 0.0).unwrap();
+        assert_eq!(reopened_matrix.triage_counts.get(&ClashTriageStatus::Reviewed), Some(&1));
+        assert_eq!(reopened.list_presence("p9-http", "admin", now_s).unwrap().len(), 1);
+        assert!(reopened.verify_audit_chain("p9-http", "admin").unwrap().valid);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
