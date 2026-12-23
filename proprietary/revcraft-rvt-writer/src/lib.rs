@@ -8,6 +8,7 @@
 //! - `/Global/AnnotationScheduleCatalog` (paged gzip `RCAS` v1 schedules, tags & dimensions, Phase 9)
 //! - `/Global/SiteRebarLinkCatalog` (paged gzip `RCSR` v1 rebar, site toposurface, design options, coordinates & links, Phase 10)
 //! - `/Global/DetailRevisionCatalog` (paged gzip `RCDR` v1 view templates, filters, filled regions, detail lines, keynotes & revisions, Phase 11)
+//! - `/Global/EngineeringFamilyCatalog` (paged gzip `RCEF` v1 parametric family formulas/constraints, MEP hydraulics & panel schedules, structural analytical model/loads & native titleblocks, Phase 12)
 //! - `/Partitions/21+` (paged gzip partitions with 64-bit [2024+] or 32-bit [<=2023] records & native `GElement` 3D meshes)
 //! - `/RevitPreview4.0` (clean-room generated PNG thumbnail)
 //! - `/TransmissionData` (clean-room UTF-16LE XML manifest)
@@ -18,6 +19,7 @@
 
 pub mod phase10;
 pub mod phase11;
+pub mod phase12;
 pub mod phase2;
 pub mod phase3;
 pub mod phase4;
@@ -70,6 +72,14 @@ pub use phase11::{
     MAX_DETAIL_REVISION_CATALOG_DECOMPRESSED_BYTES, RevisionCloudSpec, RevisionNumberType, RevisionSpec, SheetRevisionRow,
     SheetRevisionSchedule, ViewFilterRuleOp, ViewFilterRuleSpec, ViewFilterSpec, ViewTemplateSpec, VisualStyle,
     decode_detail_revision_catalog, encode_detail_revision_catalog, validate_detail_revision_catalog,
+};
+pub use phase12::{
+    AnalyticalMemberSpec, AnalyticalNodeSpec, BoundarySupportKind, ConstraintCheckResult, DrawingList, DrawingListRow,
+    ElectricalCircuitLoadSpec, ElectricalCircuitRow, ElectricalPanelSchedule, EndReleaseKind, EngineeringFamilyCatalog,
+    FamilyConstraintKind, FamilyConstraintSpec, FamilyFormulaEvaluation, FamilyFormulaSpec, LoadCaseCategory, LoadCaseResultant,
+    LoadCaseSpec, MAX_ENGINEERING_FAMILY_CATALOG_DECOMPRESSED_BYTES, MepFittingHydraulicKind, MepFittingHydraulicSpec, MepHydraulicSummary,
+    PaperSizeSpec, StructuralLoadKind, StructuralLoadSpec, StructuralLoadSummary, TitleBlockSpec, decode_engineering_family_catalog,
+    encode_engineering_family_catalog, validate_engineering_family_catalog,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -173,6 +183,12 @@ pub enum CategoryId {
     Revision,
     RevisionCloud,
     RevisionCloudTag,
+    AnalyticalMember,
+    AnalyticalNode,
+    BoundaryCondition,
+    LoadCase,
+    StructuralLoad,
+    TitleBlock,
     Custom(i64),
 }
 
@@ -249,6 +265,12 @@ impl CategoryId {
             Self::Revision => -2_006_070,
             Self::RevisionCloud => -2_006_060,
             Self::RevisionCloudTag => -2_006_080,
+            Self::AnalyticalMember => -2_009_600,
+            Self::AnalyticalNode => -2_009_601,
+            Self::BoundaryCondition => -2_009_602,
+            Self::LoadCase => -2_009_603,
+            Self::StructuralLoad => -2_009_604,
+            Self::TitleBlock => -2_000_280,
             Self::Custom(id) => id,
         }
     }
@@ -325,6 +347,12 @@ impl CategoryId {
             -2_006_070 => Self::Revision,
             -2_006_060 => Self::RevisionCloud,
             -2_006_080 => Self::RevisionCloudTag,
+            -2_009_600 => Self::AnalyticalMember,
+            -2_009_601 => Self::AnalyticalNode,
+            -2_009_602 => Self::BoundaryCondition,
+            -2_009_603 => Self::LoadCase,
+            -2_009_604 => Self::StructuralLoad,
+            -2_000_280 => Self::TitleBlock,
             other => Self::Custom(other),
         }
     }
@@ -547,6 +575,15 @@ pub struct RvtWriter {
     pub keynote_tags: Vec<KeynoteTagSpec>,
     pub revisions: Vec<RevisionSpec>,
     pub revision_clouds: Vec<RevisionCloudSpec>,
+    pub family_formulas: Vec<FamilyFormulaSpec>,
+    pub family_constraints: Vec<FamilyConstraintSpec>,
+    pub mep_fitting_hydraulics: Vec<MepFittingHydraulicSpec>,
+    pub electrical_circuit_loads: Vec<ElectricalCircuitLoadSpec>,
+    pub analytical_nodes: Vec<AnalyticalNodeSpec>,
+    pub analytical_members: Vec<AnalyticalMemberSpec>,
+    pub load_cases: Vec<LoadCaseSpec>,
+    pub structural_loads: Vec<StructuralLoadSpec>,
+    pub title_blocks: Vec<TitleBlockSpec>,
     pub class_tag_overrides: Vec<(u32, u16)>,
     pub partition_assignments: Vec<(u32, u32)>,
     hosted_opening_hosts: Vec<(u32, u32)>,
@@ -621,6 +658,15 @@ impl RvtWriter {
             keynote_tags: Vec::new(),
             revisions: Vec::new(),
             revision_clouds: Vec::new(),
+            family_formulas: Vec::new(),
+            family_constraints: Vec::new(),
+            mep_fitting_hydraulics: Vec::new(),
+            electrical_circuit_loads: Vec::new(),
+            analytical_nodes: Vec::new(),
+            analytical_members: Vec::new(),
+            load_cases: Vec::new(),
+            structural_loads: Vec::new(),
+            title_blocks: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -714,6 +760,15 @@ impl RvtWriter {
             keynote_tags: Vec::new(),
             revisions: Vec::new(),
             revision_clouds: Vec::new(),
+            family_formulas: Vec::new(),
+            family_constraints: Vec::new(),
+            mep_fitting_hydraulics: Vec::new(),
+            electrical_circuit_loads: Vec::new(),
+            analytical_nodes: Vec::new(),
+            analytical_members: Vec::new(),
+            load_cases: Vec::new(),
+            structural_loads: Vec::new(),
+            title_blocks: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -1311,6 +1366,7 @@ impl RvtWriter {
         self.validate_phase9(&mut ids)?;
         self.validate_phase10(&mut ids)?;
         self.validate_phase11(&mut ids)?;
+        self.validate_phase12(&mut ids)?;
         let grid_ids: BTreeSet<u32> = self.grids.iter().map(|g| g.id).collect();
         let mut seen_part = BTreeSet::new();
         for &(eid, pid) in &self.partition_assignments {
@@ -1392,6 +1448,10 @@ impl RvtWriter {
             let dr_stream = paged(&phase11::encode_detail_revision_catalog(dr_cat)?);
             file.create_stream("/Global/DetailRevisionCatalog")?.write_all(&dr_stream)?;
         }
+        if let Some(ref ef_cat) = self.engineering_family_catalog() {
+            let ef_stream = paged(&phase12::encode_engineering_family_catalog(ef_cat)?);
+            file.create_stream("/Global/EngineeringFamilyCatalog")?.write_all(&ef_stream)?;
+        }
 
         file.create_storage("/Partitions")?;
         for (pid, payload) in &partitions {
@@ -1470,6 +1530,13 @@ impl RvtWriter {
                 ids.push(tid);
             }
         }
+        ids.extend(self.family_constraints.iter().map(|c| c.id));
+        ids.extend(self.electrical_circuit_loads.iter().map(|e| e.id));
+        ids.extend(self.analytical_nodes.iter().map(|n| n.id));
+        ids.extend(self.analytical_members.iter().map(|m| m.id));
+        ids.extend(self.load_cases.iter().map(|lc| lc.id));
+        ids.extend(self.structural_loads.iter().map(|sl| sl.id));
+        ids.extend(self.title_blocks.iter().map(|tb| tb.id));
         // Pad with 5 deterministic non-colliding sentinel IDs so table record stride inference is unambiguous.
         let existing: BTreeSet<u32> = ids.iter().copied().collect();
         let mut added_sentinels = 0usize;
@@ -2057,6 +2124,133 @@ impl RvtWriter {
                     out.extend_from_slice(&encode_record32(&tel, &[], 100));
                     out.extend_from_slice(&[0x44; 5]);
                 }
+            }
+        }
+
+        // Phase 12: Family Constraints, Electrical Circuit Loads, Structural Analytical Nodes/Members/LoadCases/Loads, and Native Titleblocks.
+        for c in &self.family_constraints {
+            let part = c.partition_id.unwrap_or(21);
+            let out = buckets.entry(part).or_default();
+            let mut refs: Vec<u64> = c.target_element_ids.iter().map(|&id| u64::from(id)).collect();
+            refs.sort_unstable();
+            refs.dedup();
+            let el = ElementSpec {
+                id: c.id,
+                category: CategoryId::Dimension,
+                placed: false,
+                bbox: FeetBox::from_feet([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])?,
+                refs,
+            };
+            if wide {
+                out.extend_from_slice(&encode_record64(&el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&el, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for ec in &self.electrical_circuit_loads {
+            let part = ec.partition_id.unwrap_or(23);
+            let out = buckets.entry(part).or_default();
+            let refs = ec.system_id.map(|sid| vec![u64::from(sid)]).unwrap_or_default();
+            let el = ElementSpec {
+                id: ec.id,
+                category: CategoryId::ElectricalCircuit,
+                placed: false,
+                bbox: FeetBox::from_feet([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])?,
+                refs,
+            };
+            if wide {
+                out.extend_from_slice(&encode_record64(&el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&el, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for n in &self.analytical_nodes {
+            let part = n.partition_id.unwrap_or(22);
+            let out = buckets.entry(part).or_default();
+            let el = ElementSpec { id: n.id, category: CategoryId::AnalyticalNode, placed: true, bbox: n.bounds_ft()?, refs: Vec::new() };
+            if wide {
+                out.extend_from_slice(&encode_record64(&el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&el, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for m in &self.analytical_members {
+            let part = m.partition_id.unwrap_or(22);
+            let out = buckets.entry(part).or_default();
+            let mut refs = vec![u64::from(m.start_node_id), u64::from(m.end_node_id)];
+            if let Some(pid) = m.physical_element_id {
+                refs.push(u64::from(pid));
+            }
+            refs.sort_unstable();
+            refs.dedup();
+            let el = ElementSpec {
+                id: m.id,
+                category: CategoryId::AnalyticalMember,
+                placed: true,
+                bbox: self.analytical_member_bounds_ft(m)?,
+                refs,
+            };
+            if wide {
+                out.extend_from_slice(&encode_record64(&el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&el, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for lc in &self.load_cases {
+            let out = buckets.entry(22).or_default();
+            let el = ElementSpec {
+                id: lc.id,
+                category: CategoryId::LoadCase,
+                placed: false,
+                bbox: FeetBox::from_feet([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])?,
+                refs: Vec::new(),
+            };
+            if wide {
+                out.extend_from_slice(&encode_record64(&el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&el, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for sl in &self.structural_loads {
+            let part = sl.partition_id.unwrap_or(22);
+            let out = buckets.entry(part).or_default();
+            let mut refs = vec![u64::from(sl.load_case_id), u64::from(sl.target_id)];
+            refs.sort_unstable();
+            refs.dedup();
+            let el = ElementSpec {
+                id: sl.id,
+                category: CategoryId::StructuralLoad,
+                placed: true,
+                bbox: self.structural_load_bounds_ft(sl)?,
+                refs,
+            };
+            if wide {
+                out.extend_from_slice(&encode_record64(&el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&el, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for tb in &self.title_blocks {
+            let part = tb.partition_id.unwrap_or(21);
+            let out = buckets.entry(part).or_default();
+            let el = ElementSpec {
+                id: tb.id,
+                category: CategoryId::TitleBlock,
+                placed: true,
+                bbox: tb.bounds_ft()?,
+                refs: vec![u64::from(tb.sheet_id)],
+            };
+            if wide {
+                out.extend_from_slice(&encode_record64(&el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&el, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
             }
         }
 
@@ -8730,5 +8924,1505 @@ mod tests {
 
         let bomb = vec![0u8; MAX_DETAIL_REVISION_CATALOG_DECOMPRESSED_BYTES + 1024];
         assert!(decode_detail_revision_catalog(&gzip(&bomb).unwrap()).is_err());
+    }
+
+    #[test]
+    fn phase12_parametric_mep_analytical_titleblock_cross_release_roundtrip() {
+        for release in [2023u32, 2024, 2025, 2026] {
+            let mut w = RvtWriter::new_project(release, "C:\\Projects\\Phase12.rvt");
+            w.add_level(LevelSpec { id: 1001, name: "Level 1".to_string(), elevation_feet: 0.0, building_story: true });
+            w.add_beam(BeamSpec {
+                id: 2100,
+                level_id: 1001,
+                start_m: [0.0, 0.0],
+                end_m: [6.0, 0.0],
+                top_z_m: 3.0,
+                width_m: 0.30,
+                depth_m: 0.50,
+            })
+            .unwrap();
+            // MEP fitting + system for hydraulic analysis
+            w.add_mep_fitting(MepFittingSpec {
+                id: 3100,
+                level_id: 1001,
+                kind: MepFittingKind::DuctFitting,
+                min_m: [1.75, 1.75, 2.60],
+                max_m: [2.25, 2.25, 3.00],
+                connectors_m: vec![[1.75, 2.0, 2.8], [2.0, 2.25, 2.8]],
+                symbol_id: Some(3101),
+                type_name: Some("Rectangular Elbow 90 deg".to_string()),
+            })
+            .unwrap();
+            w.add_mep_system_type(MepSystemTypeSpec {
+                id: 3200,
+                name: "Supply Air".to_string(),
+                classification: MepSystemClassification::SupplyAir,
+                abbreviation: "SA".to_string(),
+                color_rgb: Some([0, 128, 255]),
+                material_id: None,
+                fluid_temp_k: None,
+            })
+            .unwrap();
+            w.add_mep_system(MepSystemSpec {
+                id: 3201,
+                name: "SA-1".to_string(),
+                type_id: 3200,
+                member_ids: vec![3100],
+                design_flow_l_s: Some(450.0),
+                design_load_va: None,
+                voltage_v: None,
+            })
+            .unwrap();
+            w.add_mep_system_type(MepSystemTypeSpec {
+                id: 3210,
+                name: "Power 208V".to_string(),
+                classification: MepSystemClassification::Power,
+                abbreviation: "PWR".to_string(),
+                color_rgb: Some([255, 140, 0]),
+                material_id: None,
+                fluid_temp_k: None,
+            })
+            .unwrap();
+            w.add_mep_system(MepSystemSpec {
+                id: 3211,
+                name: "LP-1 Ckt 1".to_string(),
+                type_id: 3210,
+                member_ids: vec![],
+                design_flow_l_s: None,
+                design_load_va: Some(1800.0),
+                voltage_v: Some(120.0),
+            })
+            .unwrap();
+            // View, Sheet, Revision, Cloud for Drawing List join
+            w.add_view(ViewSpec {
+                id: 4100,
+                name: "Level 1 Structural Plan".to_string(),
+                kind: ViewKind::FloorPlan,
+                discipline: ViewDiscipline::Structural,
+                level_id: Some(1001),
+                scale: 100,
+                crop_box_m: Some(([0.0, 0.0, 0.0], [10.0, 10.0, 4.0])),
+                phase_id: None,
+            })
+            .unwrap();
+            w.add_sheet(SheetSpec {
+                id: 4200,
+                sheet_number: "S101".to_string(),
+                sheet_name: "LEVEL 1 FRAMING PLAN".to_string(),
+                width_mm: 914.4,
+                height_mm: 609.6,
+                title_block_name: "ARCH D 36x24".to_string(),
+                viewports: vec![ViewportPlacementSpec {
+                    id: 4201,
+                    view_id: 4100,
+                    detail_number: "1".to_string(),
+                    center_mm: [450.0, 300.0],
+                    title_on_sheet: "Level 1 Framing".to_string(),
+                }],
+            })
+            .unwrap();
+            w.add_revision(RevisionSpec {
+                id: 4300,
+                sequence_number: 1,
+                revision_number: "1".to_string(),
+                date: "2026-12-23".to_string(),
+                description: "Issued for Permit".to_string(),
+                issued_to: "DOB".to_string(),
+                issued_by: "RevCraft".to_string(),
+                issued: true,
+                number_type: RevisionNumberType::Numeric,
+            });
+            w.add_revision_cloud(RevisionCloudSpec {
+                id: 4301,
+                revision_id: 4300,
+                view_or_sheet_id: 4200,
+                boundary_xy_m: vec![[0.1, 0.1], [0.4, 0.1], [0.4, 0.3], [0.1, 0.3]],
+                comments: Some("Beam W18x35 added".to_string()),
+                mark: Some("R1".to_string()),
+                tag_id: None,
+                partition_id: Some(21),
+            });
+
+            // 1. Parametric family formulas & constraints
+            w.add_family_formula(FamilyFormulaSpec {
+                parameter_name: "ClearWidth".to_string(),
+                expression: "Width - 2 * FrameThickness".to_string(),
+                unit_label: "m".to_string(),
+            })
+            .add_family_formula(FamilyFormulaSpec {
+                parameter_name: "Area".to_string(),
+                expression: "if(ClearWidth > 0.8, ClearWidth * Height, 0.8 * Height)".to_string(),
+                unit_label: "m2".to_string(),
+            })
+            .add_family_formula(FamilyFormulaSpec {
+                parameter_name: "DiagLength".to_string(),
+                expression: "sqrt(ClearWidth ^ 2 + Height ^ 2)".to_string(),
+                unit_label: "m".to_string(),
+            })
+            .add_family_constraint(FamilyConstraintSpec {
+                id: 5001,
+                name: "ADA Clear Width Min".to_string(),
+                kind: FamilyConstraintKind::MinMaxBound,
+                parameter_name: "ClearWidth".to_string(),
+                target_element_ids: vec![],
+                min_value: Some(0.813),
+                max_value: Some(1.220),
+                locked_value: None,
+                locked: true,
+                partition_id: Some(21),
+            });
+
+            // 2. MEP Fitting Hydraulics & Electrical Panel Schedule
+            w.add_mep_fitting_hydraulic(MepFittingHydraulicSpec {
+                fitting_id: 3100,
+                system_id: 3201,
+                kind: MepFittingHydraulicKind::Elbow90,
+                loss_coefficient_k: 0.24,
+                equivalent_length_m: 3.5,
+                design_flow_lps: 450.0,
+                velocity_mps: 6.2,
+                pressure_drop_pa: 5.5,
+                insulation_thickness_mm: 25.0,
+                lining_thickness_mm: 0.0,
+            })
+            .add_electrical_circuit_load(ElectricalCircuitLoadSpec {
+                id: 5101,
+                system_id: Some(3211),
+                panel_name: "LP-1".to_string(),
+                circuit_number: "1".to_string(),
+                description: "Receptacles Level 1".to_string(),
+                voltage_v: 120.0,
+                phases: 1,
+                power_factor: 0.95,
+                apparent_load_va: 1800.0,
+                demand_factor: 1.0,
+                breaker_rating_a: 20.0,
+                wire_size_awg: "#12 AWG".to_string(),
+                partition_id: Some(23),
+            })
+            .add_electrical_circuit_load(ElectricalCircuitLoadSpec {
+                id: 5102,
+                system_id: None,
+                panel_name: "LP-1".to_string(),
+                circuit_number: "2,4,6".to_string(),
+                description: "RTU-1 Compressor".to_string(),
+                voltage_v: 208.0,
+                phases: 3,
+                power_factor: 0.85,
+                apparent_load_va: 15000.0,
+                demand_factor: 1.0,
+                breaker_rating_a: 50.0,
+                wire_size_awg: "#6 AWG".to_string(),
+                partition_id: Some(23),
+            });
+
+            // 3. Structural Analytical Model & Loads
+            w.add_analytical_node(AnalyticalNodeSpec {
+                id: 5201,
+                position_m: [0.0, 0.0, 3.0],
+                support: BoundarySupportKind::Pinned,
+                translational_stiffness_kn_per_m: None,
+                partition_id: Some(22),
+            })
+            .add_analytical_node(AnalyticalNodeSpec {
+                id: 5202,
+                position_m: [6.0, 0.0, 3.0],
+                support: BoundarySupportKind::RollerX,
+                translational_stiffness_kn_per_m: None,
+                partition_id: Some(22),
+            })
+            .add_analytical_member(AnalyticalMemberSpec {
+                id: 5210,
+                physical_element_id: Some(2100),
+                start_node_id: 5201,
+                end_node_id: 5202,
+                section_name: "W18x35".to_string(),
+                area_cm2: 66.5,
+                ix_cm4: 21200.0,
+                iy_cm4: 637.0,
+                elastic_modulus_mpa: 200_000.0,
+                start_release: EndReleaseKind::Pinned,
+                end_release: EndReleaseKind::Pinned,
+                partition_id: Some(22),
+            })
+            .add_load_case(LoadCaseSpec { id: 5220, name: "DL1".to_string(), category: LoadCaseCategory::Dead, load_factor: 1.2 })
+            .add_load_case(LoadCaseSpec { id: 5221, name: "LL1".to_string(), category: LoadCaseCategory::Live, load_factor: 1.6 })
+            .add_structural_load(StructuralLoadSpec {
+                id: 5230,
+                load_case_id: 5220,
+                target_id: 5210,
+                kind: StructuralLoadKind::LineLoad,
+                force_kn: [0.0, 0.0, -10.0], // -10 kN/m * 6m = -60 kN
+                moment_knm: [0.0, 2.0, 0.0], // 2 kN*m/m * 6m = 12 kN*m
+                partition_id: Some(22),
+            })
+            .add_structural_load(StructuralLoadSpec {
+                id: 5231,
+                load_case_id: 5221,
+                target_id: 5202,
+                kind: StructuralLoadKind::PointLoad,
+                force_kn: [0.0, 0.0, -25.0], // -25 kN
+                moment_knm: [0.0, 5.0, 0.0], // 5 kN*m
+                partition_id: Some(22),
+            });
+
+            // 4. Native Sheet Titleblock
+            w.add_title_block(TitleBlockSpec {
+                id: 5300,
+                sheet_id: 4200,
+                family_name: "RevCraft Titleblock".to_string(),
+                type_name: "ARCH D 36x24".to_string(),
+                paper_size: PaperSizeSpec::ArchD,
+                width_mm: 914.4,
+                height_mm: 609.6,
+                drawn_by: "J. Mayer".to_string(),
+                checked_by: "A. Engineer".to_string(),
+                designed_by: "RevCraft Team".to_string(),
+                approved_by: "Principal".to_string(),
+                issue_date: "2026-12-23".to_string(),
+                project_number: "2026-012".to_string(),
+                project_name: "Brooklyn Tower".to_string(),
+                client_name: "Metro Dev".to_string(),
+                scale_label: "1:100".to_string(),
+                custom_parameters: vec![("PermitSet".to_string(), "Phase 12".to_string())],
+                partition_id: Some(21),
+            });
+
+            // Live analyzer assertions
+            let mut base = BTreeMap::new();
+            base.insert("Width".to_string(), 1.00);
+            base.insert("FrameThickness".to_string(), 0.05);
+            base.insert("Height".to_string(), 2.10);
+            let eval = w.evaluate_family_formulas(&base).unwrap();
+            assert!((eval.values["ClearWidth"] - 0.90).abs() < 1e-9);
+            assert!((eval.values["Area"] - 1.89).abs() < 1e-9);
+            assert!((eval.values["DiagLength"] - (0.90f64.hypot(2.10))).abs() < 1e-9);
+            assert!(eval.all_constraints_satisfied);
+
+            let hyd = w.analyze_mep_hydraulics(3201).unwrap();
+            assert_eq!(hyd.fitting_count, 1);
+            assert!((hyd.total_pressure_drop_pa - 5.5).abs() < 1e-9);
+            assert!(!hyd.velocity_exceeded);
+
+            let panel = w.analyze_electrical_panel("LP-1").unwrap();
+            assert_eq!(panel.rows.len(), 2);
+            assert!((panel.total_connected_va - 16800.0).abs() < 1e-9);
+            assert_eq!(panel.overloaded_circuit_count, 1); // 15000 / (sqrt(3)*208) = 41.63A > 0.8*50A (40A)
+            assert!(panel.to_markdown().contains("RTU-1 Compressor"));
+            assert!(panel.to_csv().contains("LP-1"));
+
+            let loads = w.analyze_structural_loads().unwrap();
+            assert_eq!(loads.node_count, 2);
+            assert_eq!(loads.supported_node_count, 2);
+            assert_eq!(loads.member_count, 1);
+            assert!((loads.total_member_length_m - 6.0).abs() < 1e-9);
+            assert!(loads.has_boundary_support);
+            // Unfactored force: -60 + -25 = -85 kN; Factored: 1.2*(-60) + 1.6*(-25) = -112 kN
+            assert!((loads.unfactored_total_force_kn[2] - (-85.0)).abs() < 1e-9);
+            assert!((loads.factored_total_force_kn[2] - (-112.0)).abs() < 1e-9);
+            // Unfactored moment: 2*6 + 5 = 17 kN*m; Factored: 1.2*12 + 1.6*5 = 14.4 + 8.0 = 22.4 kN*m
+            assert!((loads.unfactored_total_moment_knm[1] - 17.0).abs() < 1e-9);
+            assert!((loads.factored_total_moment_knm[1] - 22.4).abs() < 1e-9);
+
+            let dl = w.drawing_list().unwrap();
+            assert_eq!(dl.rows.len(), 1);
+            assert_eq!(dl.rows[0].sheet_number, "S101");
+            assert_eq!(dl.rows[0].latest_revision_number, "1");
+            assert_eq!(dl.rows[0].viewport_count, 1);
+            assert!(dl.to_markdown().contains("S101"));
+            assert!(dl.to_csv().contains("S101"));
+
+            // Serialize & round-trip through bimcraft-rvt + RCEF v1 binary decoder
+            let bytes = w.to_bytes().unwrap();
+            let mut revit = Revit::from_bytes(bytes.clone(), Limits::default()).unwrap();
+            let inv = revit.inventory().unwrap();
+            let inv_ids: BTreeSet<u32> = inv.elements.iter().map(|e| e.id).collect();
+            for expected_id in [5001u32, 5101, 5102, 5201, 5202, 5210, 5220, 5221, 5230, 5231, 5300] {
+                assert!(inv_ids.contains(&expected_id), "release {release}: missing Phase 12 id {expected_id}");
+            }
+            assert!(inv.elements.iter().any(|e| e.id == 5201 && e.category == CategoryId::AnalyticalNode.as_i64()));
+            assert!(inv.elements.iter().any(|e| e.id == 5210 && e.category == CategoryId::AnalyticalMember.as_i64()));
+            assert!(inv.elements.iter().any(|e| e.id == 5220 && e.category == CategoryId::LoadCase.as_i64()));
+            assert!(inv.elements.iter().any(|e| e.id == 5230 && e.category == CategoryId::StructuralLoad.as_i64()));
+            assert!(inv.elements.iter().any(|e| e.id == 5300 && e.category == CategoryId::TitleBlock.as_i64()));
+
+            let mut cfb_doc = cfb::CompoundFile::open(Cursor::new(&bytes)).unwrap();
+            let mut paged_buf = Vec::new();
+            std::io::Read::read_to_end(&mut cfb_doc.open_stream("/Global/EngineeringFamilyCatalog").unwrap(), &mut paged_buf).unwrap();
+            let decoded = decode_engineering_family_catalog(&unpage_cfb_stream(&paged_buf).unwrap()).unwrap();
+            assert_eq!(decoded, w.engineering_family_catalog().unwrap());
+        }
+    }
+
+    #[test]
+    fn phase12_negative_and_adversarial_rcef_validation_tests() {
+        // 1. Cyclic formula detection
+        let mut w_cyc = RvtWriter::new_project(2024, "C:\\Projects\\Cyc.rvt");
+        w_cyc
+            .add_family_formula(FamilyFormulaSpec { parameter_name: "A".into(), expression: "B + 1".into(), unit_label: "".into() })
+            .add_family_formula(FamilyFormulaSpec { parameter_name: "B".into(), expression: "A + 1".into(), unit_label: "".into() });
+        assert!(w_cyc.evaluate_family_formulas(&BTreeMap::new()).is_err());
+
+        // 2. Division by zero & negative sqrt rejected
+        let mut w_div = RvtWriter::new_project(2024, "C:\\Projects\\Div.rvt");
+        w_div.add_family_formula(FamilyFormulaSpec {
+            parameter_name: "X".into(),
+            expression: "10 / (2 - 2)".into(),
+            unit_label: "".into(),
+        });
+        assert!(w_div.evaluate_family_formulas(&BTreeMap::new()).is_err());
+
+        let mut w_sqrt = RvtWriter::new_project(2024, "C:\\Projects\\Sqrt.rvt");
+        w_sqrt.add_family_formula(FamilyFormulaSpec { parameter_name: "X".into(), expression: "sqrt(-4)".into(), unit_label: "".into() });
+        assert!(w_sqrt.evaluate_family_formulas(&BTreeMap::new()).is_err());
+
+        // 3. Constraint violation detected
+        let mut w_con = RvtWriter::new_project(2024, "C:\\Projects\\Con.rvt");
+        w_con
+            .add_family_formula(FamilyFormulaSpec { parameter_name: "W".into(), expression: "0.5".into(), unit_label: "m".into() })
+            .add_family_constraint(FamilyConstraintSpec {
+                id: 5001,
+                name: "MinW".into(),
+                kind: FamilyConstraintKind::MinMaxBound,
+                parameter_name: "W".into(),
+                target_element_ids: vec![],
+                min_value: Some(0.8),
+                max_value: Some(1.5),
+                locked_value: None,
+                locked: true,
+                partition_id: None,
+            });
+        let eval = w_con.evaluate_family_formulas(&BTreeMap::new()).unwrap();
+        assert!(!eval.all_constraints_satisfied);
+
+        // 4. Degenerate analytical member (zero length / same node) & spring stiffness rules
+        assert!(
+            validate_engineering_family_catalog(&EngineeringFamilyCatalog {
+                analytical_nodes: vec![AnalyticalNodeSpec {
+                    id: 100,
+                    position_m: [0.0, 0.0, 0.0],
+                    support: BoundarySupportKind::Spring,
+                    translational_stiffness_kn_per_m: None, // missing stiffness for Spring
+                    partition_id: None,
+                }],
+                ..Default::default()
+            })
+            .is_err()
+        );
+
+        assert!(
+            validate_engineering_family_catalog(&EngineeringFamilyCatalog {
+                analytical_nodes: vec![
+                    AnalyticalNodeSpec {
+                        id: 100,
+                        position_m: [0.0, 0.0, 0.0],
+                        support: BoundarySupportKind::Pinned,
+                        translational_stiffness_kn_per_m: None,
+                        partition_id: None
+                    },
+                    AnalyticalNodeSpec {
+                        id: 101,
+                        position_m: [0.0, 0.0, 0.0],
+                        support: BoundarySupportKind::Free,
+                        translational_stiffness_kn_per_m: None,
+                        partition_id: None
+                    },
+                ],
+                analytical_members: vec![AnalyticalMemberSpec {
+                    id: 102,
+                    physical_element_id: None,
+                    start_node_id: 100,
+                    end_node_id: 101,
+                    section_name: "W12x26".into(),
+                    area_cm2: 49.0,
+                    ix_cm4: 8500.0,
+                    iy_cm4: 720.0,
+                    elastic_modulus_mpa: 200_000.0,
+                    start_release: EndReleaseKind::Pinned,
+                    end_release: EndReleaseKind::Pinned,
+                    partition_id: None,
+                }],
+                ..Default::default()
+            })
+            .is_err()
+        );
+
+        // 5. Duplicate titleblock on same sheet & invalid electrical phases
+        assert!(
+            validate_engineering_family_catalog(&EngineeringFamilyCatalog {
+                title_blocks: vec![
+                    TitleBlockSpec {
+                        id: 300,
+                        sheet_id: 4200,
+                        family_name: "TB".into(),
+                        type_name: "D".into(),
+                        paper_size: PaperSizeSpec::ArchD,
+                        width_mm: 914.4,
+                        height_mm: 609.6,
+                        drawn_by: "".into(),
+                        checked_by: "".into(),
+                        designed_by: "".into(),
+                        approved_by: "".into(),
+                        issue_date: "".into(),
+                        project_number: "".into(),
+                        project_name: "".into(),
+                        client_name: "".into(),
+                        scale_label: "1:100".into(),
+                        custom_parameters: vec![],
+                        partition_id: None,
+                    },
+                    TitleBlockSpec {
+                        id: 301,
+                        sheet_id: 4200,
+                        family_name: "TB2".into(),
+                        type_name: "D".into(),
+                        paper_size: PaperSizeSpec::ArchD,
+                        width_mm: 914.4,
+                        height_mm: 609.6,
+                        drawn_by: "".into(),
+                        checked_by: "".into(),
+                        designed_by: "".into(),
+                        approved_by: "".into(),
+                        issue_date: "".into(),
+                        project_number: "".into(),
+                        project_name: "".into(),
+                        client_name: "".into(),
+                        scale_label: "1:100".into(),
+                        custom_parameters: vec![],
+                        partition_id: None,
+                    },
+                ],
+                ..Default::default()
+            })
+            .is_err()
+        );
+
+        assert!(
+            validate_engineering_family_catalog(&EngineeringFamilyCatalog {
+                electrical_circuit_loads: vec![ElectricalCircuitLoadSpec {
+                    id: 200,
+                    system_id: None,
+                    panel_name: "LP-1".into(),
+                    circuit_number: "1".into(),
+                    description: "Bad Phase".into(),
+                    voltage_v: 120.0,
+                    phases: 2, // must be 1 or 3
+                    power_factor: 0.9,
+                    apparent_load_va: 1000.0,
+                    demand_factor: 1.0,
+                    breaker_rating_a: 20.0,
+                    wire_size_awg: "#12".into(),
+                    partition_id: None,
+                }],
+                ..Default::default()
+            })
+            .is_err()
+        );
+
+        // 6. Lazy if() branch safety + trig in degrees + CSV formula neutralization
+        let mut w_trig = RvtWriter::new_family(
+            2024,
+            "C:\\Families\\ParametricWindow.rfa",
+            CategoryId::Window,
+            FeetBox::from_feet([0.0, 0.0, 0.0], [3.0, 0.5, 5.0]).unwrap(),
+        );
+        w_trig
+            .add_family_formula(FamilyFormulaSpec {
+                parameter_name: "SafeRatio".into(),
+                expression: "if(Denom != 0, 10 / Denom, 0)".into(),
+                unit_label: "".into(),
+            })
+            .add_family_formula(FamilyFormulaSpec {
+                parameter_name: "Rise".into(),
+                expression: "sin(30) * 2 + cos(60) * 2".into(),
+                unit_label: "m".into(),
+            });
+        let mut base = BTreeMap::new();
+        base.insert("Denom".to_string(), 0.0);
+        let ev = w_trig.evaluate_family_formulas(&base).unwrap();
+        assert!((ev.values["SafeRatio"] - 0.0).abs() < 1e-12);
+        assert!((ev.values["Rise"] - 2.0).abs() < 1e-9);
+        // .rfa family round-trip with EngineeringFamilyCatalog
+        let rfa_bytes = w_trig.to_bytes().unwrap();
+        let mut rfa_cfb = cfb::CompoundFile::open(Cursor::new(&rfa_bytes)).unwrap();
+        let mut rfa_paged = Vec::new();
+        std::io::Read::read_to_end(&mut rfa_cfb.open_stream("/Global/EngineeringFamilyCatalog").unwrap(), &mut rfa_paged).unwrap();
+        assert_eq!(
+            decode_engineering_family_catalog(&unpage_cfb_stream(&rfa_paged).unwrap()).unwrap(),
+            w_trig.engineering_family_catalog().unwrap()
+        );
+
+        // 7. Adversarial RCEF binary decoder checks: magic, version, EOF, trailing byte, 16 MiB bomb
+        assert!(decode_engineering_family_catalog(&gzip(b"NOPE\x01\x00\x00\x00").unwrap()).is_err());
+        assert!(decode_engineering_family_catalog(&gzip(b"RCEF\x02\x00\x00\x00").unwrap()).is_err());
+        assert!(decode_engineering_family_catalog(&gzip(b"RCEF\x01\x00").unwrap()).is_err());
+        let valid_cat = w_trig.engineering_family_catalog().unwrap();
+        let valid_gz = encode_engineering_family_catalog(&valid_cat).unwrap();
+        let mut raw = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&valid_gz[..]), &mut raw).unwrap();
+        let mut trailing = raw.clone();
+        trailing.push(0xAA);
+        assert!(decode_engineering_family_catalog(&gzip(&trailing).unwrap()).is_err());
+        let bomb = vec![0u8; MAX_ENGINEERING_FAMILY_CATALOG_DECOMPRESSED_BYTES + 1024];
+        assert!(decode_engineering_family_catalog(&gzip(&bomb).unwrap()).is_err());
+    }
+
+    #[test]
+    fn phase12_formula_parser_and_constraint_edge_cases() {
+        // Precedence, right-associative ^, unary +/-, boolean ops, math funcs, pi()
+        let mut w = RvtWriter::new_project(2024, "C:\\Projects\\Formulas.rvt");
+        w.add_family_formula(FamilyFormulaSpec {
+            parameter_name: "Prec".into(),
+            expression: "1 + 2 * 3 ^ 2".into(),
+            unit_label: "".into(),
+        })
+        .add_family_formula(FamilyFormulaSpec { parameter_name: "PowRA".into(), expression: "2 ^ 3 ^ 2".into(), unit_label: "".into() })
+        .add_family_formula(FamilyFormulaSpec {
+            parameter_name: "Unary".into(),
+            expression: "-3 + +5 - -(2 + 3)".into(),
+            unit_label: "".into(),
+        })
+        .add_family_formula(FamilyFormulaSpec {
+            parameter_name: "BoolAnd".into(),
+            expression: "if(and(1 < 2, 3 >= 3, not(0)), 1, 0)".into(),
+            unit_label: "".into(),
+        })
+        .add_family_formula(FamilyFormulaSpec {
+            parameter_name: "BoolOr".into(),
+            expression: "if(or(0, 2 == 2), 1, 0)".into(),
+            unit_label: "".into(),
+        })
+        .add_family_formula(FamilyFormulaSpec { parameter_name: "BoolNot".into(), expression: "not(1)".into(), unit_label: "".into() })
+        .add_family_formula(FamilyFormulaSpec {
+            parameter_name: "MathMix".into(),
+            expression: "round(2.6) + roundup(2.1) + rounddown(2.9) + abs(-7.5) + min(3, 1, 2) + max(3, 1, 2)".into(),
+            unit_label: "".into(),
+        })
+        .add_family_formula(FamilyFormulaSpec { parameter_name: "PiVal".into(), expression: "pi()".into(), unit_label: "rad".into() })
+        .add_family_constraint(FamilyConstraintSpec {
+            id: 6001,
+            name: "DimLockPass".into(),
+            kind: FamilyConstraintKind::DimensionLock,
+            parameter_name: "Prec".into(),
+            target_element_ids: vec![1001, 1002],
+            min_value: None,
+            max_value: None,
+            locked_value: Some(19.0),
+            locked: true,
+            partition_id: None,
+        });
+        let ev = w.evaluate_family_formulas(&BTreeMap::new()).unwrap();
+        assert!((ev.values["Prec"] - 19.0).abs() < 1e-12);
+        assert!((ev.values["PowRA"] - 512.0).abs() < 1e-12);
+        assert!((ev.values["Unary"] - 7.0).abs() < 1e-12);
+        assert!((ev.values["BoolAnd"] - 1.0).abs() < 1e-12);
+        assert!((ev.values["BoolOr"] - 1.0).abs() < 1e-12);
+        assert!((ev.values["BoolNot"] - 0.0).abs() < 1e-12);
+        assert!((ev.values["MathMix"] - 19.5).abs() < 1e-12);
+        assert!((ev.values["PiVal"] - std::f64::consts::PI).abs() < 1e-12);
+        assert!(ev.all_constraints_satisfied);
+
+        // DimensionLock fail
+        let mut w_fail = RvtWriter::new_project(2024, "C:\\Projects\\DimLockFail.rvt");
+        w_fail
+            .add_family_formula(FamilyFormulaSpec { parameter_name: "W".into(), expression: "2.0".into(), unit_label: "m".into() })
+            .add_family_constraint(FamilyConstraintSpec {
+                id: 6002,
+                name: "DimLockFail".into(),
+                kind: FamilyConstraintKind::DimensionLock,
+                parameter_name: "W".into(),
+                target_element_ids: vec![],
+                min_value: None,
+                max_value: None,
+                locked_value: Some(1.5),
+                locked: true,
+                partition_id: None,
+            });
+        let ev_fail = w_fail.evaluate_family_formulas(&BTreeMap::new()).unwrap();
+        assert!(!ev_fail.all_constraints_satisfied);
+
+        // Formula parser/evaluator negative edge cases
+        for bad_expr in
+            ["tan(90)", "UnknownVar + 1", "foo(1)", "sin(1, 2)", "1 + 2 3", "1 ! 2", "1e", &format!("{}{}", "(".repeat(40), ")".repeat(40))]
+        {
+            let mut wb = RvtWriter::new_project(2024, "C:\\Projects\\BadFormula.rvt");
+            wb.add_family_formula(FamilyFormulaSpec {
+                parameter_name: "X".into(),
+                expression: bad_expr.to_string(),
+                unit_label: "".into(),
+            });
+            assert!(wb.evaluate_family_formulas(&BTreeMap::new()).is_err(), "expected error for expr: {bad_expr}");
+        }
+
+        // Duplicate formula name & self-cycle A = A + 1
+        let mut w_dup = RvtWriter::new_project(2024, "C:\\Projects\\DupFormula.rvt");
+        w_dup
+            .add_family_formula(FamilyFormulaSpec { parameter_name: "A".into(), expression: "1".into(), unit_label: "".into() })
+            .add_family_formula(FamilyFormulaSpec { parameter_name: "A".into(), expression: "2".into(), unit_label: "".into() });
+        assert!(w_dup.evaluate_family_formulas(&BTreeMap::new()).is_err());
+
+        let mut w_self = RvtWriter::new_project(2024, "C:\\Projects\\SelfCycle.rvt");
+        w_self.add_family_formula(FamilyFormulaSpec { parameter_name: "A".into(), expression: "A + 1".into(), unit_label: "".into() });
+        assert!(w_self.evaluate_family_formulas(&BTreeMap::new()).is_err());
+
+        // Constraint validation negatives & unevaluated param
+        let bad_constraints = [
+            // DimensionLock locked=true without locked_value
+            FamilyConstraintSpec {
+                id: 6010,
+                name: "MissingLockVal".into(),
+                kind: FamilyConstraintKind::DimensionLock,
+                parameter_name: "W".into(),
+                target_element_ids: vec![],
+                min_value: None,
+                max_value: None,
+                locked_value: None,
+                locked: true,
+                partition_id: None,
+            },
+            // MinMaxBound with both bounds None
+            FamilyConstraintSpec {
+                id: 6011,
+                name: "NoBounds".into(),
+                kind: FamilyConstraintKind::MinMaxBound,
+                parameter_name: "W".into(),
+                target_element_ids: vec![],
+                min_value: None,
+                max_value: None,
+                locked_value: None,
+                locked: false,
+                partition_id: None,
+            },
+            // min > max
+            FamilyConstraintSpec {
+                id: 6012,
+                name: "MinGtMax".into(),
+                kind: FamilyConstraintKind::MinMaxBound,
+                parameter_name: "W".into(),
+                target_element_ids: vec![],
+                min_value: Some(5.0),
+                max_value: Some(2.0),
+                locked_value: None,
+                locked: false,
+                partition_id: None,
+            },
+            // Duplicate target_element_ids
+            FamilyConstraintSpec {
+                id: 6013,
+                name: "DupTargets".into(),
+                kind: FamilyConstraintKind::EqualityChain,
+                parameter_name: "W".into(),
+                target_element_ids: vec![101, 101],
+                min_value: None,
+                max_value: None,
+                locked_value: None,
+                locked: false,
+                partition_id: None,
+            },
+            // Invalid target element id 0
+            FamilyConstraintSpec {
+                id: 6014,
+                name: "ZeroTarget".into(),
+                kind: FamilyConstraintKind::AlignmentLock,
+                parameter_name: "W".into(),
+                target_element_ids: vec![0],
+                min_value: None,
+                max_value: None,
+                locked_value: None,
+                locked: false,
+                partition_id: None,
+            },
+        ];
+        for c in bad_constraints {
+            assert!(c.validate().is_err(), "expected constraint {} to fail validation", c.name);
+        }
+
+        // Constraint referencing unevaluated param
+        let mut w_uneval = RvtWriter::new_project(2024, "C:\\Projects\\Uneval.rvt");
+        w_uneval.add_family_constraint(FamilyConstraintSpec {
+            id: 6015,
+            name: "UnevalParam".into(),
+            kind: FamilyConstraintKind::MinMaxBound,
+            parameter_name: "MissingParam".into(),
+            target_element_ids: vec![],
+            min_value: Some(1.0),
+            max_value: None,
+            locked_value: None,
+            locked: false,
+            partition_id: None,
+        });
+        assert!(w_uneval.evaluate_family_formulas(&BTreeMap::new()).is_err());
+    }
+
+    #[test]
+    fn phase12_mep_structural_titleblock_cross_ref_and_csv_tests() {
+        let base_writer = || {
+            let mut w = RvtWriter::new_project(2024, "C:\\Projects\\CrossRef.rvt");
+            w.add_level(LevelSpec { id: 1001, name: "Level 1".into(), elevation_feet: 0.0, building_story: true });
+            w.add_element(ElementSpec {
+                id: 1101,
+                category: CategoryId::Door,
+                bbox: FeetBox::from_feet([6.0, 0.0, 0.0], [9.0, 1.0, 7.0]).unwrap(),
+                refs: vec![1001],
+                placed: true,
+            });
+            w.add_mep_fitting(MepFittingSpec {
+                id: 3100,
+                kind: MepFittingKind::DuctFitting,
+                level_id: 1001,
+                min_m: [1.0, 1.0, 2.5],
+                max_m: [1.5, 1.5, 3.0],
+                connectors_m: vec![[1.0, 1.25, 2.75]],
+                symbol_id: None,
+                type_name: None,
+            })
+            .unwrap();
+            w.add_mep_fitting(MepFittingSpec {
+                id: 3101,
+                kind: MepFittingKind::PipeFitting,
+                level_id: 1001,
+                min_m: [2.0, 1.0, 2.5],
+                max_m: [2.2, 1.2, 2.7],
+                connectors_m: vec![[2.0, 1.1, 2.6]],
+                symbol_id: None,
+                type_name: None,
+            })
+            .unwrap();
+            w.add_mep_system_type(MepSystemTypeSpec {
+                id: 3200,
+                name: "Supply Air".into(),
+                abbreviation: "SA".into(),
+                classification: MepSystemClassification::SupplyAir,
+                color_rgb: None,
+                material_id: None,
+                fluid_temp_k: None,
+            })
+            .unwrap();
+            w.add_mep_system(MepSystemSpec {
+                id: 3201,
+                name: "SA-1".into(),
+                type_id: 3200,
+                member_ids: vec![3100],
+                design_flow_l_s: Some(300.0),
+                design_load_va: None,
+                voltage_v: None,
+            })
+            .unwrap();
+            w.add_mep_system_type(MepSystemTypeSpec {
+                id: 3202,
+                name: "Domestic Cold Water".into(),
+                abbreviation: "DCW".into(),
+                classification: MepSystemClassification::DomesticColdWater,
+                color_rgb: None,
+                material_id: None,
+                fluid_temp_k: None,
+            })
+            .unwrap();
+            w.add_mep_system(MepSystemSpec {
+                id: 3203,
+                name: "DCW-1".into(),
+                type_id: 3202,
+                member_ids: vec![3101],
+                design_flow_l_s: Some(12.0),
+                design_load_va: None,
+                voltage_v: None,
+            })
+            .unwrap();
+            w.add_mep_system_type(MepSystemTypeSpec {
+                id: 3210,
+                name: "Power".into(),
+                abbreviation: "PWR".into(),
+                classification: MepSystemClassification::Power,
+                color_rgb: None,
+                material_id: None,
+                fluid_temp_k: None,
+            })
+            .unwrap();
+            w.add_mep_system(MepSystemSpec {
+                id: 3211,
+                name: "LP-1".into(),
+                type_id: 3210,
+                member_ids: vec![],
+                design_flow_l_s: None,
+                design_load_va: Some(1200.0),
+                voltage_v: Some(120.0),
+            })
+            .unwrap();
+            w.add_sheet(SheetSpec {
+                id: 4200,
+                sheet_number: "A101".into(),
+                sheet_name: "FLOOR PLAN".into(),
+                width_mm: 914.4,
+                height_mm: 609.6,
+                title_block_name: "Fallback TB".into(),
+                viewports: vec![],
+            })
+            .unwrap();
+            w
+        };
+
+        // 1. Piping velocity exceedance (> 2.4 m/s) + drawing_list fallback (no titleblock, no revisions)
+        let mut w_pipe = base_writer();
+        w_pipe.add_mep_fitting_hydraulic(MepFittingHydraulicSpec {
+            fitting_id: 3101,
+            system_id: 3203,
+            kind: MepFittingHydraulicKind::Valve,
+            loss_coefficient_k: 1.5,
+            equivalent_length_m: 4.0,
+            design_flow_lps: 12.0,
+            velocity_mps: 3.1, // > 2.4 m/s piping limit
+            pressure_drop_pa: 180.0,
+            insulation_thickness_mm: 25.0,
+            lining_thickness_mm: 0.0,
+        });
+        let pipe_hyd = w_pipe.analyze_mep_hydraulics(3203).unwrap();
+        assert!(pipe_hyd.velocity_exceeded);
+        assert!((pipe_hyd.velocity_limit_mps - 2.4).abs() < 1e-12);
+        assert!(w_pipe.analyze_mep_hydraulics(3211).is_err()); // Electrical rejected
+        assert!(w_pipe.analyze_mep_hydraulics(9999).is_err()); // Unknown system
+        let dl_fallback = w_pipe.drawing_list().unwrap();
+        assert_eq!(dl_fallback.rows.len(), 1);
+        assert_eq!(dl_fallback.rows[0].title_block_name, "Fallback TB");
+        assert_eq!(dl_fallback.rows[0].latest_revision_number, "");
+        assert!(w_pipe.to_bytes().is_ok());
+
+        // 2. validate_phase12() cross-reference failures via w.to_bytes()
+        // 2a. Unknown fitting_id
+        let mut w = base_writer();
+        w.add_mep_fitting_hydraulic(MepFittingHydraulicSpec {
+            fitting_id: 9999,
+            system_id: 3201,
+            kind: MepFittingHydraulicKind::Elbow90,
+            loss_coefficient_k: 0.2,
+            equivalent_length_m: 1.0,
+            design_flow_lps: 10.0,
+            velocity_mps: 2.0,
+            pressure_drop_pa: 5.0,
+            insulation_thickness_mm: 0.0,
+            lining_thickness_mm: 0.0,
+        });
+        assert!(w.to_bytes().is_err());
+
+        // 2b. Unknown system_id
+        let mut w = base_writer();
+        w.add_mep_fitting_hydraulic(MepFittingHydraulicSpec {
+            fitting_id: 3100,
+            system_id: 9999,
+            kind: MepFittingHydraulicKind::Elbow90,
+            loss_coefficient_k: 0.2,
+            equivalent_length_m: 1.0,
+            design_flow_lps: 10.0,
+            velocity_mps: 2.0,
+            pressure_drop_pa: 5.0,
+            insulation_thickness_mm: 0.0,
+            lining_thickness_mm: 0.0,
+        });
+        assert!(w.to_bytes().is_err());
+
+        // 2c. Hydraulic bound to Electrical system
+        let mut w = base_writer();
+        w.add_mep_fitting_hydraulic(MepFittingHydraulicSpec {
+            fitting_id: 3100,
+            system_id: 3211,
+            kind: MepFittingHydraulicKind::Elbow90,
+            loss_coefficient_k: 0.2,
+            equivalent_length_m: 1.0,
+            design_flow_lps: 10.0,
+            velocity_mps: 2.0,
+            pressure_drop_pa: 5.0,
+            insulation_thickness_mm: 0.0,
+            lining_thickness_mm: 0.0,
+        });
+        assert!(w.to_bytes().is_err());
+
+        // 2d. Discipline mismatch: PipeFitting bound to HVAC system
+        let mut w = base_writer();
+        w.add_mep_fitting_hydraulic(MepFittingHydraulicSpec {
+            fitting_id: 3101,
+            system_id: 3201,
+            kind: MepFittingHydraulicKind::Elbow90,
+            loss_coefficient_k: 0.2,
+            equivalent_length_m: 1.0,
+            design_flow_lps: 10.0,
+            velocity_mps: 2.0,
+            pressure_drop_pa: 5.0,
+            insulation_thickness_mm: 0.0,
+            lining_thickness_mm: 0.0,
+        });
+        assert!(w.to_bytes().is_err());
+
+        // 2e. Fitting NOT in sys.member_ids
+        let mut w = base_writer();
+        w.add_mep_fitting(MepFittingSpec {
+            id: 3102,
+            kind: MepFittingKind::DuctFitting,
+            level_id: 1001,
+            min_m: [3.0, 1.0, 2.5],
+            max_m: [3.5, 1.5, 3.0],
+            connectors_m: vec![[3.0, 1.25, 2.75]],
+            symbol_id: None,
+            type_name: None,
+        })
+        .unwrap();
+        w.add_mep_fitting_hydraulic(MepFittingHydraulicSpec {
+            fitting_id: 3102,
+            system_id: 3201,
+            kind: MepFittingHydraulicKind::Elbow90,
+            loss_coefficient_k: 0.2,
+            equivalent_length_m: 1.0,
+            design_flow_lps: 10.0,
+            velocity_mps: 2.0,
+            pressure_drop_pa: 5.0,
+            insulation_thickness_mm: 0.0,
+            lining_thickness_mm: 0.0,
+        });
+        assert!(w.to_bytes().is_err());
+
+        // 2f. Electrical circuit bound to HVAC system
+        let mut w = base_writer();
+        w.add_electrical_circuit_load(ElectricalCircuitLoadSpec {
+            id: 5101,
+            system_id: Some(3201),
+            panel_name: "LP-1".into(),
+            circuit_number: "1".into(),
+            description: "Wrong Sys".into(),
+            voltage_v: 120.0,
+            phases: 1,
+            power_factor: 0.9,
+            apparent_load_va: 1000.0,
+            demand_factor: 1.0,
+            breaker_rating_a: 20.0,
+            wire_size_awg: "#12".into(),
+            partition_id: None,
+        });
+        assert!(w.to_bytes().is_err());
+
+        // 2g. AnalyticalMember physical_element_id unknown or non-structural (Door 1101)
+        for bad_pid in [9999u32, 1101] {
+            let mut w = base_writer();
+            w.add_analytical_node(AnalyticalNodeSpec {
+                id: 5201,
+                position_m: [0.0, 0.0, 0.0],
+                support: BoundarySupportKind::Pinned,
+                translational_stiffness_kn_per_m: None,
+                partition_id: None,
+            })
+            .add_analytical_node(AnalyticalNodeSpec {
+                id: 5202,
+                position_m: [4.0, 0.0, 0.0],
+                support: BoundarySupportKind::RollerX,
+                translational_stiffness_kn_per_m: None,
+                partition_id: None,
+            })
+            .add_analytical_member(AnalyticalMemberSpec {
+                id: 5210,
+                physical_element_id: Some(bad_pid),
+                start_node_id: 5201,
+                end_node_id: 5202,
+                section_name: "W14x22".into(),
+                area_cm2: 41.9,
+                ix_cm4: 8280.0,
+                iy_cm4: 291.0,
+                elastic_modulus_mpa: 200_000.0,
+                start_release: EndReleaseKind::Pinned,
+                end_release: EndReleaseKind::Pinned,
+                partition_id: None,
+            });
+            assert!(w.to_bytes().is_err(), "expected bad physical_element_id {bad_pid} to fail");
+        }
+
+        // 2h. Unknown title_block.sheet_id & dimension mismatch > 1.0 mm
+        for (sid, w_mm) in [(9999u32, 914.4), (4200, 916.5)] {
+            let mut w = base_writer();
+            w.add_title_block(TitleBlockSpec {
+                id: 5300,
+                sheet_id: sid,
+                family_name: "TB".into(),
+                type_name: "D".into(),
+                paper_size: PaperSizeSpec::ArchD,
+                width_mm: w_mm,
+                height_mm: 609.6,
+                drawn_by: "".into(),
+                checked_by: "".into(),
+                designed_by: "".into(),
+                approved_by: "".into(),
+                issue_date: "".into(),
+                project_number: "".into(),
+                project_name: "".into(),
+                client_name: "".into(),
+                scale_label: "1:100".into(),
+                custom_parameters: vec![],
+                partition_id: None,
+            });
+            assert!(w.to_bytes().is_err());
+        }
+
+        // 2i. Cross-collection duplicate ElementId (node reuses sheet id 4200)
+        let mut w = base_writer();
+        w.add_analytical_node(AnalyticalNodeSpec {
+            id: 4200,
+            position_m: [0.0, 0.0, 0.0],
+            support: BoundarySupportKind::Pinned,
+            translational_stiffness_kn_per_m: None,
+            partition_id: None,
+        });
+        assert!(w.to_bytes().is_err());
+
+        // 3. MEP insulation/lining caps, duplicate fitting_id, panel unknown/duplicate, CSV injection neutralization
+        assert!(
+            MepFittingHydraulicSpec {
+                fitting_id: 3100,
+                system_id: 3201,
+                kind: MepFittingHydraulicKind::Elbow90,
+                loss_coefficient_k: 0.2,
+                equivalent_length_m: 1.0,
+                design_flow_lps: 10.0,
+                velocity_mps: 2.0,
+                pressure_drop_pa: 5.0,
+                insulation_thickness_mm: 501.0,
+                lining_thickness_mm: 0.0,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            MepFittingHydraulicSpec {
+                fitting_id: 3100,
+                system_id: 3201,
+                kind: MepFittingHydraulicKind::Elbow90,
+                loss_coefficient_k: 0.2,
+                equivalent_length_m: 1.0,
+                design_flow_lps: 10.0,
+                velocity_mps: 2.0,
+                pressure_drop_pa: 5.0,
+                insulation_thickness_mm: 0.0,
+                lining_thickness_mm: 201.0,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            validate_engineering_family_catalog(&EngineeringFamilyCatalog {
+                mep_fitting_hydraulics: vec![
+                    MepFittingHydraulicSpec {
+                        fitting_id: 3100,
+                        system_id: 3201,
+                        kind: MepFittingHydraulicKind::Elbow90,
+                        loss_coefficient_k: 0.2,
+                        equivalent_length_m: 1.0,
+                        design_flow_lps: 10.0,
+                        velocity_mps: 2.0,
+                        pressure_drop_pa: 5.0,
+                        insulation_thickness_mm: 0.0,
+                        lining_thickness_mm: 0.0,
+                    },
+                    MepFittingHydraulicSpec {
+                        fitting_id: 3100,
+                        system_id: 3201,
+                        kind: MepFittingHydraulicKind::Elbow45,
+                        loss_coefficient_k: 0.1,
+                        equivalent_length_m: 0.5,
+                        design_flow_lps: 10.0,
+                        velocity_mps: 2.0,
+                        pressure_drop_pa: 2.5,
+                        insulation_thickness_mm: 0.0,
+                        lining_thickness_mm: 0.0,
+                    },
+                ],
+                ..Default::default()
+            })
+            .is_err()
+        );
+
+        // CSV formula injection neutralization (=, +, -, @, leading space " =CMD()", commas/quotes)
+        let mut w_csv = base_writer();
+        for (idx, desc) in ["=SUM(A1:A2)", "+1+1", "-2*3", "@CMD", " =CMD()", "Load, \"Main\" A"].iter().enumerate() {
+            w_csv.add_electrical_circuit_load(ElectricalCircuitLoadSpec {
+                id: 5110 + idx as u32,
+                system_id: None,
+                panel_name: "LP-CSV".into(),
+                circuit_number: format!("{}", idx + 1),
+                description: (*desc).to_string(),
+                voltage_v: 120.0,
+                phases: 1,
+                power_factor: 1.0,
+                apparent_load_va: 1200.0,
+                demand_factor: 1.0,
+                breaker_rating_a: 20.0,
+                wire_size_awg: "#12".into(),
+                partition_id: None,
+            });
+        }
+        assert!(w_csv.analyze_electrical_panel("NO-SUCH-PANEL").is_err());
+        let csv_out = w_csv.analyze_electrical_panel("LP-CSV").unwrap().to_csv();
+        assert!(csv_out.contains("'=SUM(A1:A2)"));
+        assert!(csv_out.contains("'+1+1"));
+        assert!(csv_out.contains("'-2*3"));
+        assert!(csv_out.contains("'@CMD"));
+        assert!(csv_out.contains("' =CMD()"));
+        assert!(csv_out.contains("\"Load, \"\"Main\"\" A\""));
+
+        // Duplicate (panel_name, circuit_number) rejected
+        w_csv.add_electrical_circuit_load(ElectricalCircuitLoadSpec {
+            id: 5199,
+            system_id: None,
+            panel_name: "LP-CSV".into(),
+            circuit_number: "1".into(),
+            description: "Dup".into(),
+            voltage_v: 120.0,
+            phases: 1,
+            power_factor: 1.0,
+            apparent_load_va: 600.0,
+            demand_factor: 1.0,
+            breaker_rating_a: 20.0,
+            wire_size_awg: "#12".into(),
+            partition_id: None,
+        });
+        assert!(w_csv.to_bytes().is_err());
+
+        // 4. Structural analytical negative cases & finite overflow checks
+        // Spring [0,0,0] / negative stiffness; non-Spring with Some(stiffness)
+        assert!(
+            AnalyticalNodeSpec {
+                id: 1,
+                position_m: [0.0; 3],
+                support: BoundarySupportKind::Spring,
+                translational_stiffness_kn_per_m: Some([0.0, 0.0, 0.0]),
+                partition_id: None,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            AnalyticalNodeSpec {
+                id: 1,
+                position_m: [0.0; 3],
+                support: BoundarySupportKind::Spring,
+                translational_stiffness_kn_per_m: Some([-1.0, 10.0, 10.0]),
+                partition_id: None,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            AnalyticalNodeSpec {
+                id: 1,
+                position_m: [0.0; 3],
+                support: BoundarySupportKind::Pinned,
+                translational_stiffness_kn_per_m: Some([10.0, 10.0, 10.0]),
+                partition_id: None,
+            }
+            .validate()
+            .is_err()
+        );
+
+        // LineLoad targeting node, PointLoad targeting member, unknown load_case_id, start==end, duplicate load_case.name
+        let n1 = AnalyticalNodeSpec {
+            id: 10,
+            position_m: [0.0, 0.0, 0.0],
+            support: BoundarySupportKind::Pinned,
+            translational_stiffness_kn_per_m: None,
+            partition_id: None,
+        };
+        let n2 = AnalyticalNodeSpec {
+            id: 11,
+            position_m: [5.0, 0.0, 0.0],
+            support: BoundarySupportKind::RollerX,
+            translational_stiffness_kn_per_m: None,
+            partition_id: None,
+        };
+        let m1 = AnalyticalMemberSpec {
+            id: 20,
+            physical_element_id: None,
+            start_node_id: 10,
+            end_node_id: 11,
+            section_name: "W12x26".into(),
+            area_cm2: 49.0,
+            ix_cm4: 8500.0,
+            iy_cm4: 720.0,
+            elastic_modulus_mpa: 200_000.0,
+            start_release: EndReleaseKind::Pinned,
+            end_release: EndReleaseKind::Pinned,
+            partition_id: None,
+        };
+        let lc1 = LoadCaseSpec { id: 30, name: "DL".into(), category: LoadCaseCategory::Dead, load_factor: 1.2 };
+        // LineLoad targeting node 10
+        assert!(
+            validate_engineering_family_catalog(&EngineeringFamilyCatalog {
+                analytical_nodes: vec![n1.clone(), n2.clone()],
+                analytical_members: vec![m1.clone()],
+                load_cases: vec![lc1.clone()],
+                structural_loads: vec![StructuralLoadSpec {
+                    id: 40,
+                    load_case_id: 30,
+                    target_id: 10,
+                    kind: StructuralLoadKind::LineLoad,
+                    force_kn: [0.0, 0.0, -5.0],
+                    moment_knm: [0.0; 3],
+                    partition_id: None,
+                }],
+                ..Default::default()
+            })
+            .is_err()
+        );
+        // PointLoad targeting member 20
+        assert!(
+            validate_engineering_family_catalog(&EngineeringFamilyCatalog {
+                analytical_nodes: vec![n1.clone(), n2.clone()],
+                analytical_members: vec![m1.clone()],
+                load_cases: vec![lc1.clone()],
+                structural_loads: vec![StructuralLoadSpec {
+                    id: 41,
+                    load_case_id: 30,
+                    target_id: 20,
+                    kind: StructuralLoadKind::PointLoad,
+                    force_kn: [0.0, 0.0, -5.0],
+                    moment_knm: [0.0; 3],
+                    partition_id: None,
+                }],
+                ..Default::default()
+            })
+            .is_err()
+        );
+        // Unknown load_case_id
+        assert!(
+            validate_engineering_family_catalog(&EngineeringFamilyCatalog {
+                analytical_nodes: vec![n1.clone(), n2.clone()],
+                analytical_members: vec![m1.clone()],
+                load_cases: vec![lc1.clone()],
+                structural_loads: vec![StructuralLoadSpec {
+                    id: 42,
+                    load_case_id: 999,
+                    target_id: 10,
+                    kind: StructuralLoadKind::PointLoad,
+                    force_kn: [0.0, 0.0, -5.0],
+                    moment_knm: [0.0; 3],
+                    partition_id: None,
+                }],
+                ..Default::default()
+            })
+            .is_err()
+        );
+        // Unknown start_node_id / start == end
+        assert!(
+            validate_engineering_family_catalog(&EngineeringFamilyCatalog {
+                analytical_nodes: vec![n1.clone()],
+                analytical_members: vec![m1.clone()],
+                ..Default::default()
+            })
+            .is_err()
+        );
+        let mut m_same = m1.clone();
+        m_same.end_node_id = 10;
+        assert!(m_same.validate().is_err());
+        // Duplicate load_case.name
+        assert!(
+            validate_engineering_family_catalog(&EngineeringFamilyCatalog {
+                load_cases: vec![
+                    lc1.clone(),
+                    LoadCaseSpec { id: 31, name: "DL".into(), category: LoadCaseCategory::Live, load_factor: 1.6 },
+                ],
+                ..Default::default()
+            })
+            .is_err()
+        );
+
+        // 5. Titleblock custom_parameters negative tests (empty key, duplicate key)
+        for bad_cp in
+            [vec![("".to_string(), "v".to_string())], vec![("K".to_string(), "1".to_string()), ("K".to_string(), "2".to_string())]]
+        {
+            assert!(
+                TitleBlockSpec {
+                    id: 5301,
+                    sheet_id: 4200,
+                    family_name: "TB".into(),
+                    type_name: "D".into(),
+                    paper_size: PaperSizeSpec::ArchD,
+                    width_mm: 914.4,
+                    height_mm: 609.6,
+                    drawn_by: "".into(),
+                    checked_by: "".into(),
+                    designed_by: "".into(),
+                    approved_by: "".into(),
+                    issue_date: "".into(),
+                    project_number: "".into(),
+                    project_name: "".into(),
+                    client_name: "".into(),
+                    scale_label: "1:100".into(),
+                    custom_parameters: bad_cp,
+                    partition_id: None,
+                }
+                .validate()
+                .is_err()
+            );
+        }
+
+        // 6. Finite overflow fail-closed in electrical analyzer
+        let mut w_ovf = RvtWriter::new_project(2024, "C:\\Projects\\Ovf.rvt");
+        w_ovf.add_electrical_circuit_load(ElectricalCircuitLoadSpec {
+            id: 5150,
+            system_id: None,
+            panel_name: "OVF".into(),
+            circuit_number: "1".into(),
+            description: "Huge".into(),
+            voltage_v: 1e-308,
+            phases: 1,
+            power_factor: 1.0,
+            apparent_load_va: f64::MAX / 2.0,
+            demand_factor: 1.0,
+            breaker_rating_a: 20.0,
+            wire_size_awg: "#12".into(),
+            partition_id: None,
+        });
+        assert!(w_ovf.analyze_electrical_panel("OVF").is_err());
+    }
+
+    #[test]
+    fn phase12_adversarial_rcef_raw_byte_corruption_tests() {
+        let decode_raw = |raw: &[u8]| decode_engineering_family_catalog(&gzip(raw).unwrap());
+
+        // Helper to start a valid RCEF v1 header
+        let hdr = || {
+            let mut b = Vec::new();
+            b.extend_from_slice(b"RCEF");
+            b.extend_from_slice(&1u32.to_le_bytes());
+            b
+        };
+        let push_zeros = |b: &mut Vec<u8>, n_u32: usize| {
+            for _ in 0..n_u32 {
+                b.extend_from_slice(&0u32.to_le_bytes());
+            }
+        };
+        let push_s = |b: &mut Vec<u8>, s: &str| {
+            b.extend_from_slice(&(s.len() as u32).to_le_bytes());
+            b.extend_from_slice(s.as_bytes());
+        };
+
+        // 1. Invalid UTF-8 in formula string
+        let mut b = hdr();
+        b.extend_from_slice(&1u32.to_le_bytes()); // 1 formula
+        b.extend_from_slice(&2u32.to_le_bytes());
+        b.extend_from_slice(&[0xFF, 0xFE]); // invalid UTF-8
+        assert!(decode_raw(&b).is_err());
+
+        // 2. Oversized count cap (MAX_FORMULAS + 1 = 2049) & oversized string length cap (4097)
+        let mut b = hdr();
+        b.extend_from_slice(&2049u32.to_le_bytes());
+        assert!(decode_raw(&b).is_err());
+
+        let mut b = hdr();
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&4097u32.to_le_bytes());
+        assert!(decode_raw(&b).is_err());
+
+        // 3. Invalid enum tag (99) on FamilyConstraintKind, invalid Option tag (2) on min_value, invalid bool (2) on locked
+        for (bad_kind, bad_opt, bad_bool) in [(99u8, 0u8, 0u8), (0, 2, 0), (0, 0, 2)] {
+            let mut b = hdr();
+            push_zeros(&mut b, 1); // 0 formulas
+            b.extend_from_slice(&1u32.to_le_bytes()); // 1 constraint
+            b.extend_from_slice(&1u32.to_le_bytes()); // id
+            push_s(&mut b, "C1");
+            b.push(bad_kind);
+            push_s(&mut b, "W");
+            b.extend_from_slice(&0u32.to_le_bytes()); // 0 targets
+            b.push(bad_opt); // min_value Option tag
+            b.push(0); // max_value
+            b.push(0); // locked_value
+            b.push(bad_bool); // locked bool
+            b.push(0); // partition_id
+            push_zeros(&mut b, 7);
+            assert!(decode_raw(&b).is_err());
+        }
+
+        // 4. Invalid MepFittingHydraulicKind tag (99) & raw f64::NAN
+        for (bad_kind, val) in [(99u8, 1.0f64), (0, f64::NAN)] {
+            let mut b = hdr();
+            push_zeros(&mut b, 2); // formulas, constraints
+            b.extend_from_slice(&1u32.to_le_bytes()); // 1 hydraulic
+            b.extend_from_slice(&1u32.to_le_bytes()); // fitting_id
+            b.extend_from_slice(&2u32.to_le_bytes()); // system_id
+            b.push(bad_kind);
+            for _ in 0..7 {
+                b.extend_from_slice(&val.to_le_bytes());
+            }
+            push_zeros(&mut b, 6);
+            assert!(decode_raw(&b).is_err());
+        }
+
+        // 5. Invalid BoundarySupportKind tag (99)
+        let mut b = hdr();
+        push_zeros(&mut b, 4); // formulas, constraints, hydraulics, circuits
+        b.extend_from_slice(&1u32.to_le_bytes()); // 1 analytical node
+        b.extend_from_slice(&1u32.to_le_bytes());
+        for _ in 0..3 {
+            b.extend_from_slice(&0.0f64.to_le_bytes());
+        }
+        b.push(99); // bad BoundarySupportKind
+        b.push(0);
+        b.push(0);
+        push_zeros(&mut b, 4);
+        assert!(decode_raw(&b).is_err());
+
+        // 6. Invalid EndReleaseKind tag (99)
+        let mut b = hdr();
+        push_zeros(&mut b, 5); // up to members
+        b.extend_from_slice(&1u32.to_le_bytes()); // 1 member
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.push(0); // physical_element_id
+        b.extend_from_slice(&10u32.to_le_bytes());
+        b.extend_from_slice(&11u32.to_le_bytes());
+        push_s(&mut b, "W12");
+        for _ in 0..4 {
+            b.extend_from_slice(&1.0f64.to_le_bytes());
+        }
+        b.push(99); // bad start_release
+        b.push(0);
+        b.push(0);
+        push_zeros(&mut b, 3);
+        assert!(decode_raw(&b).is_err());
+
+        // 7. Invalid LoadCaseCategory tag (99)
+        let mut b = hdr();
+        push_zeros(&mut b, 6); // up to load_cases
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes());
+        push_s(&mut b, "DL");
+        b.push(99); // bad LoadCaseCategory
+        b.extend_from_slice(&1.2f64.to_le_bytes());
+        push_zeros(&mut b, 2);
+        assert!(decode_raw(&b).is_err());
+
+        // 8. Invalid StructuralLoadKind tag (99)
+        let mut b = hdr();
+        push_zeros(&mut b, 7); // up to structural_loads
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&2u32.to_le_bytes());
+        b.extend_from_slice(&3u32.to_le_bytes());
+        b.push(99); // bad StructuralLoadKind
+        for _ in 0..6 {
+            b.extend_from_slice(&0.0f64.to_le_bytes());
+        }
+        b.push(0);
+        push_zeros(&mut b, 1);
+        assert!(decode_raw(&b).is_err());
+
+        // 9. Invalid PaperSizeSpec tag (99)
+        let mut b = hdr();
+        push_zeros(&mut b, 8); // up to title_blocks
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&2u32.to_le_bytes());
+        push_s(&mut b, "TB");
+        push_s(&mut b, "D");
+        b.push(99); // bad PaperSizeSpec
+        b.extend_from_slice(&914.4f64.to_le_bytes());
+        b.extend_from_slice(&609.6f64.to_le_bytes());
+        for _ in 0..9 {
+            push_s(&mut b, "x");
+        }
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.push(0);
+        assert!(decode_raw(&b).is_err());
     }
 }
