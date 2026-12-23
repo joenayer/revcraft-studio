@@ -12,6 +12,7 @@
 pub mod auth;
 pub mod blob_store;
 pub mod client;
+pub mod phase4;
 pub mod server;
 pub mod sqlite_store;
 
@@ -168,6 +169,8 @@ pub enum WorkshareError {
     Conflicts(Vec<SyncConflict>),
     SnapshotAlreadyExists(String),
     SnapshotNotFound(String),
+    NotFound(String),
+    Conflict(String),
     InvalidInput(String),
     Persistence(String),
 }
@@ -190,6 +193,8 @@ impl fmt::Display for WorkshareError {
             Self::Conflicts(cs) => write!(f, "{} sync conflict(s) require explicit resolution", cs.len()),
             Self::SnapshotAlreadyExists(t) => write!(f, "publish snapshot `{t}` already exists"),
             Self::SnapshotNotFound(t) => write!(f, "publish snapshot `{t}` not found"),
+            Self::NotFound(msg) => write!(f, "not found: {msg}"),
+            Self::Conflict(msg) => write!(f, "conflict: {msg}"),
             Self::InvalidInput(msg) => write!(f, "invalid input: {msg}"),
             Self::Persistence(msg) => write!(f, "persistence error: {msg}"),
         }
@@ -209,6 +214,14 @@ pub struct HostedProject {
     pub elements: BTreeMap<String, ElementRecord>,
     pub history: Vec<RevisionEntry>,
     pub snapshots: BTreeMap<String, PublishSnapshot>,
+    #[serde(default)]
+    pub borrow_requests: BTreeMap<String, phase4::BorrowRequest>,
+    #[serde(default)]
+    pub issues: BTreeMap<String, phase4::CoordinationIssue>,
+    #[serde(default)]
+    pub design_packages: BTreeMap<String, phase4::DesignPackage>,
+    #[serde(default)]
+    pub next_seq: u64,
 }
 
 impl HostedProject {
@@ -367,6 +380,10 @@ impl CentralHub {
                 sha256,
             }],
             snapshots: BTreeMap::new(),
+            borrow_requests: BTreeMap::new(),
+            issues: BTreeMap::new(),
+            design_packages: BTreeMap::new(),
+            next_seq: 0,
         };
         self.projects.insert(id.clone(), project);
         self.persist_or_rollback_project(&id, None)?;
@@ -461,6 +478,13 @@ impl CentralHub {
             return Err(WorkshareError::Unauthorized { user: actor.to_string(), action: "force-relinquish another user's workset" });
         }
         ws.lease = None;
+        for req in proj.borrow_requests.values_mut() {
+            if req.status == phase4::BorrowRequestStatus::Pending && req.workset == workset {
+                req.status = phase4::BorrowRequestStatus::Cancelled;
+                req.resolved_by = Some("system".to_string());
+                req.resolution_note = Some("Workset lease released; borrow directly".to_string());
+            }
+        }
         self.persist_or_rollback_project(project_id, prev)?;
         Ok(())
     }
@@ -1581,5 +1605,721 @@ mod tests {
 
         let _ = ws.close().await;
         server_task.abort();
+    }
+
+    #[test]
+    fn phase4_borrow_requests_relinquish_delta_packets_and_forward_rollback() {
+        use crate::phase4::BorrowRequestStatus;
+
+        let mut hub = CentralHub::new_in_memory();
+        hub.create_project("p4", "Tower Coordination", "alice", 1_000).unwrap();
+        hub.set_member_role("p4", "alice", "bob", Role::Editor).unwrap();
+        hub.set_member_role("p4", "alice", "carol", Role::Editor).unwrap();
+        hub.set_member_role("p4", "alice", "dave", Role::Viewer).unwrap();
+
+        // Requesting unleased workset fails (borrow directly).
+        assert!(matches!(
+            hub.request_workset_borrow("p4", "bob", "Architecture", 300, "Need it", 1_001),
+            Err(WorkshareError::InvalidInput(_))
+        ));
+
+        // Alice borrows Architecture & Structure.
+        hub.borrow_workset("p4", "alice", "Architecture", 1_010, 600).unwrap();
+        hub.borrow_workset("p4", "alice", "Structure", 1_010, 600).unwrap();
+
+        // Bob requests Architecture; duplicate pending rejected; non-owner Carol cannot grant.
+        let br1 = hub.request_workset_borrow("p4", "bob", "Architecture", 400, "Need wall edits", 1_020).unwrap();
+        assert_eq!(br1.status, BorrowRequestStatus::Pending);
+        assert_eq!(br1.owner_at_request, "alice");
+        assert!(matches!(hub.request_workset_borrow("p4", "bob", "Architecture", 400, "Again", 1_021), Err(WorkshareError::Conflict(_))));
+        assert!(matches!(hub.resolve_borrow_request("p4", "carol", &br1.id, true, None, 1_022), Err(WorkshareError::Unauthorized { .. })));
+
+        // Alice grants br1 -> lease atomically transfers to bob.
+        let (granted, lease) = hub.resolve_borrow_request("p4", "alice", &br1.id, true, Some("All yours".into()), 1_030).unwrap();
+        assert_eq!(granted.status, BorrowRequestStatus::Granted);
+        let lease = lease.expect("lease transferred");
+        assert_eq!(lease.owner, "bob");
+        assert_eq!(lease.expires_at_s, 1_430);
+
+        // Carol requests Architecture from Bob, then cancels her own request.
+        let br2 = hub.request_workset_borrow("p4", "carol", "Architecture", 120, "Quick tweak", 1_035).unwrap();
+        let (cancelled, no_lease) = hub.resolve_borrow_request("p4", "carol", &br2.id, false, Some("Never mind".into()), 1_036).unwrap();
+        assert_eq!(cancelled.status, BorrowRequestStatus::Cancelled);
+        assert!(no_lease.is_none());
+
+        // Security check: if requester is downgraded to Viewer before grant, grant fails closed.
+        let br3 = hub.request_workset_borrow("p4", "carol", "Structure", 120, "Beam edits", 1_040).unwrap();
+        hub.set_member_role("p4", "alice", "carol", Role::Viewer).unwrap();
+        assert!(matches!(hub.resolve_borrow_request("p4", "alice", &br3.id, true, None, 1_041), Err(WorkshareError::Unauthorized { .. })));
+
+        // Sync 3 revisions so we can test delta packet compaction and forward rollback.
+        let r1 = hub
+            .sync_delta(
+                "p4",
+                "bob",
+                0,
+                "Add W1 and W2",
+                vec![
+                    DeltaOp::Upsert {
+                        id: "w1".into(),
+                        category: "Wall".into(),
+                        workset: "Architecture".into(),
+                        properties: props(&[("h", json!(3.0))]),
+                    },
+                    DeltaOp::Upsert {
+                        id: "w2".into(),
+                        category: "Wall".into(),
+                        workset: "Architecture".into(),
+                        properties: props(&[("h", json!(3.0))]),
+                    },
+                ],
+                &BTreeMap::new(),
+                1_050,
+            )
+            .unwrap();
+        assert_eq!(r1.new_revision, 1);
+
+        let r2 = hub
+            .sync_delta(
+                "p4",
+                "bob",
+                1,
+                "Update W1, delete W2",
+                vec![
+                    DeltaOp::Upsert {
+                        id: "w1".into(),
+                        category: "Wall".into(),
+                        workset: "Architecture".into(),
+                        properties: props(&[("h", json!(4.2))]),
+                    },
+                    DeltaOp::Delete { id: "w2".into() },
+                ],
+                &BTreeMap::new(),
+                1_060,
+            )
+            .unwrap();
+        assert_eq!(r2.new_revision, 2);
+
+        // Delta sync packet from rev 0 -> 2 compacts W1 to final Upsert (h=4.2) and W2 to Delete.
+        let pkt = hub.pull_delta_since("p4", "alice", 0).unwrap();
+        assert_eq!(pkt.from_revision, 0);
+        assert_eq!(pkt.to_revision, 2);
+        assert_eq!(pkt.revisions.len(), 2);
+        assert_eq!(pkt.compacted_ops.len(), 2);
+        assert_eq!(pkt.changed_worksets, vec!["Architecture".to_string()]);
+        assert_eq!(pkt.model_sha256, r2.sha256);
+
+        // Reconstruct rev 1 and verify SHA-256 matches r1.sha256 exactly.
+        let (rev1_elems, rev1_sha) = hub.reconstruct_model_at_revision("p4", "alice", 1).unwrap();
+        assert_eq!(rev1_elems.len(), 2);
+        assert_eq!(rev1_sha, r1.sha256);
+
+        // Restore to rev 1 is blocked while Bob holds an active Architecture lease.
+        assert!(matches!(
+            hub.restore_revision("p4", "alice", 1, "Revert accidental delete", 1_070),
+            Err(WorkshareError::WorksetLocked { .. })
+        ));
+
+        // Bob relinquishes all his worksets; Alice can now perform forward rollback to rev 1 -> creates rev 3.
+        let rel = hub.relinquish_all_mine("p4", "bob").unwrap();
+        assert_eq!(rel, vec!["Architecture".to_string()]);
+        let r3 = hub.restore_revision("p4", "alice", 1, "Revert accidental delete", 1_075).unwrap();
+        assert_eq!(r3.new_revision, 3);
+        assert_eq!(r3.applied_ops, 2);
+        let (live_rev, live_elems) = hub.read_live_model("p4", "alice").unwrap();
+        assert_eq!(live_rev, 3);
+        assert_eq!(r3.sha256, compute_elements_sha256(live_elems).unwrap());
+        assert_eq!(live_elems.len(), rev1_elems.len());
+        for (id, orig) in &rev1_elems {
+            let restored = &live_elems[id];
+            assert_eq!(restored.category, orig.category);
+            assert_eq!(restored.workset, orig.workset);
+            assert_eq!(restored.properties, orig.properties);
+        }
+    }
+
+    #[test]
+    fn phase4_bcf_issues_3d_aabb_clash_detection_and_design_packages() {
+        use crate::phase4::{
+            ClashCheckInput, CreateIssueInput, IssueKind, IssuePriority, IssueStatus, IssueViewpoint, SharePackageInput,
+            TransitionIssueInput,
+        };
+
+        let mut hub = CentralHub::new_in_memory();
+        hub.create_project("p4c", "Hospital MEP", "admin", 2_000).unwrap();
+        hub.set_member_role("p4c", "admin", "mep_eng", Role::Editor).unwrap();
+        hub.set_member_role("p4c", "admin", "reviewer", Role::Reviewer).unwrap();
+        hub.set_member_role("p4c", "admin", "viewer", Role::Viewer).unwrap();
+
+        // Sync clashing structural beam (Structure) and supply duct (MEP), plus non-clashing wall (Architecture).
+        hub.sync_delta(
+            "p4c",
+            "mep_eng",
+            0,
+            "Add structural beam, MEP duct, and arch wall",
+            vec![
+                DeltaOp::Upsert {
+                    id: "beam-1".into(),
+                    category: "StructuralFraming".into(),
+                    workset: "Structure".into(),
+                    properties: props(&[("bbox_min", json!([0.0, 0.0, 3.0])), ("bbox_max", json!([6.0, 0.4, 3.6]))]),
+                },
+                DeltaOp::Upsert {
+                    id: "duct-1".into(),
+                    category: "Duct".into(),
+                    workset: "MEP".into(),
+                    properties: props(&[("bbox_min", json!([2.0, -0.5, 3.2])), ("bbox_max", json!([2.6, 1.5, 3.5]))]),
+                },
+                DeltaOp::Upsert {
+                    id: "wall-1".into(),
+                    category: "Wall".into(),
+                    workset: "Architecture".into(),
+                    properties: props(&[("bbox_min", json!([10.0, 10.0, 0.0])), ("bbox_max", json!([15.0, 10.2, 3.0]))]),
+                },
+            ],
+            &BTreeMap::new(),
+            2_010,
+        )
+        .unwrap();
+
+        // Automated 3D AABB clash check detects beam-1 vs duct-1 and auto-creates 1 issue with viewpoint.
+        let clash_in = ClashCheckInput {
+            workset_a: Some("Structure".into()),
+            workset_b: Some("MEP".into()),
+            tolerance_m: 0.0,
+            auto_create_issues: true,
+        };
+        let clashes = hub.run_clash_check("p4c", "reviewer", &clash_in, 2_020).unwrap();
+        assert_eq!(clashes.len(), 1);
+        assert_eq!(clashes[0].element_a, "beam-1");
+        assert_eq!(clashes[0].element_b, "duct-1");
+        assert!((clashes[0].overlap_volume_m3 - (0.6 * 0.4 * 0.3)).abs() < 1e-9);
+        let clash_issue_id = clashes[0].issue_id.clone().expect("clash issue created");
+
+        // Re-running clash check deduplicates against the open clash issue (no duplicate created).
+        let clashes_again = hub.run_clash_check("p4c", "reviewer", &clash_in, 2_025).unwrap();
+        assert_eq!(clashes_again[0].issue_id.as_deref(), Some(clash_issue_id.as_str()));
+        assert_eq!(hub.list_issues("p4c", "reviewer", None).unwrap().len(), 1);
+
+        // Reviewer can create manual BCF issue with viewpoint; Viewer is blocked.
+        let manual_input = CreateIssueInput {
+            title: "Verify fire damper clearance".into(),
+            description: "Check rated shaft penetration".into(),
+            kind: IssueKind::Rfi,
+            priority: IssuePriority::Medium,
+            assignee: Some("mep_eng".into()),
+            due_date: Some("2026-12-31".into()),
+            element_ids: vec!["duct-1".into()],
+            viewpoint: Some(IssueViewpoint {
+                camera_position_m: [5.0, -2.0, 4.0],
+                camera_target_m: [2.3, 0.2, 3.35],
+                camera_up: [0.0, 0.0, 1.0],
+                section_box_min_m: Some([0.0, -1.0, 2.0]),
+                section_box_max_m: Some([4.0, 2.0, 4.5]),
+            }),
+        };
+        assert!(matches!(hub.create_issue("p4c", "viewer", manual_input.clone(), 2_030), Err(WorkshareError::Unauthorized { .. })));
+        let rfi = hub.create_issue("p4c", "reviewer", manual_input, 2_030).unwrap();
+        let cmt = hub.add_issue_comment("p4c", "mep_eng", &rfi.id, "Lowering duct by 450mm", 2_035).unwrap();
+        assert_eq!(cmt.author, "mep_eng");
+
+        // Valid transitions: Open -> InProgress -> Resolved -> Closed -> Open; Closed -> Resolved rejected.
+        hub.transition_issue(
+            "p4c",
+            "mep_eng",
+            &rfi.id,
+            TransitionIssueInput { status: IssueStatus::InProgress, assignee: None, note: None },
+            2_040,
+        )
+        .unwrap();
+        hub.transition_issue(
+            "p4c",
+            "mep_eng",
+            &rfi.id,
+            TransitionIssueInput { status: IssueStatus::Resolved, assignee: None, note: Some("Fixed".into()) },
+            2_045,
+        )
+        .unwrap();
+        hub.transition_issue(
+            "p4c",
+            "reviewer",
+            &rfi.id,
+            TransitionIssueInput { status: IssueStatus::Closed, assignee: None, note: None },
+            2_050,
+        )
+        .unwrap();
+        assert!(matches!(
+            hub.transition_issue(
+                "p4c",
+                "mep_eng",
+                &rfi.id,
+                TransitionIssueInput { status: IssueStatus::Resolved, assignee: None, note: None },
+                2_055,
+            ),
+            Err(WorkshareError::Conflict(_))
+        ));
+
+        // Adversarial validation checks: bad date, NaN viewpoint, invalid clash tolerance.
+        let mut bad = CreateIssueInput {
+            title: "Bad date".into(),
+            description: String::new(),
+            kind: IssueKind::Design,
+            priority: IssuePriority::Low,
+            assignee: None,
+            due_date: Some("2026-02-30".into()),
+            element_ids: Vec::new(),
+            viewpoint: None,
+        };
+        assert!(matches!(hub.create_issue("p4c", "reviewer", bad.clone(), 2_060), Err(WorkshareError::InvalidInput(_))));
+        bad.due_date = None;
+        bad.viewpoint = Some(IssueViewpoint {
+            camera_position_m: [f64::NAN, 0.0, 0.0],
+            camera_target_m: [1.0, 0.0, 0.0],
+            camera_up: [0.0, 0.0, 1.0],
+            section_box_min_m: None,
+            section_box_max_m: None,
+        });
+        assert!(matches!(hub.create_issue("p4c", "reviewer", bad, 2_060), Err(WorkshareError::InvalidInput(_))));
+        assert!(matches!(
+            hub.run_clash_check(
+                "p4c",
+                "reviewer",
+                &ClashCheckInput { workset_a: None, workset_b: None, tolerance_m: -0.1, auto_create_issues: false },
+                2_060,
+            ),
+            Err(WorkshareError::InvalidInput(_))
+        ));
+
+        // Design Collaboration Packages: Admin shares from snapshot, Editor consumes, Viewer can list, duplicate rejected.
+        let snap = hub.publish_snapshot("p4c", "admin", "DD-75", "Coordination freeze", 2_070).unwrap();
+        let pkg = hub
+            .share_design_package(
+                "p4c",
+                "admin",
+                SharePackageInput {
+                    name: "MEP Package 01".into(),
+                    snapshot_tag: "DD-75".into(),
+                    worksets: vec!["MEP".into()],
+                    notes: "Ready for arch link".into(),
+                },
+                2_075,
+            )
+            .unwrap();
+        assert_eq!(pkg.snapshot_sha256, snap.sha256);
+        assert!(matches!(hub.consume_design_package("p4c", "viewer", &pkg.id, "Try", 2_080), Err(WorkshareError::Unauthorized { .. })));
+        let consumed = hub.consume_design_package("p4c", "mep_eng", &pkg.id, "Linked into arch host", 2_080).unwrap();
+        assert_eq!(consumed.consumptions.len(), 1);
+        assert!(matches!(hub.consume_design_package("p4c", "mep_eng", &pkg.id, "Duplicate", 2_081), Err(WorkshareError::Conflict(_))));
+        assert_eq!(hub.list_design_packages("p4c", "viewer").unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn phase4_http_ws_and_client_end_to_end() {
+        use crate::auth::AuthConfig;
+        use crate::client::WorkshareClient;
+        use crate::phase4::{BorrowRequestStatus, CreateIssueInput, IssueKind, IssuePriority, IssueStatus};
+        use crate::server::{WorkshareServerState, build_router};
+        use crate::sqlite_store::SqliteWorkshareStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteWorkshareStore::open(dir.path().join("p4_e2e.sqlite")).unwrap();
+        let auth = AuthConfig::new("phase4-super-secret-jwt-key-minimum-32-bytes!!").unwrap();
+        let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let alice_jwt = auth.issue_jwt("alice", 3600, now_s, None).unwrap();
+        let bob_jwt = auth.issue_jwt("bob", 3600, now_s, None).unwrap();
+        let rev_jwt = auth.issue_jwt("reviewer", 3600, now_s, None).unwrap();
+
+        let state = WorkshareServerState::new(store, auth);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            axum::serve(listener, build_router(state)).await.unwrap();
+        });
+        let base_url = format!("http://{addr}");
+
+        let alice = WorkshareClient::new(&base_url, &alice_jwt).unwrap();
+        let bob = WorkshareClient::new(&base_url, &bob_jwt).unwrap();
+        let reviewer = WorkshareClient::new(&base_url, &rev_jwt).unwrap();
+
+        alice.create_project("p4http", "Clinic BIM", &[]).await.unwrap();
+        alice.set_member_role("p4http", "bob", Role::Editor).await.unwrap();
+        alice.set_member_role("p4http", "reviewer", Role::Reviewer).await.unwrap();
+
+        let mut ws = reviewer.subscribe_events("p4http").await.unwrap();
+
+        // Borrow -> Request -> Grant over HTTP + verify WS event stream.
+        alice.borrow_workset("p4http", "Architecture", 600).await.unwrap();
+        let _ = ws.next_event().await.unwrap().unwrap(); // workset_borrowed
+
+        let br = bob.request_workset_borrow("p4http", "Architecture", 300, "Need curtain wall").await.unwrap();
+        assert_eq!(br.status, BorrowRequestStatus::Pending);
+        let ev_req = ws.next_event().await.unwrap().unwrap();
+        assert_eq!(ev_req.event_type, "borrow_request_created");
+        assert_eq!(alice.list_borrow_requests("p4http", true).await.unwrap().len(), 1);
+
+        let (resolved, lease) = alice.resolve_borrow_request("p4http", &br.id, true, Some("Granted")).await.unwrap();
+        assert_eq!(resolved.status, BorrowRequestStatus::Granted);
+        assert_eq!(lease.unwrap().owner, "bob");
+        let ev_res = ws.next_event().await.unwrap().unwrap();
+        assert_eq!(ev_res.event_type, "borrow_request_resolved");
+
+        // Sync clashing elements, pull delta, run clash check, create/comment/transition issue, publish & share/consume package, relinquish & restore.
+        let s1 = bob
+            .sync_delta(
+                "p4http",
+                0,
+                vec![
+                    DeltaOp::Upsert {
+                        id: "col-1".into(),
+                        category: "StructuralColumn".into(),
+                        workset: "Structure".into(),
+                        properties: props(&[("bbox_min", json!([1.0, 1.0, 0.0])), ("bbox_max", json!([1.5, 1.5, 4.0]))]),
+                    },
+                    DeltaOp::Upsert {
+                        id: "pipe-1".into(),
+                        category: "Pipe".into(),
+                        workset: "MEP".into(),
+                        properties: props(&[("bbox_min", json!([1.2, 0.0, 2.5])), ("bbox_max", json!([1.4, 3.0, 2.7]))]),
+                    },
+                ],
+                BTreeMap::new(),
+                "Place column and pipe",
+            )
+            .await
+            .unwrap();
+        assert_eq!(s1.new_revision, 1);
+
+        let delta = reviewer.pull_delta_since("p4http", 0).await.unwrap();
+        assert_eq!(delta.to_revision, 1);
+        assert_eq!(delta.compacted_ops.len(), 2);
+        assert_eq!(reviewer.list_revisions("p4http", Some(0), 10).await.unwrap().len(), 1);
+
+        let clashes = reviewer.run_clash_check("p4http", Some("Structure"), Some("MEP"), 0.0, true).await.unwrap();
+        assert_eq!(clashes.len(), 1);
+        assert!(clashes[0].issue_id.is_some());
+
+        let issue = reviewer
+            .create_issue(
+                "p4http",
+                &CreateIssueInput {
+                    title: "Reroute pipe around column".into(),
+                    description: "Offset +300mm X".into(),
+                    kind: IssueKind::Clash,
+                    priority: IssuePriority::Critical,
+                    assignee: Some("bob".into()),
+                    due_date: Some("2026-12-30".into()),
+                    element_ids: vec!["col-1".into(), "pipe-1".into()],
+                    viewpoint: None,
+                },
+            )
+            .await
+            .unwrap();
+        let _ = bob.add_issue_comment("p4http", &issue.id, "On it").await.unwrap();
+        let closed = bob.transition_issue("p4http", &issue.id, IssueStatus::Resolved, None, Some("Rerouted")).await.unwrap();
+        assert_eq!(closed.status, IssueStatus::Resolved);
+        assert_eq!(reviewer.list_issues("p4http", Some(IssueStatus::Resolved)).await.unwrap().len(), 1);
+
+        alice.publish_snapshot("p4http", "CD-50", "50% CD").await.unwrap();
+        let pkg = alice.share_design_package("p4http", "Struct+MEP CD-50", "CD-50", &["Structure", "MEP"], "Coordinated").await.unwrap();
+        let consumed = bob.consume_design_package("p4http", &pkg.id, "Consumed").await.unwrap();
+        assert_eq!(consumed.consumptions.len(), 1);
+        assert_eq!(reviewer.list_design_packages("p4http").await.unwrap().len(), 1);
+
+        let relinquished = bob.relinquish_all_mine("p4http").await.unwrap();
+        assert_eq!(relinquished, vec!["Architecture".to_string()]);
+        let restored = alice.restore_revision("p4http", 0, "Reset sandbox").await.unwrap();
+        assert_eq!(restored.new_revision, 2);
+
+        // Verify typed 403 / 404 / 409 error decoding on Phase 4 endpoints.
+        assert!(matches!(bob.restore_revision("p4http", 99, "Non-admin").await, Err(WorkshareError::Unauthorized { .. })));
+        assert!(matches!(bob.consume_design_package("p4http", &pkg.id, "Dup").await, Err(WorkshareError::Conflict(_))));
+        assert!(matches!(bob.add_issue_comment("p4http", "ISS-9999", "Missing").await, Err(WorkshareError::NotFound(_))));
+
+        let _ = ws.close().await;
+        server_task.abort();
+    }
+
+    #[test]
+    fn phase4_round1_invariants_rbac_replay_and_sqlite_restart() {
+        use crate::phase4::{BorrowRequestStatus, ClashCheckInput, CreateIssueInput, IssueKind, IssuePriority, SharePackageInput};
+        use crate::sqlite_store::SqliteWorkshareStore;
+
+        let mut hub = CentralHub::new_in_memory();
+        hub.create_project("p4inv", "Tower", "admin", 1_000).unwrap();
+        hub.set_member_role("p4inv", "admin", "editor", Role::Editor).unwrap();
+        hub.set_member_role("p4inv", "admin", "reviewer", Role::Reviewer).unwrap();
+        hub.set_member_role("p4inv", "admin", "viewer", Role::Viewer).unwrap();
+
+        // Rev 1: add w1 (Architecture) and w2 (Architecture).
+        hub.sync_delta(
+            "p4inv",
+            "editor",
+            0,
+            "Init walls",
+            vec![
+                DeltaOp::Upsert {
+                    id: "w1".into(),
+                    category: "Wall".into(),
+                    workset: "Architecture".into(),
+                    properties: props(&[("h", json!(3.0))]),
+                },
+                DeltaOp::Upsert {
+                    id: "w2".into(),
+                    category: "Wall".into(),
+                    workset: "Architecture".into(),
+                    properties: props(&[("h", json!(3.0))]),
+                },
+            ],
+            &BTreeMap::new(),
+            1_010,
+        )
+        .unwrap();
+
+        // Rev 2: delete pre-existing w2 (leave w1 unchanged).
+        hub.sync_delta("p4inv", "editor", 1, "Delete w2", vec![DeltaOp::Delete { id: "w2".into() }], &BTreeMap::new(), 1_020).unwrap();
+        // pull_delta_since(1) MUST include "Architecture" in changed_worksets for pre-existing delete.
+        let del_pkt = hub.pull_delta_since("p4inv", "editor", 1).unwrap();
+        assert_eq!(del_pkt.changed_worksets, vec!["Architecture".to_string()]);
+
+        // Rev 3: move w1 across worksets (Architecture -> Structure).
+        hub.sync_delta(
+            "p4inv",
+            "editor",
+            2,
+            "Move w1 to Structure",
+            vec![DeltaOp::Upsert {
+                id: "w1".into(),
+                category: "Wall".into(),
+                workset: "Structure".into(),
+                properties: props(&[("h", json!(3.0))]),
+            }],
+            &BTreeMap::new(),
+            1_030,
+        )
+        .unwrap();
+        let move_pkt = hub.pull_delta_since("p4inv", "editor", 2).unwrap();
+        assert_eq!(move_pkt.changed_worksets, vec!["Architecture".to_string(), "Structure".to_string()]);
+
+        // RBAC ordering: Editor/Reviewer/Viewer MUST receive Unauthorized on restore_revision even
+        // when target_revision is out of range (never leaking InvalidBaseRevision).
+        for user in ["editor", "reviewer", "viewer"] {
+            assert!(matches!(hub.restore_revision("p4inv", user, 999, "Unauthorized", 1_035), Err(WorkshareError::Unauthorized { .. })));
+        }
+
+        // Rev 4: Admin restores Rev 2 (w1 unchanged in rev 2 vs rev 1, wait: rev 2 had w1 in Architecture).
+        // Let's restore Rev 1 (w1 in Architecture, w2 restored) -> rev 4, then Rev 5 adds w3, then
+        // restore Rev 4 -> rev 6 where w1 and w2 are UNCHANGED!
+        let r4 = hub.restore_revision("p4inv", "admin", 1, "Restore rev 1", 1_040).unwrap();
+        assert_eq!(r4.new_revision, 4);
+        let (_, r4_sha) = hub.reconstruct_model_at_revision("p4inv", "admin", 4).unwrap();
+        assert_eq!(r4_sha, r4.sha256);
+
+        hub.sync_delta(
+            "p4inv",
+            "editor",
+            4,
+            "Add temp w3",
+            vec![DeltaOp::Upsert {
+                id: "w3".into(),
+                category: "Wall".into(),
+                workset: "Architecture".into(),
+                properties: props(&[("h", json!(2.5))]),
+            }],
+            &BTreeMap::new(),
+            1_050,
+        )
+        .unwrap();
+        // Rev 6 restores Rev 4: w3 deleted, w1 & w2 unchanged -> SHA-256 replay MUST pass!
+        let r6 = hub.restore_revision("p4inv", "admin", 4, "Drop w3", 1_060).unwrap();
+        assert_eq!(r6.new_revision, 6);
+        let (r6_elems, r6_sha) = hub.reconstruct_model_at_revision("p4inv", "admin", 6).unwrap();
+        assert_eq!(r6_sha, r6.sha256);
+        assert_eq!(r6_elems.len(), 2);
+
+        // Out-of-range reconstruction returns InvalidBaseRevision.
+        assert!(matches!(
+            hub.reconstruct_model_at_revision("p4inv", "admin", 99),
+            Err(WorkshareError::InvalidBaseRevision { base: 99, current: 6 })
+        ));
+
+        // Tampering with historical RevisionEntry.sha256 fails closed with Persistence error.
+        let mut tampered_proj = hub.export_project("p4inv").unwrap().clone();
+        tampered_proj.history.iter_mut().find(|r| r.revision == 1).unwrap().sha256 =
+            "0000000000000000000000000000000000000000000000000000000000000000".to_string();
+        let mut tampered_hub = CentralHub::new_in_memory();
+        tampered_hub.import_project(tampered_proj);
+        assert!(matches!(tampered_hub.reconstruct_model_at_revision("p4inv", "admin", 1), Err(WorkshareError::Persistence(_))));
+
+        // Stale borrow request auto-cancellation on lease release + Conflict on grant when expired +
+        // demoted requester self-cancel.
+        hub.borrow_workset("p4inv", "admin", "Architecture", 1_100, 100).unwrap();
+        let br1 = hub.request_workset_borrow("p4inv", "editor", "Architecture", 60, "Need it", 1_110).unwrap();
+        // If lease expires (now_s = 1_250), Admin cannot grant because there is no active lease to transfer.
+        assert!(matches!(hub.resolve_borrow_request("p4inv", "admin", &br1.id, true, None, 1_250), Err(WorkshareError::Conflict(_))));
+        // Demoted requester can still self-cancel their own pending request.
+        hub.set_member_role("p4inv", "admin", "editor", Role::Reviewer).unwrap();
+        let (cancelled, lease) = hub.resolve_borrow_request("p4inv", "editor", &br1.id, false, Some("Never mind".into()), 1_260).unwrap();
+        assert_eq!(cancelled.status, BorrowRequestStatus::Cancelled);
+        assert!(lease.is_none());
+        hub.set_member_role("p4inv", "admin", "editor", Role::Editor).unwrap();
+
+        // Releasing a workset auto-cancels pending borrow requests on that workset.
+        hub.borrow_workset("p4inv", "admin", "Architecture", 1_300, 100).unwrap();
+        let br2 = hub.request_workset_borrow("p4inv", "editor", "Architecture", 60, "Need again", 1_310).unwrap();
+        hub.release_workset("p4inv", "admin", "Architecture", false).unwrap();
+        let all_reqs = hub.list_borrow_requests("p4inv", "admin", false).unwrap();
+        assert_eq!(all_reqs.iter().find(|r| r.id == br2.id).unwrap().status, BorrowRequestStatus::Cancelled);
+
+        // Positive clash tolerance (clearance) + symmetric overlap + Windows \r\n text + malformed AABB skipped.
+        hub.sync_delta(
+            "p4inv",
+            "editor",
+            6,
+            "Add near-miss boxes and malformed box",
+            vec![
+                DeltaOp::Upsert {
+                    id: "b1".into(),
+                    category: "Beam".into(),
+                    workset: "Structure".into(),
+                    properties: props(&[("bbox_min", json!([0.0, 0.0, 0.0])), ("bbox_max", json!([1.0, 1.0, 1.0]))]),
+                },
+                DeltaOp::Upsert {
+                    id: "d1".into(),
+                    category: "Duct".into(),
+                    workset: "MEP".into(),
+                    properties: props(&[("bbox_min", json!([1.1, 0.0, 0.0])), ("bbox_max", json!([2.0, 1.0, 1.0]))]),
+                },
+                DeltaOp::Upsert {
+                    id: "bad".into(),
+                    category: "Pipe".into(),
+                    workset: "MEP".into(),
+                    properties: props(&[("bbox_min", json!([5.0, 5.0, 5.0])), ("bbox_max", json!([1.0, 1.0, 1.0]))]),
+                },
+            ],
+            &BTreeMap::new(),
+            1_320,
+        )
+        .unwrap();
+        // Zero tolerance -> 0 clashes (0.1 m gap).
+        let zero_tol = hub
+            .run_clash_check(
+                "p4inv",
+                "reviewer",
+                &ClashCheckInput {
+                    workset_a: Some("Structure".into()),
+                    workset_b: Some("MEP".into()),
+                    tolerance_m: 0.0,
+                    auto_create_issues: false,
+                },
+                1_325,
+            )
+            .unwrap();
+        assert!(zero_tol.is_empty());
+        // 0.2 m clearance tolerance -> 1 symmetric clash centered at x = 1.05.
+        let pos_tol = hub
+            .run_clash_check(
+                "p4inv",
+                "reviewer",
+                &ClashCheckInput {
+                    workset_a: Some("Structure".into()),
+                    workset_b: Some("MEP".into()),
+                    tolerance_m: 0.2,
+                    auto_create_issues: false,
+                },
+                1_326,
+            )
+            .unwrap();
+        assert_eq!(pos_tol.len(), 1);
+        assert!((pos_tol[0].centroid_m[0] - 1.05).abs() < 1e-6);
+
+        // Windows CRLF in issue description is accepted and normalized.
+        let crlf_issue = hub
+            .create_issue(
+                "p4inv",
+                "reviewer",
+                CreateIssueInput {
+                    title: "CRLF check".into(),
+                    description: "Line 1\r\nLine 2".into(),
+                    kind: IssueKind::Rfi,
+                    priority: IssuePriority::Low,
+                    assignee: None,
+                    due_date: None,
+                    element_ids: vec![],
+                    viewpoint: None,
+                },
+                1_330,
+            )
+            .unwrap();
+        assert_eq!(crlf_issue.description, "Line 1\nLine 2");
+
+        // SQLite persistence across drop + reopen (Phase 4 entities + monotonic next_seq).
+        let dir = std::env::temp_dir().join(format!("revcraft_p4_restart_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("workshare.db");
+        {
+            let store = SqliteWorkshareStore::open(&db_path).unwrap();
+            store.create_project("psq", "SQLite Restart", "admin", &[], 2_000).unwrap();
+            store.set_member_role("psq", "admin", "bob", Role::Editor, 2_001).unwrap();
+            store.borrow_workset("psq", "admin", "Architecture", 2_002, 600).unwrap();
+            let _ = store.request_workset_borrow("psq", "bob", "Architecture", 300, "Pls".into(), 2_003).unwrap();
+            let _ = store
+                .create_issue(
+                    "psq",
+                    "admin",
+                    CreateIssueInput {
+                        title: "Persisted issue".into(),
+                        description: "Survives restart".into(),
+                        kind: IssueKind::Design,
+                        priority: IssuePriority::Medium,
+                        assignee: None,
+                        due_date: None,
+                        element_ids: vec![],
+                        viewpoint: None,
+                    },
+                    2_004,
+                )
+                .unwrap();
+            store.publish_snapshot("psq", "admin", "S1", "Snap 1", 2_005).unwrap();
+            let _ = store
+                .share_design_package(
+                    "psq",
+                    "admin",
+                    SharePackageInput {
+                        name: "Pkg1".into(),
+                        snapshot_tag: "S1".into(),
+                        worksets: vec!["Architecture".into()],
+                        notes: "".into(),
+                    },
+                    2_006,
+                )
+                .unwrap();
+        }
+        // Reopen fresh SQLite connection and verify all Phase 4 records + monotonic IDs.
+        {
+            let store = SqliteWorkshareStore::open(&db_path).unwrap();
+            assert_eq!(store.list_borrow_requests("psq", "admin", false).unwrap().len(), 1);
+            let issues = store.list_issues("psq", "admin", None).unwrap();
+            assert_eq!(issues.len(), 1);
+            assert_eq!(store.list_design_packages("psq", "admin").unwrap().len(), 1);
+            let next_issue = store
+                .create_issue(
+                    "psq",
+                    "admin",
+                    CreateIssueInput {
+                        title: "Second issue".into(),
+                        description: "No ID collision".into(),
+                        kind: IssueKind::Design,
+                        priority: IssuePriority::Low,
+                        assignee: None,
+                        due_date: None,
+                        element_ids: vec![],
+                        viewpoint: None,
+                    },
+                    2_010,
+                )
+                .unwrap();
+            assert_ne!(next_issue.id, issues[0].id);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

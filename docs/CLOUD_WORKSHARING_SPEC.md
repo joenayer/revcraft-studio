@@ -2,7 +2,7 @@
 
 **Repository:** `joenayer/revcraft-studio` (Private & Proprietary)  
 **Crate:** `proprietary/revcraft-cloud-workshare`  
-**Status:** Phase 1, Phase 2 & Phase 3 Core Implemented & Verified (Multi-User Concurrency, Workset Locks, Conflict Resolution, Publish Snapshots, RBAC, SQLite WAL Multi-Process Store, HTTP/WebSocket Sync Server with HS256 JWT & Hashed API Keys, Content-Addressed SHA-256 Snapshot Blob Store, Async `WorkshareClient`, and Standalone `revcraft-cloud-server` Binary)
+**Status:** Phase 1–4 Implemented & Verified (Multi-User Concurrency, Workset Locks & Interactive Borrow Requests / Relinquish-All-Mine, Incremental Delta Sync Packets, Conflict Resolution, BCF-Compatible Coordination Issues & Automated 3D AABB Clash Detection, Point-in-Time Revision Reconstruction & Forward Rollback, Design Collaboration Packages, Publish Snapshots, RBAC, SQLite WAL Multi-Process Store, HTTP/WebSocket Sync Server with HS256 JWT & Hashed API Keys, Content-Addressed SHA-256 Snapshot Blob Store, Async `WorkshareClient`, and Standalone `revcraft-cloud-server` Binary)
 
 ---
 
@@ -45,5 +45,13 @@
 - **Content-Addressed Snapshot Blob Store** (`src/blob_store.rs`): SHA-256 sharded disk store (`<root>/<2-hex>/<64-hex>.json`) with atomic write-sync-rename, symlink/path-traversal rejection, 32 MiB cap, verify-on-read tamper detection, and `GET /v1/projects/{id}/snapshots/{tag}/blob` with `ETag` & `X-Revcraft-Blob-Sha256`.
 - **Async Sync Client** (`src/client.rs`): `WorkshareClient` over HTTP/1.1 (`hyper`) + WebSocket (`tokio-tungstenite`) with `Authorization: Bearer`, 15s timeouts, 32 MiB response caps, typed `WorkshareError` decoding, and client-side SHA-256 verification on snapshot blob downloads.
 
-### Phase 4 — BIMCraft Desktop/CLI Integration & Enterprise Audit
+### Phase 4 — Interactive Borrowing, Delta Sync Packets, BCF Issues & Clash Detection, Forward Rollback & Design Packages (Completed)
+- **Interactive Borrowing Requests & Relinquish All Mine (`src/phase4.rs`)**: `BorrowRequest` lifecycle (`Pending` -> `Granted` with atomic workset lease transfer & requester RBAC re-check, `Denied`, or requester `Cancelled`), plus atomic `relinquish_all_mine` ("Relinquish All Mine").
+- **Incremental Delta Sync Packets**: `pull_delta_since(project_id, actor, since_revision)` returning `DeltaSyncPacket` with revision history slice, deterministic compacted net `DeltaOp`s, touched worksets, and live SHA-256 digest.
+- **BCF-Compatible Coordination Issues & Automated 3D AABB Clash Detection**: `CoordinationIssue` (`Clash`/`Design`/`Constructability`/`Rfi`/`Safety`, `Open`/`InProgress`/`Resolved`/`Closed` state machine, pinned 3D `IssueViewpoint` with finite camera/section-box validation, threaded `IssueComment`s, `Reviewer` create/comment RBAC) and `run_clash_check` (cross-workset 3D AABB overlap volume & centroid with configurable clearance tolerance and fingerprint-deduplicated auto-issue creation).
+- **Model Version History, Point-in-Time Reconstruction & Forward Rollback**: `list_revisions`, `reconstruct_model_at_revision` (fail-closed SHA-256 verification), and admin-only `restore_revision` (blocked on active leases held by others; appends a new forward immutable revision rather than rewriting history).
+- **Design Collaboration Packages**: `share_design_package` (`Admin`, frozen to a `PublishSnapshot` SHA-256 and discipline worksets), `consume_design_package` (`Editor`/`Admin`, deduplicated per consumer), and `list_design_packages` (all project members including `Viewer`).
+- **Full Stack Wiring**: Delegated inside `SqliteWorkshareStore` `BEGIN IMMEDIATE` transactions with audit events, exposed on Axum `/v1/projects/{id}/...` HTTP routes with real-time WebSocket event broadcasts, and wrapped with typed async methods on `WorkshareClient`.
+
+### Phase 5 — BIMCraft Desktop/CLI Integration & Enterprise Audit
 - `revcraft-cloud` CLI / plugin commands (`cloud_init`, `cloud_sync`, `cloud_borrow`, `cloud_relinquish`, `cloud_publish`, `cloud_history`), optional `.bimc` / `.rvt` artifact attachment on published snapshots, cross-project linked models, webhook notifications, and signed tamper-evident audit trails.

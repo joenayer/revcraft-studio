@@ -11,9 +11,13 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+use crate::phase4::{
+    BorrowRequest, ClashCheckInput, ClashFinding, CoordinationIssue, CreateIssueInput, DeltaSyncPacket, DesignPackage, IssueComment,
+    IssueStatus, SharePackageInput, TransitionIssueInput,
+};
 use crate::{
-    CentralHub, ConflictResolution, DeltaOp, ElementRecord, HostedProject, PublishSnapshot, Role, SnapshotDiff, SyncOutcome, WorksetLease,
-    WorkshareError,
+    CentralHub, ConflictResolution, DeltaOp, ElementRecord, HostedProject, PublishSnapshot, RevisionEntry, Role, SnapshotDiff, SyncOutcome,
+    WorksetLease, WorkshareError,
 };
 
 #[derive(Debug, Clone)]
@@ -368,5 +372,205 @@ impl SqliteWorkshareStore {
             out.push(row.map_err(|e| WorkshareError::Persistence(format!("read audit row failed: {e}")))?);
         }
         Ok(out)
+    }
+
+    // ---- Phase 4: Borrowing Requests, Delta Packets, Clash/Issues, Rollback & Design Packages ----
+
+    pub fn request_workset_borrow(
+        &self,
+        project_id: &str,
+        actor: &str,
+        workset: &str,
+        requested_lease_ttl_s: u64,
+        message: String,
+        now_s: u64,
+    ) -> Result<BorrowRequest, WorkshareError> {
+        self.mutate_project(project_id, actor, "borrow_request_created", now_s, |hub| {
+            let req = hub.request_workset_borrow(project_id, actor, workset, requested_lease_ttl_s, message, now_s)?;
+            let detail = format!("id={} workset={}", req.id, req.workset);
+            Ok((req, detail))
+        })
+    }
+
+    pub fn resolve_borrow_request(
+        &self,
+        project_id: &str,
+        actor: &str,
+        request_id: &str,
+        grant: bool,
+        note: Option<String>,
+        now_s: u64,
+    ) -> Result<(BorrowRequest, Option<WorksetLease>), WorkshareError> {
+        self.mutate_project(project_id, actor, "borrow_request_resolved", now_s, |hub| {
+            let (req, lease) = hub.resolve_borrow_request(project_id, actor, request_id, grant, note, now_s)?;
+            let detail = format!("id={} status={:?}", req.id, req.status);
+            Ok(((req, lease), detail))
+        })
+    }
+
+    pub fn list_borrow_requests(&self, project_id: &str, actor: &str, pending_only: bool) -> Result<Vec<BorrowRequest>, WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        hub.list_borrow_requests(project_id, actor, pending_only)
+    }
+
+    pub fn relinquish_all_mine(&self, project_id: &str, actor: &str, now_s: u64) -> Result<Vec<String>, WorkshareError> {
+        self.mutate_project(project_id, actor, "worksets_relinquished", now_s, |hub| {
+            let names = hub.relinquish_all_mine(project_id, actor)?;
+            let detail = format!("count={}", names.len());
+            Ok((names, detail))
+        })
+    }
+
+    pub fn pull_delta_since(&self, project_id: &str, actor: &str, since_revision: u64) -> Result<DeltaSyncPacket, WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        hub.pull_delta_since(project_id, actor, since_revision)
+    }
+
+    pub fn list_revisions(
+        &self,
+        project_id: &str,
+        actor: &str,
+        since_revision: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<RevisionEntry>, WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        hub.list_revisions(project_id, actor, since_revision, limit)
+    }
+
+    pub fn restore_revision(
+        &self,
+        project_id: &str,
+        actor: &str,
+        target_revision: u64,
+        reason: String,
+        now_s: u64,
+    ) -> Result<SyncOutcome, WorkshareError> {
+        self.mutate_project(project_id, actor, "revision_restored", now_s, |hub| {
+            let outcome = hub.restore_revision(project_id, actor, target_revision, reason, now_s)?;
+            let detail = format!("target={target_revision} new_rev={}", outcome.new_revision);
+            Ok((outcome, detail))
+        })
+    }
+
+    pub fn create_issue(
+        &self,
+        project_id: &str,
+        actor: &str,
+        input: CreateIssueInput,
+        now_s: u64,
+    ) -> Result<CoordinationIssue, WorkshareError> {
+        self.mutate_project(project_id, actor, "issue_created", now_s, |hub| {
+            let issue = hub.create_issue(project_id, actor, input, now_s)?;
+            let detail = format!("id={} kind={:?}", issue.id, issue.kind);
+            Ok((issue, detail))
+        })
+    }
+
+    pub fn add_issue_comment(
+        &self,
+        project_id: &str,
+        actor: &str,
+        issue_id: &str,
+        body: String,
+        now_s: u64,
+    ) -> Result<IssueComment, WorkshareError> {
+        self.mutate_project(project_id, actor, "issue_commented", now_s, |hub| {
+            let cmt = hub.add_issue_comment(project_id, actor, issue_id, body, now_s)?;
+            let detail = format!("issue={issue_id} comment={}", cmt.id);
+            Ok((cmt, detail))
+        })
+    }
+
+    pub fn transition_issue(
+        &self,
+        project_id: &str,
+        actor: &str,
+        issue_id: &str,
+        input: TransitionIssueInput,
+        now_s: u64,
+    ) -> Result<CoordinationIssue, WorkshareError> {
+        self.mutate_project(project_id, actor, "issue_transitioned", now_s, |hub| {
+            let issue = hub.transition_issue(project_id, actor, issue_id, input, now_s)?;
+            let detail = format!("id={} status={:?}", issue.id, issue.status);
+            Ok((issue, detail))
+        })
+    }
+
+    pub fn list_issues(
+        &self,
+        project_id: &str,
+        actor: &str,
+        status: Option<IssueStatus>,
+    ) -> Result<Vec<CoordinationIssue>, WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        hub.list_issues(project_id, actor, status)
+    }
+
+    pub fn run_clash_check(
+        &self,
+        project_id: &str,
+        actor: &str,
+        input: ClashCheckInput,
+        now_s: u64,
+    ) -> Result<Vec<ClashFinding>, WorkshareError> {
+        // Always perform a read-only detection pass first outside BEGIN IMMEDIATE so models with
+        // zero clashes never acquire a SQLite write lock.
+        let read_only = ClashCheckInput { auto_create_issues: false, ..input.clone() };
+        let project = self.load_project(project_id)?;
+        let mut preview_hub = CentralHub::new_in_memory();
+        preview_hub.import_project(project);
+        let preview = preview_hub.run_clash_check(project_id, actor, &read_only, now_s)?;
+        if !input.auto_create_issues || preview.is_empty() {
+            return Ok(preview);
+        }
+        self.mutate_project(project_id, actor, "clash_check_completed", now_s, |hub| {
+            let findings = hub.run_clash_check(project_id, actor, &input, now_s)?;
+            let detail = format!("clashes={}", findings.len());
+            Ok((findings, detail))
+        })
+    }
+
+    pub fn share_design_package(
+        &self,
+        project_id: &str,
+        actor: &str,
+        input: SharePackageInput,
+        now_s: u64,
+    ) -> Result<DesignPackage, WorkshareError> {
+        self.mutate_project(project_id, actor, "package_shared", now_s, |hub| {
+            let pkg = hub.share_design_package(project_id, actor, input, now_s)?;
+            let detail = format!("id={} tag={}", pkg.id, pkg.snapshot_tag);
+            Ok((pkg, detail))
+        })
+    }
+
+    pub fn consume_design_package(
+        &self,
+        project_id: &str,
+        actor: &str,
+        package_id: &str,
+        note: String,
+        now_s: u64,
+    ) -> Result<DesignPackage, WorkshareError> {
+        self.mutate_project(project_id, actor, "package_consumed", now_s, |hub| {
+            let pkg = hub.consume_design_package(project_id, actor, package_id, note, now_s)?;
+            let detail = format!("id={}", pkg.id);
+            Ok((pkg, detail))
+        })
+    }
+
+    pub fn list_design_packages(&self, project_id: &str, actor: &str) -> Result<Vec<DesignPackage>, WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        hub.list_design_packages(project_id, actor)
     }
 }

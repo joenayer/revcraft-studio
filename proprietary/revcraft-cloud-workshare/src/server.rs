@@ -15,8 +15,12 @@ use tokio::sync::broadcast;
 
 use crate::auth::{AuthConfig, AuthenticatedPrincipal};
 use crate::blob_store::{SnapshotBlobStore, sha256_hex};
+use crate::phase4::{
+    BorrowRequest, ClashCheckInput, ClashFinding, CoordinationIssue, CreateIssueInput, DeltaSyncPacket, DesignPackage, IssueComment,
+    IssueStatus, SharePackageInput, TransitionIssueInput,
+};
 use crate::sqlite_store::SqliteWorkshareStore;
-use crate::{ConflictResolution, DeltaOp, Role, WorkshareError};
+use crate::{ConflictResolution, DeltaOp, RevisionEntry, Role, SyncOutcome, WorksetLease, WorkshareError};
 
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 const EVENT_BUS_CAPACITY: usize = 256;
@@ -64,7 +68,19 @@ pub fn build_router(state: WorkshareServerState) -> Router {
         .route("/v1/projects/{project_id}/worksets", post(create_workset))
         .route("/v1/projects/{project_id}/worksets/{workset}/borrow", post(borrow_workset))
         .route("/v1/projects/{project_id}/worksets/{workset}/release", post(release_workset))
+        .route("/v1/projects/{project_id}/worksets/relinquish-all", post(relinquish_all_mine))
+        .route("/v1/projects/{project_id}/borrow-requests", get(list_borrow_requests).post(request_workset_borrow))
+        .route("/v1/projects/{project_id}/borrow-requests/{request_id}/resolve", post(resolve_borrow_request))
         .route("/v1/projects/{project_id}/sync", post(sync_delta))
+        .route("/v1/projects/{project_id}/delta", get(pull_delta_since))
+        .route("/v1/projects/{project_id}/revisions", get(list_revisions))
+        .route("/v1/projects/{project_id}/revisions/{revision}/restore", post(restore_revision))
+        .route("/v1/projects/{project_id}/issues", get(list_issues).post(create_issue))
+        .route("/v1/projects/{project_id}/issues/{issue_id}/comments", post(add_issue_comment))
+        .route("/v1/projects/{project_id}/issues/{issue_id}/transition", post(transition_issue))
+        .route("/v1/projects/{project_id}/clash-check", post(run_clash_check))
+        .route("/v1/projects/{project_id}/packages", get(list_design_packages).post(share_design_package))
+        .route("/v1/projects/{project_id}/packages/{package_id}/consume", post(consume_design_package))
         .route("/v1/projects/{project_id}/snapshots", post(publish_snapshot))
         .route("/v1/projects/{project_id}/snapshots/{tag}", get(get_snapshot))
         .route("/v1/projects/{project_id}/snapshots/{tag}/blob", get(get_snapshot_blob))
@@ -162,9 +178,11 @@ impl IntoResponse for ApiError {
             WorkshareError::ProjectNotFound(_) => (StatusCode::NOT_FOUND, "project_not_found"),
             WorkshareError::WorksetNotFound(_) => (StatusCode::NOT_FOUND, "workset_not_found"),
             WorkshareError::SnapshotNotFound(_) => (StatusCode::NOT_FOUND, "snapshot_not_found"),
+            WorkshareError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
             WorkshareError::ProjectAlreadyExists(_) => (StatusCode::CONFLICT, "project_already_exists"),
             WorkshareError::WorksetAlreadyExists(_) => (StatusCode::CONFLICT, "workset_already_exists"),
             WorkshareError::SnapshotAlreadyExists(_) => (StatusCode::CONFLICT, "snapshot_already_exists"),
+            WorkshareError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
             WorkshareError::WorksetLocked { .. } => (StatusCode::CONFLICT, "workset_locked"),
             WorkshareError::Conflicts(_) => (StatusCode::CONFLICT, "conflicts"),
             WorkshareError::InvalidInput(_) => (StatusCode::BAD_REQUEST, "invalid_input"),
@@ -704,4 +722,422 @@ async fn handle_ws(
             }
         }
     }
+}
+
+// ============================================================================
+// Phase 4 HTTP Handlers
+// ============================================================================
+
+#[derive(Deserialize)]
+struct BorrowRequestCreateReq {
+    workset: String,
+    #[serde(default = "default_lease_ttl")]
+    requested_lease_ttl_s: u64,
+    #[serde(default)]
+    message: String,
+}
+
+async fn request_workset_borrow(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<BorrowRequestCreateReq>,
+) -> Result<(StatusCode, Json<BorrowRequest>), ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let actor = principal.user.clone();
+    let created = tokio::task::spawn_blocking(move || {
+        store.request_workset_borrow(&pid, &actor, &req.workset, req.requested_lease_ttl_s, req.message, now_s)
+    })
+    .await
+    .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state.emit(WorkshareEvent {
+        project_id,
+        event_type: "borrow_request_created".to_string(),
+        actor: principal.user,
+        revision: None,
+        detail: format!("id={} workset={}", created.id, created.workset),
+        timestamp_s: now_s,
+    });
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+#[derive(Deserialize)]
+struct BorrowRequestResolveReq {
+    grant: bool,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(Serialize)]
+struct BorrowRequestResolveResp {
+    request: BorrowRequest,
+    lease: Option<WorksetLease>,
+}
+
+async fn resolve_borrow_request(
+    State(state): State<WorkshareServerState>,
+    Path((project_id, request_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(req): Json<BorrowRequestResolveReq>,
+) -> Result<Json<BorrowRequestResolveResp>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let actor = principal.user.clone();
+    let (resolved, lease) =
+        tokio::task::spawn_blocking(move || store.resolve_borrow_request(&pid, &actor, &request_id, req.grant, req.note, now_s))
+            .await
+            .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state.emit(WorkshareEvent {
+        project_id,
+        event_type: "borrow_request_resolved".to_string(),
+        actor: principal.user,
+        revision: None,
+        detail: format!("id={} status={:?}", resolved.id, resolved.status),
+        timestamp_s: now_s,
+    });
+    Ok(Json(BorrowRequestResolveResp { request: resolved, lease }))
+}
+
+#[derive(Deserialize, Default)]
+struct BorrowRequestListQuery {
+    #[serde(default)]
+    pending_only: bool,
+}
+
+async fn list_borrow_requests(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    Query(q): Query<BorrowRequestListQuery>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<BorrowRequest>>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user;
+    let items = tokio::task::spawn_blocking(move || store.list_borrow_requests(&project_id, &actor, q.pending_only))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    Ok(Json(items))
+}
+
+async fn relinquish_all_mine(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let actor = principal.user.clone();
+    let relinquished = tokio::task::spawn_blocking(move || store.relinquish_all_mine(&pid, &actor, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    if !relinquished.is_empty() {
+        state.emit(WorkshareEvent {
+            project_id,
+            event_type: "worksets_relinquished".to_string(),
+            actor: principal.user,
+            revision: None,
+            detail: format!("count={}", relinquished.len()),
+            timestamp_s: now_s,
+        });
+    }
+    Ok(Json(serde_json::json!({ "relinquished": relinquished })))
+}
+
+#[derive(Deserialize, Default)]
+struct DeltaQuery {
+    #[serde(default)]
+    since: u64,
+}
+
+async fn pull_delta_since(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    Query(q): Query<DeltaQuery>,
+    headers: HeaderMap,
+) -> Result<Json<DeltaSyncPacket>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user;
+    let packet = tokio::task::spawn_blocking(move || store.pull_delta_since(&project_id, &actor, q.since))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    Ok(Json(packet))
+}
+
+#[derive(Deserialize, Default)]
+struct RevisionsQuery {
+    since: Option<u64>,
+    #[serde(default = "default_events_limit")]
+    limit: usize,
+}
+
+async fn list_revisions(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    Query(q): Query<RevisionsQuery>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<RevisionEntry>>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user;
+    let revs = tokio::task::spawn_blocking(move || store.list_revisions(&project_id, &actor, q.since, q.limit))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    Ok(Json(revs))
+}
+
+#[derive(Deserialize)]
+struct RestoreRevisionReq {
+    reason: String,
+}
+
+async fn restore_revision(
+    State(state): State<WorkshareServerState>,
+    Path((project_id, revision)): Path<(String, u64)>,
+    headers: HeaderMap,
+    Json(req): Json<RestoreRevisionReq>,
+) -> Result<Json<SyncOutcome>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let actor = principal.user.clone();
+    let outcome = tokio::task::spawn_blocking(move || store.restore_revision(&pid, &actor, revision, req.reason, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state.emit(WorkshareEvent {
+        project_id,
+        event_type: "revision_restored".to_string(),
+        actor: principal.user,
+        revision: Some(outcome.new_revision),
+        detail: format!("target={revision} new_rev={}", outcome.new_revision),
+        timestamp_s: now_s,
+    });
+    Ok(Json(outcome))
+}
+
+#[derive(Deserialize, Default)]
+struct IssuesQuery {
+    status: Option<IssueStatus>,
+}
+
+async fn list_issues(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    Query(q): Query<IssuesQuery>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<CoordinationIssue>>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user;
+    let issues = tokio::task::spawn_blocking(move || store.list_issues(&project_id, &actor, q.status))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    Ok(Json(issues))
+}
+
+async fn create_issue(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<CreateIssueInput>,
+) -> Result<(StatusCode, Json<CoordinationIssue>), ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let actor = principal.user.clone();
+    let issue = tokio::task::spawn_blocking(move || store.create_issue(&pid, &actor, req, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state.emit(WorkshareEvent {
+        project_id,
+        event_type: "issue_created".to_string(),
+        actor: principal.user,
+        revision: None,
+        detail: format!("id={} kind={:?}", issue.id, issue.kind),
+        timestamp_s: now_s,
+    });
+    Ok((StatusCode::CREATED, Json(issue)))
+}
+
+#[derive(Deserialize)]
+struct AddCommentReq {
+    body: String,
+}
+
+async fn add_issue_comment(
+    State(state): State<WorkshareServerState>,
+    Path((project_id, issue_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(req): Json<AddCommentReq>,
+) -> Result<(StatusCode, Json<IssueComment>), ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let iid = issue_id.clone();
+    let actor = principal.user.clone();
+    let comment = tokio::task::spawn_blocking(move || store.add_issue_comment(&pid, &actor, &iid, req.body, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state.emit(WorkshareEvent {
+        project_id,
+        event_type: "issue_commented".to_string(),
+        actor: principal.user,
+        revision: None,
+        detail: format!("issue={issue_id} comment={}", comment.id),
+        timestamp_s: now_s,
+    });
+    Ok((StatusCode::CREATED, Json(comment)))
+}
+
+async fn transition_issue(
+    State(state): State<WorkshareServerState>,
+    Path((project_id, issue_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(req): Json<TransitionIssueInput>,
+) -> Result<Json<CoordinationIssue>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let actor = principal.user.clone();
+    let updated = tokio::task::spawn_blocking(move || store.transition_issue(&pid, &actor, &issue_id, req, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state.emit(WorkshareEvent {
+        project_id,
+        event_type: "issue_transitioned".to_string(),
+        actor: principal.user,
+        revision: None,
+        detail: format!("id={} status={:?}", updated.id, updated.status),
+        timestamp_s: now_s,
+    });
+    Ok(Json(updated))
+}
+
+async fn run_clash_check(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<ClashCheckInput>,
+) -> Result<Json<Vec<ClashFinding>>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let actor = principal.user.clone();
+    let auto_create = req.auto_create_issues;
+    let findings = tokio::task::spawn_blocking(move || store.run_clash_check(&pid, &actor, req, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    if auto_create {
+        state.emit(WorkshareEvent {
+            project_id,
+            event_type: "clash_check_completed".to_string(),
+            actor: principal.user,
+            revision: None,
+            detail: format!("clashes={}", findings.len()),
+            timestamp_s: now_s,
+        });
+    }
+    Ok(Json(findings))
+}
+
+async fn list_design_packages(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<DesignPackage>>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user;
+    let pkgs = tokio::task::spawn_blocking(move || store.list_design_packages(&project_id, &actor))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    Ok(Json(pkgs))
+}
+
+async fn share_design_package(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<SharePackageInput>,
+) -> Result<(StatusCode, Json<DesignPackage>), ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let actor = principal.user.clone();
+    let pkg = tokio::task::spawn_blocking(move || store.share_design_package(&pid, &actor, req, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state.emit(WorkshareEvent {
+        project_id,
+        event_type: "package_shared".to_string(),
+        actor: principal.user,
+        revision: Some(pkg.snapshot_revision),
+        detail: format!("id={} tag={}", pkg.id, pkg.snapshot_tag),
+        timestamp_s: now_s,
+    });
+    Ok((StatusCode::CREATED, Json(pkg)))
+}
+
+#[derive(Deserialize, Default)]
+struct ConsumePackageReq {
+    #[serde(default)]
+    note: String,
+}
+
+async fn consume_design_package(
+    State(state): State<WorkshareServerState>,
+    Path((project_id, package_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(req): Json<ConsumePackageReq>,
+) -> Result<Json<DesignPackage>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let actor = principal.user.clone();
+    let pkg = tokio::task::spawn_blocking(move || store.consume_design_package(&pid, &actor, &package_id, req.note, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state.emit(WorkshareEvent {
+        project_id,
+        event_type: "package_consumed".to_string(),
+        actor: principal.user,
+        revision: Some(pkg.snapshot_revision),
+        detail: format!("id={}", pkg.id),
+        timestamp_s: now_s,
+    });
+    Ok(Json(pkg))
 }

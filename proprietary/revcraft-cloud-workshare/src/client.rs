@@ -23,10 +23,13 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::blob_store::{is_valid_sha256_hex, sha256_hex};
+use crate::phase4::{
+    BorrowRequest, ClashFinding, CoordinationIssue, CreateIssueInput, DeltaSyncPacket, DesignPackage, IssueComment, IssueStatus,
+};
 use crate::server::WorkshareEvent;
 use crate::{
-    ConflictResolution, DeltaOp, ElementRecord, PublishSnapshot, Role, SyncConflict, SyncOutcome, WorksetLease, WorkshareError,
-    compute_elements_sha256,
+    ConflictResolution, DeltaOp, ElementRecord, PublishSnapshot, RevisionEntry, Role, SyncConflict, SyncOutcome, WorksetLease,
+    WorkshareError, compute_elements_sha256,
 };
 
 const MAX_CLIENT_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
@@ -253,6 +256,168 @@ impl WorkshareClient {
         Ok(WorkshareEventStream { ws })
     }
 
+    // ---- Phase 4 Client Methods ----
+
+    pub async fn request_workset_borrow(
+        &self,
+        project_id: &str,
+        workset: &str,
+        requested_lease_ttl_s: u64,
+        message: &str,
+    ) -> Result<BorrowRequest, WorkshareError> {
+        let body = serde_json::json!({
+            "workset": workset,
+            "requested_lease_ttl_s": requested_lease_ttl_s,
+            "message": message,
+        });
+        let path = format!("/v1/projects/{}/borrow-requests", pct_encode_segment(project_id));
+        self.request_json(Method::POST, &path, Some(&body), true).await
+    }
+
+    pub async fn resolve_borrow_request(
+        &self,
+        project_id: &str,
+        request_id: &str,
+        grant: bool,
+        note: Option<&str>,
+    ) -> Result<(BorrowRequest, Option<WorksetLease>), WorkshareError> {
+        #[derive(Deserialize)]
+        struct ResolveResp {
+            request: BorrowRequest,
+            lease: Option<WorksetLease>,
+        }
+        let body = serde_json::json!({ "grant": grant, "note": note });
+        let path = format!("/v1/projects/{}/borrow-requests/{}/resolve", pct_encode_segment(project_id), pct_encode_segment(request_id));
+        let resp: ResolveResp = self.request_json(Method::POST, &path, Some(&body), true).await?;
+        Ok((resp.request, resp.lease))
+    }
+
+    pub async fn list_borrow_requests(&self, project_id: &str, pending_only: bool) -> Result<Vec<BorrowRequest>, WorkshareError> {
+        let path = format!("/v1/projects/{}/borrow-requests?pending_only={pending_only}", pct_encode_segment(project_id));
+        self.request_json::<serde_json::Value, _>(Method::GET, &path, None, true).await
+    }
+
+    pub async fn relinquish_all_mine(&self, project_id: &str) -> Result<Vec<String>, WorkshareError> {
+        #[derive(Deserialize)]
+        struct RelinquishResp {
+            relinquished: Vec<String>,
+        }
+        let path = format!("/v1/projects/{}/worksets/relinquish-all", pct_encode_segment(project_id));
+        let resp: RelinquishResp = self.request_json::<serde_json::Value, _>(Method::POST, &path, None, true).await?;
+        Ok(resp.relinquished)
+    }
+
+    pub async fn pull_delta_since(&self, project_id: &str, since_revision: u64) -> Result<DeltaSyncPacket, WorkshareError> {
+        let path = format!("/v1/projects/{}/delta?since={since_revision}", pct_encode_segment(project_id));
+        self.request_json::<serde_json::Value, _>(Method::GET, &path, None, true).await
+    }
+
+    pub async fn list_revisions(
+        &self,
+        project_id: &str,
+        since_revision: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<RevisionEntry>, WorkshareError> {
+        let path = match since_revision {
+            Some(s) => format!("/v1/projects/{}/revisions?since={s}&limit={limit}", pct_encode_segment(project_id)),
+            None => format!("/v1/projects/{}/revisions?limit={limit}", pct_encode_segment(project_id)),
+        };
+        self.request_json::<serde_json::Value, _>(Method::GET, &path, None, true).await
+    }
+
+    pub async fn restore_revision(&self, project_id: &str, target_revision: u64, reason: &str) -> Result<SyncOutcome, WorkshareError> {
+        let body = serde_json::json!({ "reason": reason });
+        let path = format!("/v1/projects/{}/revisions/{target_revision}/restore", pct_encode_segment(project_id));
+        self.request_json(Method::POST, &path, Some(&body), true).await
+    }
+
+    pub async fn create_issue(&self, project_id: &str, input: &CreateIssueInput) -> Result<CoordinationIssue, WorkshareError> {
+        let path = format!("/v1/projects/{}/issues", pct_encode_segment(project_id));
+        self.request_json(Method::POST, &path, Some(input), true).await
+    }
+
+    pub async fn add_issue_comment(&self, project_id: &str, issue_id: &str, body: &str) -> Result<IssueComment, WorkshareError> {
+        let req = serde_json::json!({ "body": body });
+        let path = format!("/v1/projects/{}/issues/{}/comments", pct_encode_segment(project_id), pct_encode_segment(issue_id));
+        self.request_json(Method::POST, &path, Some(&req), true).await
+    }
+
+    pub async fn transition_issue(
+        &self,
+        project_id: &str,
+        issue_id: &str,
+        status: IssueStatus,
+        assignee: Option<Option<&str>>,
+        note: Option<&str>,
+    ) -> Result<CoordinationIssue, WorkshareError> {
+        let req = serde_json::json!({
+            "status": status,
+            "assignee": assignee,
+            "note": note,
+        });
+        let path = format!("/v1/projects/{}/issues/{}/transition", pct_encode_segment(project_id), pct_encode_segment(issue_id));
+        self.request_json(Method::POST, &path, Some(&req), true).await
+    }
+
+    pub async fn list_issues(&self, project_id: &str, status: Option<IssueStatus>) -> Result<Vec<CoordinationIssue>, WorkshareError> {
+        let path = match status {
+            Some(s) => {
+                let s_str =
+                    serde_json::to_string(&s).map_err(|e| WorkshareError::InvalidInput(e.to_string()))?.trim_matches('"').to_string();
+                format!("/v1/projects/{}/issues?status={s_str}", pct_encode_segment(project_id))
+            }
+            None => format!("/v1/projects/{}/issues", pct_encode_segment(project_id)),
+        };
+        self.request_json::<serde_json::Value, _>(Method::GET, &path, None, true).await
+    }
+
+    pub async fn run_clash_check(
+        &self,
+        project_id: &str,
+        workset_a: Option<&str>,
+        workset_b: Option<&str>,
+        tolerance_m: f64,
+        auto_create_issues: bool,
+    ) -> Result<Vec<ClashFinding>, WorkshareError> {
+        let req = serde_json::json!({
+            "workset_a": workset_a,
+            "workset_b": workset_b,
+            "tolerance_m": tolerance_m,
+            "auto_create_issues": auto_create_issues,
+        });
+        let path = format!("/v1/projects/{}/clash-check", pct_encode_segment(project_id));
+        self.request_json(Method::POST, &path, Some(&req), true).await
+    }
+
+    pub async fn share_design_package(
+        &self,
+        project_id: &str,
+        name: &str,
+        snapshot_tag: &str,
+        worksets: &[&str],
+        notes: &str,
+    ) -> Result<DesignPackage, WorkshareError> {
+        let req = serde_json::json!({
+            "name": name,
+            "snapshot_tag": snapshot_tag,
+            "worksets": worksets,
+            "notes": notes,
+        });
+        let path = format!("/v1/projects/{}/packages", pct_encode_segment(project_id));
+        self.request_json(Method::POST, &path, Some(&req), true).await
+    }
+
+    pub async fn consume_design_package(&self, project_id: &str, package_id: &str, note: &str) -> Result<DesignPackage, WorkshareError> {
+        let req = serde_json::json!({ "note": note });
+        let path = format!("/v1/projects/{}/packages/{}/consume", pct_encode_segment(project_id), pct_encode_segment(package_id));
+        self.request_json(Method::POST, &path, Some(&req), true).await
+    }
+
+    pub async fn list_design_packages(&self, project_id: &str) -> Result<Vec<DesignPackage>, WorkshareError> {
+        let path = format!("/v1/projects/{}/packages", pct_encode_segment(project_id));
+        self.request_json::<serde_json::Value, _>(Method::GET, &path, None, true).await
+    }
+
     async fn request_json<B: Serialize, R: DeserializeOwned>(
         &self,
         method: Method,
@@ -339,9 +504,11 @@ fn map_http_error(status: StatusCode, body: &[u8]) -> WorkshareError {
                 "project_not_found" => return WorkshareError::ProjectNotFound(msg),
                 "workset_not_found" => return WorkshareError::WorksetNotFound(msg),
                 "snapshot_not_found" => return WorkshareError::SnapshotNotFound(msg),
+                "not_found" => return WorkshareError::NotFound(msg),
                 "project_already_exists" => return WorkshareError::ProjectAlreadyExists(msg),
                 "workset_already_exists" => return WorkshareError::WorksetAlreadyExists(msg),
                 "snapshot_already_exists" => return WorkshareError::SnapshotAlreadyExists(msg),
+                "conflict" => return WorkshareError::Conflict(msg),
                 "conflicts" => {
                     if let Some(cs) = p.conflicts.take() {
                         return WorkshareError::Conflicts(cs);
