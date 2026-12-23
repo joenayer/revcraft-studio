@@ -1,4 +1,4 @@
-// RevCraft Studio — Zero-CDN Interactive 3D BIM & Cloud Workshare Client (Phase 4)
+// RevCraft Studio — Zero-CDN Interactive 3D BIM & Cloud Workshare Client (Phase 5)
 'use strict';
 
 const state = {
@@ -9,8 +9,16 @@ const state = {
   cloud: null,
   collab: null,
   bcfPins: [],
+  families: [],
+  selectedFamilyId: null,
+  schedule: null,
+  scheduleFilterCat: 'ALL',
+  scheduleSearch: '',
   selectedPinId: null,
   bcfPinMode: false,
+  draft2dMode: false,
+  draft2dCategory: 'Wall',
+  draft2dStroke: null,
   pendingPin: null,
   renderedPins: [],
   sectionBox: { enabled: false, min_m: [-1, -1, -1], max_m: [12, 10, 5] },
@@ -145,12 +153,20 @@ async function refreshAll() {
   const seq = ++refreshSeq;
   try {
     setStatus('Loading live BIM model & Cloud Workshare...');
-    const [scene, analytics, cloud, collab, bcfPins] = await Promise.all([
+    const [scene, analytics, cloud, collab, bcfPins, families, schedule] = await Promise.all([
       apiJson('/api/studio/scene'),
       apiJson('/api/studio/analytics/summary'),
       apiJson('/api/studio/cloud/status'),
       apiJson('/api/studio/collaboration'),
       apiJson('/api/studio/bcf/pins').catch(err => {
+        if (err && /401|auth/i.test(String(err.message || ''))) throw err;
+        return null;
+      }),
+      apiJson('/api/studio/families').catch(err => {
+        if (err && /401|auth/i.test(String(err.message || ''))) throw err;
+        return null;
+      }),
+      apiJson('/api/studio/schedules/qto').catch(err => {
         if (err && /401|auth/i.test(String(err.message || ''))) throw err;
         return null;
       }),
@@ -161,6 +177,13 @@ async function refreshAll() {
     state.cloud = cloud;
     state.collab = collab;
     if (Array.isArray(bcfPins)) state.bcfPins = bcfPins;
+    if (Array.isArray(families)) {
+      state.families = families;
+      if (state.selectedFamilyId == null && families.length > 0) {
+        state.selectedFamilyId = families[0].id;
+      }
+    }
+    if (schedule && Array.isArray(schedule.rows)) state.schedule = schedule;
     if (scene.section_box) {
       state.sectionBox = scene.section_box;
       syncSectionBoxInputs();
@@ -172,11 +195,14 @@ async function refreshAll() {
       collab.presence.length + ' online · ' + cloud.open_issue_count + ' BCF issues';
     renderElementList();
     renderProperties();
+    renderSchedules();
+    renderFamilies();
     renderAnalytics();
     renderCloud();
     render3d();
     setStatus('Live dual-engine sync ready (' + scene.elements.length + ' elements)');
   } catch (e) {
+    if (seq !== refreshSeq) return;
     setStatus('Error: ' + e.message);
   }
 }
@@ -264,6 +290,7 @@ async function connectStudioWs() {
           msg.event_type === 'cloud_synced' ||
           msg.event_type === 'bcf_pin_created' ||
           msg.event_type === 'bcf_pin_updated' ||
+          msg.event_type === 'family_updated' ||
           msg.event_type === 'resync_required'
         ) {
           refreshAll();
@@ -339,6 +366,7 @@ function selectElement(id) {
   state.selectedId = id;
   renderElementList();
   renderProperties();
+  renderSchedules();
   render3d();
   sendPresenceHeartbeat();
 }
@@ -520,6 +548,525 @@ function renderProperties() {
   grid.appendChild(delBtn);
   editCard.appendChild(grid);
   box.appendChild(editCard);
+
+  // Phase 5: Family Type & BIM Metadata Card
+  const metaCard = document.createElement('div');
+  metaCard.className = 'card';
+  const mh = document.createElement('h4');
+  mh.textContent = 'Family Type & BIM Parameters';
+  metaCard.appendChild(mh);
+  const mGrid = document.createElement('div');
+  mGrid.className = 'form-grid';
+
+  const typeLabel = document.createElement('label');
+  typeLabel.className = 'full';
+  typeLabel.appendChild(document.createTextNode('Family Type'));
+  const typeSel = document.createElement('select');
+  typeSel.id = 'meta-type-id';
+  const matchingFams = state.families.filter(f => f.category === el.category);
+  if (matchingFams.length === 0) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = el.type_name || ('Standard ' + el.category);
+    typeSel.appendChild(opt);
+  } else {
+    for (const f of matchingFams) {
+      const opt = document.createElement('option');
+      opt.value = String(f.id);
+      opt.textContent = f.name + ' ($' + Number(f.unit_cost_usd).toFixed(0) + '/' + f.cost_unit + ')';
+      if (f.id === el.type_id) opt.selected = true;
+      typeSel.appendChild(opt);
+    }
+  }
+  typeLabel.appendChild(typeSel);
+  mGrid.appendChild(typeLabel);
+
+  const mkField = (label, id, val, full) => {
+    const l = document.createElement('label');
+    if (full) l.className = 'full';
+    l.appendChild(document.createTextNode(label));
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.id = id;
+    inp.value = val || '';
+    l.appendChild(inp);
+    mGrid.appendChild(l);
+  };
+  mkField('Mark', 'meta-mark', el.mark || '', false);
+  mkField('Level', 'meta-level', el.level_name || 'Level 1', false);
+  mkField('Comments', 'meta-comments', el.comments || '', true);
+
+  const applyDimsRow = document.createElement('label');
+  applyDimsRow.className = 'toggle-row full';
+  const applyDimsSpan = document.createElement('span');
+  applyDimsSpan.textContent = 'Resize element to Family Type defaults';
+  const applyDimsCb = document.createElement('input');
+  applyDimsCb.type = 'checkbox';
+  applyDimsCb.id = 'meta-apply-dims';
+  applyDimsRow.appendChild(applyDimsSpan);
+  applyDimsRow.appendChild(applyDimsCb);
+  mGrid.appendChild(applyDimsRow);
+
+  const saveMetaBtn = document.createElement('button');
+  saveMetaBtn.type = 'button';
+  saveMetaBtn.className = 'primary full';
+  saveMetaBtn.textContent = 'Save Metadata';
+  saveMetaBtn.addEventListener('click', async () => {
+    try {
+      const body = {
+        mark: document.getElementById('meta-mark').value.trim() || undefined,
+        level_name: document.getElementById('meta-level').value.trim() || undefined,
+        comments: document.getElementById('meta-comments').value,
+        apply_type_dims: Boolean(document.getElementById('meta-apply-dims').checked),
+      };
+      const tid = Number(document.getElementById('meta-type-id').value);
+      if (Number.isInteger(tid) && tid > 0) body.type_id = tid;
+      await apiJson('/api/studio/elements/' + el.id + '/meta', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      await refreshAll();
+      setStatus('Updated BIM metadata for #' + el.id);
+    } catch (e) {
+      setStatus('Metadata update failed: ' + e.message);
+    }
+  });
+  mGrid.appendChild(saveMetaBtn);
+  metaCard.appendChild(mGrid);
+  box.appendChild(metaCard);
+}
+
+function renderSchedules() {
+  const box = document.getElementById('tab-schedules');
+  if (!box || box.style.display === 'none') return;
+  box.textContent = '';
+  const sched = state.schedule;
+  if (!sched) {
+    const empty = document.createElement('div');
+    empty.style.color = 'var(--muted)';
+    empty.textContent = 'Loading live BIM schedule & 5D QTO...';
+    box.appendChild(empty);
+    return;
+  }
+
+  // Filter rows first so summary reflects active filter/search accurately
+  const isFiltered = state.scheduleFilterCat !== 'ALL' || Boolean(state.scheduleSearch);
+  const filtered = sched.rows.filter(r => {
+    if (state.scheduleFilterCat !== 'ALL' && r.category !== state.scheduleFilterCat) return false;
+    if (state.scheduleSearch) {
+      const hay = (r.mark + ' ' + r.category + ' ' + r.type_name + ' ' + r.comments).toLowerCase();
+      if (!hay.includes(state.scheduleSearch)) return false;
+    }
+    return true;
+  });
+
+  // Pre-index families by category once (O(N + F) instead of O(N * F))
+  const familiesByCat = new Map();
+  for (const f of state.families) {
+    let arr = familiesByCat.get(f.category);
+    if (!arr) {
+      arr = [];
+      familiesByCat.set(f.category, arr);
+    }
+    arr.push(f);
+  }
+
+  const shownArea = isFiltered ? filtered.reduce((acc, r) => acc + Number(r.area_m2 || 0), 0) : Number(sched.total_area_m2);
+  const shownVol = isFiltered ? filtered.reduce((acc, r) => acc + Number(r.volume_m3 || 0), 0) : Number(sched.total_volume_m3);
+  const shownCost = isFiltered ? filtered.reduce((acc, r) => acc + Number(r.total_cost_usd || 0), 0) : Number(sched.grand_total_cost_usd);
+
+  // Summary & Export Card
+  const sumCard = document.createElement('div');
+  sumCard.className = 'card';
+  const sh = document.createElement('h4');
+  sh.textContent = isFiltered ? 'Live BIM Schedule (Filtered View)' : 'Live BIM Schedule & 5D QTO';
+  sumCard.appendChild(sh);
+  const kv = document.createElement('div');
+  kv.className = 'kv';
+  const kvs = [
+    ['Scheduled Elements', isFiltered ? filtered.length + ' / ' + sched.total_elements : String(sched.total_elements)],
+    ['Total Area', shownArea.toFixed(2) + ' m²'],
+    ['Total Volume', shownVol.toFixed(2) + ' m³'],
+    ['5D Total', '$' + shownCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })],
+  ];
+  for (const [k, v] of kvs) {
+    const ks = document.createElement('span');
+    ks.className = 'k';
+    ks.textContent = k;
+    const vs = document.createElement('span');
+    vs.textContent = v;
+    kv.appendChild(ks);
+    kv.appendChild(vs);
+  }
+  sumCard.appendChild(kv);
+
+  const exportRow = document.createElement('div');
+  exportRow.style.display = 'flex';
+  exportRow.style.gap = '6px';
+  const csvBtn = document.createElement('button');
+  csvBtn.type = 'button';
+  csvBtn.id = 'btn-export-schedule-csv';
+  csvBtn.textContent = 'Export CSV';
+  csvBtn.addEventListener('click', () => downloadExport('schedule-csv', 'revcraft-schedule-qto.csv'));
+  const pdfBtn = document.createElement('button');
+  pdfBtn.type = 'button';
+  pdfBtn.id = 'btn-export-schedule-pdf';
+  pdfBtn.className = 'primary';
+  pdfBtn.textContent = 'Export PDF Sheet';
+  pdfBtn.addEventListener('click', () => downloadExport('schedule-pdf', 'revcraft-schedule-qto.pdf'));
+  exportRow.appendChild(csvBtn);
+  exportRow.appendChild(pdfBtn);
+  sumCard.appendChild(exportRow);
+  box.appendChild(sumCard);
+
+  // Filter bar
+  const filterRow = document.createElement('div');
+  filterRow.style.display = 'flex';
+  filterRow.style.gap = '6px';
+  filterRow.style.marginBottom = '6px';
+  const catSel = document.createElement('select');
+  catSel.setAttribute('aria-label', 'Filter schedule by category');
+  const cats = ['ALL', ...Array.from(new Set(sched.rows.map(r => r.category))).sort()];
+  for (const c of cats) {
+    const opt = document.createElement('option');
+    opt.value = c;
+    opt.textContent = c === 'ALL' ? 'All Categories' : c;
+    if (c === state.scheduleFilterCat) opt.selected = true;
+    catSel.appendChild(opt);
+  }
+  catSel.addEventListener('change', () => {
+    state.scheduleFilterCat = catSel.value;
+    renderSchedules();
+  });
+  const searchInp = document.createElement('input');
+  searchInp.type = 'text';
+  searchInp.placeholder = 'Search mark/type/notes...';
+  searchInp.value = state.scheduleSearch;
+  searchInp.style.flex = '1';
+  searchInp.addEventListener('change', () => {
+    state.scheduleSearch = searchInp.value.trim().toLowerCase();
+    renderSchedules();
+  });
+  filterRow.appendChild(catSel);
+  filterRow.appendChild(searchInp);
+  box.appendChild(filterRow);
+
+  // Live editable table
+  const tbl = document.createElement('table');
+  tbl.className = 'sched-table';
+  const thead = document.createElement('thead');
+  const thr = document.createElement('tr');
+  for (const col of ['Mark', 'Cat', 'Family Type', 'Qty', '5D $']) {
+    const th = document.createElement('th');
+    th.textContent = col;
+    thr.appendChild(th);
+  }
+  thead.appendChild(thr);
+  tbl.appendChild(thead);
+
+  const tbody = document.createElement('tbody');
+  for (const row of filtered) {
+    const tr = document.createElement('tr');
+    if (row.element_id === state.selectedId) tr.className = 'selected';
+    tr.addEventListener('click', () => selectElement(row.element_id));
+
+    const tdMark = document.createElement('td');
+    const markInp = document.createElement('input');
+    markInp.className = 'sched-input';
+    markInp.value = row.mark;
+    markInp.style.width = '54px';
+    markInp.addEventListener('click', e => e.stopPropagation());
+    markInp.addEventListener('change', async () => {
+      const next = markInp.value.trim();
+      if (!next) {
+        markInp.value = row.mark;
+        return;
+      }
+      if (next === row.mark) return;
+      try {
+        await apiJson('/api/studio/elements/' + row.element_id + '/meta', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mark: next }),
+        });
+        await refreshAll();
+        setStatus('Updated Mark for #' + row.element_id + ' -> ' + next);
+      } catch (e) {
+        markInp.value = row.mark;
+        setStatus('Schedule edit failed: ' + e.message);
+      }
+    });
+    tdMark.appendChild(markInp);
+    tr.appendChild(tdMark);
+
+    const tdCat = document.createElement('td');
+    tdCat.textContent = row.category;
+    tr.appendChild(tdCat);
+
+    const tdType = document.createElement('td');
+    const fams = familiesByCat.get(row.category) || [];
+    if (fams.length > 0) {
+      const sel = document.createElement('select');
+      sel.className = 'sched-input';
+      for (const f of fams) {
+        const opt = document.createElement('option');
+        opt.value = String(f.id);
+        opt.textContent = f.name;
+        if (f.id === row.type_id) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener('click', e => e.stopPropagation());
+      sel.addEventListener('change', async () => {
+        try {
+          await apiJson('/api/studio/elements/' + row.element_id + '/meta', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ type_id: Number(sel.value) }),
+          });
+          await refreshAll();
+          setStatus('Reassigned #' + row.element_id + ' family type');
+        } catch (e) {
+          sel.value = row.type_id != null ? String(row.type_id) : '';
+          setStatus('Type change failed: ' + e.message);
+        }
+      });
+      tdType.appendChild(sel);
+    } else {
+      tdType.textContent = row.type_name;
+    }
+    tr.appendChild(tdType);
+
+    const tdQty = document.createElement('td');
+    tdQty.textContent = Number(row.quantity).toFixed(1) + ' ' + row.unit;
+    tr.appendChild(tdQty);
+
+    const tdCost = document.createElement('td');
+    tdCost.textContent = '$' + Number(row.total_cost_usd).toFixed(0);
+    tr.appendChild(tdCost);
+
+    tbody.appendChild(tr);
+  }
+  tbl.appendChild(tbody);
+  box.appendChild(tbl);
+
+  // Category subtotals
+  if (Array.isArray(sched.category_subtotals) && sched.category_subtotals.length > 0) {
+    const subCard = document.createElement('div');
+    subCard.className = 'card';
+    subCard.style.marginTop = '8px';
+    const subH = document.createElement('h4');
+    subH.textContent = '5D Cost Subtotals by Category';
+    subCard.appendChild(subH);
+    const skv = document.createElement('div');
+    skv.className = 'kv';
+    for (const s of sched.category_subtotals) {
+      const k = document.createElement('span');
+      k.className = 'k';
+      k.textContent = s.category + ' (' + s.count + ')';
+      const v = document.createElement('span');
+      v.textContent = '$' + Number(s.total_cost_usd).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      skv.appendChild(k);
+      skv.appendChild(v);
+    }
+    subCard.appendChild(skv);
+    box.appendChild(subCard);
+  }
+}
+
+function renderFamilies() {
+  const box = document.getElementById('tab-families');
+  if (!box || box.style.display === 'none') return;
+  box.textContent = '';
+
+  const listCard = document.createElement('div');
+  listCard.className = 'card';
+  const lh = document.createElement('h4');
+  lh.textContent = 'Family Type Catalog (' + state.families.length + ')';
+  listCard.appendChild(lh);
+
+  for (const fam of state.families) {
+    const row = document.createElement('div');
+    row.className = 'elem-row' + (fam.id === state.selectedFamilyId ? ' selected' : '');
+    const left = document.createElement('span');
+    left.textContent = fam.name;
+    const right = document.createElement('span');
+    right.style.color = 'var(--muted)';
+    right.style.fontSize = '11px';
+    right.textContent = fam.category + ' · ' + fam.instance_count + ' inst';
+    row.appendChild(left);
+    row.appendChild(right);
+    row.addEventListener('click', () => {
+      state.selectedFamilyId = fam.id;
+      renderFamilies();
+    });
+    listCard.appendChild(row);
+  }
+  box.appendChild(listCard);
+
+  const active = state.families.find(f => f.id === state.selectedFamilyId);
+  if (active) {
+    const edCard = document.createElement('div');
+    edCard.className = 'card';
+    const eh = document.createElement('h4');
+    eh.textContent = 'Edit Type #' + active.id + ' (' + active.category + ')';
+    edCard.appendChild(eh);
+    const grid = document.createElement('div');
+    grid.className = 'form-grid';
+
+    const mk = (label, id, type, val, full) => {
+      const l = document.createElement('label');
+      if (full) l.className = 'full';
+      l.appendChild(document.createTextNode(label));
+      const inp = document.createElement('input');
+      inp.type = type;
+      inp.id = id;
+      if (type === 'number') inp.step = '0.05';
+      inp.value = String(val);
+      l.appendChild(inp);
+      grid.appendChild(l);
+    };
+    mk('Type Name', 'fam-edit-name', 'text', active.name, true);
+    mk('Default L (m)', 'fam-edit-dx', 'number', active.default_dims_m[0].toFixed(2), false);
+    mk('Default W (m)', 'fam-edit-dy', 'number', active.default_dims_m[1].toFixed(2), false);
+    mk('Default H (m)', 'fam-edit-dz', 'number', active.default_dims_m[2].toFixed(2), false);
+    mk('Unit Cost ($/' + active.cost_unit + ')', 'fam-edit-cost', 'number', active.unit_cost_usd.toFixed(2), false);
+    mk('Fire Rating', 'fam-edit-fire', 'text', active.fire_rating || '', true);
+
+    const paramPairs = Object.entries(active.parameters || {}).map(([k, v]) => k + '=' + v).join('; ');
+    mk('Type Params (k=v; ...)', 'fam-edit-params', 'text', paramPairs, true);
+
+    const applyRow = document.createElement('label');
+    applyRow.className = 'toggle-row full';
+    const applySpan = document.createElement('span');
+    applySpan.textContent = 'Propagate dims to ' + active.instance_count + ' placed instance(s)';
+    const applyCb = document.createElement('input');
+    applyCb.type = 'checkbox';
+    applyCb.id = 'fam-edit-apply';
+    applyRow.appendChild(applySpan);
+    applyRow.appendChild(applyCb);
+    grid.appendChild(applyRow);
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'primary full';
+    saveBtn.textContent = 'Save Family Type';
+    saveBtn.addEventListener('click', async () => {
+      try {
+        const paramsObj = {};
+        const rawP = document.getElementById('fam-edit-params').value.trim();
+        if (rawP) {
+          for (const part of rawP.split(';')) {
+            const eq = part.indexOf('=');
+            if (eq > 0) {
+              const k = part.slice(0, eq).trim();
+              const v = part.slice(eq + 1).trim();
+              if (k) paramsObj[k] = v;
+            }
+          }
+        }
+        const payload = {
+          name: document.getElementById('fam-edit-name').value.trim(),
+          default_dims_m: [
+            parseFiniteInput('fam-edit-dx', 'Default L', 0.01, 500),
+            parseFiniteInput('fam-edit-dy', 'Default W', 0.01, 500),
+            parseFiniteInput('fam-edit-dz', 'Default H', 0.01, 500),
+          ],
+          unit_cost_usd: parseFiniteInput('fam-edit-cost', 'Unit Cost', 0, 1000000),
+          fire_rating: document.getElementById('fam-edit-fire').value.trim(),
+          parameters: paramsObj,
+          apply_to_instances: Boolean(document.getElementById('fam-edit-apply').checked),
+        };
+        await apiJson('/api/studio/families/' + active.id, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        await refreshAll();
+        setStatus('Updated Family Type #' + active.id + ' (' + payload.name + ')');
+      } catch (e) {
+        setStatus('Family update failed: ' + e.message);
+      }
+    });
+    grid.appendChild(saveBtn);
+    edCard.appendChild(grid);
+    box.appendChild(edCard);
+  }
+
+  // Create New Family Type Card
+  const newCard = document.createElement('div');
+  newCard.className = 'card';
+  const nh = document.createElement('h4');
+  nh.textContent = 'Create New Family Type';
+  newCard.appendChild(nh);
+  const ng = document.createElement('div');
+  ng.className = 'form-grid';
+
+  const catL = document.createElement('label');
+  catL.className = 'full';
+  catL.appendChild(document.createTextNode('Category'));
+  const catSel = document.createElement('select');
+  catSel.id = 'fam-new-cat';
+  for (const c of ['Wall', 'Floor', 'Roof', 'Door', 'Window', 'Column', 'Beam', 'Pipe', 'Duct']) {
+    const o = document.createElement('option');
+    o.value = c;
+    o.textContent = c;
+    catSel.appendChild(o);
+  }
+  catL.appendChild(catSel);
+  ng.appendChild(catL);
+
+  const mkNew = (label, id, type, val, full) => {
+    const l = document.createElement('label');
+    if (full) l.className = 'full';
+    l.appendChild(document.createTextNode(label));
+    const inp = document.createElement('input');
+    inp.type = type;
+    inp.id = id;
+    if (type === 'number') inp.step = '0.05';
+    inp.value = String(val);
+    l.appendChild(inp);
+    ng.appendChild(l);
+  };
+  mkNew('Type Name', 'fam-new-name', 'text', 'Custom Partition 150mm', true);
+  mkNew('L (m)', 'fam-new-dx', 'number', '3.0', false);
+  mkNew('W (m)', 'fam-new-dy', 'number', '0.15', false);
+  mkNew('H (m)', 'fam-new-dz', 'number', '3.0', false);
+  mkNew('Unit Cost ($)', 'fam-new-cost', 'number', '210', false);
+
+  const addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.className = 'full';
+  addBtn.textContent = 'Add Family Type';
+  addBtn.addEventListener('click', async () => {
+    try {
+      const payload = {
+        name: document.getElementById('fam-new-name').value.trim(),
+        category: document.getElementById('fam-new-cat').value,
+        default_dims_m: [
+          parseFiniteInput('fam-new-dx', 'L', 0.01, 500),
+          parseFiniteInput('fam-new-dy', 'W', 0.01, 500),
+          parseFiniteInput('fam-new-dz', 'H', 0.01, 500),
+        ],
+        unit_cost_usd: parseFiniteInput('fam-new-cost', 'Unit Cost', 0, 1000000),
+        fire_rating: '1HR',
+        parameters: {},
+      };
+      const created = await apiJson('/api/studio/families', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      state.selectedFamilyId = created.id;
+      await refreshAll();
+      setStatus('Created Family Type #' + created.id + ' (' + created.name + ')');
+    } catch (e) {
+      setStatus('Create family failed: ' + e.message);
+    }
+  });
+  ng.appendChild(addBtn);
+  newCard.appendChild(ng);
+  box.appendChild(newCard);
 }
 
 function renderAnalytics() {
@@ -752,11 +1299,13 @@ function switchTab(name) {
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-selected', active ? 'true' : 'false');
   }
-  for (const id of ['props', 'analytics', 'sheet', 'cloud']) {
+  for (const id of ['props', 'schedules', 'families', 'analytics', 'sheet', 'cloud']) {
     const panel = document.getElementById('tab-' + id);
     if (panel) panel.style.display = id === name ? 'block' : 'none';
   }
   if (name === 'sheet') loadSheetPreview();
+  if (name === 'schedules') renderSchedules();
+  if (name === 'families') renderFamilies();
 }
 
 function parseFiniteInput(id, label, min, max) {
@@ -1764,6 +2313,121 @@ function renderSingleOrtho(canvasId, kind) {
     pinHits.push({ pin, x: px, y: py, r: 9 });
   }
   state.orthoPinHits[kind] = pinHits;
+
+  // Phase 5: Interactive 2D Drafting live rubber-band preview + dimension badge
+  if (state.draft2dStroke && state.draft2dStroke.kind === kind) {
+    const st = state.draft2dStroke;
+    const uMin = Math.min(st.startU, st.curU);
+    const uMax = Math.max(st.startU, st.curU);
+    const vMin = Math.min(st.startV, st.curV);
+    const vMax = Math.max(st.startV, st.curV);
+    const [p0x, p0y] = toScreen(uMin, vMax);
+    const [p1x, p1y] = toScreen(uMax, vMin);
+    const rw = Math.max(3, p1x - p0x);
+    const rh = Math.max(3, p1y - p0y);
+    ctx.save();
+    ctx.fillStyle = 'rgba(34,211,238,0.22)';
+    ctx.fillRect(p0x, p0y, rw, rh);
+    ctx.strokeStyle = '#22d3ee';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([5, 3]);
+    ctx.strokeRect(p0x, p0y, rw, rh);
+    ctx.setLineDash([]);
+    const du = Math.abs(st.curU - st.startU);
+    const dv = Math.abs(st.curV - st.startV);
+    const dimText = state.draft2dCategory + ' ' + du.toFixed(2) + 'm × ' + dv.toFixed(2) + 'm';
+    ctx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    const tw = ctx.measureText(dimText).width;
+    const bx = Math.min(w - tw - 12, Math.max(6, p0x));
+    const by = Math.max(20, p0y - 6);
+    ctx.fillStyle = 'rgba(15,19,24,0.9)';
+    ctx.fillRect(bx - 3, by - 12, tw + 8, 15);
+    ctx.fillStyle = '#22d3ee';
+    ctx.fillText(dimText, bx + 1, by - 1);
+    ctx.restore();
+  }
+}
+
+function snapOrthoScalar(v) {
+  if (!state.snapEnabled) return v;
+  const step = Math.max(0.05, Number(state.snapStep) || 0.25);
+  return Math.round(v / step) * step;
+}
+
+function orthoScreenToWorld(kind, mx, my) {
+  const meta = state.orthoMeta && state.orthoMeta[kind];
+  if (!meta || !(meta.scale > 0)) return null;
+  const uRaw = (kind === 'elev' ? meta.ty : meta.tx) + (mx - meta.cx) / meta.scale;
+  const vRaw = (kind === 'plan' ? meta.ty : 0) + (meta.cy - my) / meta.scale;
+  return [snapOrthoScalar(uRaw), snapOrthoScalar(vRaw)];
+}
+
+function updateDraft2dButton() {
+  const btn = document.getElementById('btn-draft-2d');
+  if (!btn) return;
+  btn.classList.toggle('active-mode', state.draft2dMode);
+  btn.textContent = state.draft2dMode ? 'Draft 2D: ON' : 'Draft 2D';
+}
+
+async function commitDraft2dStroke(stroke) {
+  const cat = state.draft2dCategory || 'Wall';
+  const fam = state.families.find(f => f.category === cat);
+  const defDims = fam ? fam.default_dims_m : [3.0, 0.2, 3.0];
+  const u0 = Math.min(stroke.startU, stroke.curU);
+  const v0 = Math.min(stroke.startV, stroke.curV);
+  const du = Math.abs(stroke.curU - stroke.startU);
+  const dv = Math.abs(stroke.curV - stroke.startV);
+  if (du < 0.05 && dv < 0.05) {
+    setStatus('2D draft stroke too small — drag across a Plan/Section/Elevation pane');
+    return;
+  }
+  const clampCoord = n => Math.max(-10000, Math.min(10000, n));
+  const clampDim = n => Math.max(0.05, Math.min(500, n));
+  let x = 0, y = 0, z = 0, dx = defDims[0], dy = defDims[1], dz = defDims[2];
+  if (stroke.kind === 'plan') {
+    x = clampCoord(u0);
+    y = clampCoord(v0);
+    z = 0.0;
+    dx = clampDim(du >= 0.05 ? du : defDims[1]);
+    dy = clampDim(dv >= 0.05 ? dv : defDims[1]);
+    dz = clampDim(defDims[2]);
+  } else if (stroke.kind === 'section') {
+    x = clampCoord(u0);
+    y = clampCoord(state.cam.target[1] - defDims[1] * 0.5);
+    z = clampCoord(v0);
+    dx = clampDim(du >= 0.05 ? du : defDims[0]);
+    dy = clampDim(defDims[1]);
+    dz = clampDim(dv >= 0.05 ? dv : defDims[2]);
+  } else {
+    x = clampCoord(state.cam.target[0] - defDims[0] * 0.5);
+    y = clampCoord(u0);
+    z = clampCoord(v0);
+    dx = clampDim(defDims[0]);
+    dy = clampDim(du >= 0.05 ? du : defDims[1]);
+    dz = clampDim(dv >= 0.05 ? dv : defDims[2]);
+  }
+  const payload = {
+    category: cat,
+    x_m: x,
+    y_m: y,
+    z_m: z,
+    length_x_m: dx,
+    width_y_m: dy,
+    height_z_m: dz,
+  };
+  if (fam) payload.type_id = fam.id;
+  try {
+    const created = await apiJson('/api/studio/elements', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    state.selectedId = created.id;
+    await refreshAll();
+    setStatus('Drafted ' + created.category + ' #' + created.id + ' (' + dx.toFixed(2) + '×' + dy.toFixed(2) + '×' + dz.toFixed(2) + 'm)');
+  } catch (e) {
+    setStatus('2D Draft failed: ' + e.message);
+  }
 }
 
 function renderOrthoViews() {
@@ -2106,10 +2770,51 @@ function bindEvents() {
   if (pinModeBtn) {
     pinModeBtn.addEventListener('click', () => {
       state.bcfPinMode = !state.bcfPinMode;
+      if (state.bcfPinMode && state.draft2dMode) {
+        state.draft2dMode = false;
+        state.draft2dStroke = null;
+        updateDraft2dButton();
+      }
       updateBcfPinModeButton();
       const vpEl = document.getElementById('viewport');
       if (vpEl) vpEl.style.cursor = state.bcfPinMode ? 'crosshair' : 'grab';
       setStatus(state.bcfPinMode ? 'BCF Pin mode active — click model to drop pin' : 'BCF Pin mode off');
+    });
+  }
+  const draftBtn = document.getElementById('btn-draft-2d');
+  if (draftBtn) {
+    draftBtn.addEventListener('click', () => {
+      state.draft2dMode = !state.draft2dMode;
+      state.draft2dStroke = null;
+      if (state.draft2dMode) {
+        if (state.bcfPinMode) {
+          state.bcfPinMode = false;
+          updateBcfPinModeButton();
+        }
+        if (!state.splitView) {
+          state.splitView = true;
+          const grid = document.getElementById('viewport-grid');
+          if (grid) grid.classList.add('split');
+          if (splitBtn) {
+            splitBtn.classList.add('active-mode');
+            splitBtn.textContent = 'Single 3D';
+          }
+        }
+      }
+      updateDraft2dButton();
+      render3d();
+      setStatus(state.draft2dMode
+        ? 'Draft 2D active (' + state.draft2dCategory + ') — drag in Plan, Section, or Elevation pane'
+        : 'Draft 2D mode off');
+    });
+  }
+  const draftCatSel = document.getElementById('draft-category');
+  if (draftCatSel) {
+    draftCatSel.addEventListener('change', () => {
+      state.draft2dCategory = draftCatSel.value || 'Wall';
+      if (state.draft2dMode) {
+        setStatus('Draft 2D category set to ' + state.draft2dCategory);
+      }
     });
   }
   const bcfCancelBtn = document.getElementById('btn-bcf-cancel');
@@ -2126,7 +2831,16 @@ function bindEvents() {
   for (const [cid, kind] of [['view-plan', 'plan'], ['view-section', 'section'], ['view-elev', 'elev']]) {
     const oc = document.getElementById(cid);
     if (!oc) continue;
+    oc.addEventListener('mousedown', e => {
+      if (!state.draft2dMode || e.button !== 0) return;
+      const rect = oc.getBoundingClientRect();
+      const pt = orthoScreenToWorld(kind, e.clientX - rect.left, e.clientY - rect.top);
+      if (!pt) return;
+      state.draft2dStroke = { kind, cid, startU: pt[0], startV: pt[1], curU: pt[0], curV: pt[1] };
+      renderOrthoViews();
+    });
     oc.addEventListener('click', e => {
+      if (state.draft2dMode) return;
       const rect = oc.getBoundingClientRect();
       const mx = e.clientX - rect.left;
       const my = e.clientY - rect.top;
@@ -2200,8 +2914,24 @@ function bindEvents() {
 
   window.addEventListener('blur', () => {
     if (state.drag) cancelActiveDrag();
+    if (state.draft2dStroke) {
+      state.draft2dStroke = null;
+      renderOrthoViews();
+    }
   });
   window.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && state.draft2dStroke) {
+      state.draft2dStroke = null;
+      renderOrthoViews();
+      setStatus('2D draft stroke cancelled');
+      return;
+    }
+    if (e.key === 'Escape' && state.draft2dMode) {
+      state.draft2dMode = false;
+      updateDraft2dButton();
+      setStatus('Draft 2D mode cancelled');
+      return;
+    }
     if (e.key === 'Escape' && state.drag) {
       cancelActiveDrag();
       return;
@@ -2276,6 +3006,22 @@ function bindEvents() {
     };
   });
   window.addEventListener('mousemove', e => {
+    if (state.draft2dStroke) {
+      const oc = document.getElementById(state.draft2dStroke.cid);
+      if (oc) {
+        const rect = oc.getBoundingClientRect();
+        const pt = orthoScreenToWorld(state.draft2dStroke.kind, e.clientX - rect.left, e.clientY - rect.top);
+        if (pt) {
+          state.draft2dStroke.curU = pt[0];
+          state.draft2dStroke.curV = pt[1];
+          const du = Math.abs(pt[0] - state.draft2dStroke.startU);
+          const dv = Math.abs(pt[1] - state.draft2dStroke.startV);
+          setStatus('Drafting ' + state.draft2dCategory + ': ' + du.toFixed(2) + 'm × ' + dv.toFixed(2) + 'm');
+          renderOrthoViews();
+        }
+      }
+      return;
+    }
     if (!state.drag) {
       const rect = vp.getBoundingClientRect();
       const hit = state.bcfPinMode ? null : hitTestGizmoHandle(e.clientX - rect.left, e.clientY - rect.top);
@@ -2381,6 +3127,13 @@ function bindEvents() {
     render3d();
   });
   window.addEventListener('mouseup', e => {
+    if (state.draft2dStroke) {
+      const finished = state.draft2dStroke;
+      state.draft2dStroke = null;
+      renderOrthoViews();
+      commitDraft2dStroke(finished);
+      return;
+    }
     state.snapGuides = [];
     state.tempDims = [];
     if (state.drag && state.drag.moveElem && state.drag.moved) {

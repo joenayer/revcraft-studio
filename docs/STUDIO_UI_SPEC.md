@@ -2,7 +2,7 @@
 
 **Repository:** `joenayer/revcraft-studio` (Private & Proprietary)  
 **Crate:** `proprietary/revcraft-studio-ui`  
-**Status:** Phase 1 Completed & Verified (`cd0728b14`); Phase 2 Completed & Verified (`43acae912`); Phase 3 Completed & Verified (`8842979c8`); Phase 4 Completed & Verified (Zero-CDN WebGL2 Shaded 3D Viewport with Opaque GPU Depth Pass & 2D Fallback, Synchronized Plan/Section/Elevation 4-View Split, Snap-to-Grid & Endpoint Alignment with Live Temporary Dimensions, and 3D Click-to-Place BCF Clash Pins; 6/6 guardrails, 89/89 tests, Round 2 5/5 Gemini subagents APPROVE)
+**Status:** Phase 1 Completed & Verified (`cd0728b14`); Phase 2 Completed & Verified (`43acae912`); Phase 3 Completed & Verified (`8842979c8`); Phase 4 Completed & Verified (`506db8917`); Phase 5 Completed & Verified (Interactive 2D Drafting in Plan/Section/Elevation Split Panes, Live Editable BIM Schedules / 5D QTO Synced with 3D Selection + RFC-4180 CSV & Pure-Rust PDF 1.4 Export, and Interactive Family Type & Parameter Editor Backed by `revcraft-rvt-writer`; 6/6 guardrails, 92/92 tests, unanimous Round 2 5/5 Gemini subagents APPROVE)
 
 ## 1. Architecture & Isolation
 - Lives strictly under `proprietary/revcraft-studio-ui/` (`0` diff and `0` untracked files on `crates/core`, `crates/rvt`, `crates/cowork`, root `Cargo.toml`; `0` Autodesk binary assets; `#![forbid(unsafe_code)]` in both `src/lib.rs` and `src/bin/revcraft_studio_ui.rs`).
@@ -19,7 +19,14 @@
 | `GET` | `/api/studio/scene` | `Viewer+` | Returns `StudioSceneResponse` (3D physical model elements filtered via `is_3d_model_category`, levels/grids counts, transformed Scan-to-BIM point cloud samples, `undo_depth`, `redo_depth`, active `section_box`). |
 | `POST` | `/api/studio/elements` | `Editor+` | Validates `CreateElementRequest`, places a parametric element into `RvtWriter`, pushes undo command, broadcasts `element_created`, returning `201 Created` + `SceneElementDto`. |
 | `PATCH` | `/api/studio/elements/{id}` | `Editor+` | Translates and/or resizes an existing 3D element (`UpdateElementRequest`), validates coordinate/dimension bounds, pushes undo command, broadcasts `element_updated`. |
+| `PATCH` | `/api/studio/elements/{id}/meta` | `Editor+` | Updates BIM metadata (`type_id`, `mark`, `level_name`, `comments`, `unit_cost_override_usd`), verifies category match and workset lease, optionally applies type dims with atomic undo (`apply_type_dims`), broadcasts `element_updated`. |
 | `DELETE` | `/api/studio/elements/{id}` | `Editor+` | Removes an existing 3D element (preserving its `ElementSpec` and `ElementPhaseSpec` on the undo stack), broadcasts `element_deleted`, returning `DeleteElementResponse`. |
+| `GET` | `/api/studio/families` | `Viewer+` | Lists all seeded & user-created `StudioFamilyTypeDto` entries backed by `RvtWriter::add_type(TypeSpec)` with live instance counts. |
+| `POST` | `/api/studio/families` | `Editor+` | Creates a new family type (`CreateFamilyTypeRequest`, bounded by `MAX_STUDIO_FAMILIES = 256`), registers `TypeSpec` in `RvtWriter`, enforces workset lease, broadcasts `family_updated`. |
+| `PATCH` | `/api/studio/families/{id}` | `Editor+` | Updates family type name/dims/cost/fire rating/parameters (`UpdateFamilyTypeRequest`), optionally propagates default dimensions to all placed instances via a single atomic `StudioCommand::BatchUpdated` undo entry, broadcasts `family_updated`. |
+| `GET` | `/api/studio/schedules/qto` | `Viewer+` | Computes live BIM Schedule & 5D QTO (`StudioScheduleResponse`: per-element rows, quantities, unit/total USD costs, category subtotals, grand totals). |
+| `GET` | `/api/studio/export/schedule-csv` | `Viewer+` | Exports live BIM Schedule & 5D QTO as RFC-4180 CSV (`text/csv; charset=utf-8`) with spreadsheet formula-injection neutralization (`=`, `+`, `-`, `@`, `\t`, `\r`). |
+| `GET` | `/api/studio/export/schedule-pdf` | `Viewer+` | Exports live multi-page Landscape US Letter PDF 1.4 BIM Schedule & 5D QTO Sheet (`application/pdf`, pure Rust, zero external crates). |
 | `POST` | `/api/studio/undo` | `Editor+` | Pops from the bounded server undo stack (`MAX_UNDO_HISTORY = 128`), reverses Create/Update/Delete, broadcasts `scene_changed` (`409 Conflict` when empty). |
 | `POST` | `/api/studio/redo` | `Editor+` | Pops from the redo stack, reapplies Create/Update/Delete, broadcasts `scene_changed` (`409 Conflict` when empty). |
 | `GET` | `/api/studio/section-box` | `Viewer+` | Returns the active `StudioSectionBox` (`enabled`, `min_m`, `max_m`). |

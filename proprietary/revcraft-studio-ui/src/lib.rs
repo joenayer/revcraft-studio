@@ -39,6 +39,9 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
+mod phase5;
+pub use phase5::*;
+
 const FT_PER_M: f64 = 1.0 / 0.3048;
 const M_PER_FT: f64 = 0.3048;
 const MAX_STUDIO_BODY_BYTES: usize = 512 * 1024;
@@ -46,8 +49,8 @@ pub const MAX_IMPORT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_IMPORT_SKIPPED_NOTES: usize = 25;
 const MAX_STUDIO_ELEMENTS: usize = 10_000;
 const MAX_COORD_M: f64 = 10_000.0;
-const MIN_DIM_M: f64 = 0.01;
-const MAX_DIM_M: f64 = 500.0;
+pub(crate) const MIN_DIM_M: f64 = 0.01;
+pub(crate) const MAX_DIM_M: f64 = 500.0;
 const MAX_UNDO_HISTORY: usize = 128;
 const WS_TICKET_TTL_S: u64 = 30;
 const MAX_WS_TICKETS: usize = 1024;
@@ -75,15 +78,15 @@ fn unix_now_s() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
-fn m_to_ft(m: f64) -> f64 {
+pub(crate) fn m_to_ft(m: f64) -> f64 {
     m * FT_PER_M
 }
 
-fn ft_to_m(ft: f64) -> f64 {
+pub(crate) fn ft_to_m(ft: f64) -> f64 {
     ft * M_PER_FT
 }
 
-fn is_3d_model_category(cat: CategoryId) -> bool {
+pub(crate) fn is_3d_model_category(cat: CategoryId) -> bool {
     !matches!(
         cat,
         CategoryId::Level
@@ -193,7 +196,7 @@ impl StudioSectionBox {
 }
 
 #[derive(Debug, Clone)]
-enum StudioCommand {
+pub(crate) enum StudioCommand {
     Created {
         element: ElementSpec,
         phase: Option<ElementPhaseSpec>,
@@ -201,6 +204,9 @@ enum StudioCommand {
     Updated {
         before: ElementSpec,
         after: ElementSpec,
+    },
+    BatchUpdated {
+        changes: Vec<(ElementSpec, ElementSpec)>,
     },
     Deleted {
         element: ElementSpec,
@@ -224,6 +230,11 @@ impl StudioCommand {
             Self::Updated { after, .. } => {
                 out.insert(workset_for_category(after.category));
             }
+            Self::BatchUpdated { changes } => {
+                for (_, after) in changes {
+                    out.insert(workset_for_category(after.category));
+                }
+            }
             Self::Imported { replaced_elements, added_elements, .. } => {
                 for e in replaced_elements.iter().chain(added_elements.iter()) {
                     out.insert(workset_for_category(e.category));
@@ -234,7 +245,7 @@ impl StudioCommand {
     }
 }
 
-fn workset_for_category(cat: CategoryId) -> &'static str {
+pub(crate) fn workset_for_category(cat: CategoryId) -> &'static str {
     match cat {
         CategoryId::Column | CategoryId::StructuralColumn | CategoryId::Beam | CategoryId::StructuralFoundation | CategoryId::Rebar => {
             "Structure"
@@ -246,7 +257,7 @@ fn workset_for_category(cat: CategoryId) -> &'static str {
     }
 }
 
-fn ensure_workset_not_locked_by_other(state: &StudioState, actor: &str, workset: &str) -> Result<(), (StatusCode, String)> {
+pub(crate) fn ensure_workset_not_locked_by_other(state: &StudioState, actor: &str, workset: &str) -> Result<(), (StatusCode, String)> {
     let project = state
         .workshare
         .store
@@ -283,13 +294,13 @@ fn validate_presence_label(field: &str, raw: Option<String>) -> Result<Option<St
 }
 
 #[derive(Debug, Default)]
-struct StudioHistory {
+pub(crate) struct StudioHistory {
     undo_stack: VecDeque<StudioCommand>,
     redo_stack: VecDeque<StudioCommand>,
 }
 
 impl StudioHistory {
-    fn push_undo(&mut self, cmd: StudioCommand) {
+    pub(crate) fn push_undo(&mut self, cmd: StudioCommand) {
         if self.undo_stack.len() >= MAX_UNDO_HISTORY {
             self.undo_stack.pop_front();
         }
@@ -327,7 +338,8 @@ pub struct StudioState {
     pub project_id: String,
     pub writer: Arc<RwLock<RvtWriter>>,
     pub workshare: WorkshareServerState,
-    history: Arc<RwLock<StudioHistory>>,
+    pub(crate) history: Arc<RwLock<StudioHistory>>,
+    pub(crate) catalog: Arc<RwLock<StudioCatalog>>,
     section_box: Arc<RwLock<StudioSectionBox>>,
     cursors: Arc<RwLock<BTreeMap<String, CursorOverlay>>>,
     ws_tickets: Arc<RwLock<BTreeMap<String, WsTicketEntry>>>,
@@ -347,7 +359,8 @@ impl StudioState {
         let project_id = project_id.into();
         let admin_user = admin_user.into();
         let now = unix_now_s();
-        let writer = build_showcase_writer();
+        let mut writer = build_showcase_writer();
+        let catalog = seed_default_catalog(&mut writer);
 
         if store.load_project(&project_id).is_err() {
             store.create_project(&project_id, "RevCraft Studio Showcase", &admin_user, &["Architecture", "Structure", "MEP"], now)?;
@@ -375,6 +388,7 @@ impl StudioState {
             writer: Arc::new(RwLock::new(writer)),
             workshare,
             history: Arc::new(RwLock::new(StudioHistory::default())),
+            catalog: Arc::new(RwLock::new(catalog)),
             section_box: Arc::new(RwLock::new(StudioSectionBox::default())),
             cursors: Arc::new(RwLock::new(BTreeMap::new())),
             ws_tickets: Arc::new(RwLock::new(BTreeMap::new())),
@@ -382,7 +396,7 @@ impl StudioState {
         })
     }
 
-    fn emit_studio_event(&self, event_type: &str, actor: &str, element_id: Option<u32>, detail: Option<String>) {
+    pub(crate) fn emit_studio_event(&self, event_type: &str, actor: &str, element_id: Option<u32>, detail: Option<String>) {
         let _ = self.studio_events.send(StudioWsEvent {
             event_type: event_type.to_string(),
             actor: actor.to_string(),
@@ -682,6 +696,12 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/scene", get(get_studio_scene))
         .route("/api/studio/elements", post(create_studio_element))
         .route("/api/studio/elements/{id}", patch(update_studio_element).delete(delete_studio_element))
+        .route("/api/studio/elements/{id}/meta", patch(update_studio_element_meta))
+        .route("/api/studio/families", get(list_studio_families).post(create_studio_family))
+        .route("/api/studio/families/{id}", patch(update_studio_family))
+        .route("/api/studio/schedules/qto", get(get_studio_schedule_qto))
+        .route("/api/studio/export/schedule-csv", get(export_studio_schedule_csv))
+        .route("/api/studio/export/schedule-pdf", get(export_studio_schedule_pdf))
         .route("/api/studio/undo", post(undo_studio_action))
         .route("/api/studio/redo", post(redo_studio_action))
         .route("/api/studio/section-box", get(get_section_box).put(update_section_box))
@@ -707,7 +727,11 @@ pub fn build_studio_router(state: StudioState) -> Router {
     studio_routes.merge(workshare_router)
 }
 
-fn require_studio_role(state: &StudioState, headers: &HeaderMap, min_role: Role) -> Result<AuthenticatedPrincipal, (StatusCode, String)> {
+pub(crate) fn require_studio_role(
+    state: &StudioState,
+    headers: &HeaderMap,
+    min_role: Role,
+) -> Result<AuthenticatedPrincipal, (StatusCode, String)> {
     let auth_hdr = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
     let api_key_hdr = headers.get("x-api-key").and_then(|v| v.to_str().ok());
     let principal = state
@@ -784,6 +808,16 @@ pub struct SceneElementDto {
     pub color_hex: String,
     pub phase_created: Option<String>,
     pub phase_demolished: Option<String>,
+    #[serde(default)]
+    pub mark: String,
+    #[serde(default)]
+    pub type_id: Option<u32>,
+    #[serde(default)]
+    pub type_name: String,
+    #[serde(default)]
+    pub level_name: String,
+    #[serde(default)]
+    pub comments: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -805,6 +839,7 @@ pub struct StudioSceneResponse {
 async fn get_studio_scene(State(state): State<StudioState>, headers: HeaderMap) -> Result<Json<StudioSceneResponse>, (StatusCode, String)> {
     let _ = require_studio_role(&state, &headers, Role::Viewer)?;
     let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+    let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
 
     let phase_names: BTreeMap<u32, String> = w.phases.iter().map(|p| (p.id, p.name.clone())).collect();
     let elem_phases: BTreeMap<u32, (Option<String>, Option<String>)> = w
@@ -823,6 +858,7 @@ async fn get_studio_scene(State(state): State<StudioState>, headers: HeaderMap) 
         .filter(|e| e.placed && is_3d_model_category(e.category))
         .map(|e| {
             let (pc, pd) = elem_phases.get(&e.id).cloned().unwrap_or((None, None));
+            let (mark, type_id, type_name, level_name, comments) = resolve_element_display_meta(&cat, e);
             SceneElementDto {
                 id: e.id,
                 category: format!("{:?}", e.category),
@@ -831,9 +867,15 @@ async fn get_studio_scene(State(state): State<StudioState>, headers: HeaderMap) 
                 color_hex: category_color_hex(e.category).to_string(),
                 phase_created: pc,
                 phase_demolished: pd,
+                mark,
+                type_id,
+                type_name,
+                level_name,
+                comments,
             }
         })
         .collect();
+    drop(cat);
 
     let mut point_cloud_samples_m = Vec::new();
     for scan in &w.point_clouds {
@@ -867,6 +909,8 @@ pub struct CreateElementRequest {
     pub id: Option<u32>,
     pub category: String,
     pub level_id: Option<u32>,
+    #[serde(default)]
+    pub type_id: Option<u32>,
     pub x_m: f64,
     pub y_m: f64,
     pub z_m: f64,
@@ -875,7 +919,7 @@ pub struct CreateElementRequest {
     pub height_z_m: f64,
 }
 
-fn parse_supported_category(raw: &str) -> Result<CategoryId, (StatusCode, String)> {
+pub(crate) fn parse_supported_category(raw: &str) -> Result<CategoryId, (StatusCode, String)> {
     match raw.trim() {
         "Wall" => Ok(CategoryId::Wall),
         "Floor" => Ok(CategoryId::Floor),
@@ -890,7 +934,7 @@ fn parse_supported_category(raw: &str) -> Result<CategoryId, (StatusCode, String
     }
 }
 
-fn validate_coord(name: &str, v: f64) -> Result<(), (StatusCode, String)> {
+pub(crate) fn validate_coord(name: &str, v: f64) -> Result<(), (StatusCode, String)> {
     if !v.is_finite() || !(-MAX_COORD_M..=MAX_COORD_M).contains(&v) {
         return Err((StatusCode::BAD_REQUEST, format!("{name} must be finite within [-{MAX_COORD_M}, {MAX_COORD_M}]")));
     }
@@ -921,8 +965,18 @@ async fn create_studio_element(
 
     let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
     let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+    let mut cat = state.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
     if w.elements.len() >= MAX_STUDIO_ELEMENTS {
         return Err((StatusCode::BAD_REQUEST, format!("element limit ({MAX_STUDIO_ELEMENTS}) reached")));
+    }
+    if let Some(tid) = req.type_id {
+        let fam = cat.families.get(&tid).ok_or_else(|| (StatusCode::NOT_FOUND, format!("family type {tid} not found")))?;
+        if fam.category != canonical_category_name(category) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("family type {tid} ({}) does not match element category {}", fam.category, canonical_category_name(category)),
+            ));
+        }
     }
     let level_id = req.level_id.unwrap_or(1001);
     if !w.levels.iter().any(|l| l.id == level_id) {
@@ -955,7 +1009,22 @@ async fn create_studio_element(
     let _ = w.assign_element_phase(new_id, DEFAULT_PHASE_ID, None);
     let assigned_phase = w.element_phases.iter().find(|ep| ep.element_id == new_id).cloned();
     let phase_created = w.phases.iter().find(|p| p.id == DEFAULT_PHASE_ID).map(|p| p.name.clone());
+    if let Some(tid) = req.type_id {
+        let level_name = w.levels.iter().find(|l| l.id == level_id).map(|l| l.name.clone()).unwrap_or_else(|| "Level 1".to_string());
+        cat.element_meta.insert(
+            new_id,
+            StudioElementMetadata {
+                type_id: Some(tid),
+                mark: default_mark_for_element(category, new_id),
+                level_name,
+                comments: String::new(),
+                unit_cost_override_usd: None,
+            },
+        );
+    }
+    let (mark, type_id, type_name, level_name, comments) = resolve_element_display_meta(&cat, &spec);
     hist.push_undo(StudioCommand::Created { element: spec, phase: assigned_phase });
+    drop(cat);
     drop(hist);
     drop(w);
     state.emit_studio_event("element_created", &principal.user, Some(new_id), Some(format!("{category:?}")));
@@ -970,6 +1039,11 @@ async fn create_studio_element(
             color_hex: category_color_hex(category).to_string(),
             phase_created,
             phase_demolished: None,
+            mark,
+            type_id,
+            type_name,
+            level_name,
+            comments,
         }),
     ))
 }
@@ -1000,7 +1074,7 @@ pub struct UndoRedoResponse {
     pub scene_element_count: usize,
 }
 
-fn scene_element_dto_from_writer(w: &RvtWriter, e: &ElementSpec) -> SceneElementDto {
+fn scene_element_dto_from_writer(w: &RvtWriter, cat: &StudioCatalog, e: &ElementSpec) -> SceneElementDto {
     let phase_names: BTreeMap<u32, String> = w.phases.iter().map(|p| (p.id, p.name.clone())).collect();
     let (pc, pd) = w
         .element_phases
@@ -1008,6 +1082,7 @@ fn scene_element_dto_from_writer(w: &RvtWriter, e: &ElementSpec) -> SceneElement
         .find(|ep| ep.element_id == e.id)
         .map(|ep| (phase_names.get(&ep.created_phase_id).cloned(), ep.demolished_phase_id.and_then(|d| phase_names.get(&d).cloned())))
         .unwrap_or((None, None));
+    let (mark, type_id, type_name, level_name, comments) = resolve_element_display_meta(cat, e);
     SceneElementDto {
         id: e.id,
         category: format!("{:?}", e.category),
@@ -1016,6 +1091,11 @@ fn scene_element_dto_from_writer(w: &RvtWriter, e: &ElementSpec) -> SceneElement
         color_hex: category_color_hex(e.category).to_string(),
         phase_created: pc,
         phase_demolished: pd,
+        mark,
+        type_id,
+        type_name,
+        level_name,
+        comments,
     }
 }
 
@@ -1073,7 +1153,9 @@ async fn update_studio_element(
         max: [m_to_ft(new_max[0]), m_to_ft(new_max[1]), m_to_ft(new_max[2])],
     };
     let after = w.elements[idx].clone();
-    let dto = scene_element_dto_from_writer(&w, &after);
+    let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+    let dto = scene_element_dto_from_writer(&w, &cat, &after);
+    drop(cat);
     hist.push_undo(StudioCommand::Updated { before, after });
     drop(hist);
     drop(w);
@@ -1089,6 +1171,7 @@ async fn delete_studio_element(
     let principal = require_studio_role(&state, &headers, Role::Editor)?;
     let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
     let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+    let mut cat = state.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
     let idx = w
         .elements
         .iter()
@@ -1097,19 +1180,22 @@ async fn delete_studio_element(
     ensure_workset_not_locked_by_other(&state, &principal.user, workset_for_category(w.elements[idx].category))?;
     let removed = w.elements.remove(idx);
     let phase = w.element_phases.iter().position(|ep| ep.element_id == id).map(|p_idx| w.element_phases.remove(p_idx));
+    cat.element_meta.remove(&id);
     hist.push_undo(StudioCommand::Deleted { element: removed, phase });
     let (undo_depth, redo_depth) = (hist.undo_stack.len(), hist.redo_stack.len());
+    drop(cat);
     drop(hist);
     drop(w);
     state.emit_studio_event("element_deleted", &principal.user, Some(id), None);
     Ok(Json(DeleteElementResponse { deleted_id: id, undo_depth, redo_depth }))
 }
 
-fn apply_command_inverse(w: &mut RvtWriter, cmd: &StudioCommand) -> u32 {
+fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &StudioCommand) -> u32 {
     match cmd {
         StudioCommand::Created { element, .. } => {
             w.elements.retain(|e| e.id != element.id);
             w.element_phases.retain(|ep| ep.element_id != element.id);
+            cat.element_meta.remove(&element.id);
             element.id
         }
         StudioCommand::Updated { before, .. } => {
@@ -1119,6 +1205,16 @@ fn apply_command_inverse(w: &mut RvtWriter, cmd: &StudioCommand) -> u32 {
                 w.elements.push(before.clone());
             }
             before.id
+        }
+        StudioCommand::BatchUpdated { changes } => {
+            for (before, _) in changes {
+                if let Some(existing) = w.elements.iter_mut().find(|e| e.id == before.id) {
+                    *existing = before.clone();
+                } else {
+                    w.elements.push(before.clone());
+                }
+            }
+            changes.first().map_or(0, |(b, _)| b.id)
         }
         StudioCommand::Deleted { element, phase } => {
             w.elements.retain(|e| e.id != element.id);
@@ -1133,6 +1229,9 @@ fn apply_command_inverse(w: &mut RvtWriter, cmd: &StudioCommand) -> u32 {
             let added_ids: BTreeSet<u32> = added_elements.iter().map(|e| e.id).collect();
             w.elements.retain(|e| !added_ids.contains(&e.id));
             w.element_phases.retain(|ep| !added_ids.contains(&ep.element_id));
+            for id in &added_ids {
+                cat.element_meta.remove(id);
+            }
             for e in replaced_elements {
                 w.elements.retain(|x| x.id != e.id);
                 w.elements.push(e.clone());
@@ -1146,7 +1245,7 @@ fn apply_command_inverse(w: &mut RvtWriter, cmd: &StudioCommand) -> u32 {
     }
 }
 
-fn apply_command_forward(w: &mut RvtWriter, cmd: &StudioCommand) -> u32 {
+fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &StudioCommand) -> u32 {
     match cmd {
         StudioCommand::Created { element, phase } => {
             w.elements.retain(|e| e.id != element.id);
@@ -1165,15 +1264,29 @@ fn apply_command_forward(w: &mut RvtWriter, cmd: &StudioCommand) -> u32 {
             }
             after.id
         }
+        StudioCommand::BatchUpdated { changes } => {
+            for (_, after) in changes {
+                if let Some(existing) = w.elements.iter_mut().find(|e| e.id == after.id) {
+                    *existing = after.clone();
+                } else {
+                    w.elements.push(after.clone());
+                }
+            }
+            changes.first().map_or(0, |(_, a)| a.id)
+        }
         StudioCommand::Deleted { element, .. } => {
             w.elements.retain(|e| e.id != element.id);
             w.element_phases.retain(|ep| ep.element_id != element.id);
+            cat.element_meta.remove(&element.id);
             element.id
         }
         StudioCommand::Imported { replaced_elements, added_elements, added_phases, .. } => {
             let replaced_ids: BTreeSet<u32> = replaced_elements.iter().map(|e| e.id).collect();
             w.elements.retain(|e| !replaced_ids.contains(&e.id));
             w.element_phases.retain(|ep| !replaced_ids.contains(&ep.element_id));
+            for id in &replaced_ids {
+                cat.element_meta.remove(id);
+            }
             for e in added_elements {
                 w.elements.retain(|x| x.id != e.id);
                 w.elements.push(e.clone());
@@ -1191,12 +1304,13 @@ async fn undo_studio_action(State(state): State<StudioState>, headers: HeaderMap
     let principal = require_studio_role(&state, &headers, Role::Editor)?;
     let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
     let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+    let mut cat = state.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
     let worksets = hist.undo_stack.back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to undo".to_string()))?.touched_worksets();
     for ws in worksets {
         ensure_workset_not_locked_by_other(&state, &principal.user, ws)?;
     }
     let cmd = hist.undo_stack.pop_back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to undo".to_string()))?;
-    let element_id = apply_command_inverse(&mut w, &cmd);
+    let element_id = apply_command_inverse(&mut w, &mut cat, &cmd);
     if hist.redo_stack.len() >= MAX_UNDO_HISTORY {
         hist.redo_stack.pop_front();
     }
@@ -1204,6 +1318,7 @@ async fn undo_studio_action(State(state): State<StudioState>, headers: HeaderMap
     let undo_depth = hist.undo_stack.len();
     let redo_depth = hist.redo_stack.len();
     let scene_element_count = w.elements.iter().filter(|e| e.placed && is_3d_model_category(e.category)).count();
+    drop(cat);
     drop(hist);
     drop(w);
     state.emit_studio_event("scene_changed", &principal.user, Some(element_id), Some("undo".to_string()));
@@ -1214,12 +1329,13 @@ async fn redo_studio_action(State(state): State<StudioState>, headers: HeaderMap
     let principal = require_studio_role(&state, &headers, Role::Editor)?;
     let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
     let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+    let mut cat = state.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
     let worksets = hist.redo_stack.back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to redo".to_string()))?.touched_worksets();
     for ws in worksets {
         ensure_workset_not_locked_by_other(&state, &principal.user, ws)?;
     }
     let cmd = hist.redo_stack.pop_back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to redo".to_string()))?;
-    let element_id = apply_command_forward(&mut w, &cmd);
+    let element_id = apply_command_forward(&mut w, &mut cat, &cmd);
     if hist.undo_stack.len() >= MAX_UNDO_HISTORY {
         hist.undo_stack.pop_front();
     }
@@ -1227,6 +1343,7 @@ async fn redo_studio_action(State(state): State<StudioState>, headers: HeaderMap
     let undo_depth = hist.undo_stack.len();
     let redo_depth = hist.redo_stack.len();
     let scene_element_count = w.elements.iter().filter(|e| e.placed && is_3d_model_category(e.category)).count();
+    drop(cat);
     drop(hist);
     drop(w);
     state.emit_studio_event("scene_changed", &principal.user, Some(element_id), Some("redo".to_string()));
@@ -2343,6 +2460,10 @@ impl StudioState {
                 }
             }
             w.element_phases = kept_phases;
+            let mut cat = self.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+            for id in &removed_ids {
+                cat.element_meta.remove(id);
+            }
         }
 
         let default_level_id = w.levels.first().map_or(1001, |l| l.id);
@@ -3924,5 +4045,344 @@ mod tests {
         {
             assert!(!STUDIO_APP_JS.contains(forbidden_js), "forbidden JS construct: {forbidden_js}");
         }
+    }
+
+    #[tokio::test]
+    async fn phase5_families_metadata_schedules_csv_pdf_and_atomic_batch_undo() {
+        let s = spawn_test_studio().await;
+        let mut rx = s.state.studio_events.subscribe();
+
+        let new_fam_body = serde_json::to_string(&serde_json::json!({
+            "name": "Acoustic Partition 150mm",
+            "category": "Wall",
+            "default_dims_m": [4.0, 0.15, 3.2],
+            "unit_cost_usd": 295.0,
+            "fire_rating": "2HR",
+            "parameters": { "STC": "54", "Core": "Double Layer GWB" }
+        }))
+        .unwrap();
+
+        // Unauthenticated requests -> 401 (both read and mutating routes)
+        for (method, path, body) in [
+            (Method::GET, "/api/studio/families", None),
+            (Method::GET, "/api/studio/schedules/qto", None),
+            (Method::GET, "/api/studio/export/schedule-csv", None),
+            (Method::GET, "/api/studio/export/schedule-pdf", None),
+            (Method::POST, "/api/studio/families", Some(new_fam_body.as_str())),
+            (Method::PATCH, "/api/studio/families/101", Some("{}")),
+            (Method::PATCH, "/api/studio/elements/2001/meta", Some("{}")),
+        ] {
+            let (st, _, _) = http_call(s.addr, method.clone(), path, None, body).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "expected 401 on {method} {path}");
+        }
+
+        // Viewer can read families, schedule, CSV, PDF
+        let (st, _, fam_b) = http_call(s.addr, Method::GET, "/api/studio/families", Some(&s.viewer_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let fams: Vec<StudioFamilyTypeDto> = serde_json::from_slice(&fam_b).unwrap();
+        assert!(fams.len() >= 10, "expected >=10 seeded Revit-parity family types");
+        assert!(fams.iter().any(|f| f.family.id == 101 && f.instance_count >= 1));
+
+        // Viewer cannot create/update family or update element metadata -> 403
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/families", Some(&s.viewer_tok), Some(&new_fam_body)).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        let viewer_patch_fam = serde_json::to_string(&serde_json::json!({ "unit_cost_usd": 199.0 })).unwrap();
+        let (st, _, _) = http_call(s.addr, Method::PATCH, "/api/studio/families/101", Some(&s.viewer_tok), Some(&viewer_patch_fam)).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        let meta_body = serde_json::to_string(&serde_json::json!({
+            "mark": "W-101A",
+            "comments": "=CMD|' /C calc'!A0"
+        }))
+        .unwrap();
+        let (st, _, _) = http_call(s.addr, Method::PATCH, "/api/studio/elements/2001/meta", Some(&s.viewer_tok), Some(&meta_body)).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Negative validation -> 400 BAD_REQUEST (dims, cost, control chars, >16 params, create_element category mismatch)
+        let mut too_many_params = serde_json::Map::new();
+        for i in 0..17 {
+            too_many_params.insert(format!("P{i}"), serde_json::Value::String("v".to_string()));
+        }
+        for bad_fam in [
+            serde_json::json!({ "name": "BadDimLo", "category": "Wall", "default_dims_m": [0.001, 0.2, 3.0], "unit_cost_usd": 100.0 }),
+            serde_json::json!({ "name": "BadDimHi", "category": "Wall", "default_dims_m": [600.0, 0.2, 3.0], "unit_cost_usd": 100.0 }),
+            serde_json::json!({ "name": "BadCostNeg", "category": "Wall", "default_dims_m": [4.0, 0.2, 3.0], "unit_cost_usd": -1.0 }),
+            serde_json::json!({ "name": "BadCostHi", "category": "Wall", "default_dims_m": [4.0, 0.2, 3.0], "unit_cost_usd": 2_000_000.0 }),
+            serde_json::json!({ "name": "   ", "category": "Wall", "default_dims_m": [4.0, 0.2, 3.0], "unit_cost_usd": 100.0 }),
+            serde_json::json!({ "name": "Bad\nCtrl", "category": "Wall", "default_dims_m": [4.0, 0.2, 3.0], "unit_cost_usd": 100.0 }),
+            serde_json::json!({ "name": "TooManyParams", "category": "Wall", "default_dims_m": [4.0, 0.2, 3.0], "unit_cost_usd": 100.0, "parameters": too_many_params }),
+        ] {
+            let body = serde_json::to_string(&bad_fam).unwrap();
+            let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/families", Some(&s.editor_tok), Some(&body)).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected 400 for bad family payload: {body}");
+        }
+        let bad_mark_body = serde_json::to_string(&serde_json::json!({ "mark": "BAD\x07MARK" })).unwrap();
+        let (st, _, _) =
+            http_call(s.addr, Method::PATCH, "/api/studio/elements/2001/meta", Some(&s.editor_tok), Some(&bad_mark_body)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let bad_create_mismatch = serde_json::to_string(&serde_json::json!({
+            "category": "Beam",
+            "x_m": 0.0, "y_m": 0.0, "z_m": 3.0,
+            "length_x_m": 4.0, "width_y_m": 0.2, "height_z_m": 0.4,
+            "type_id": 101
+        }))
+        .unwrap();
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.editor_tok), Some(&bad_create_mismatch)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Outsider token -> 403
+        let (st, _, _) = http_call(s.addr, Method::GET, "/api/studio/schedules/qto", Some(&s.outsider_tok), None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Editor creates a new Wall family type -> 201 + WS family_updated
+        let (st, _, created_b) = http_call(s.addr, Method::POST, "/api/studio/families", Some(&s.editor_tok), Some(&new_fam_body)).await;
+        assert_eq!(st, StatusCode::CREATED, "create family failed: {}", String::from_utf8_lossy(&created_b));
+        let created_fam: StudioFamilyTypeDto = serde_json::from_slice(&created_b).unwrap();
+        assert_eq!(created_fam.family.category, "Wall");
+        assert_eq!(created_fam.family.cost_unit, "m2");
+        assert_eq!(created_fam.instance_count, 0);
+        let ev1 = rx.try_recv().expect("expected family_updated WS event");
+        assert_eq!(ev1.event_type, "family_updated");
+
+        // Assigning a Wall family type to a Beam element -> 400 BAD_REQUEST
+        let mismatch_body = serde_json::to_string(&serde_json::json!({ "type_id": created_fam.family.id })).unwrap();
+        let (st, _, _) =
+            http_call(s.addr, Method::PATCH, "/api/studio/elements/2010/meta", Some(&s.editor_tok), Some(&mismatch_body)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Editor updates Wall #2001 metadata with new family type + formula-injection comment -> 200 OK
+        let assign_body = serde_json::to_string(&serde_json::json!({
+            "type_id": created_fam.family.id,
+            "mark": "W-ACOUSTIC-1",
+            "level_name": "Level 1",
+            "comments": "=SUM(1+1),\"quoted\"",
+            "apply_type_dims": false
+        }))
+        .unwrap();
+        let (st, _, meta_res_b) =
+            http_call(s.addr, Method::PATCH, "/api/studio/elements/2001/meta", Some(&s.editor_tok), Some(&assign_body)).await;
+        assert_eq!(st, StatusCode::OK, "meta update failed: {}", String::from_utf8_lossy(&meta_res_b));
+        let meta_res: StudioElementMetadata = serde_json::from_slice(&meta_res_b).unwrap();
+        assert_eq!(meta_res.type_id, Some(created_fam.family.id));
+        assert_eq!(meta_res.mark, "W-ACOUSTIC-1");
+
+        // Also assign Wall #2002 to the same family type, then update family dims with apply_to_instances: true
+        let assign2 = serde_json::to_string(&serde_json::json!({ "type_id": created_fam.family.id })).unwrap();
+        let (st, _, _) = http_call(s.addr, Method::PATCH, "/api/studio/elements/2002/meta", Some(&s.editor_tok), Some(&assign2)).await;
+        assert_eq!(st, StatusCode::OK);
+
+        // Capture original #2001 and #2002 length_x before batch update
+        let (_, _, sc_before_b) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let sc_before: StudioSceneResponse = serde_json::from_slice(&sc_before_b).unwrap();
+        let orig_2001_dx = {
+            let e = sc_before.elements.iter().find(|e| e.id == 2001).unwrap();
+            assert_eq!(e.mark, "W-ACOUSTIC-1");
+            assert_eq!(e.type_id, Some(created_fam.family.id));
+            e.bbox_max_m[0] - e.bbox_min_m[0]
+        };
+        let orig_2002_dx = {
+            let e = sc_before.elements.iter().find(|e| e.id == 2002).unwrap();
+            e.bbox_max_m[0] - e.bbox_min_m[0]
+        };
+
+        let patch_fam_body = serde_json::to_string(&serde_json::json!({
+            "default_dims_m": [5.5, 0.20, 3.6],
+            "unit_cost_usd": 310.0,
+            "apply_to_instances": true
+        }))
+        .unwrap();
+        let (st, _, upd_fam_b) = http_call(
+            s.addr,
+            Method::PATCH,
+            &format!("/api/studio/families/{}", created_fam.family.id),
+            Some(&s.editor_tok),
+            Some(&patch_fam_body),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "patch family failed: {}", String::from_utf8_lossy(&upd_fam_b));
+        let upd_fam: StudioFamilyTypeDto = serde_json::from_slice(&upd_fam_b).unwrap();
+        assert_eq!(upd_fam.instance_count, 2);
+
+        // Verify both instances resized to 5.5m, ONE atomic undo reverts BOTH, and ONE redo reapplies BOTH!
+        let (_, _, sc_after_b) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let sc_after: StudioSceneResponse = serde_json::from_slice(&sc_after_b).unwrap();
+        let e2001 = sc_after.elements.iter().find(|e| e.id == 2001).unwrap();
+        let e2002 = sc_after.elements.iter().find(|e| e.id == 2002).unwrap();
+        assert!(((e2001.bbox_max_m[0] - e2001.bbox_min_m[0]) - 5.5).abs() < 1e-3);
+        assert!(((e2002.bbox_max_m[0] - e2002.bbox_min_m[0]) - 5.5).abs() < 1e-3);
+
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let (_, _, sc_undone_b) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let sc_undone: StudioSceneResponse = serde_json::from_slice(&sc_undone_b).unwrap();
+        let u2001 = sc_undone.elements.iter().find(|e| e.id == 2001).unwrap();
+        let u2002 = sc_undone.elements.iter().find(|e| e.id == 2002).unwrap();
+        assert!(((u2001.bbox_max_m[0] - u2001.bbox_min_m[0]) - orig_2001_dx).abs() < 1e-3);
+        assert!(((u2002.bbox_max_m[0] - u2002.bbox_min_m[0]) - orig_2002_dx).abs() < 1e-3);
+
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let (_, _, sc_redone_b) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let sc_redone: StudioSceneResponse = serde_json::from_slice(&sc_redone_b).unwrap();
+        let r2001 = sc_redone.elements.iter().find(|e| e.id == 2001).unwrap();
+        let r2002 = sc_redone.elements.iter().find(|e| e.id == 2002).unwrap();
+        assert!(((r2001.bbox_max_m[0] - r2001.bbox_min_m[0]) - 5.5).abs() < 1e-3);
+        assert!(((r2002.bbox_max_m[0] - r2002.bbox_min_m[0]) - 5.5).abs() < 1e-3);
+
+        // apply_type_dims: true with type_id omitted resolves current assigned family type and resizes
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let reset_dims_body = serde_json::to_string(&serde_json::json!({ "apply_type_dims": true })).unwrap();
+        let (st, _, _) =
+            http_call(s.addr, Method::PATCH, "/api/studio/elements/2001/meta", Some(&s.editor_tok), Some(&reset_dims_body)).await;
+        assert_eq!(st, StatusCode::OK);
+        let (_, _, sc_reset_b) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let sc_reset: StudioSceneResponse = serde_json::from_slice(&sc_reset_b).unwrap();
+        let rs2001 = sc_reset.elements.iter().find(|e| e.id == 2001).unwrap();
+        assert!(((rs2001.bbox_max_m[0] - rs2001.bbox_min_m[0]) - 5.5).abs() < 1e-3);
+
+        // Stale element_meta pruning on Created-undo: recycled ID must not inherit old custom mark
+        let create_wall = serde_json::to_string(&serde_json::json!({
+            "category": "Wall",
+            "x_m": 1.0, "y_m": 1.0, "z_m": 0.0,
+            "length_x_m": 2.0, "width_y_m": 0.2, "height_z_m": 3.0,
+            "type_id": created_fam.family.id
+        }))
+        .unwrap();
+        let (st, _, tmp_el_b) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.editor_tok), Some(&create_wall)).await;
+        assert_eq!(st, StatusCode::CREATED);
+        let tmp_el: SceneElementDto = serde_json::from_slice(&tmp_el_b).unwrap();
+        let stale_mark = serde_json::to_string(&serde_json::json!({ "mark": "STALE-MARK-99" })).unwrap();
+        let (st, _, _) =
+            http_call(s.addr, Method::PATCH, &format!("/api/studio/elements/{}/meta", tmp_el.id), Some(&s.editor_tok), Some(&stale_mark))
+                .await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let create_plain = serde_json::to_string(&serde_json::json!({
+            "category": "Wall",
+            "x_m": 2.0, "y_m": 2.0, "z_m": 0.0,
+            "length_x_m": 2.0, "width_y_m": 0.2, "height_z_m": 3.0
+        }))
+        .unwrap();
+        let (st, _, recycled_b) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.editor_tok), Some(&create_plain)).await;
+        assert_eq!(st, StatusCode::CREATED);
+        let recycled: SceneElementDto = serde_json::from_slice(&recycled_b).unwrap();
+        assert_eq!(recycled.id, tmp_el.id);
+        assert_ne!(recycled.mark, "STALE-MARK-99", "recycled element ID must not inherit undone element metadata");
+
+        // Schedule QTO JSON
+        let (st, _, sched_b) = http_call(s.addr, Method::GET, "/api/studio/schedules/qto", Some(&s.viewer_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let sched: StudioScheduleResponse = serde_json::from_slice(&sched_b).unwrap();
+        assert_eq!(sched.total_elements, sched.rows.len());
+        assert!(sched.grand_total_cost_usd > 0.0);
+        assert!(sched.rows.iter().any(|r| r.element_id == 2001 && r.mark == "W-ACOUSTIC-1"));
+
+        // RFC-4180 CSV export neutralizes formula injection (=SUM...) with leading single quote
+        let (st, hdrs, csv_b) = http_call(s.addr, Method::GET, "/api/studio/export/schedule-csv", Some(&s.viewer_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(hdrs.get(header::CONTENT_TYPE).unwrap().to_str().unwrap().contains("text/csv"));
+        let csv_txt = String::from_utf8(csv_b).unwrap();
+        assert!(csv_txt.starts_with("ElementId,Mark,Category,"));
+        assert!(csv_txt.contains("\"'=SUM(1+1),\"\"quoted\"\"\""), "expected neutralized RFC-4180 CSV cell, got: {csv_txt}");
+
+        // Pure-Rust PDF 1.4 export has valid header, xref, and %%EOF
+        let (st, hdrs, pdf_b) = http_call(s.addr, Method::GET, "/api/studio/export/schedule-pdf", Some(&s.viewer_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(hdrs.get(header::CONTENT_TYPE).unwrap().to_str().unwrap(), "application/pdf");
+        assert!(pdf_b.starts_with(b"%PDF-1.4\n"));
+        let pdf_s = String::from_utf8_lossy(&pdf_b);
+        assert!(pdf_s.contains("REVCRAFT STUDIO - BIM SCHEDULE & 5D QTO SHEET"));
+        assert!(pdf_s.contains("xref\n"));
+        assert!(pdf_s.ends_with("%%EOF\n"));
+
+        // Workset lease enforcement: Admin locks Architecture -> Editor cannot create/update Wall family or update Wall metadata (409)
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-admin", "Architecture", unix_now_s(), 300).unwrap();
+        let (st, _, _) = http_call(s.addr, Method::PATCH, "/api/studio/elements/2001/meta", Some(&s.editor_tok), Some(&meta_body)).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/families", Some(&s.editor_tok), Some(&new_fam_body)).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        let (st, _, _) = http_call(
+            s.addr,
+            Method::PATCH,
+            &format!("/api/studio/families/{}", created_fam.family.id),
+            Some(&s.editor_tok),
+            Some(&patch_fam_body),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+    }
+
+    #[test]
+    fn phase5_pdf_multipage_escaping_and_csv_formula_neutralization() {
+        // CSV formula-injection prefix neutralization across all dangerous prefixes
+        for prefix in ["=1+1", "+cmd", "-2+3", "@SUM(A1)", "\tTab", "\rCR"] {
+            let escaped = escape_csv_text(prefix);
+            assert!(
+                escaped.starts_with('\'') || escaped.starts_with("\"'"),
+                "expected leading single-quote neutralization for {prefix:?}, got {escaped:?}"
+            );
+        }
+
+        // Multi-page PDF 1.4 (>= 30 rows => 2 pages) + special-char & non-ASCII escaping
+        let rows: Vec<StudioScheduleRow> = (1..=30)
+            .map(|i| StudioScheduleRow {
+                element_id: 2000 + i,
+                mark: format!("W({i})"),
+                category: "Wall".to_string(),
+                workset: "Architecture".to_string(),
+                type_id: Some(101),
+                type_name: "Wall \\ (Special) café".to_string(),
+                level_name: "Level 1".to_string(),
+                length_m: 4.0,
+                width_m: 0.2,
+                height_m: 3.0,
+                area_m2: 12.0,
+                volume_m3: 2.4,
+                quantity: 12.0,
+                unit: "m2".to_string(),
+                unit_cost_usd: 200.0,
+                total_cost_usd: 2400.0,
+                comments: "OK (a\\b)".to_string(),
+            })
+            .collect();
+        let resp = StudioScheduleResponse {
+            project_name: "MultiPage (Test)".to_string(),
+            total_elements: rows.len(),
+            total_area_m2: 360.0,
+            total_volume_m3: 72.0,
+            grand_total_cost_usd: 72_000.0,
+            rows,
+            category_subtotals: vec![],
+        };
+        let pdf = export_schedule_pdf(&resp);
+        assert!(pdf.starts_with(b"%PDF-1.4\n"));
+        let s = String::from_utf8_lossy(&pdf);
+        assert!(s.contains("/Count 2 >>"), "expected 2-page PDF, got header");
+        assert!(s.contains("\\(") && s.contains("\\)") && s.contains("\\\\"), "expected escaped PDF parens and backslash");
+        assert!(s.contains("caf?"), "expected non-ASCII replacement with ?");
+        assert!(s.contains("xref\n") && s.ends_with("%%EOF\n"));
+    }
+
+    #[test]
+    fn phase5_ui_2d_drafting_schedules_and_families_static_contract() {
+        // Interactive 2D drafting HUD controls
+        assert!(STUDIO_APP_HTML.contains("id=\"btn-draft-2d\""));
+        assert!(STUDIO_APP_HTML.contains("id=\"draft-category\""));
+        assert!(STUDIO_APP_JS.contains("commitDraft2dStroke"));
+        assert!(STUDIO_APP_JS.contains("orthoScreenToWorld"));
+
+        // Live editable BIM Schedules / 5D QTO tab & CSV/PDF export
+        assert!(STUDIO_APP_HTML.contains("data-tab=\"schedules\""));
+        assert!(STUDIO_APP_HTML.contains("id=\"tab-schedules\""));
+        assert!(STUDIO_APP_JS.contains("/api/studio/schedules/qto"));
+        assert!(STUDIO_APP_JS.contains("schedule-csv"));
+        assert!(STUDIO_APP_JS.contains("schedule-pdf"));
+
+        // Interactive Family Type & Parameter Editor tab
+        assert!(STUDIO_APP_HTML.contains("data-tab=\"families\""));
+        assert!(STUDIO_APP_HTML.contains("id=\"tab-families\""));
+        assert!(STUDIO_APP_JS.contains("/api/studio/families"));
+        assert!(STUDIO_APP_JS.contains("family_updated"));
     }
 }
