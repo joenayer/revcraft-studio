@@ -9,6 +9,7 @@
 //! - `/Global/SiteRebarLinkCatalog` (paged gzip `RCSR` v1 rebar, site toposurface, design options, coordinates & links, Phase 10)
 //! - `/Global/DetailRevisionCatalog` (paged gzip `RCDR` v1 view templates, filters, filled regions, detail lines, keynotes & revisions, Phase 11)
 //! - `/Global/EngineeringFamilyCatalog` (paged gzip `RCEF` v1 parametric family formulas/constraints, MEP hydraulics & panel schedules, structural analytical model/loads & native titleblocks, Phase 12)
+//! - `/Global/BuildingPerformanceCatalog` (paged gzip `RCBP` v1 energy/gbXML spaces & HVAC zones, areas/color-fill/egress, model groups & assemblies, 2D detail components & steel connections, Phase 13)
 //! - `/Partitions/21+` (paged gzip partitions with 64-bit [2024+] or 32-bit [<=2023] records & native `GElement` 3D meshes)
 //! - `/RevitPreview4.0` (clean-room generated PNG thumbnail)
 //! - `/TransmissionData` (clean-room UTF-16LE XML manifest)
@@ -20,6 +21,7 @@
 pub mod phase10;
 pub mod phase11;
 pub mod phase12;
+pub mod phase13;
 pub mod phase2;
 pub mod phase3;
 pub mod phase4;
@@ -80,6 +82,14 @@ pub use phase12::{
     LoadCaseSpec, MAX_ENGINEERING_FAMILY_CATALOG_DECOMPRESSED_BYTES, MepFittingHydraulicKind, MepFittingHydraulicSpec, MepHydraulicSummary,
     PaperSizeSpec, StructuralLoadKind, StructuralLoadSpec, StructuralLoadSummary, TitleBlockSpec, decode_engineering_family_catalog,
     encode_engineering_family_catalog, validate_engineering_family_catalog,
+};
+pub use phase13::{
+    AreaEgressRow, AreaSchemeKind, AreaSchemeSpec, AreaSpec, AssemblySpec, BoltGrade, BuildingPerformanceCatalog, ColorFillSchemeSpec,
+    ColorFillSwatchSpec, DetailComponentSpec, EnergyPerformanceReport, EnergySpaceSpec, EnvelopeSurfaceKind, HvacServiceKind, HvacZoneSpec,
+    LifeSafetyEgressReport, MAX_BUILDING_PERFORMANCE_CATALOG_DECOMPRESSED_BYTES, ModelGroupInstanceSpec, ModelGroupTypeSpec,
+    OccupancyGroup, SpaceConditionKind, SpaceEnergySummary, SteelConnectionCheckRow, SteelConnectionKind, SteelConnectionReport,
+    StructuralConnectionSpec, ThermalEnvelopeSurfaceSpec, ZoneEnergySummary, decode_building_performance_catalog,
+    encode_building_performance_catalog, validate_building_performance_catalog,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -189,6 +199,13 @@ pub enum CategoryId {
     LoadCase,
     StructuralLoad,
     TitleBlock,
+    MepSpace,
+    HvacZone,
+    Area,
+    AreaScheme,
+    ModelGroup,
+    Assembly,
+    StructuralConnection,
     Custom(i64),
 }
 
@@ -271,6 +288,13 @@ impl CategoryId {
             Self::LoadCase => -2_009_603,
             Self::StructuralLoad => -2_009_604,
             Self::TitleBlock => -2_000_280,
+            Self::MepSpace => -2_003_600,
+            Self::HvacZone => -2_008_107,
+            Self::Area => -2_003_200,
+            Self::AreaScheme => -2_003_201,
+            Self::ModelGroup => -2_000_095,
+            Self::Assembly => -2_000_267,
+            Self::StructuralConnection => -2_009_030,
             Self::Custom(id) => id,
         }
     }
@@ -353,6 +377,13 @@ impl CategoryId {
             -2_009_603 => Self::LoadCase,
             -2_009_604 => Self::StructuralLoad,
             -2_000_280 => Self::TitleBlock,
+            -2_003_600 => Self::MepSpace,
+            -2_008_107 => Self::HvacZone,
+            -2_003_200 => Self::Area,
+            -2_003_201 => Self::AreaScheme,
+            -2_000_095 => Self::ModelGroup,
+            -2_000_267 => Self::Assembly,
+            -2_009_030 => Self::StructuralConnection,
             other => Self::Custom(other),
         }
     }
@@ -584,6 +615,16 @@ pub struct RvtWriter {
     pub load_cases: Vec<LoadCaseSpec>,
     pub structural_loads: Vec<StructuralLoadSpec>,
     pub title_blocks: Vec<TitleBlockSpec>,
+    pub energy_spaces: Vec<EnergySpaceSpec>,
+    pub hvac_zones: Vec<HvacZoneSpec>,
+    pub area_schemes: Vec<AreaSchemeSpec>,
+    pub areas: Vec<AreaSpec>,
+    pub color_fill_schemes: Vec<ColorFillSchemeSpec>,
+    pub model_group_types: Vec<ModelGroupTypeSpec>,
+    pub model_group_instances: Vec<ModelGroupInstanceSpec>,
+    pub assemblies: Vec<AssemblySpec>,
+    pub detail_components: Vec<DetailComponentSpec>,
+    pub structural_connections: Vec<StructuralConnectionSpec>,
     pub class_tag_overrides: Vec<(u32, u16)>,
     pub partition_assignments: Vec<(u32, u32)>,
     hosted_opening_hosts: Vec<(u32, u32)>,
@@ -667,6 +708,16 @@ impl RvtWriter {
             load_cases: Vec::new(),
             structural_loads: Vec::new(),
             title_blocks: Vec::new(),
+            energy_spaces: Vec::new(),
+            hvac_zones: Vec::new(),
+            area_schemes: Vec::new(),
+            areas: Vec::new(),
+            color_fill_schemes: Vec::new(),
+            model_group_types: Vec::new(),
+            model_group_instances: Vec::new(),
+            assemblies: Vec::new(),
+            detail_components: Vec::new(),
+            structural_connections: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -769,6 +820,16 @@ impl RvtWriter {
             load_cases: Vec::new(),
             structural_loads: Vec::new(),
             title_blocks: Vec::new(),
+            energy_spaces: Vec::new(),
+            hvac_zones: Vec::new(),
+            area_schemes: Vec::new(),
+            areas: Vec::new(),
+            color_fill_schemes: Vec::new(),
+            model_group_types: Vec::new(),
+            model_group_instances: Vec::new(),
+            assemblies: Vec::new(),
+            detail_components: Vec::new(),
+            structural_connections: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -1367,6 +1428,7 @@ impl RvtWriter {
         self.validate_phase10(&mut ids)?;
         self.validate_phase11(&mut ids)?;
         self.validate_phase12(&mut ids)?;
+        self.validate_phase13(&mut ids)?;
         let grid_ids: BTreeSet<u32> = self.grids.iter().map(|g| g.id).collect();
         let mut seen_part = BTreeSet::new();
         for &(eid, pid) in &self.partition_assignments {
@@ -1451,6 +1513,10 @@ impl RvtWriter {
         if let Some(ref ef_cat) = self.engineering_family_catalog() {
             let ef_stream = paged(&phase12::encode_engineering_family_catalog(ef_cat)?);
             file.create_stream("/Global/EngineeringFamilyCatalog")?.write_all(&ef_stream)?;
+        }
+        if let Some(ref bp_cat) = self.building_performance_catalog() {
+            let bp_stream = paged(&phase13::encode_building_performance_catalog(bp_cat)?);
+            file.create_stream("/Global/BuildingPerformanceCatalog")?.write_all(&bp_stream)?;
         }
 
         file.create_storage("/Partitions")?;
@@ -1537,6 +1603,16 @@ impl RvtWriter {
         ids.extend(self.load_cases.iter().map(|lc| lc.id));
         ids.extend(self.structural_loads.iter().map(|sl| sl.id));
         ids.extend(self.title_blocks.iter().map(|tb| tb.id));
+        ids.extend(self.energy_spaces.iter().map(|sp| sp.id));
+        ids.extend(self.hvac_zones.iter().map(|z| z.id));
+        ids.extend(self.area_schemes.iter().map(|sc| sc.id));
+        ids.extend(self.areas.iter().map(|a| a.id));
+        ids.extend(self.color_fill_schemes.iter().map(|cf| cf.id));
+        ids.extend(self.model_group_types.iter().map(|gt| gt.id));
+        ids.extend(self.model_group_instances.iter().map(|gi| gi.id));
+        ids.extend(self.assemblies.iter().map(|asm| asm.id));
+        ids.extend(self.detail_components.iter().map(|dc| dc.id));
+        ids.extend(self.structural_connections.iter().map(|sc| sc.id));
         // Pad with 5 deterministic non-colliding sentinel IDs so table record stride inference is unambiguous.
         let existing: BTreeSet<u32> = ids.iter().copied().collect();
         let mut added_sentinels = 0usize;
@@ -2246,6 +2322,138 @@ impl RvtWriter {
                 bbox: tb.bounds_ft()?,
                 refs: vec![u64::from(tb.sheet_id)],
             };
+            if wide {
+                out.extend_from_slice(&encode_record64(&el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&el, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for sp in &self.energy_spaces {
+            let part = sp.partition_id.unwrap_or(23);
+            let out = buckets.entry(part).or_default();
+            let mut refs = vec![u64::from(sp.level_id)];
+            if let Some(rid) = sp.room_id {
+                refs.push(u64::from(rid));
+            }
+            refs.sort_unstable();
+            refs.dedup();
+            let el = ElementSpec { id: sp.id, category: CategoryId::MepSpace, placed: true, bbox: sp.bounds_ft()?, refs };
+            if wide {
+                out.extend_from_slice(&encode_record64(&el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&el, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for z in &self.hvac_zones {
+            let part = z.partition_id.unwrap_or(23);
+            let out = buckets.entry(part).or_default();
+            let mut refs: Vec<u64> = z.space_ids.iter().map(|&id| u64::from(id)).collect();
+            refs.sort_unstable();
+            refs.dedup();
+            let el = ElementSpec {
+                id: z.id,
+                category: CategoryId::HvacZone,
+                placed: false,
+                bbox: FeetBox::from_feet([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])?,
+                refs,
+            };
+            if wide {
+                out.extend_from_slice(&encode_record64(&el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&el, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for sc in &self.area_schemes {
+            let out = buckets.entry(21).or_default();
+            let el = ElementSpec {
+                id: sc.id,
+                category: CategoryId::AreaScheme,
+                placed: false,
+                bbox: FeetBox::from_feet([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])?,
+                refs: Vec::new(),
+            };
+            if wide {
+                out.extend_from_slice(&encode_record64(&el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&el, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for a in &self.areas {
+            let part = a.partition_id.unwrap_or(21);
+            let out = buckets.entry(part).or_default();
+            let mut refs = vec![u64::from(a.scheme_id), u64::from(a.level_id)];
+            refs.sort_unstable();
+            refs.dedup();
+            let el = ElementSpec { id: a.id, category: CategoryId::Area, placed: true, bbox: a.bounds_ft()?, refs };
+            if wide {
+                out.extend_from_slice(&encode_record64(&el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&el, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for gi in &self.model_group_instances {
+            let part = gi.partition_id.unwrap_or(21);
+            let out = buckets.entry(part).or_default();
+            let mut refs = vec![u64::from(gi.group_type_id), u64::from(gi.level_id)];
+            refs.sort_unstable();
+            refs.dedup();
+            let el = ElementSpec { id: gi.id, category: CategoryId::ModelGroup, placed: true, bbox: gi.bounds_ft()?, refs };
+            if wide {
+                out.extend_from_slice(&encode_record64(&el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&el, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for asm in &self.assemblies {
+            let part = asm.partition_id.unwrap_or(22);
+            let out = buckets.entry(part).or_default();
+            let mut refs: Vec<u64> = asm.member_ids.iter().map(|&id| u64::from(id)).collect();
+            if let Some(sid) = asm.sheet_id {
+                refs.push(u64::from(sid));
+            }
+            refs.sort_unstable();
+            refs.dedup();
+            let el = ElementSpec { id: asm.id, category: CategoryId::Assembly, placed: true, bbox: asm.bounds_ft()?, refs };
+            if wide {
+                out.extend_from_slice(&encode_record64(&el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&el, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for dc in &self.detail_components {
+            let part = dc.partition_id.unwrap_or(21);
+            let out = buckets.entry(part).or_default();
+            let el = ElementSpec {
+                id: dc.id,
+                category: CategoryId::DetailComponent,
+                placed: true,
+                bbox: dc.bounds_ft()?,
+                refs: vec![u64::from(dc.view_id)],
+            };
+            if wide {
+                out.extend_from_slice(&encode_record64(&el, &[], 100));
+            } else {
+                out.extend_from_slice(&encode_record32(&el, &[], 100));
+                out.extend_from_slice(&[0x44; 5]);
+            }
+        }
+        for sc in &self.structural_connections {
+            let part = sc.partition_id.unwrap_or(22);
+            let out = buckets.entry(part).or_default();
+            let mut refs = vec![u64::from(sc.primary_member_id)];
+            if let Some(sec) = sc.secondary_member_id {
+                refs.push(u64::from(sec));
+            }
+            refs.sort_unstable();
+            refs.dedup();
+            let el = ElementSpec { id: sc.id, category: CategoryId::StructuralConnection, placed: true, bbox: sc.bounds_ft()?, refs };
             if wide {
                 out.extend_from_slice(&encode_record64(&el, &[], 100));
             } else {
@@ -10424,5 +10632,1029 @@ mod tests {
         b.extend_from_slice(&0u32.to_le_bytes());
         b.push(0);
         assert!(decode_raw(&b).is_err());
+    }
+
+    #[test]
+    fn phase13_energy_areas_groups_assemblies_details_connections_cross_release_roundtrip() {
+        for release in [2023u32, 2024, 2026] {
+            let mut w = RvtWriter::new_project(release, format!("C:\\Projects\\Phase13_{release}.rvt"));
+            w.add_level(LevelSpec { id: 1001, name: "Level 1".to_string(), elevation_feet: 0.0, building_story: true });
+            w.add_element(ElementSpec {
+                id: 2001,
+                category: CategoryId::Room,
+                placed: true,
+                bbox: FeetBox::from_feet([0.0, 0.0, 0.0], [32.8, 32.8, 10.0]).unwrap(),
+                refs: vec![1001],
+            });
+            w.add_element(ElementSpec {
+                id: 2002,
+                category: CategoryId::StructuralColumn,
+                placed: true,
+                bbox: FeetBox::from_feet([0.0, 0.0, 0.0], [1.0, 1.0, 12.0]).unwrap(),
+                refs: vec![1001],
+            });
+            w.add_element(ElementSpec {
+                id: 2003,
+                category: CategoryId::Beam,
+                placed: true,
+                bbox: FeetBox::from_feet([0.0, 0.0, 10.0], [20.0, 1.0, 12.0]).unwrap(),
+                refs: vec![1001],
+            });
+            w.add_view(ViewSpec {
+                id: 3001,
+                name: "Level 1 Plan".to_string(),
+                kind: ViewKind::FloorPlan,
+                discipline: ViewDiscipline::Architectural,
+                level_id: Some(1001),
+                scale: 100,
+                phase_id: None,
+                crop_box_m: Some(([0.0, 0.0, 0.0], [30.0, 20.0, 4.0])),
+            })
+            .unwrap();
+            w.add_sheet(SheetSpec {
+                id: 3002,
+                sheet_number: "S101".to_string(),
+                sheet_name: "Steel Framing & Prefab".to_string(),
+                width_mm: 914.4,
+                height_mm: 609.6,
+                title_block_name: "ARCH D".to_string(),
+                viewports: Vec::new(),
+            })
+            .unwrap();
+
+            // 1. Energy spaces + HVAC zone (1 conditioned LPD-compliant, 1 conditioned LPD-violating, 1 unconditioned plenum)
+            w.add_energy_space(EnergySpaceSpec {
+                id: 13001,
+                name: "Open Office <North & East> \"A\" '1'".to_string(),
+                number: "SP-101".to_string(),
+                level_id: 1001,
+                room_id: Some(2001),
+                condition: SpaceConditionKind::Conditioned,
+                floor_area_m2: 100.0,
+                volume_m3: 320.0,
+                occupant_count: 10.0,
+                lighting_w_m2: 8.5,
+                equipment_w_m2: 12.0,
+                outdoor_air_l_s_person: 8.5,
+                heating_setpoint_c: 20.0,
+                cooling_setpoint_c: 24.0,
+                infiltration_ach: 0.25,
+                envelope_surfaces: vec![
+                    ThermalEnvelopeSurfaceSpec {
+                        kind: EnvelopeSurfaceKind::ExteriorWall,
+                        area_m2: 40.0,
+                        u_value_w_m2k: 0.35,
+                        shgc: None,
+                        azimuth_deg: 0.0,
+                        tilt_deg: 90.0,
+                    },
+                    ThermalEnvelopeSurfaceSpec {
+                        kind: EnvelopeSurfaceKind::Glazing,
+                        area_m2: 20.0,
+                        u_value_w_m2k: 1.80,
+                        shgc: Some(0.38),
+                        azimuth_deg: 90.0,
+                        tilt_deg: 90.0,
+                    },
+                ],
+                bbox_min_m: [0.0, 0.0, 0.0],
+                bbox_max_m: [10.0, 10.0, 3.2],
+                partition_id: Some(23),
+            });
+            w.add_energy_space(EnergySpaceSpec {
+                id: 13002,
+                name: "=Studio Lab".to_string(),
+                number: "SP-102".to_string(),
+                level_id: 1001,
+                room_id: None,
+                condition: SpaceConditionKind::Conditioned,
+                floor_area_m2: 50.0,
+                volume_m3: 160.0,
+                occupant_count: 4.0,
+                lighting_w_m2: 14.0, // exceeds 10.0 W/m2 limit
+                equipment_w_m2: 10.0,
+                outdoor_air_l_s_person: 7.5,
+                heating_setpoint_c: 21.0,
+                cooling_setpoint_c: 23.0,
+                infiltration_ach: 0.3,
+                envelope_surfaces: vec![ThermalEnvelopeSurfaceSpec {
+                    kind: EnvelopeSurfaceKind::Roof,
+                    area_m2: 50.0,
+                    u_value_w_m2k: 0.22,
+                    shgc: None,
+                    azimuth_deg: 0.0,
+                    tilt_deg: 0.0,
+                }],
+                bbox_min_m: [10.0, 0.0, 0.0],
+                bbox_max_m: [15.0, 10.0, 3.2],
+                partition_id: Some(23),
+            });
+            w.add_energy_space(EnergySpaceSpec {
+                id: 13003,
+                name: "Return Plenum".to_string(),
+                number: "PL-101".to_string(),
+                level_id: 1001,
+                room_id: None,
+                condition: SpaceConditionKind::Plenum,
+                floor_area_m2: 150.0,
+                volume_m3: 120.0,
+                occupant_count: 0.0,
+                lighting_w_m2: 0.0,
+                equipment_w_m2: 0.0,
+                outdoor_air_l_s_person: 0.0,
+                heating_setpoint_c: 15.0,
+                cooling_setpoint_c: 30.0,
+                infiltration_ach: 0.1,
+                envelope_surfaces: Vec::new(),
+                bbox_min_m: [0.0, 0.0, 3.2],
+                bbox_max_m: [15.0, 10.0, 4.0],
+                partition_id: Some(23),
+            });
+            w.add_hvac_zone(HvacZoneSpec {
+                id: 13010,
+                name: "North VAV Zone".to_string(),
+                service_kind: HvacServiceKind::Vav,
+                space_ids: vec![13001, 13002],
+                design_supply_airflow_l_s: 650.0,
+                cooling_capacity_w: 3_000.0, // intentionally undersized to test flag
+                heating_capacity_w: 15_000.0,
+                partition_id: Some(23),
+            });
+
+            // 2. Area schemes, areas & color fill scheme
+            w.add_area_scheme(AreaSchemeSpec {
+                id: 13020,
+                name: "Gross Building".to_string(),
+                kind: AreaSchemeKind::GrossBuilding,
+                description: "Exterior face gross".to_string(),
+            });
+            w.add_area_scheme(AreaSchemeSpec {
+                id: 13021,
+                name: "Rentable BOMA".to_string(),
+                kind: AreaSchemeKind::RentableBoma,
+                description: "BOMA 2017 rentable".to_string(),
+            });
+            w.add_area(AreaSpec {
+                id: 13022,
+                scheme_id: 13020,
+                level_id: 1001,
+                name: "Floor 1 Gross".to_string(),
+                number: "G-100".to_string(),
+                occupancy: OccupancyGroup::Business,
+                custom_load_factor_m2_per_person: None,
+                boundary_m: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 10.0], [0.0, 10.0]],
+                elevation_m: 0.0,
+                partition_id: Some(21),
+            });
+            w.add_area(AreaSpec {
+                id: 13023,
+                scheme_id: 13021,
+                level_id: 1001,
+                name: "+Assembly Hall".to_string(),
+                number: "R-101".to_string(),
+                occupancy: OccupancyGroup::AssemblyUnconcentrated,
+                custom_load_factor_m2_per_person: None,
+                boundary_m: vec![[0.0, 0.0], [16.0, 0.0], [16.0, 10.0], [0.0, 10.0]],
+                elevation_m: 0.0,
+                partition_id: Some(21),
+            });
+            w.add_color_fill_scheme(ColorFillSchemeSpec {
+                id: 13024,
+                name: "Occupancy Fill".to_string(),
+                category: CategoryId::Area,
+                parameter_name: "Occupancy".to_string(),
+                swatches: vec![
+                    ColorFillSwatchSpec { label: "Business".to_string(), match_value: "Business".to_string(), color_rgb: [180, 210, 245] },
+                    ColorFillSwatchSpec { label: "Assembly".to_string(), match_value: "Assembly".to_string(), color_rgb: [245, 200, 160] },
+                ],
+            });
+
+            // 3. Model Group Type + Instance & Fabrication Assembly
+            w.add_model_group_type(ModelGroupTypeSpec {
+                id: 13030,
+                name: "Typical Structural Bay".to_string(),
+                member_ids: vec![2002, 2003],
+            });
+            w.add_model_group_instance(ModelGroupInstanceSpec {
+                id: 13031,
+                group_type_id: 13030,
+                level_id: 1001,
+                transform: Transform3D::from_yaw_deg_m([6.0, 0.0, 0.0], 90.0, false).unwrap(),
+                partition_id: Some(21),
+            });
+            w.add_assembly(AssemblySpec {
+                id: 13032,
+                name: "Column-Beam Frame B1".to_string(),
+                assembly_code: "ASM-S-001".to_string(),
+                member_ids: vec![2002, 2003],
+                origin_m: [0.0, 0.0, 0.0],
+                estimated_mass_kg: 1_450.0,
+                sheet_id: Some(3002),
+                partition_id: Some(22),
+            });
+
+            // 4. 2D Detail Component & Structural Steel Connections (1 passing, 1 overstressed)
+            w.add_detail_component(DetailComponentSpec {
+                id: 13040,
+                view_id: 3001,
+                family_name: "W-Wide Flange Section".to_string(),
+                type_name: "W18x50".to_string(),
+                origin_m: [2.5, 4.0],
+                width_m: 0.19,
+                height_m: 0.457,
+                rotation_deg: 0.0,
+                mirrored: false,
+                draw_order: 10,
+                partition_id: Some(21),
+            });
+            w.add_structural_connection(StructuralConnectionSpec {
+                id: 13050,
+                name: "Shear Tab C1-B1".to_string(),
+                kind: SteelConnectionKind::ShearTab,
+                primary_member_id: 2002,
+                secondary_member_id: Some(2003),
+                origin_m: [0.2, 0.0, 3.0],
+                bolt_grade: BoltGrade::A325,
+                bolt_diameter_mm: 20.0,
+                bolt_count: 4,
+                plate_thickness_mm: 12.0,
+                weld_size_mm: 8.0,
+                design_shear_kn: 220.0,
+                design_tension_kn: 40.0,
+                partition_id: Some(22),
+            });
+            w.add_structural_connection(StructuralConnectionSpec {
+                id: 13051,
+                name: "Overloaded Moment EndPlate".to_string(),
+                kind: SteelConnectionKind::MomentEndPlate,
+                primary_member_id: 2002,
+                secondary_member_id: Some(2003),
+                origin_m: [0.2, 0.0, 3.5],
+                bolt_grade: BoltGrade::A325,
+                bolt_diameter_mm: 16.0,
+                bolt_count: 2,
+                plate_thickness_mm: 16.0,
+                weld_size_mm: 10.0,
+                design_shear_kn: 180.0,
+                design_tension_kn: 160.0,
+                partition_id: Some(22),
+            });
+
+            // Live Energy Analysis + gbXML 6.01
+            let energy = w.analyze_energy_performance(-5.0, 35.0, 10.0).unwrap();
+            assert_eq!(energy.spaces.len(), 3);
+            assert!((energy.total_conditioned_area_m2 - 150.0).abs() < 1e-6);
+            assert_eq!(energy.lpd_violations, 1);
+            let s0 = &energy.spaces[0];
+            assert!((s0.ua_w_k - 50.0).abs() < 1e-6); // 40*0.35 + 20*1.80 = 50 W/K
+            assert!((s0.envelope_heating_w - 1250.0).abs() < 1e-6); // 50 * 25
+            assert!((s0.envelope_cooling_w - 550.0).abs() < 1e-6); // 50 * 11
+            assert!((s0.infiltration_heating_w - 670.0).abs() < 1e-6); // 0.335 * 0.25 * 320 * 25
+            assert!((s0.ventilation_l_s - 85.0).abs() < 1e-6); // 10 * 8.5
+            assert!((s0.ventilation_heating_w - 2562.75).abs() < 1e-6); // 1.206 * 85 * 25
+            assert!((s0.internal_gains_w - 2800.0).abs() < 1e-6); // (8.5+12)*100 + 10*75
+            assert!((s0.total_heating_load_w - 4482.75).abs() < 1e-6);
+            assert!((s0.total_cooling_load_w - 4772.41).abs() < 1e-6);
+            assert!((energy.spaces[2].total_heating_load_w).abs() < 1e-9); // Plenum unconditioned
+            assert!((energy.spaces[2].total_cooling_load_w).abs() < 1e-9);
+            assert_eq!(energy.zones.len(), 1);
+            assert!(energy.zones[0].undersized_cooling);
+            assert!(!energy.zones[0].undersized_heating);
+            assert!(energy.to_csv().contains("'=Studio Lab"));
+            assert!(energy.to_markdown().contains("FAIL"));
+
+            let gbxml = w.export_gbxml().unwrap();
+            assert!(gbxml.contains("<gbXML version=\"6.01\""));
+            assert!(gbxml.contains("Open Office &lt;North &amp; East&gt; &quot;A&quot; &apos;1&apos;"));
+            assert!(gbxml.contains("conditionType=\"Plenum\""));
+            assert!(gbxml.contains("zoneIdRef=\"zone-13010\""));
+            assert!(gbxml.contains("surfaceType=\"FixedWindow\""));
+            assert!(gbxml.contains("<U-value unit=\"WPerSquareMeterK\">1.8000</U-value>"));
+            assert!(gbxml.contains("<RectangularGeometry>"));
+            assert!(gbxml.contains("<SolarHeatGain unit=\"Fraction\">0.380</SolarHeatGain>"));
+            assert!(gbxml.contains("<DesignSupplyAirflow unit=\"LitersPerSecond\">650.00</DesignSupplyAirflow>"));
+
+            // Live IBC Life-Safety Egress + BOMA Efficiency
+            let egress = w.analyze_life_safety_egress(true).unwrap();
+            assert_eq!(egress.rows.len(), 2);
+            assert!((egress.total_gross_area_m2 - 200.0).abs() < 1e-6);
+            assert!((egress.total_rentable_area_m2 - 160.0).abs() < 1e-6);
+            assert!((egress.total_usable_area_m2 - 0.0).abs() < 1e-9);
+            assert!((egress.efficiency_ratio.unwrap() - 0.80).abs() < 1e-6);
+            assert_eq!(egress.rows[0].occupant_load, 15); // ceil(200 / 13.94) = 15
+            assert_eq!(egress.rows[0].min_exits_required, 1);
+            assert!((egress.rows[0].required_egress_width_mm - 915.0).abs() < 1e-6);
+            assert_eq!(egress.rows[1].occupant_load, 116); // ceil(160 / 1.39) = 116
+            assert_eq!(egress.rows[1].min_exits_required, 2);
+            assert!(egress.to_csv().contains("'+Assembly Hall"));
+
+            // Live AISC 360 §J3.7 LRFD Steel Connection Check
+            let steel = w.analyze_steel_connections().unwrap();
+            assert_eq!(steel.rows.len(), 2);
+            let expected_v0 = 0.75 * 4.0 * 372.0 * std::f64::consts::PI * 100.0 / 1000.0;
+            let expected_t0 = 0.75 * 4.0 * 620.0 * std::f64::consts::PI * 100.0 / 1000.0;
+            assert!((steel.rows[0].phi_rn_shear_kn - expected_v0).abs() < 1e-6);
+            assert!((steel.rows[0].phi_rn_tension_kn - expected_t0).abs() < 1e-6);
+            assert!((steel.rows[0].combined_utilization - (220.0 / expected_v0)).abs() < 1e-6);
+            assert!(steel.rows[0].passing);
+            assert!(!steel.rows[1].passing);
+            assert_eq!(steel.failing_count, 1);
+            assert!(steel.max_utilization > 1.0);
+            assert!(steel.to_markdown().contains("OVERSTRESSED"));
+
+            // Full .rvt MS-CFB serialization + bimcraft-rvt open + RCBP v1 round-trip
+            let bytes = w.to_bytes().unwrap();
+            let mut revit = Revit::from_bytes(bytes.clone(), Limits::default()).unwrap();
+            let inv = revit.inventory().unwrap();
+            let inv_ids: BTreeSet<u32> = inv.elements.iter().map(|e| e.id).collect();
+            for expected_id in [13001u32, 13002, 13003, 13010, 13020, 13021, 13022, 13023, 13031, 13032, 13040, 13050, 13051] {
+                assert!(inv_ids.contains(&expected_id), "release {release}: missing Phase 13 id {expected_id}");
+            }
+            assert!(inv.elements.iter().any(|e| e.id == 13001 && e.category == CategoryId::MepSpace.as_i64()));
+            assert!(inv.elements.iter().any(|e| e.id == 13010 && e.category == CategoryId::HvacZone.as_i64()));
+            assert!(inv.elements.iter().any(|e| e.id == 13020 && e.category == CategoryId::AreaScheme.as_i64()));
+            assert!(inv.elements.iter().any(|e| e.id == 13022 && e.category == CategoryId::Area.as_i64()));
+            assert!(inv.elements.iter().any(|e| e.id == 13031 && e.category == CategoryId::ModelGroup.as_i64()));
+            assert!(inv.elements.iter().any(|e| e.id == 13032 && e.category == CategoryId::Assembly.as_i64()));
+            assert!(inv.elements.iter().any(|e| e.id == 13040 && e.category == CategoryId::DetailComponent.as_i64()));
+            assert!(inv.elements.iter().any(|e| e.id == 13050 && e.category == CategoryId::StructuralConnection.as_i64()));
+
+            let mut cfb_doc = cfb::CompoundFile::open(Cursor::new(&bytes)).unwrap();
+            let mut paged_buf = Vec::new();
+            std::io::Read::read_to_end(&mut cfb_doc.open_stream("/Global/BuildingPerformanceCatalog").unwrap(), &mut paged_buf).unwrap();
+            let decoded = decode_building_performance_catalog(&unpage_cfb_stream(&paged_buf).unwrap()).unwrap();
+            assert_eq!(decoded, w.building_performance_catalog().unwrap());
+        }
+    }
+
+    #[test]
+    fn phase13_negative_and_adversarial_rcbp_validation_tests() {
+        // 1. Glazing without SHGC rejected
+        assert!(
+            ThermalEnvelopeSurfaceSpec {
+                kind: EnvelopeSurfaceKind::Glazing,
+                area_m2: 10.0,
+                u_value_w_m2k: 1.6,
+                shgc: None,
+                azimuth_deg: 180.0,
+                tilt_deg: 90.0,
+            }
+            .validate()
+            .is_err()
+        );
+
+        // 2. Energy space assigned to two HVAC zones rejected
+        let sp = EnergySpaceSpec {
+            id: 100,
+            name: "S1".to_string(),
+            number: "101".to_string(),
+            level_id: 1,
+            room_id: None,
+            condition: SpaceConditionKind::Conditioned,
+            floor_area_m2: 20.0,
+            volume_m3: 60.0,
+            occupant_count: 2.0,
+            lighting_w_m2: 8.0,
+            equipment_w_m2: 5.0,
+            outdoor_air_l_s_person: 8.0,
+            heating_setpoint_c: 20.0,
+            cooling_setpoint_c: 24.0,
+            infiltration_ach: 0.2,
+            envelope_surfaces: Vec::new(),
+            bbox_min_m: [0.0, 0.0, 0.0],
+            bbox_max_m: [5.0, 4.0, 3.0],
+            partition_id: None,
+        };
+        assert!(
+            validate_building_performance_catalog(&BuildingPerformanceCatalog {
+                energy_spaces: vec![sp.clone()],
+                hvac_zones: vec![
+                    HvacZoneSpec {
+                        id: 200,
+                        name: "Z1".to_string(),
+                        service_kind: HvacServiceKind::Vav,
+                        space_ids: vec![100],
+                        design_supply_airflow_l_s: 100.0,
+                        cooling_capacity_w: 5000.0,
+                        heating_capacity_w: 5000.0,
+                        partition_id: None,
+                    },
+                    HvacZoneSpec {
+                        id: 201,
+                        name: "Z2".to_string(),
+                        service_kind: HvacServiceKind::Fcu,
+                        space_ids: vec![100],
+                        design_supply_airflow_l_s: 100.0,
+                        cooling_capacity_w: 5000.0,
+                        heating_capacity_w: 5000.0,
+                        partition_id: None,
+                    },
+                ],
+                ..Default::default()
+            })
+            .is_err()
+        );
+
+        // 3. Self-intersecting bowtie Area polygon rejected
+        assert!(
+            AreaSpec {
+                id: 300,
+                scheme_id: 301,
+                level_id: 1,
+                name: "Bowtie".to_string(),
+                number: "A1".to_string(),
+                occupancy: OccupancyGroup::Business,
+                custom_load_factor_m2_per_person: None,
+                boundary_m: vec![[0.0, 0.0], [10.0, 10.0], [10.0, 0.0], [0.0, 10.0]],
+                elevation_m: 0.0,
+                partition_id: None,
+            }
+            .validate()
+            .is_err()
+        );
+
+        // 4. ColorFillScheme with unsupported category (Wall) rejected
+        assert!(
+            ColorFillSchemeSpec {
+                id: 310,
+                name: "Bad".to_string(),
+                category: CategoryId::Wall,
+                parameter_name: "Type".to_string(),
+                swatches: vec![ColorFillSwatchSpec { label: "A".to_string(), match_value: "A".to_string(), color_rgb: [1, 2, 3] }],
+            }
+            .validate()
+            .is_err()
+        );
+
+        // 5. ModelGroupType referencing another ModelGroupType rejected (no cyclic group nesting)
+        assert!(
+            validate_building_performance_catalog(&BuildingPerformanceCatalog {
+                model_group_types: vec![
+                    ModelGroupTypeSpec { id: 400, name: "G1".to_string(), member_ids: vec![401] },
+                    ModelGroupTypeSpec { id: 401, name: "G2".to_string(), member_ids: vec![400] },
+                ],
+                ..Default::default()
+            })
+            .is_err()
+        );
+
+        // 6. StructuralConnection with secondary == primary or bad bolt count rejected
+        assert!(
+            StructuralConnectionSpec {
+                id: 500,
+                name: "BadConn".to_string(),
+                kind: SteelConnectionKind::ShearTab,
+                primary_member_id: 2002,
+                secondary_member_id: Some(2002),
+                origin_m: [0.0, 0.0, 0.0],
+                bolt_grade: BoltGrade::A325,
+                bolt_diameter_mm: 20.0,
+                bolt_count: 4,
+                plate_thickness_mm: 10.0,
+                weld_size_mm: 6.0,
+                design_shear_kn: 50.0,
+                design_tension_kn: 0.0,
+                partition_id: None,
+            }
+            .validate()
+            .is_err()
+        );
+
+        // 7. Writer cross-reference failure: unknown view_id on DetailComponent
+        let mut w_bad = RvtWriter::new_project(2024, "C:\\Projects\\BadPhase13.rvt");
+        w_bad.add_level(LevelSpec { id: 1001, name: "L1".to_string(), elevation_feet: 0.0, building_story: true });
+        w_bad.add_detail_component(DetailComponentSpec {
+            id: 600,
+            view_id: 9999, // missing view
+            family_name: "Break Line".to_string(),
+            type_name: "Standard".to_string(),
+            origin_m: [0.0, 0.0],
+            width_m: 1.0,
+            height_m: 0.2,
+            rotation_deg: 0.0,
+            mirrored: false,
+            draw_order: 0,
+            partition_id: None,
+        });
+        assert!(w_bad.to_bytes().is_err());
+
+        // 8. Invalid outdoor temperatures rejected by analyze_energy_performance
+        assert!(w_bad.analyze_energy_performance(35.0, 20.0, 10.0).is_err());
+        assert!(w_bad.analyze_energy_performance(-5.0, 35.0, 0.0).is_err());
+
+        // 9. Adversarial RCBP v1 binary decoder checks: magic, version, EOF, trailing byte, 16 MiB zip bomb
+        assert!(decode_building_performance_catalog(&gzip(b"NOPE\x01\x00\x00\x00").unwrap()).is_err());
+        assert!(decode_building_performance_catalog(&gzip(b"RCBP\x02\x00\x00\x00").unwrap()).is_err());
+        assert!(decode_building_performance_catalog(&gzip(b"RCBP\x01\x00").unwrap()).is_err());
+        let valid_gz = encode_building_performance_catalog(&BuildingPerformanceCatalog::default()).unwrap();
+        let mut dec = flate2::read::GzDecoder::new(&valid_gz[..]);
+        let mut raw = Vec::new();
+        std::io::Read::read_to_end(&mut dec, &mut raw).unwrap();
+        raw.push(0xAA); // trailing byte
+        assert!(decode_building_performance_catalog(&gzip(&raw).unwrap()).is_err());
+        let bomb = vec![0u8; MAX_BUILDING_PERFORMANCE_CATALOG_DECOMPRESSED_BYTES + 64];
+        assert!(decode_building_performance_catalog(&gzip(&bomb).unwrap()).is_err());
+
+        // 10. Bolt count bounds (0 and 65) + 180-degree collinear fold-back polygon rejected
+        for bad_bolts in [0u16, 65] {
+            assert!(
+                StructuralConnectionSpec {
+                    id: 501,
+                    name: "BadBolts".to_string(),
+                    kind: SteelConnectionKind::ShearTab,
+                    primary_member_id: 2002,
+                    secondary_member_id: None,
+                    origin_m: [0.0, 0.0, 0.0],
+                    bolt_grade: BoltGrade::A325,
+                    bolt_diameter_mm: 20.0,
+                    bolt_count: bad_bolts,
+                    plate_thickness_mm: 10.0,
+                    weld_size_mm: 6.0,
+                    design_shear_kn: 10.0,
+                    design_tension_kn: 0.0,
+                    partition_id: None,
+                }
+                .validate()
+                .is_err()
+            );
+        }
+        assert!(
+            AreaSpec {
+                id: 302,
+                scheme_id: 301,
+                level_id: 1,
+                name: "Foldback".to_string(),
+                number: "A2".to_string(),
+                occupancy: OccupancyGroup::Business,
+                custom_load_factor_m2_per_person: None,
+                boundary_m: vec![[0.0, 0.0], [10.0, 0.0], [5.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+                elevation_m: 0.0,
+                partition_id: None,
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn phase13_ibc_egress_aisc_j37_crossref_and_rcbp_enum_corruption_tests() {
+        // 1. IBC egress: non-sprinklered (5.08 mm/occ), 3-exit (501..=1000) & 4-exit (>1000),
+        //    custom_load_factor, above-floor egress width, and Rentable + Usable without double-counting.
+        let mut w = RvtWriter::new_project(2025, "C:\\Projects\\Phase13Egress.rvt");
+        w.add_level(LevelSpec { id: 1001, name: "L1".to_string(), elevation_feet: 0.0, building_story: true });
+        w.add_area_scheme(AreaSchemeSpec {
+            id: 14001,
+            name: "Gross".to_string(),
+            kind: AreaSchemeKind::GrossBuilding,
+            description: String::new(),
+        });
+        w.add_area_scheme(AreaSchemeSpec {
+            id: 14002,
+            name: "Rentable".to_string(),
+            kind: AreaSchemeKind::RentableBoma,
+            description: String::new(),
+        });
+        w.add_area_scheme(AreaSchemeSpec {
+            id: 14003,
+            name: "Usable".to_string(),
+            kind: AreaSchemeKind::Usable,
+            description: String::new(),
+        });
+        // Gross = 2500 m2 (50x50)
+        w.add_area(AreaSpec {
+            id: 14010,
+            scheme_id: 14001,
+            level_id: 1001,
+            name: "Gross Floor".to_string(),
+            number: "G1".to_string(),
+            occupancy: OccupancyGroup::Business,
+            custom_load_factor_m2_per_person: None,
+            boundary_m: vec![[0.0, 0.0], [50.0, 0.0], [50.0, 50.0], [0.0, 50.0]],
+            elevation_m: 0.0,
+            partition_id: None,
+        });
+        // Rentable = 2000 m2 (50x40), custom load factor 2.5 -> 800 occ -> 3 exits, 800 * 5.08 = 4064.0 mm
+        w.add_area(AreaSpec {
+            id: 14011,
+            scheme_id: 14002,
+            level_id: 1001,
+            name: "Auditorium".to_string(),
+            number: "R1".to_string(),
+            occupancy: OccupancyGroup::AssemblyUnconcentrated,
+            custom_load_factor_m2_per_person: Some(2.5),
+            boundary_m: vec![[0.0, 0.0], [50.0, 0.0], [50.0, 40.0], [0.0, 40.0]],
+            elevation_m: 0.0,
+            partition_id: None,
+        });
+        // Usable = 1500 m2 (50x30), custom load factor 1.2 -> 1250 occ -> 4 exits, 1250 * 5.08 = 6350.0 mm
+        w.add_area(AreaSpec {
+            id: 14012,
+            scheme_id: 14003,
+            level_id: 1001,
+            name: "Main Hall".to_string(),
+            number: "U1".to_string(),
+            occupancy: OccupancyGroup::AssemblyConcentrated,
+            custom_load_factor_m2_per_person: Some(1.2),
+            boundary_m: vec![[0.0, 0.0], [50.0, 0.0], [50.0, 30.0], [0.0, 30.0]],
+            elevation_m: 0.0,
+            partition_id: None,
+        });
+        let eg = w.analyze_life_safety_egress(false).unwrap();
+        assert!((eg.total_gross_area_m2 - 2500.0).abs() < 1e-6);
+        assert!((eg.total_rentable_area_m2 - 2000.0).abs() < 1e-6);
+        assert!((eg.total_usable_area_m2 - 1500.0).abs() < 1e-6);
+        // Must NOT double-count Rentable + Usable (2000/2500 = 0.80, not 3500/2500 = 1.40)
+        assert!((eg.efficiency_ratio.unwrap() - 0.80).abs() < 1e-6);
+        assert_eq!(eg.rows[1].occupant_load, 800);
+        assert_eq!(eg.rows[1].min_exits_required, 3);
+        assert!((eg.rows[1].required_egress_width_mm - (800.0 * 5.08)).abs() < 1e-6);
+        assert_eq!(eg.rows[2].occupant_load, 1250);
+        assert_eq!(eg.rows[2].min_exits_required, 4);
+        assert!((eg.rows[2].required_egress_width_mm - (1250.0 * 5.08)).abs() < 1e-6);
+
+        // 2. AISC 360 §J3.7 Eq. J3-3a exact interaction test:
+        //    At shear_ratio = 0.70 and tension_ratio = 0.70:
+        //    SRSS would give sqrt(0.49+0.49)=0.9899 (PASS), whereas Eq. J3-3a gives 0.70/(1.3-0.70)=1.1667 (FAIL).
+        let mut ws = RvtWriter::new_project(2025, "C:\\Projects\\Phase13Steel.rvt");
+        ws.add_level(LevelSpec { id: 1001, name: "L1".to_string(), elevation_feet: 0.0, building_story: true });
+        let phi_v = 0.75 * 4.0 * 372.0 * std::f64::consts::PI * 100.0 / 1000.0;
+        let phi_t = 0.75 * 4.0 * 620.0 * std::f64::consts::PI * 100.0 / 1000.0;
+        ws.add_structural_connection(StructuralConnectionSpec {
+            id: 14101,
+            name: "AISC J3-3a Interaction".to_string(),
+            kind: SteelConnectionKind::MomentEndPlate,
+            primary_member_id: 2002,
+            secondary_member_id: None,
+            origin_m: [0.0, 0.0, 3.0],
+            bolt_grade: BoltGrade::A325,
+            bolt_diameter_mm: 20.0,
+            bolt_count: 4,
+            plate_thickness_mm: 16.0,
+            weld_size_mm: 8.0,
+            design_shear_kn: 0.70 * phi_v,
+            design_tension_kn: 0.70 * phi_t,
+            partition_id: None,
+        });
+        ws.add_structural_connection(StructuralConnectionSpec {
+            id: 14102,
+            name: "Pure Shear".to_string(),
+            kind: SteelConnectionKind::ShearTab,
+            primary_member_id: 2002,
+            secondary_member_id: None,
+            origin_m: [1.0, 0.0, 3.0],
+            bolt_grade: BoltGrade::A325,
+            bolt_diameter_mm: 20.0,
+            bolt_count: 4,
+            plate_thickness_mm: 12.0,
+            weld_size_mm: 6.0,
+            design_shear_kn: 0.85 * phi_v,
+            design_tension_kn: 0.0,
+            partition_id: None,
+        });
+        ws.add_structural_connection(StructuralConnectionSpec {
+            id: 14103,
+            name: "Extreme Shear Plus Tension".to_string(),
+            kind: SteelConnectionKind::MomentEndPlate,
+            primary_member_id: 2002,
+            secondary_member_id: None,
+            origin_m: [2.0, 0.0, 3.0],
+            bolt_grade: BoltGrade::A325,
+            bolt_diameter_mm: 20.0,
+            bolt_count: 4,
+            plate_thickness_mm: 16.0,
+            weld_size_mm: 8.0,
+            design_shear_kn: 1.40 * phi_v,
+            design_tension_kn: 0.10 * phi_t,
+            partition_id: None,
+        });
+        let sr = ws.analyze_steel_connections().unwrap();
+        assert!((sr.rows[0].combined_utilization - (0.70 / 0.60)).abs() < 1e-6);
+        assert!(!sr.rows[0].passing);
+        assert!((sr.rows[1].combined_utilization - 0.85).abs() < 1e-6);
+        assert!(sr.rows[1].passing);
+        assert!(sr.rows[2].combined_utilization.is_infinite());
+        assert!(!sr.rows[2].passing);
+
+        // 3. Comprehensive writer cross-reference failures via `to_bytes().is_err()`
+        let base_writer = || {
+            let mut wb = RvtWriter::new_project(2025, "C:\\Projects\\XRef.rvt");
+            wb.add_level(LevelSpec { id: 1001, name: "L1".to_string(), elevation_feet: 0.0, building_story: true });
+            wb.add_element(ElementSpec {
+                id: 2002,
+                category: CategoryId::StructuralColumn,
+                bbox: FeetBox::from_feet([0.0, 0.0, 0.0], [1.0, 1.0, 10.0]).unwrap(),
+                refs: vec![1001],
+                placed: true,
+            });
+            wb
+        };
+        // 3a. Unknown ModelGroupType.member_ids
+        let mut wx = base_writer();
+        wx.add_model_group_type(ModelGroupTypeSpec { id: 15001, name: "G".to_string(), member_ids: vec![9999] });
+        assert!(wx.to_bytes().is_err());
+        // 3b. Unknown ModelGroupInstance.group_type_id
+        let mut wx = base_writer();
+        wx.add_model_group_instance(ModelGroupInstanceSpec {
+            id: 15002,
+            group_type_id: 9999,
+            level_id: 1001,
+            transform: Transform3D::identity(),
+            partition_id: None,
+        });
+        assert!(wx.to_bytes().is_err());
+        // 3c. Unknown ModelGroupInstance.level_id
+        let mut wx = base_writer();
+        wx.add_model_group_type(ModelGroupTypeSpec { id: 15001, name: "G".to_string(), member_ids: vec![2002] });
+        wx.add_model_group_instance(ModelGroupInstanceSpec {
+            id: 15002,
+            group_type_id: 15001,
+            level_id: 9999,
+            transform: Transform3D::identity(),
+            partition_id: None,
+        });
+        assert!(wx.to_bytes().is_err());
+        // 3d. Unknown Assembly.member_ids & unknown Assembly.sheet_id
+        let mut wx = base_writer();
+        wx.add_assembly(AssemblySpec {
+            id: 15003,
+            name: "A".to_string(),
+            assembly_code: "A-1".to_string(),
+            member_ids: vec![9999],
+            origin_m: [0.0, 0.0, 0.0],
+            estimated_mass_kg: 100.0,
+            sheet_id: None,
+            partition_id: None,
+        });
+        assert!(wx.to_bytes().is_err());
+        let mut wx = base_writer();
+        wx.add_assembly(AssemblySpec {
+            id: 15003,
+            name: "A".to_string(),
+            assembly_code: "A-1".to_string(),
+            member_ids: vec![2002],
+            origin_m: [0.0, 0.0, 0.0],
+            estimated_mass_kg: 100.0,
+            sheet_id: Some(9999),
+            partition_id: None,
+        });
+        assert!(wx.to_bytes().is_err());
+        // 3e. Unknown EnergySpace.level_id & unknown EnergySpace.room_id
+        let mk_sp = |level_id: u32, room_id: Option<u32>| EnergySpaceSpec {
+            id: 15004,
+            name: "S".to_string(),
+            number: "S1".to_string(),
+            level_id,
+            room_id,
+            condition: SpaceConditionKind::Conditioned,
+            floor_area_m2: 20.0,
+            volume_m3: 60.0,
+            occupant_count: 2.0,
+            lighting_w_m2: 8.0,
+            equipment_w_m2: 5.0,
+            outdoor_air_l_s_person: 8.0,
+            heating_setpoint_c: 20.0,
+            cooling_setpoint_c: 24.0,
+            infiltration_ach: 0.2,
+            envelope_surfaces: Vec::new(),
+            bbox_min_m: [0.0, 0.0, 0.0],
+            bbox_max_m: [5.0, 4.0, 3.0],
+            partition_id: None,
+        };
+        let mut wx = base_writer();
+        wx.add_energy_space(mk_sp(9999, None));
+        assert!(wx.to_bytes().is_err());
+        let mut wx = base_writer();
+        wx.add_energy_space(mk_sp(1001, Some(9999)));
+        assert!(wx.to_bytes().is_err());
+        // 3f. Unknown Area.scheme_id & unknown Area.level_id
+        let mut wx = base_writer();
+        wx.add_area(AreaSpec {
+            id: 15005,
+            scheme_id: 9999,
+            level_id: 1001,
+            name: "A".to_string(),
+            number: "A1".to_string(),
+            occupancy: OccupancyGroup::Business,
+            custom_load_factor_m2_per_person: None,
+            boundary_m: vec![[0.0, 0.0], [5.0, 0.0], [5.0, 5.0], [0.0, 5.0]],
+            elevation_m: 0.0,
+            partition_id: None,
+        });
+        assert!(wx.to_bytes().is_err());
+        let mut wx = base_writer();
+        wx.add_area_scheme(AreaSchemeSpec {
+            id: 15006,
+            name: "G".to_string(),
+            kind: AreaSchemeKind::GrossBuilding,
+            description: String::new(),
+        });
+        wx.add_area(AreaSpec {
+            id: 15005,
+            scheme_id: 15006,
+            level_id: 9999,
+            name: "A".to_string(),
+            number: "A1".to_string(),
+            occupancy: OccupancyGroup::Business,
+            custom_load_factor_m2_per_person: None,
+            boundary_m: vec![[0.0, 0.0], [5.0, 0.0], [5.0, 5.0], [0.0, 5.0]],
+            elevation_m: 0.0,
+            partition_id: None,
+        });
+        assert!(wx.to_bytes().is_err());
+        // 3g. Unknown StructuralConnection.primary_member_id & secondary_member_id
+        let mut wx = base_writer();
+        wx.add_structural_connection(StructuralConnectionSpec {
+            id: 15007,
+            name: "C".to_string(),
+            kind: SteelConnectionKind::ShearTab,
+            primary_member_id: 9999,
+            secondary_member_id: None,
+            origin_m: [0.0, 0.0, 0.0],
+            bolt_grade: BoltGrade::A325,
+            bolt_diameter_mm: 20.0,
+            bolt_count: 4,
+            plate_thickness_mm: 10.0,
+            weld_size_mm: 6.0,
+            design_shear_kn: 10.0,
+            design_tension_kn: 0.0,
+            partition_id: None,
+        });
+        assert!(wx.to_bytes().is_err());
+        let mut wx = base_writer();
+        wx.add_structural_connection(StructuralConnectionSpec {
+            id: 15007,
+            name: "C".to_string(),
+            kind: SteelConnectionKind::ShearTab,
+            primary_member_id: 2002,
+            secondary_member_id: Some(9999),
+            origin_m: [0.0, 0.0, 0.0],
+            bolt_grade: BoltGrade::A325,
+            bolt_diameter_mm: 20.0,
+            bolt_count: 4,
+            plate_thickness_mm: 10.0,
+            weld_size_mm: 6.0,
+            design_shear_kn: 10.0,
+            design_tension_kn: 0.0,
+            partition_id: None,
+        });
+        assert!(wx.to_bytes().is_err());
+
+        // 4. Raw RCBP v1 byte-corruption tests for every enum tag + invalid bool tag (2)
+        let decode_raw = |raw: &[u8]| decode_building_performance_catalog(&gzip(raw).unwrap());
+        let mut hdr = Vec::new();
+        hdr.extend_from_slice(b"RCBP");
+        hdr.extend_from_slice(&1u32.to_le_bytes());
+
+        // 4a. Invalid SpaceConditionKind tag (99) + invalid bool tag (2) for opt_u32
+        let mut sp_cat = BuildingPerformanceCatalog::default();
+        sp_cat.energy_spaces.push(EnergySpaceSpec {
+            id: 10,
+            name: "S".to_string(),
+            number: "1".to_string(),
+            level_id: 1,
+            room_id: None,
+            condition: SpaceConditionKind::Vented,
+            floor_area_m2: 10.0,
+            volume_m3: 30.0,
+            occupant_count: 1.0,
+            lighting_w_m2: 5.0,
+            equipment_w_m2: 5.0,
+            outdoor_air_l_s_person: 5.0,
+            heating_setpoint_c: 20.0,
+            cooling_setpoint_c: 24.0,
+            infiltration_ach: 0.2,
+            envelope_surfaces: vec![ThermalEnvelopeSurfaceSpec {
+                kind: EnvelopeSurfaceKind::Skylight,
+                area_m2: 4.0,
+                u_value_w_m2k: 1.5,
+                shgc: Some(0.4),
+                azimuth_deg: 0.0,
+                tilt_deg: 0.0,
+            }],
+            bbox_min_m: [0.0, 0.0, 0.0],
+            bbox_max_m: [2.0, 5.0, 3.0],
+            partition_id: None,
+        });
+        let mut raw_sp = Vec::new();
+        std::io::Read::read_to_end(
+            &mut flate2::read::GzDecoder::new(&encode_building_performance_catalog(&sp_cat).unwrap()[..]),
+            &mut raw_sp,
+        )
+        .unwrap();
+        // Offset: 8 (hdr) + 4 (count) + 4 (id) + 5 ("S") + 5 ("1") + 4 (level_id) = 30 -> room_id opt bool (0), 31 -> SpaceConditionKind (3)
+        assert_eq!(raw_sp[30], 0);
+        assert_eq!(raw_sp[31], 3);
+        let mut bad_bool = raw_sp.clone();
+        bad_bool[30] = 2; // invalid bool tag
+        assert!(decode_raw(&bad_bool).is_err());
+        let mut bad_cond = raw_sp.clone();
+        bad_cond[31] = 99; // invalid SpaceConditionKind
+        assert!(decode_raw(&bad_cond).is_err());
+        // EnvelopeSurfaceKind byte is at 32 + 9*8 (72) + 4 (surf_count) = 108 (value 5 = Skylight)
+        assert_eq!(raw_sp[108], 5);
+        let mut bad_surf = raw_sp.clone();
+        bad_surf[108] = 99; // invalid EnvelopeSurfaceKind
+        assert!(decode_raw(&bad_surf).is_err());
+
+        // 4b. Invalid HvacServiceKind tag (99)
+        let mut hz_cat = sp_cat.clone();
+        hz_cat.hvac_zones.push(HvacZoneSpec {
+            id: 20,
+            name: "Z".to_string(),
+            service_kind: HvacServiceKind::Radiant,
+            space_ids: vec![10],
+            design_supply_airflow_l_s: 50.0,
+            cooling_capacity_w: 1000.0,
+            heating_capacity_w: 1000.0,
+            partition_id: None,
+        });
+        let mut raw_hz = Vec::new();
+        std::io::Read::read_to_end(
+            &mut flate2::read::GzDecoder::new(&encode_building_performance_catalog(&hz_cat).unwrap()[..]),
+            &mut raw_hz,
+        )
+        .unwrap();
+        // Locate HvacZone id=20u32 + str "Z" (len=1, 'Z'), next byte is HvacServiceKind (4 = Radiant)
+        let hz_marker = [20u8, 0, 0, 0, 1, 0, 0, 0, b'Z'];
+        let hz_pos = raw_hz.windows(hz_marker.len()).position(|w| w == hz_marker).unwrap() + hz_marker.len();
+        assert_eq!(raw_hz[hz_pos], 2);
+        raw_hz[hz_pos] = 99;
+        assert!(decode_raw(&raw_hz).is_err());
+
+        // 4c. Invalid AreaSchemeKind & OccupancyGroup tags (99)
+        let mut ar_cat = BuildingPerformanceCatalog::default();
+        ar_cat.area_schemes.push(AreaSchemeSpec {
+            id: 30,
+            name: "K".to_string(),
+            kind: AreaSchemeKind::Custom,
+            description: String::new(),
+        });
+        ar_cat.areas.push(AreaSpec {
+            id: 31,
+            scheme_id: 30,
+            level_id: 1,
+            name: "M".to_string(),
+            number: "N".to_string(),
+            occupancy: OccupancyGroup::Storage,
+            custom_load_factor_m2_per_person: None,
+            boundary_m: vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0]],
+            elevation_m: 0.0,
+            partition_id: None,
+        });
+        let mut raw_ar = Vec::new();
+        std::io::Read::read_to_end(
+            &mut flate2::read::GzDecoder::new(&encode_building_performance_catalog(&ar_cat).unwrap()[..]),
+            &mut raw_ar,
+        )
+        .unwrap();
+        let sch_marker = [30u8, 0, 0, 0, 1, 0, 0, 0, b'K'];
+        let sch_pos = raw_ar.windows(sch_marker.len()).position(|w| w == sch_marker).unwrap() + sch_marker.len();
+        assert_eq!(raw_ar[sch_pos], 3);
+        let mut bad_sch = raw_ar.clone();
+        bad_sch[sch_pos] = 99;
+        assert!(decode_raw(&bad_sch).is_err());
+        let occ_marker = [1u8, 0, 0, 0, b'M', 1, 0, 0, 0, b'N'];
+        let occ_pos = raw_ar.windows(occ_marker.len()).position(|w| w == occ_marker).unwrap() + occ_marker.len();
+        assert_eq!(raw_ar[occ_pos], 6); // Storage = 6
+        let mut bad_occ = raw_ar.clone();
+        bad_occ[occ_pos] = 99;
+        assert!(decode_raw(&bad_occ).is_err());
+
+        // 4d. Invalid SteelConnectionKind & BoltGrade tags (99)
+        let mut sc_cat = BuildingPerformanceCatalog::default();
+        sc_cat.structural_connections.push(StructuralConnectionSpec {
+            id: 40,
+            name: "X".to_string(),
+            kind: SteelConnectionKind::SplicePlate,
+            primary_member_id: 2002,
+            secondary_member_id: None,
+            origin_m: [0.0, 0.0, 0.0],
+            bolt_grade: BoltGrade::Iso10_9,
+            bolt_diameter_mm: 20.0,
+            bolt_count: 4,
+            plate_thickness_mm: 10.0,
+            weld_size_mm: 6.0,
+            design_shear_kn: 10.0,
+            design_tension_kn: 0.0,
+            partition_id: None,
+        });
+        let mut raw_sc = Vec::new();
+        std::io::Read::read_to_end(
+            &mut flate2::read::GzDecoder::new(&encode_building_performance_catalog(&sc_cat).unwrap()[..]),
+            &mut raw_sc,
+        )
+        .unwrap();
+        let sc_marker = [40u8, 0, 0, 0, 1, 0, 0, 0, b'X'];
+        let sc_pos = raw_sc.windows(sc_marker.len()).position(|w| w == sc_marker).unwrap() + sc_marker.len();
+        assert_eq!(raw_sc[sc_pos], 4); // Splice = 4
+        let mut bad_sc_kind = raw_sc.clone();
+        bad_sc_kind[sc_pos] = 99;
+        assert!(decode_raw(&bad_sc_kind).is_err());
+        // After SteelConnectionKind (1): primary_id (4) + opt_sec (1, None) + origin (24) = +30 -> BoltGrade (3 = Iso10_9)
+        let bg_pos = sc_pos + 1 + 4 + 1 + 24;
+        assert_eq!(raw_sc[bg_pos], 3);
+        let mut bad_bg = raw_sc.clone();
+        bad_bg[bg_pos] = 99;
+        assert!(decode_raw(&bad_bg).is_err());
     }
 }
