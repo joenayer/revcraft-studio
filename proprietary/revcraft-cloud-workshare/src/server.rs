@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::auth::{AuthConfig, AuthenticatedPrincipal};
+use crate::bcf_zip::BcfImportReport;
 use crate::blob_store::{SnapshotBlobStore, sha256_hex};
 use crate::phase4::{
     BorrowRequest, ClashCheckInput, ClashFinding, CoordinationIssue, CreateIssueInput, DeltaSyncPacket, DesignPackage, IssueComment,
@@ -25,13 +26,18 @@ use crate::phase5::{
     ArtifactKind, AttachArtifactInput, AuditChainReport, CreateWebhookInput, LinkModelInput, LinkedModelRef, ModelArtifact,
     WebhookSubscription, validate_artifact_bytes,
 };
+use crate::phase6::{CdeState, CreateSubmittalInput, ReviewSubmittalInput, SubmittalRecord};
 use crate::sqlite_store::SqliteWorkshareStore;
+use crate::webhook_worker::{DispatchBatchSummary, WebhookDeliveryRecord};
 use crate::{ConflictResolution, DeltaOp, RevisionEntry, Role, SyncOutcome, WorksetLease, WorkshareError};
 
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 /// Per-route JSON body cap for `/v1/projects/{project_id}/artifacts` so a 32 MiB binary
 /// base64-encoded (~42.7 MiB) plus JSON metadata fits cleanly without raising the global 4 MiB cap.
 const MAX_ARTIFACT_BODY_BYTES: usize = 46 * 1024 * 1024;
+/// Per-route JSON body cap for `/v1/projects/{project_id}/bcf/import` so a 16 MiB `.bcfzip`
+/// base64-encoded (~21.4 MiB) plus JSON metadata fits cleanly without raising the global 4 MiB cap.
+const MAX_BCF_BODY_BYTES: usize = 24 * 1024 * 1024;
 const EVENT_BUS_CAPACITY: usize = 256;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -64,6 +70,23 @@ impl WorkshareServerState {
     }
 
     fn emit(&self, event: WorkshareEvent) {
+        let _ = self.events.send(event);
+    }
+
+    async fn emit_and_enqueue(&self, event: WorkshareEvent) {
+        let store = self.store.clone();
+        let pid = event.project_id.clone();
+        let etype = event.event_type.clone();
+        let ts = event.timestamp_s;
+        let payload = serde_json::json!({
+            "project_id": &event.project_id,
+            "event_type": &event.event_type,
+            "actor": &event.actor,
+            "revision": event.revision,
+            "detail": &event.detail,
+            "timestamp_s": event.timestamp_s,
+        });
+        let _ = tokio::task::spawn_blocking(move || store.enqueue_webhook_event(&pid, &etype, &payload, ts)).await;
         let _ = self.events.send(event);
     }
 }
@@ -103,6 +126,16 @@ pub fn build_router(state: WorkshareServerState) -> Router {
         .route("/v1/projects/{project_id}/audit-chain", get(list_audit_chain))
         .route("/v1/projects/{project_id}/webhooks", get(list_webhooks).post(create_webhook))
         .route("/v1/projects/{project_id}/webhooks/{webhook_id}", delete(delete_webhook))
+        .route("/v1/projects/{project_id}/webhooks/deliveries", get(list_webhook_deliveries))
+        .route("/v1/projects/{project_id}/webhooks/deliveries/{delivery_id}/replay", post(replay_dead_letter))
+        .route("/v1/projects/{project_id}/webhooks/dispatch", post(dispatch_project_webhooks))
+        .route("/v1/projects/{project_id}/submittals", get(list_submittals).post(create_submittal))
+        .route("/v1/projects/{project_id}/submittals/{submittal_id}/submit", post(submit_submittal_for_review))
+        .route("/v1/projects/{project_id}/submittals/{submittal_id}/review", post(review_submittal))
+        .route("/v1/projects/{project_id}/submittals/{submittal_id}/publish", post(publish_submittal))
+        .route("/v1/projects/{project_id}/submittals/{submittal_id}/archive", post(archive_submittal))
+        .route("/v1/projects/{project_id}/bcf/export", get(export_bcfzip))
+        .route("/v1/projects/{project_id}/bcf/import", post(import_bcfzip).layer(DefaultBodyLimit::max(MAX_BCF_BODY_BYTES)))
         .route("/v1/projects/{project_id}/snapshots", post(publish_snapshot))
         .route("/v1/projects/{project_id}/snapshots/{tag}", get(get_snapshot))
         .route("/v1/projects/{project_id}/snapshots/{tag}/blob", get(get_snapshot_blob))
@@ -1490,4 +1523,290 @@ async fn delete_webhook(
         .await
         .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ============================================================================
+// Phase 6: ISO 19650 Submittals, Native BCF .bcfzip, & Outbound Webhook Worker
+// ============================================================================
+
+#[derive(Deserialize, Default)]
+struct SubmittalListQuery {
+    #[serde(default)]
+    state: Option<CdeState>,
+}
+
+async fn create_submittal(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<CreateSubmittalInput>,
+) -> Result<(StatusCode, Json<SubmittalRecord>), ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let actor = principal.user.clone();
+    let sub = tokio::task::spawn_blocking(move || store.create_submittal(&pid, &actor, input, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state
+        .emit_and_enqueue(WorkshareEvent {
+            project_id,
+            event_type: "submittal_created".to_string(),
+            actor: principal.user,
+            revision: None,
+            detail: format!("id={} code={}", sub.id, sub.suitability_code),
+            timestamp_s: now_s,
+        })
+        .await;
+    Ok((StatusCode::CREATED, Json(sub)))
+}
+
+async fn list_submittals(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    Query(q): Query<SubmittalListQuery>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<SubmittalRecord>>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user;
+    let items = tokio::task::spawn_blocking(move || store.list_submittals(&project_id, &actor, q.state))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    Ok(Json(items))
+}
+
+async fn submit_submittal_for_review(
+    State(state): State<WorkshareServerState>,
+    Path((project_id, submittal_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<SubmittalRecord>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let actor = principal.user.clone();
+    let sub = tokio::task::spawn_blocking(move || store.submit_submittal_for_review(&pid, &actor, &submittal_id, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state.emit(WorkshareEvent {
+        project_id,
+        event_type: "submittal_shared".to_string(),
+        actor: principal.user,
+        revision: None,
+        detail: format!("id={} state=shared", sub.id),
+        timestamp_s: now_s,
+    });
+    Ok(Json(sub))
+}
+
+async fn review_submittal(
+    State(state): State<WorkshareServerState>,
+    Path((project_id, submittal_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<ReviewSubmittalInput>,
+) -> Result<Json<SubmittalRecord>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let actor = principal.user.clone();
+    let sub = tokio::task::spawn_blocking(move || store.review_submittal(&pid, &actor, &submittal_id, input, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state
+        .emit_and_enqueue(WorkshareEvent {
+            project_id,
+            event_type: "submittal_reviewed".to_string(),
+            actor: principal.user,
+            revision: None,
+            detail: format!("id={} state={:?}", sub.id, sub.cde_state),
+            timestamp_s: now_s,
+        })
+        .await;
+    Ok(Json(sub))
+}
+
+async fn publish_submittal(
+    State(state): State<WorkshareServerState>,
+    Path((project_id, submittal_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<SubmittalRecord>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let actor = principal.user.clone();
+    let sub = tokio::task::spawn_blocking(move || store.publish_submittal(&pid, &actor, &submittal_id, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state
+        .emit_and_enqueue(WorkshareEvent {
+            project_id,
+            event_type: "submittal_published".to_string(),
+            actor: principal.user,
+            revision: None,
+            detail: format!("id={} state=published", sub.id),
+            timestamp_s: now_s,
+        })
+        .await;
+    Ok(Json(sub))
+}
+
+async fn archive_submittal(
+    State(state): State<WorkshareServerState>,
+    Path((project_id, submittal_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<SubmittalRecord>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let actor = principal.user.clone();
+    let sub = tokio::task::spawn_blocking(move || store.archive_submittal(&pid, &actor, &submittal_id, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state.emit(WorkshareEvent {
+        project_id,
+        event_type: "submittal_archived".to_string(),
+        actor: principal.user,
+        revision: None,
+        detail: format!("id={} state=archived", sub.id),
+        timestamp_s: now_s,
+    });
+    Ok(Json(sub))
+}
+
+async fn export_bcfzip(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user;
+    let bytes = tokio::task::spawn_blocking(move || store.export_bcfzip(&project_id, &actor))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    let digest = sha256_hex(&bytes);
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    let hdrs = resp.headers_mut();
+    hdrs.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/zip"));
+    if let Ok(v) = digest.parse() {
+        hdrs.insert(HeaderName::from_static("x-revcraft-bcf-sha256"), v);
+    }
+    Ok(resp)
+}
+
+#[derive(Deserialize)]
+struct BcfImportReq {
+    data_base64: String,
+}
+
+async fn import_bcfzip(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<BcfImportReq>,
+) -> Result<(StatusCode, Json<BcfImportReport>), ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let actor = principal.user.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        let raw =
+            BASE64_STD.decode(req.data_base64.trim()).map_err(|e| WorkshareError::InvalidInput(format!("invalid data_base64: {e}")))?;
+        store.import_bcfzip(&pid, &actor, &raw, now_s)
+    })
+    .await
+    .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state
+        .emit_and_enqueue(WorkshareEvent {
+            project_id,
+            event_type: "bcf_imported".to_string(),
+            actor: principal.user,
+            revision: None,
+            detail: format!("imported={} skipped={}", report.imported_count, report.skipped_duplicate_count),
+            timestamp_s: now_s,
+        })
+        .await;
+    Ok((StatusCode::CREATED, Json(report)))
+}
+
+async fn list_webhook_deliveries(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    Query(q): Query<EventsQuery>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<WebhookDeliveryRecord>>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user;
+    let items = tokio::task::spawn_blocking(move || store.list_webhook_deliveries(&project_id, &actor, q.limit))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    Ok(Json(items))
+}
+
+async fn replay_dead_letter(
+    State(state): State<WorkshareServerState>,
+    Path((project_id, delivery_id)): Path<(String, i64)>,
+    headers: HeaderMap,
+) -> Result<Json<WebhookDeliveryRecord>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user;
+    let rec = tokio::task::spawn_blocking(move || store.replay_dead_letter(&project_id, &actor, delivery_id, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    Ok(Json(rec))
+}
+
+#[derive(Deserialize, Default)]
+struct DispatchWebhooksReq {
+    #[serde(default = "default_dispatch_limit")]
+    limit: usize,
+}
+
+fn default_dispatch_limit() -> usize {
+    20
+}
+
+async fn dispatch_project_webhooks(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<DispatchWebhooksReq>,
+) -> Result<Json<DispatchBatchSummary>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let actor = principal.user;
+    tokio::task::spawn_blocking(move || {
+        let proj = store.load_project(&pid)?;
+        proj.require_role(&actor, Role::can_admin, "dispatch webhooks")?;
+        Ok::<(), WorkshareError>(())
+    })
+    .await
+    .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    let summary = state.store.dispatch_due_webhooks(Some(&project_id), now_s, req.limit).await?;
+    Ok(Json(summary))
 }

@@ -23,6 +23,9 @@ enum CliCommand {
     Links { project_id: String },
     Artifacts { project_id: String },
     AuditVerify { project_id: String },
+    Submittals { project_id: String },
+    BcfExport { project_id: String, out_path: String },
+    WebhookDeliveries { project_id: String, limit: usize },
 }
 
 fn ensure_argc(args: &[String], min: usize, max: usize, usage: &str) -> Result<(), String> {
@@ -93,6 +96,22 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
             ensure_argc(args, 2, 2, "revcraft-cloud audit-verify <project_id>")?;
             Ok(CliCommand::AuditVerify { project_id: args[1].clone() })
         }
+        "submittals" => {
+            ensure_argc(args, 2, 2, "revcraft-cloud submittals <project_id>")?;
+            Ok(CliCommand::Submittals { project_id: args[1].clone() })
+        }
+        "bcf-export" => {
+            ensure_argc(args, 3, 3, "revcraft-cloud bcf-export <project_id> <out_path.bcfzip>")?;
+            Ok(CliCommand::BcfExport { project_id: args[1].clone(), out_path: args[2].clone() })
+        }
+        "webhook-deliveries" => {
+            ensure_argc(args, 2, 3, "revcraft-cloud webhook-deliveries <project_id> [limit]")?;
+            let limit = match args.get(2) {
+                Some(raw) => raw.parse::<usize>().map_err(|_| format!("invalid limit `{raw}`"))?,
+                None => 50,
+            };
+            Ok(CliCommand::WebhookDeliveries { project_id: args[1].clone(), limit })
+        }
         other => Err(format!("unknown subcommand `{other}` (run `revcraft-cloud --help`)")),
     }
 }
@@ -117,7 +136,10 @@ fn print_help() {
          \x20 packages <project_id>\n\
          \x20 links <project_id>\n\
          \x20 artifacts <project_id>\n\
-         \x20 audit-verify <project_id>"
+         \x20 audit-verify <project_id>\n\
+         \x20 submittals <project_id>\n\
+         \x20 bcf-export <project_id> <out_path.bcfzip>\n\
+         \x20 webhook-deliveries <project_id> [limit]"
     );
 }
 
@@ -175,6 +197,15 @@ async fn main() -> ExitCode {
             }
             to_json(r)
         }),
+        CliCommand::Submittals { project_id } => client.list_submittals(&project_id, None).await.and_then(to_json),
+        CliCommand::BcfExport { project_id, out_path } => match client.export_bcfzip(&project_id).await {
+            Ok(bytes) => match std::fs::write(&out_path, &bytes) {
+                Ok(()) => Ok(serde_json::json!({ "project_id": project_id, "path": out_path, "bytes": bytes.len() })),
+                Err(e) => Err(revcraft_cloud_workshare::WorkshareError::Persistence(format!("write `{out_path}` failed: {e}"))),
+            },
+            Err(e) => Err(e),
+        },
+        CliCommand::WebhookDeliveries { project_id, limit } => client.list_webhook_deliveries(&project_id, limit).await.and_then(to_json),
     };
 
     match output {
@@ -215,5 +246,14 @@ mod tests {
         assert_eq!(parse_args(&s(&["links", "p1"])).unwrap(), CliCommand::Links { project_id: "p1".into() });
         assert_eq!(parse_args(&s(&["artifacts", "p1"])).unwrap(), CliCommand::Artifacts { project_id: "p1".into() });
         assert_eq!(parse_args(&s(&["audit-verify", "p1"])).unwrap(), CliCommand::AuditVerify { project_id: "p1".into() });
+        assert_eq!(parse_args(&s(&["submittals", "p1"])).unwrap(), CliCommand::Submittals { project_id: "p1".into() });
+        assert_eq!(
+            parse_args(&s(&["bcf-export", "p1", "issues.bcfzip"])).unwrap(),
+            CliCommand::BcfExport { project_id: "p1".into(), out_path: "issues.bcfzip".into() }
+        );
+        assert_eq!(
+            parse_args(&s(&["webhook-deliveries", "p1", "10"])).unwrap(),
+            CliCommand::WebhookDeliveries { project_id: "p1".into(), limit: 10 }
+        );
     }
 }

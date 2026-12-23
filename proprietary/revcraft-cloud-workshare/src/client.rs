@@ -24,6 +24,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+use crate::bcf_zip::BcfImportReport;
 use crate::blob_store::{is_valid_sha256_hex, sha256_hex};
 use crate::phase4::{
     BorrowRequest, ClashFinding, CoordinationIssue, CreateIssueInput, DeltaSyncPacket, DesignPackage, IssueComment, IssueStatus,
@@ -31,7 +32,9 @@ use crate::phase4::{
 use crate::phase5::{
     ArtifactKind, AuditChainEntry, AuditChainReport, CreateWebhookInput, LinkModelInput, LinkedModelRef, ModelArtifact, WebhookSubscription,
 };
+use crate::phase6::{CdeState, CreateSubmittalInput, ReviewSubmittalInput, SubmittalRecord};
 use crate::server::WorkshareEvent;
+use crate::webhook_worker::{DispatchBatchSummary, WebhookDeliveryRecord};
 use crate::{
     ConflictResolution, DeltaOp, ElementRecord, PublishSnapshot, RevisionEntry, Role, SyncConflict, SyncOutcome, WorksetLease,
     WorkshareError, compute_elements_sha256,
@@ -532,6 +535,94 @@ impl WorkshareClient {
     pub async fn delete_webhook(&self, project_id: &str, webhook_id: &str) -> Result<(), WorkshareError> {
         let path = format!("/v1/projects/{}/webhooks/{}", pct_encode_segment(project_id), pct_encode_segment(webhook_id));
         self.request_empty::<serde_json::Value>(Method::DELETE, &path, None).await
+    }
+
+    // ---- Phase 6: ISO 19650 Submittals, Native BCF .bcfzip, & Webhook Worker ----
+
+    pub async fn create_submittal(&self, project_id: &str, input: &CreateSubmittalInput) -> Result<SubmittalRecord, WorkshareError> {
+        let path = format!("/v1/projects/{}/submittals", pct_encode_segment(project_id));
+        self.request_json(Method::POST, &path, Some(input), true).await
+    }
+
+    pub async fn list_submittals(&self, project_id: &str, state: Option<CdeState>) -> Result<Vec<SubmittalRecord>, WorkshareError> {
+        let path = match state {
+            Some(s) => {
+                let s_str = match s {
+                    CdeState::Wip => "wip",
+                    CdeState::Shared => "shared",
+                    CdeState::Published => "published",
+                    CdeState::Archived => "archived",
+                };
+                format!("/v1/projects/{}/submittals?state={s_str}", pct_encode_segment(project_id))
+            }
+            None => format!("/v1/projects/{}/submittals", pct_encode_segment(project_id)),
+        };
+        self.request_json::<serde_json::Value, _>(Method::GET, &path, None, true).await
+    }
+
+    pub async fn submit_submittal_for_review(&self, project_id: &str, submittal_id: &str) -> Result<SubmittalRecord, WorkshareError> {
+        let path = format!("/v1/projects/{}/submittals/{}/submit", pct_encode_segment(project_id), pct_encode_segment(submittal_id));
+        self.request_json::<serde_json::Value, _>(Method::POST, &path, None, true).await
+    }
+
+    pub async fn review_submittal(
+        &self,
+        project_id: &str,
+        submittal_id: &str,
+        input: &ReviewSubmittalInput,
+    ) -> Result<SubmittalRecord, WorkshareError> {
+        let path = format!("/v1/projects/{}/submittals/{}/review", pct_encode_segment(project_id), pct_encode_segment(submittal_id));
+        self.request_json(Method::POST, &path, Some(input), true).await
+    }
+
+    pub async fn publish_submittal(&self, project_id: &str, submittal_id: &str) -> Result<SubmittalRecord, WorkshareError> {
+        let path = format!("/v1/projects/{}/submittals/{}/publish", pct_encode_segment(project_id), pct_encode_segment(submittal_id));
+        self.request_json::<serde_json::Value, _>(Method::POST, &path, None, true).await
+    }
+
+    pub async fn archive_submittal(&self, project_id: &str, submittal_id: &str) -> Result<SubmittalRecord, WorkshareError> {
+        let path = format!("/v1/projects/{}/submittals/{}/archive", pct_encode_segment(project_id), pct_encode_segment(submittal_id));
+        self.request_json::<serde_json::Value, _>(Method::POST, &path, None, true).await
+    }
+
+    pub async fn export_bcfzip(&self, project_id: &str) -> Result<Vec<u8>, WorkshareError> {
+        let path = format!("/v1/projects/{}/bcf/export", pct_encode_segment(project_id));
+        let (status, headers, bytes) = self.send_raw(Method::GET, &path, None, true).await?;
+        if !status.is_success() {
+            return Err(map_http_error(status, &bytes));
+        }
+        if let Some(expected_hdr) = headers.get("x-revcraft-bcf-sha256").and_then(|v| v.to_str().ok()) {
+            if !is_valid_sha256_hex(expected_hdr) {
+                return Err(WorkshareError::Persistence(format!("server returned invalid bcf sha256 header: {expected_hdr}")));
+            }
+            let actual = sha256_hex(&bytes);
+            if actual != expected_hdr {
+                return Err(WorkshareError::Persistence(format!("bcf digest mismatch: expected {expected_hdr}, got {actual}")));
+            }
+        }
+        Ok(bytes)
+    }
+
+    pub async fn import_bcfzip(&self, project_id: &str, bcf_bytes: &[u8]) -> Result<BcfImportReport, WorkshareError> {
+        let req = serde_json::json!({ "data_base64": BASE64_STD.encode(bcf_bytes) });
+        let path = format!("/v1/projects/{}/bcf/import", pct_encode_segment(project_id));
+        self.request_json(Method::POST, &path, Some(&req), true).await
+    }
+
+    pub async fn list_webhook_deliveries(&self, project_id: &str, limit: usize) -> Result<Vec<WebhookDeliveryRecord>, WorkshareError> {
+        let path = format!("/v1/projects/{}/webhooks/deliveries?limit={limit}", pct_encode_segment(project_id));
+        self.request_json::<serde_json::Value, _>(Method::GET, &path, None, true).await
+    }
+
+    pub async fn replay_dead_letter(&self, project_id: &str, delivery_id: i64) -> Result<WebhookDeliveryRecord, WorkshareError> {
+        let path = format!("/v1/projects/{}/webhooks/deliveries/{delivery_id}/replay", pct_encode_segment(project_id));
+        self.request_json::<serde_json::Value, _>(Method::POST, &path, None, true).await
+    }
+
+    pub async fn dispatch_webhooks(&self, project_id: &str, limit: usize) -> Result<DispatchBatchSummary, WorkshareError> {
+        let req = serde_json::json!({ "limit": limit });
+        let path = format!("/v1/projects/{}/webhooks/dispatch", pct_encode_segment(project_id));
+        self.request_json(Method::POST, &path, Some(&req), true).await
     }
 
     async fn request_json<B: Serialize, R: DeserializeOwned>(

@@ -10,12 +10,15 @@
 #![forbid(unsafe_code)]
 
 pub mod auth;
+pub mod bcf_zip;
 pub mod blob_store;
 pub mod client;
 pub mod phase4;
 pub mod phase5;
+pub mod phase6;
 pub mod server;
 pub mod sqlite_store;
+pub mod webhook_worker;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -230,6 +233,8 @@ pub struct HostedProject {
     #[serde(default)]
     pub webhooks: BTreeMap<String, phase5::WebhookSubscription>,
     #[serde(default)]
+    pub submittals: BTreeMap<String, phase6::SubmittalRecord>,
+    #[serde(default)]
     pub next_seq: u64,
 }
 
@@ -396,6 +401,7 @@ impl CentralHub {
             linked_models: BTreeMap::new(),
             audit_chain: Vec::new(),
             webhooks: BTreeMap::new(),
+            submittals: BTreeMap::new(),
             next_seq: 0,
         };
         self.projects.insert(id.clone(), project);
@@ -2815,5 +2821,735 @@ mod tests {
         assert!(reopened.list_linked_models("p5-arch", "admin").unwrap().is_empty());
         reopened.delete_webhook("p5-arch", "admin", &wh.id, now + 11).unwrap();
         assert!(reopened.list_webhooks("p5-arch", "admin").unwrap().is_empty());
+    }
+
+    #[test]
+    fn phase6_iso19650_submittal_lifecycle_rbac_and_audit_chain() {
+        use crate::phase6::{CdeState, CreateSubmittalInput, ReviewSubmittalInput, SubmittalReviewDecision};
+
+        let mut hub = CentralHub::new_in_memory();
+        hub.create_project("p6-iso", "ISO 19650 Tower", "admin", 1_000).unwrap();
+        hub.set_member_role("p6-iso", "admin", "editor", Role::Editor).unwrap();
+        hub.set_member_role("p6-iso", "admin", "rev1", Role::Reviewer).unwrap();
+        hub.set_member_role("p6-iso", "admin", "rev2", Role::Reviewer).unwrap();
+        hub.set_member_role("p6-iso", "admin", "viewer", Role::Viewer).unwrap();
+
+        // Viewer cannot be named as a required approver.
+        assert!(matches!(
+            hub.create_submittal(
+                "p6-iso",
+                "editor",
+                CreateSubmittalInput {
+                    title: "Bad Approver".into(),
+                    description: "".into(),
+                    discipline: "Architecture".into(),
+                    suitability_code: "S3".into(),
+                    snapshot_tag: None,
+                    artifact_ids: vec![],
+                    required_approvers: vec!["viewer".into()],
+                    submit_for_review: false,
+                },
+                1_001
+            ),
+            Err(WorkshareError::InvalidInput(_))
+        ));
+
+        // Invalid suitability code ("Z9") and Viewer create_submittal must be rejected.
+        assert!(matches!(
+            hub.create_submittal(
+                "p6-iso",
+                "editor",
+                CreateSubmittalInput {
+                    title: "Bad Suitability".into(),
+                    description: "".into(),
+                    discipline: "Architecture".into(),
+                    suitability_code: "Z9".into(),
+                    snapshot_tag: None,
+                    artifact_ids: vec![],
+                    required_approvers: vec!["rev1".into()],
+                    submit_for_review: false,
+                },
+                1_001
+            ),
+            Err(WorkshareError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            hub.create_submittal(
+                "p6-iso",
+                "viewer",
+                CreateSubmittalInput {
+                    title: "Viewer Cannot Create".into(),
+                    description: "".into(),
+                    discipline: "Architecture".into(),
+                    suitability_code: "S3".into(),
+                    snapshot_tag: None,
+                    artifact_ids: vec![],
+                    required_approvers: vec!["rev1".into()],
+                    submit_for_review: false,
+                },
+                1_001
+            ),
+            Err(WorkshareError::Unauthorized { .. })
+        ));
+
+        // Create valid WIP submittal requiring rev1 + rev2 approval.
+        let sub = hub
+            .create_submittal(
+                "p6-iso",
+                "editor",
+                CreateSubmittalInput {
+                    title: "DD-50 Architecture Package".into(),
+                    description: "Level 1-10 floor plans & curtain wall".into(),
+                    discipline: "Architecture".into(),
+                    suitability_code: "S3".into(),
+                    snapshot_tag: None,
+                    artifact_ids: vec![],
+                    required_approvers: vec!["rev1".into(), "rev2".into()],
+                    submit_for_review: false,
+                },
+                1_002,
+            )
+            .unwrap();
+        assert_eq!(sub.cde_state, CdeState::Wip);
+        assert!(hub.list_submittals("p6-iso", "viewer", None).unwrap().is_empty());
+
+        // State-skip WIP -> Published and Viewer submit_submittal_for_review must fail.
+        assert!(matches!(hub.publish_submittal("p6-iso", "admin", &sub.id, 1_002), Err(WorkshareError::Conflict(_))));
+        assert!(matches!(hub.submit_submittal_for_review("p6-iso", "viewer", &sub.id, 1_002), Err(WorkshareError::Unauthorized { .. })));
+
+        // Move WIP -> Shared for review.
+        let shared = hub.submit_submittal_for_review("p6-iso", "editor", &sub.id, 1_003).unwrap();
+        assert_eq!(shared.cde_state, CdeState::Shared);
+        assert!(hub.list_submittals("p6-iso", "viewer", None).unwrap().is_empty());
+        // State-skip Shared -> Archived must fail.
+        assert!(matches!(hub.archive_submittal("p6-iso", "admin", &sub.id, 1_003), Err(WorkshareError::Conflict(_))));
+
+        // Non-designated user cannot review.
+        assert!(matches!(
+            hub.review_submittal(
+                "p6-iso",
+                "editor",
+                &sub.id,
+                ReviewSubmittalInput { decision: SubmittalReviewDecision::Approved, comment: "self".into() },
+                1_004
+            ),
+            Err(WorkshareError::Unauthorized { .. })
+        ));
+
+        // rev1 rejects -> returns to WIP.
+        let rejected = hub
+            .review_submittal(
+                "p6-iso",
+                "rev1",
+                &sub.id,
+                ReviewSubmittalInput { decision: SubmittalReviewDecision::Rejected, comment: "Fix stair egress".into() },
+                1_005,
+            )
+            .unwrap();
+        assert_eq!(rejected.cde_state, CdeState::Wip);
+
+        // Resubmit WIP -> Shared; rev1 approves, rev2 hasn't yet -> Admin publish must fail.
+        hub.submit_submittal_for_review("p6-iso", "editor", &sub.id, 1_006).unwrap();
+        hub.review_submittal(
+            "p6-iso",
+            "rev1",
+            &sub.id,
+            ReviewSubmittalInput { decision: SubmittalReviewDecision::Approved, comment: "LGTM".into() },
+            1_007,
+        )
+        .unwrap();
+        assert!(matches!(hub.publish_submittal("p6-iso", "admin", &sub.id, 1_008), Err(WorkshareError::Conflict(_))));
+
+        // rev2 approves with comments -> 100% approved -> Admin publishes.
+        hub.review_submittal(
+            "p6-iso",
+            "rev2",
+            &sub.id,
+            ReviewSubmittalInput { decision: SubmittalReviewDecision::ApprovedWithComments, comment: "Minor tag note".into() },
+            1_009,
+        )
+        .unwrap();
+        // Non-Admin (Editor & Viewer) cannot publish even once 100% approved.
+        assert!(matches!(hub.publish_submittal("p6-iso", "editor", &sub.id, 1_010), Err(WorkshareError::Unauthorized { .. })));
+        assert!(matches!(hub.publish_submittal("p6-iso", "viewer", &sub.id, 1_010), Err(WorkshareError::Unauthorized { .. })));
+
+        let published = hub.publish_submittal("p6-iso", "admin", &sub.id, 1_010).unwrap();
+        assert_eq!(published.cde_state, CdeState::Published);
+        assert_eq!(published.suitability_code, "A1");
+        assert_eq!(hub.list_submittals("p6-iso", "viewer", None).unwrap().len(), 1);
+
+        // Non-Admin (Editor & Viewer) cannot archive published submittal.
+        assert!(matches!(hub.archive_submittal("p6-iso", "editor", &sub.id, 1_011), Err(WorkshareError::Unauthorized { .. })));
+        assert!(matches!(hub.archive_submittal("p6-iso", "viewer", &sub.id, 1_011), Err(WorkshareError::Unauthorized { .. })));
+
+        // Archive published submittal; Viewer still sees Archived record.
+        let archived = hub.archive_submittal("p6-iso", "admin", &sub.id, 1_011).unwrap();
+        assert_eq!(archived.cde_state, CdeState::Archived);
+        assert_eq!(hub.list_submittals("p6-iso", "viewer", Some(CdeState::Archived)).unwrap().len(), 1);
+
+        let audit = hub.verify_audit_chain("p6-iso", "admin").unwrap();
+        assert!(audit.valid);
+        assert!(audit.entry_count >= 7);
+    }
+
+    #[test]
+    fn phase6_bcfzip_roundtrip_and_duplicate_skip() {
+        use crate::phase4::{CreateIssueInput, IssueKind, IssuePriority, IssueViewpoint};
+
+        let mut hub = CentralHub::new_in_memory();
+        hub.create_project("p6-src", "Source BIM", "admin", 2_000).unwrap();
+        hub.create_project("p6-dst", "Target BIM", "admin", 2_000).unwrap();
+
+        let i1 = hub
+            .create_issue(
+                "p6-src",
+                "admin",
+                CreateIssueInput {
+                    title: "Duct vs Beam Clash at Grid B4".into(),
+                    description: "Supply duct intersects W18x35 girder & flange".into(),
+                    kind: IssueKind::Clash,
+                    priority: IssuePriority::High,
+                    assignee: Some("admin".into()),
+                    due_date: Some("2026-12-31".into()),
+                    element_ids: vec!["duct-1".into(), "beam-1".into()],
+                    viewpoint: Some(IssueViewpoint {
+                        camera_position_m: [12.5, -4.0, 3.2],
+                        camera_target_m: [12.5, -3.0, 3.2],
+                        camera_up: [0.0, 0.0, 1.0],
+                        section_box_min_m: Some([10.0, -6.0, 2.0]),
+                        section_box_max_m: Some([15.0, -2.0, 4.5]),
+                    }),
+                },
+                2_001,
+            )
+            .unwrap();
+        hub.add_issue_comment("p6-src", "admin", &i1.id, "Lower duct by 150mm", 2_002).unwrap();
+
+        hub.create_issue(
+            "p6-src",
+            "admin",
+            CreateIssueInput {
+                title: "Verify fire rating at stairwell".into(),
+                description: "Confirm 2-hr UL assembly".into(),
+                kind: IssueKind::Safety,
+                priority: IssuePriority::Critical,
+                assignee: None,
+                due_date: None,
+                element_ids: vec![],
+                viewpoint: None,
+            },
+            2_003,
+        )
+        .unwrap();
+
+        let bcf_bytes = hub.export_bcfzip("p6-src", "admin", None).unwrap();
+        assert!(bcf_bytes.starts_with(b"PK\x03\x04"));
+
+        let report1 = hub.import_bcfzip("p6-dst", "admin", &bcf_bytes, 2_010).unwrap();
+        assert_eq!(report1.imported_count, 2);
+        assert_eq!(report1.skipped_duplicate_count, 0);
+
+        let dst_issues = hub.list_issues("p6-dst", "admin", None).unwrap();
+        assert_eq!(dst_issues.len(), 2);
+        let clash_issue = dst_issues.iter().find(|i| i.kind == IssueKind::Clash).unwrap();
+        assert_eq!(clash_issue.title, "Duct vs Beam Clash at Grid B4");
+        assert!(clash_issue.description.contains("girder & flange"));
+        let vp = clash_issue.viewpoint.as_ref().expect("3D viewpoint preserved");
+        assert!((vp.camera_position_m[0] - 12.5).abs() < 1e-6);
+
+        // Re-importing the exact same .bcfzip skips duplicates cleanly.
+        let report2 = hub.import_bcfzip("p6-dst", "admin", &bcf_bytes, 2_020).unwrap();
+        assert_eq!(report2.imported_count, 0);
+        assert_eq!(report2.skipped_duplicate_count, 2);
+    }
+
+    #[test]
+    fn phase6_bcfzip_adversarial_zip_bomb_traversal_crc_and_xxe() {
+        use crate::bcf_zip::{read_zip_hardened, write_zip_stored};
+        use flate2::Compression;
+        use flate2::write::DeflateEncoder;
+        use std::io::Write;
+
+        let mut hub = CentralHub::new_in_memory();
+        hub.create_project("p6-sec", "Security BIM", "admin", 3_000).unwrap();
+
+        // 1. Path traversal entry (`../evil/markup.bcf`)
+        let bad_path_zip = write_zip_stored(&[("../evil/markup.bcf".to_string(), b"<Markup/>".to_vec())]).unwrap();
+        assert!(matches!(read_zip_hardened(&bad_path_zip), Err(WorkshareError::InvalidInput(_))));
+
+        // 2. CRC-32 corruption
+        let mut crc_zip = write_zip_stored(&[("bcf.version".to_string(), b"<Version VersionId=\"2.1\"/>".to_vec())]).unwrap();
+        if let Some(pos) = crc_zip.windows(3).position(|w| w == b"2.1") {
+            crc_zip[pos] = b'9';
+        }
+        assert!(matches!(read_zip_hardened(&crc_zip), Err(WorkshareError::InvalidInput(_))));
+
+        // 3. XXE / DOCTYPE injection inside markup.bcf
+        let xxe_xml = b"<?xml version=\"1.0\"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><Markup><Topic Guid=\"t1\"><Title>&xxe;</Title></Topic></Markup>";
+        let xxe_zip = write_zip_stored(&[
+            ("bcf.version".to_string(), b"<Version VersionId=\"2.1\"/>".to_vec()),
+            ("t1/markup.bcf".to_string(), xxe_xml.to_vec()),
+        ])
+        .unwrap();
+        assert!(matches!(hub.import_bcfzip("p6-sec", "admin", &xxe_zip, 3_001), Err(WorkshareError::InvalidInput(_))));
+
+        // 4. Deflate ZIP bomb with SPOOFED small declared_uncomp (10 bytes) vs actual 256 KiB (> 100:1 ratio)
+        let zeros = vec![0u8; 256 * 1024];
+        let mut enc = DeflateEncoder::new(Vec::new(), Compression::best());
+        enc.write_all(&zeros).unwrap();
+        let compressed = enc.finish().unwrap();
+        let mut bomb = Vec::new();
+        let name = b"t1/markup.bcf";
+        let crc: u32 = 0; // actual ratio check fires during streaming deflate decode
+        // Local file header (method = 8 Deflate, spoofed declared_uncomp = 10)
+        bomb.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        bomb.extend_from_slice(&20u16.to_le_bytes());
+        bomb.extend_from_slice(&0u16.to_le_bytes());
+        bomb.extend_from_slice(&8u16.to_le_bytes());
+        bomb.extend_from_slice(&0u16.to_le_bytes());
+        bomb.extend_from_slice(&0u16.to_le_bytes());
+        bomb.extend_from_slice(&crc.to_le_bytes());
+        bomb.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+        bomb.extend_from_slice(&10u32.to_le_bytes());
+        bomb.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        bomb.extend_from_slice(&0u16.to_le_bytes());
+        bomb.extend_from_slice(name);
+        bomb.extend_from_slice(&compressed);
+        let cd_offset = bomb.len() as u32;
+        // Central directory header (spoofed declared_uncomp = 10)
+        bomb.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        bomb.extend_from_slice(&20u16.to_le_bytes());
+        bomb.extend_from_slice(&20u16.to_le_bytes());
+        bomb.extend_from_slice(&0u16.to_le_bytes());
+        bomb.extend_from_slice(&8u16.to_le_bytes());
+        bomb.extend_from_slice(&0u16.to_le_bytes());
+        bomb.extend_from_slice(&0u16.to_le_bytes());
+        bomb.extend_from_slice(&crc.to_le_bytes());
+        bomb.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+        bomb.extend_from_slice(&10u32.to_le_bytes());
+        bomb.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        bomb.extend_from_slice(&0u16.to_le_bytes());
+        bomb.extend_from_slice(&0u16.to_le_bytes());
+        bomb.extend_from_slice(&0u16.to_le_bytes());
+        bomb.extend_from_slice(&0u16.to_le_bytes());
+        bomb.extend_from_slice(&0u32.to_le_bytes());
+        bomb.extend_from_slice(&0u32.to_le_bytes());
+        bomb.extend_from_slice(name);
+        let cd_size = (bomb.len() as u32) - cd_offset;
+        // EOCD
+        bomb.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        bomb.extend_from_slice(&0u16.to_le_bytes());
+        bomb.extend_from_slice(&0u16.to_le_bytes());
+        bomb.extend_from_slice(&1u16.to_le_bytes());
+        bomb.extend_from_slice(&1u16.to_le_bytes());
+        bomb.extend_from_slice(&cd_size.to_le_bytes());
+        bomb.extend_from_slice(&cd_offset.to_le_bytes());
+        bomb.extend_from_slice(&0u16.to_le_bytes());
+        assert!(matches!(read_zip_hardened(&bomb), Err(WorkshareError::InvalidInput(_))));
+
+        // 5. Duplicate ZIP entries (file & directory) rejected.
+        let dup_file_zip = write_zip_stored(&[
+            ("bcf.version".to_string(), b"<Version VersionId=\"2.1\"/>".to_vec()),
+            ("bcf.version".to_string(), b"<Version VersionId=\"2.1\"/>".to_vec()),
+        ])
+        .unwrap();
+        assert!(matches!(read_zip_hardened(&dup_file_zip), Err(WorkshareError::InvalidInput(_))));
+
+        let dup_dir_zip = write_zip_stored(&[("t1/".to_string(), Vec::new()), ("t1/".to_string(), Vec::new())]).unwrap();
+        assert!(matches!(read_zip_hardened(&dup_dir_zip), Err(WorkshareError::InvalidInput(_))));
+
+        // 6. Standalone <!ENTITY, <?xml-stylesheet, and unknown &custom; entity rejected.
+        for bad_xml in [
+            b"<?xml version=\"1.0\"?><!ENTITY x \"y\"><Markup><Topic Guid=\"t1\"><Title>A</Title></Topic></Markup>".as_slice(),
+            b"<?xml version=\"1.0\"?><?xml-stylesheet href=\"evil.xsl\"?><Markup><Topic Guid=\"t1\"><Title>A</Title></Topic></Markup>"
+                .as_slice(),
+            b"<?xml version=\"1.0\"?><Markup><Topic Guid=\"t1\"><Title>&custom;</Title></Topic></Markup>".as_slice(),
+        ] {
+            let z = write_zip_stored(&[
+                ("bcf.version".to_string(), b"<Version VersionId=\"2.1\"/>".to_vec()),
+                ("t1/markup.bcf".to_string(), bad_xml.to_vec()),
+            ])
+            .unwrap();
+            assert!(matches!(hub.import_bcfzip("p6-sec", "admin", &z, 3_002), Err(WorkshareError::InvalidInput(_))));
+        }
+
+        // 7. Intra-archive duplicate topics deduplicated + multi-byte UTF-8 description clamped cleanly.
+        let big_utf8_desc = "🔥".repeat(600); // 2400 bytes > MAX_TEXT_FIELD_LEN
+        let dup_topic_xml = format!(
+            "<?xml version=\"1.0\"?><Markup><Topic Guid=\"t1\" TopicType=\"Clash\"><Title>Dup Topic</Title><Description>{big_utf8_desc}</Description><Priority>High</Priority></Topic></Markup>"
+        );
+        let intra_dup_zip = write_zip_stored(&[
+            ("bcf.version".to_string(), b"<Version VersionId=\"2.1\"/>".to_vec()),
+            ("t1/markup.bcf".to_string(), dup_topic_xml.as_bytes().to_vec()),
+            ("t2/markup.bcf".to_string(), dup_topic_xml.as_bytes().to_vec()),
+        ])
+        .unwrap();
+        let rep = hub.import_bcfzip("p6-sec", "admin", &intra_dup_zip, 3_003).unwrap();
+        assert_eq!(rep.imported_count, 1);
+        assert_eq!(rep.skipped_duplicate_count, 1);
+
+        // 8. Viewer RBAC denied on BCF import & export.
+        hub.set_member_role("p6-sec", "admin", "viewer", Role::Viewer).unwrap();
+        assert!(matches!(hub.import_bcfzip("p6-sec", "viewer", &intra_dup_zip, 3_005), Err(WorkshareError::Unauthorized { .. })));
+        assert!(matches!(hub.export_bcfzip("p6-sec", "viewer", None), Err(WorkshareError::Unauthorized { .. })));
+    }
+
+    #[tokio::test]
+    async fn phase6_webhook_worker_live_delivery_retry_dlq_replay_and_ssrf_pin() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        use crate::phase5::{CreateWebhookInput, verify_webhook_signature};
+        use crate::sqlite_store::SqliteWorkshareStore;
+        use crate::webhook_worker::{WebhookDeliveryStatus, resolve_and_pin_webhook_addr, webhook_backoff_secs};
+
+        // 1. DNS-pinned SSRF check blocks loopback when allow_loopback_http == false,
+        //    and formats IPv6 literals with RFC 9110 brackets in Host header.
+        assert!(resolve_and_pin_webhook_addr("http://127.0.0.1:8080/hook", false).await.is_err());
+        let (_, ipv6_host, _, _) = resolve_and_pin_webhook_addr("http://[::1]:8080/hook", true).await.unwrap();
+        assert_eq!(ipv6_host, "[::1]:8080");
+
+        async fn read_full_http_request(sock: &mut tokio::net::TcpStream) -> Option<(String, Vec<u8>)> {
+            let mut raw = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let header_end = loop {
+                let n = sock.read(&mut tmp).await.ok()?;
+                if n == 0 {
+                    return None;
+                }
+                raw.extend_from_slice(&tmp[..n]);
+                if let Some(idx) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break idx;
+                }
+            };
+            let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+            let content_len: usize = head
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    if k.eq_ignore_ascii_case("content-length") { v.trim().parse().ok() } else { None }
+                })
+                .unwrap_or(0);
+            let body_start = header_end + 4;
+            while raw.len() < body_start + content_len {
+                let n = sock.read(&mut tmp).await.ok()?;
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&tmp[..n]);
+            }
+            Some((head, raw[body_start..raw.len().min(body_start + content_len)].to_vec()))
+        }
+
+        // 2. Live local HTTP webhook receiver with toggleable status code + full Content-Length HMAC verification.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let recv_addr = listener.local_addr().unwrap();
+        let reply_status = Arc::new(AtomicU16::new(500));
+        let verified_ok = Arc::new(AtomicUsize::new(0));
+        let secret = "whsec_live_worker_test_secret_32bytes".to_string();
+
+        let status_clone = reply_status.clone();
+        let ok_clone = verified_ok.clone();
+        let secret_clone = secret.clone();
+        let receiver = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let Some((head, body)) = read_full_http_request(&mut sock).await else { continue };
+                let code = status_clone.load(Ordering::SeqCst);
+                if code == 200 {
+                    let sig = head.lines().find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.eq_ignore_ascii_case("x-revcraft-signature") { Some(v.trim()) } else { None }
+                    });
+                    if let Some(s) = sig
+                        && verify_webhook_signature(&secret_clone, s, &body, 50_000, 100_000)
+                    {
+                        ok_clone.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+                let resp = format!("HTTP/1.1 {code} TEST\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteWorkshareStore::open(dir.path().join("wh.db")).unwrap();
+        store.create_project("p6-wh", "Webhook Project", "admin", &[], 10_000).unwrap();
+        store.set_member_role("p6-wh", "admin", "editor", Role::Editor, 10_001).unwrap();
+        store
+            .create_webhook(
+                "p6-wh",
+                "admin",
+                CreateWebhookInput {
+                    url: format!("http://127.0.0.1:{}/revcraft-hook", recv_addr.port()),
+                    events: vec!["submittal_published".into()],
+                    secret: secret.clone(),
+                    allow_loopback_http: true,
+                },
+                10_002,
+            )
+            .unwrap();
+
+        let enqueued =
+            store.enqueue_webhook_event("p6-wh", "submittal_published", &serde_json::json!({"submittal": "sub-1"}), 10_003).unwrap();
+        assert_eq!(enqueued, 1);
+
+        // 5 failing attempts -> dead_letter.
+        let mut clock = 10_003u64;
+        for attempt in 1..=5u32 {
+            let sum = store.dispatch_due_webhooks(Some("p6-wh"), clock, 10).await.unwrap();
+            assert_eq!(sum.attempted, 1);
+            if attempt < 5 {
+                assert_eq!(sum.rescheduled, 1);
+                clock += webhook_backoff_secs(attempt) + 1;
+            } else {
+                assert_eq!(sum.dead_lettered, 1);
+            }
+        }
+        let deliveries = store.list_webhook_deliveries("p6-wh", "admin", 10).unwrap();
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].status, WebhookDeliveryStatus::DeadLetter);
+        assert_eq!(deliveries[0].last_http_status, Some(500));
+
+        // Non-Admin cannot view deliveries or replay DLQ.
+        assert!(matches!(store.list_webhook_deliveries("p6-wh", "editor", 10), Err(WorkshareError::Unauthorized { .. })));
+        let did: i64 = deliveries[0].delivery_id.parse().unwrap();
+        assert!(matches!(store.replay_dead_letter("p6-wh", "editor", did, clock + 1), Err(WorkshareError::Unauthorized { .. })));
+
+        // Switch receiver to 200 OK -> Admin replays DLQ -> concurrent dispatchers claim atomically (exactly 1 delivery)!
+        reply_status.store(200, Ordering::SeqCst);
+        let replayed = store.replay_dead_letter("p6-wh", "admin", did, 50_000).unwrap();
+        assert_eq!(replayed.status, WebhookDeliveryStatus::Pending);
+        assert_eq!(replayed.attempts, 0);
+
+        let (sum_a, sum_b) =
+            tokio::join!(store.dispatch_due_webhooks(Some("p6-wh"), 50_000, 10), store.dispatch_due_webhooks(Some("p6-wh"), 50_000, 10));
+        let sum_a = sum_a.unwrap();
+        let sum_b = sum_b.unwrap();
+        assert_eq!(sum_a.delivered + sum_b.delivered, 1);
+        assert_eq!(sum_a.attempted + sum_b.attempted, 1);
+        assert_eq!(verified_ok.load(Ordering::SeqCst), 1);
+
+        let final_deliveries = store.list_webhook_deliveries("p6-wh", "admin", 10).unwrap();
+        assert_eq!(final_deliveries[0].status, WebhookDeliveryStatus::Delivered);
+        assert_eq!(final_deliveries[0].last_http_status, Some(200));
+
+        receiver.abort();
+    }
+
+    #[tokio::test]
+    async fn phase6_http_e2e_submittals_bcfzip_webhooks_and_sqlite_reopen() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        use crate::auth::AuthConfig;
+        use crate::client::WorkshareClient;
+        use crate::phase4::{CreateIssueInput, IssueKind, IssuePriority};
+        use crate::phase5::{CreateWebhookInput, verify_webhook_signature};
+        use crate::phase6::{CdeState, CreateSubmittalInput, ReviewSubmittalInput, SubmittalReviewDecision};
+        use crate::server::{WorkshareServerState, build_router};
+        use crate::sqlite_store::SqliteWorkshareStore;
+        use crate::webhook_worker::WebhookDeliveryStatus;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("p6.db");
+        let store = SqliteWorkshareStore::open(&db_path).unwrap();
+        let auth = AuthConfig::new("p6-http-e2e-jwt-secret-32-bytes!!").unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+
+        let admin_tok = auth.issue_jwt("admin", 3_600, now, None).unwrap();
+        let rev_tok = auth.issue_jwt("reviewer", 3_600, now, None).unwrap();
+
+        let state = WorkshareServerState::new(store, auth);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, build_router(state)).await;
+        });
+
+        // Local webhook sink verifying HMAC-SHA256 signature over full Content-Length body.
+        let hook_secret = "whsec_phase6_e2e_signing_secret_32b".to_string();
+        let hook_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hook_addr = hook_listener.local_addr().unwrap();
+        let hook_hits = Arc::new(AtomicUsize::new(0));
+        let hook_status = Arc::new(AtomicU16::new(200));
+        let hits_clone = hook_hits.clone();
+        let status_clone = hook_status.clone();
+        let sec_clone = hook_secret.clone();
+        let hook_srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = hook_listener.accept().await else { break };
+                let mut raw = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let header_end = loop {
+                    let Ok(n) = sock.read(&mut tmp).await else { break 0 };
+                    if n == 0 {
+                        break 0;
+                    }
+                    raw.extend_from_slice(&tmp[..n]);
+                    if let Some(idx) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break idx;
+                    }
+                };
+                if header_end == 0 {
+                    continue;
+                }
+                let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+                let content_len: usize = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.eq_ignore_ascii_case("content-length") { v.trim().parse().ok() } else { None }
+                    })
+                    .unwrap_or(0);
+                let body_start = header_end + 4;
+                while raw.len() < body_start + content_len {
+                    let Ok(n) = sock.read(&mut tmp).await else { break };
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&tmp[..n]);
+                }
+                let body = &raw[body_start..raw.len().min(body_start + content_len)];
+                let code = status_clone.load(Ordering::SeqCst);
+                if code == 200 {
+                    let sig = head.lines().find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.eq_ignore_ascii_case("x-revcraft-signature") { Some(v.trim()) } else { None }
+                    });
+                    let ts_now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+                    if let Some(s) = sig
+                        && verify_webhook_signature(&sec_clone, s, body, ts_now, 300)
+                    {
+                        hits_clone.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+                let resp = format!("HTTP/1.1 {code} TEST\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let base = format!("http://{addr}");
+        let admin = WorkshareClient::new(&base, &admin_tok).unwrap();
+        let reviewer = WorkshareClient::new(&base, &rev_tok).unwrap();
+
+        admin.create_project("p6-e2e", "Phase 6 E2E Tower", &[]).await.unwrap();
+        admin.set_member_role("p6-e2e", "reviewer", Role::Reviewer).await.unwrap();
+
+        admin
+            .create_webhook(
+                "p6-e2e",
+                &CreateWebhookInput {
+                    url: format!("http://127.0.0.1:{}/hook", hook_addr.port()),
+                    events: vec!["submittal_published".into(), "bcf_imported".into()],
+                    secret: hook_secret.clone(),
+                    allow_loopback_http: true,
+                },
+            )
+            .await
+            .unwrap();
+
+        // Full ISO 19650 submittal lifecycle over HTTP (including archive_submittal).
+        let sub = admin
+            .create_submittal(
+                "p6-e2e",
+                &CreateSubmittalInput {
+                    title: "IFC Structural Set".into(),
+                    description: "Foundations & Core".into(),
+                    discipline: "Structure".into(),
+                    suitability_code: "S4".into(),
+                    snapshot_tag: None,
+                    artifact_ids: vec![],
+                    required_approvers: vec!["reviewer".into()],
+                    submit_for_review: true,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(sub.cde_state, CdeState::Shared);
+
+        reviewer
+            .review_submittal(
+                "p6-e2e",
+                &sub.id,
+                &ReviewSubmittalInput { decision: SubmittalReviewDecision::Approved, comment: "Approved for IFC".into() },
+            )
+            .await
+            .unwrap();
+        let pub_sub = admin.publish_submittal("p6-e2e", &sub.id).await.unwrap();
+        assert_eq!(pub_sub.cde_state, CdeState::Published);
+        assert_eq!(pub_sub.suitability_code, "A1");
+
+        let arch_sub = admin.archive_submittal("p6-e2e", &sub.id).await.unwrap();
+        assert_eq!(arch_sub.cde_state, CdeState::Archived);
+
+        // Create issue -> export .bcfzip over HTTP -> import into second project (with webhook) over HTTP.
+        admin
+            .create_issue(
+                "p6-e2e",
+                &CreateIssueInput {
+                    title: "Slab opening missing".into(),
+                    description: "Add 400x400 shaft penetration".into(),
+                    kind: IssueKind::Constructability,
+                    priority: IssuePriority::High,
+                    assignee: None,
+                    due_date: None,
+                    element_ids: vec![],
+                    viewpoint: None,
+                },
+            )
+            .await
+            .unwrap();
+        let bcf_bytes = admin.export_bcfzip("p6-e2e").await.unwrap();
+        admin.create_project("p6-e2e-2", "Phase 6 Target", &[]).await.unwrap();
+        admin
+            .create_webhook(
+                "p6-e2e-2",
+                &CreateWebhookInput {
+                    url: format!("http://127.0.0.1:{}/hook", hook_addr.port()),
+                    events: vec!["bcf_imported".into()],
+                    secret: hook_secret.clone(),
+                    allow_loopback_http: true,
+                },
+            )
+            .await
+            .unwrap();
+        let imp = admin.import_bcfzip("p6-e2e-2", &bcf_bytes).await.unwrap();
+        assert_eq!(imp.imported_count, 1);
+
+        // Non-Admin (Reviewer) must get Unauthorized (403) on webhook delivery admin endpoints.
+        assert!(matches!(reviewer.list_webhook_deliveries("p6-e2e", 10).await, Err(WorkshareError::Unauthorized { .. })));
+        assert!(matches!(reviewer.dispatch_webhooks("p6-e2e", 10).await, Err(WorkshareError::Unauthorized { .. })));
+        assert!(matches!(reviewer.replay_dead_letter("p6-e2e", 1).await, Err(WorkshareError::Unauthorized { .. })));
+
+        // Dispatch queued webhook deliveries for both submittal_published and bcf_imported with HMAC verification!
+        let dispatch1 = admin.dispatch_webhooks("p6-e2e", 10).await.unwrap();
+        assert_eq!(dispatch1.delivered, 1);
+        let dispatch2 = admin.dispatch_webhooks("p6-e2e-2", 10).await.unwrap();
+        assert_eq!(dispatch2.delivered, 1);
+        assert_eq!(hook_hits.load(Ordering::SeqCst), 2);
+        let deliveries = admin.list_webhook_deliveries("p6-e2e", 10).await.unwrap();
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].status, WebhookDeliveryStatus::Delivered);
+
+        // Verify HTTP replay_dead_letter rejects non-dead-letter row with Conflict (409).
+        let d_id: i64 = deliveries[0].delivery_id.parse().unwrap();
+        assert!(matches!(admin.replay_dead_letter("p6-e2e", d_id).await, Err(WorkshareError::Conflict(_))));
+
+        srv.abort();
+        hook_srv.abort();
+
+        // Cold SQLite reopen persistence check.
+        let reopened = SqliteWorkshareStore::open(&db_path).unwrap();
+        let persisted_subs = reopened.list_submittals("p6-e2e", "admin", Some(CdeState::Archived)).unwrap();
+        assert_eq!(persisted_subs.len(), 1);
+        assert_eq!(reopened.list_issues("p6-e2e-2", "admin", None).unwrap().len(), 1);
+        let persisted_deliv = reopened.list_webhook_deliveries("p6-e2e", "admin", 10).unwrap();
+        assert_eq!(persisted_deliv.len(), 1);
+        assert_eq!(persisted_deliv[0].status, WebhookDeliveryStatus::Delivered);
     }
 }

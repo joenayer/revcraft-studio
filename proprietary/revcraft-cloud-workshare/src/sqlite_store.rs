@@ -11,6 +11,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+use crate::bcf_zip::BcfImportReport;
 use crate::phase4::{
     BorrowRequest, ClashCheckInput, ClashFinding, CoordinationIssue, CreateIssueInput, DeltaSyncPacket, DesignPackage, IssueComment,
     IssueStatus, SharePackageInput, TransitionIssueInput,
@@ -18,6 +19,11 @@ use crate::phase4::{
 use crate::phase5::{
     AttachArtifactInput, AuditChainEntry, AuditChainReport, CreateWebhookInput, LinkModelInput, LinkedModelRef, ModelArtifact,
     WebhookSubscription,
+};
+use crate::phase6::{CdeState, CreateSubmittalInput, ReviewSubmittalInput, SubmittalRecord};
+use crate::webhook_worker::{
+    DEFAULT_WEBHOOK_MAX_ATTEMPTS, DispatchBatchSummary, WebhookDeliveryRecord, WebhookDeliveryStatus, dispatch_signed_webhook_http,
+    webhook_backoff_secs,
 };
 use crate::{
     CentralHub, ConflictResolution, DeltaOp, ElementRecord, HostedProject, PublishSnapshot, RevisionEntry, Role, SnapshotDiff, SyncOutcome,
@@ -86,9 +92,39 @@ impl SqliteWorkshareStore {
                 size_bytes INTEGER NOT NULL,
                 created_at_s INTEGER NOT NULL,
                 PRIMARY KEY (project_id, tag)
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS webhook_secrets (
+                project_id TEXT NOT NULL REFERENCES projects(project_id),
+                webhook_id TEXT NOT NULL,
+                signing_secret TEXT NOT NULL,
+                allow_loopback_http INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (project_id, webhook_id)
+            );
+            CREATE TABLE IF NOT EXISTS webhook_deliveries (
+                delivery_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id TEXT NOT NULL REFERENCES projects(project_id),
+                webhook_id TEXT NOT NULL,
+                url TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                max_attempts INTEGER NOT NULL DEFAULT 5,
+                next_attempt_at_s INTEGER NOT NULL,
+                last_http_status INTEGER,
+                last_error TEXT,
+                claim_token TEXT,
+                locked_until_s INTEGER NOT NULL DEFAULT 0,
+                created_at_s INTEGER NOT NULL,
+                updated_at_s INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_due ON webhook_deliveries(status, next_attempt_at_s);
+            CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_project ON webhook_deliveries(project_id, delivery_id DESC);
+            CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_hook ON webhook_deliveries(project_id, webhook_id, status);",
         )
         .map_err(|e| WorkshareError::Persistence(format!("sqlite schema init failed: {e}")))?;
+        let _ = conn.execute("ALTER TABLE webhook_deliveries ADD COLUMN claim_token TEXT", []);
+        let _ = conn.execute("ALTER TABLE webhook_deliveries ADD COLUMN locked_until_s INTEGER NOT NULL DEFAULT 0", []);
         Ok(store)
     }
 
@@ -813,11 +849,40 @@ impl SqliteWorkshareStore {
         input: CreateWebhookInput,
         now_s: u64,
     ) -> Result<WebhookSubscription, WorkshareError> {
-        self.mutate_project(project_id, actor, "webhook_created", now_s, |hub| {
-            let sub = hub.create_webhook(project_id, actor, input, now_s)?;
-            let detail = format!("id={}", sub.id);
-            Ok((sub, detail))
-        })
+        let signing_secret = input.secret.clone();
+        let allow_loopback = i64::from(input.allow_loopback_http);
+        let mut conn = self.connect()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| WorkshareError::Persistence(format!("begin immediate failed: {e}")))?;
+        let (project, version) = Self::load_project_in_tx(&tx, project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        let sub = hub.create_webhook(project_id, actor, input, now_s)?;
+        let detail = format!("id={}", sub.id);
+        let updated = hub.export_project(project_id)?;
+        let updated_json = serde_json::to_string(updated).map_err(|e| WorkshareError::Persistence(e.to_string()))?;
+        let affected = tx
+            .execute(
+                "UPDATE projects SET version = ?1, payload_json = ?2, updated_at_s = ?3 WHERE project_id = ?4 AND version = ?5",
+                params![version + 1, &updated_json, now_s as i64, project_id, version],
+            )
+            .map_err(|e| WorkshareError::Persistence(format!("update project failed: {e}")))?;
+        if affected != 1 {
+            return Err(WorkshareError::Persistence("optimistic version conflict".to_string()));
+        }
+        tx.execute(
+            "INSERT INTO webhook_secrets(project_id, webhook_id, signing_secret, allow_loopback_http) VALUES (?1, ?2, ?3, ?4)",
+            params![project_id, &sub.id, &signing_secret, allow_loopback],
+        )
+        .map_err(|e| WorkshareError::Persistence(format!("insert webhook_secrets failed: {e}")))?;
+        tx.execute(
+            "INSERT INTO audit_events(project_id, actor, event_type, detail, created_at_s) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![project_id, actor, "webhook_created", &detail, now_s as i64],
+        )
+        .map_err(|e| WorkshareError::Persistence(format!("insert audit failed: {e}")))?;
+        tx.commit().map_err(|e| WorkshareError::Persistence(format!("commit failed: {e}")))?;
+        Ok(sub)
     }
 
     pub fn list_webhooks(&self, project_id: &str, actor: &str) -> Result<Vec<WebhookSubscription>, WorkshareError> {
@@ -828,9 +893,439 @@ impl SqliteWorkshareStore {
     }
 
     pub fn delete_webhook(&self, project_id: &str, actor: &str, webhook_id: &str, now_s: u64) -> Result<(), WorkshareError> {
-        self.mutate_project(project_id, actor, "webhook_deleted", now_s, |hub| {
-            hub.delete_webhook(project_id, actor, webhook_id, now_s)?;
-            Ok(((), format!("id={webhook_id}")))
+        let mut conn = self.connect()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| WorkshareError::Persistence(format!("begin immediate failed: {e}")))?;
+        let (project, version) = Self::load_project_in_tx(&tx, project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        hub.delete_webhook(project_id, actor, webhook_id, now_s)?;
+        let updated = hub.export_project(project_id)?;
+        let updated_json = serde_json::to_string(updated).map_err(|e| WorkshareError::Persistence(e.to_string()))?;
+        let affected = tx
+            .execute(
+                "UPDATE projects SET version = ?1, payload_json = ?2, updated_at_s = ?3 WHERE project_id = ?4 AND version = ?5",
+                params![version + 1, &updated_json, now_s as i64, project_id, version],
+            )
+            .map_err(|e| WorkshareError::Persistence(format!("update project failed: {e}")))?;
+        if affected != 1 {
+            return Err(WorkshareError::Persistence("optimistic version conflict".to_string()));
+        }
+        tx.execute("DELETE FROM webhook_secrets WHERE project_id = ?1 AND webhook_id = ?2", params![project_id, webhook_id])
+            .map_err(|e| WorkshareError::Persistence(format!("delete webhook_secrets failed: {e}")))?;
+        tx.execute(
+            "UPDATE webhook_deliveries SET status = 'dead_letter', last_error = 'webhook deleted', claim_token = NULL, locked_until_s = 0, updated_at_s = ?1 \
+             WHERE project_id = ?2 AND webhook_id = ?3 AND status IN ('pending', 'in_flight')",
+            params![now_s as i64, project_id, webhook_id],
+        )
+        .map_err(|e| WorkshareError::Persistence(format!("cancel webhook_deliveries failed: {e}")))?;
+        let detail = format!("id={webhook_id}");
+        tx.execute(
+            "INSERT INTO audit_events(project_id, actor, event_type, detail, created_at_s) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![project_id, actor, "webhook_deleted", &detail, now_s as i64],
+        )
+        .map_err(|e| WorkshareError::Persistence(format!("insert audit failed: {e}")))?;
+        tx.commit().map_err(|e| WorkshareError::Persistence(format!("commit failed: {e}")))?;
+        Ok(())
+    }
+
+    // ========================================================================
+    // Phase 6: ISO 19650 Submittals, Native BCF .bcfzip, & Outbound Webhooks
+    // ========================================================================
+
+    pub fn create_submittal(
+        &self,
+        project_id: &str,
+        actor: &str,
+        input: CreateSubmittalInput,
+        now_s: u64,
+    ) -> Result<SubmittalRecord, WorkshareError> {
+        self.mutate_project(project_id, actor, "submittal_created", now_s, |hub| {
+            let sub = hub.create_submittal(project_id, actor, input, now_s)?;
+            let detail = format!("id={} code={}", sub.id, sub.suitability_code);
+            Ok((sub, detail))
         })
+    }
+
+    pub fn submit_submittal_for_review(
+        &self,
+        project_id: &str,
+        actor: &str,
+        submittal_id: &str,
+        now_s: u64,
+    ) -> Result<SubmittalRecord, WorkshareError> {
+        self.mutate_project(project_id, actor, "submittal_shared", now_s, |hub| {
+            let sub = hub.submit_submittal_for_review(project_id, actor, submittal_id, now_s)?;
+            let detail = format!("id={} state=shared", sub.id);
+            Ok((sub, detail))
+        })
+    }
+
+    pub fn review_submittal(
+        &self,
+        project_id: &str,
+        actor: &str,
+        submittal_id: &str,
+        input: ReviewSubmittalInput,
+        now_s: u64,
+    ) -> Result<SubmittalRecord, WorkshareError> {
+        self.mutate_project(project_id, actor, "submittal_reviewed", now_s, |hub| {
+            let sub = hub.review_submittal(project_id, actor, submittal_id, input, now_s)?;
+            let detail = format!("id={} state={:?}", sub.id, sub.cde_state);
+            Ok((sub, detail))
+        })
+    }
+
+    pub fn publish_submittal(
+        &self,
+        project_id: &str,
+        actor: &str,
+        submittal_id: &str,
+        now_s: u64,
+    ) -> Result<SubmittalRecord, WorkshareError> {
+        self.mutate_project(project_id, actor, "submittal_published", now_s, |hub| {
+            let sub = hub.publish_submittal(project_id, actor, submittal_id, now_s)?;
+            let detail = format!("id={} state=published", sub.id);
+            Ok((sub, detail))
+        })
+    }
+
+    pub fn archive_submittal(
+        &self,
+        project_id: &str,
+        actor: &str,
+        submittal_id: &str,
+        now_s: u64,
+    ) -> Result<SubmittalRecord, WorkshareError> {
+        self.mutate_project(project_id, actor, "submittal_archived", now_s, |hub| {
+            let sub = hub.archive_submittal(project_id, actor, submittal_id, now_s)?;
+            let detail = format!("id={} state=archived", sub.id);
+            Ok((sub, detail))
+        })
+    }
+
+    pub fn list_submittals(
+        &self,
+        project_id: &str,
+        actor: &str,
+        state_filter: Option<CdeState>,
+    ) -> Result<Vec<SubmittalRecord>, WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        hub.list_submittals(project_id, actor, state_filter)
+    }
+
+    pub fn export_bcfzip(&self, project_id: &str, actor: &str) -> Result<Vec<u8>, WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        hub.export_bcfzip(project_id, actor, None)
+    }
+
+    pub fn import_bcfzip(&self, project_id: &str, actor: &str, bytes: &[u8], now_s: u64) -> Result<BcfImportReport, WorkshareError> {
+        self.mutate_project(project_id, actor, "bcf_imported", now_s, |hub| {
+            let report = hub.import_bcfzip(project_id, actor, bytes, now_s)?;
+            let detail = format!("imported={} skipped={}", report.imported_count, report.skipped_duplicate_count);
+            Ok((report, detail))
+        })
+    }
+
+    /// Enqueues durable outbound webhook deliveries for all active subscriptions on `project_id`
+    /// that match `event_type`.
+    pub fn enqueue_webhook_event(
+        &self,
+        project_id: &str,
+        event_type: &str,
+        payload: &serde_json::Value,
+        now_s: u64,
+    ) -> Result<usize, WorkshareError> {
+        let payload_json = serde_json::to_string(payload).map_err(|e| WorkshareError::Persistence(e.to_string()))?;
+        let mut conn = self.connect()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| WorkshareError::Persistence(format!("begin immediate failed: {e}")))?;
+        let Some((project, _)) = Self::load_project_in_tx(&tx, project_id).ok() else {
+            return Ok(0);
+        };
+        let mut count = 0usize;
+        for sub in project.webhooks.values() {
+            if !sub.enabled || !sub.events.iter().any(|e| e == event_type) {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO webhook_deliveries(\
+                    project_id, webhook_id, url, event_type, payload_json, status, attempts, max_attempts, \
+                    next_attempt_at_s, last_http_status, last_error, created_at_s, updated_at_s\
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, 'pending', 0, ?6, ?7, NULL, NULL, ?8, ?9)",
+                params![
+                    project_id,
+                    &sub.id,
+                    &sub.url,
+                    event_type,
+                    &payload_json,
+                    i64::from(DEFAULT_WEBHOOK_MAX_ATTEMPTS),
+                    now_s as i64,
+                    now_s as i64,
+                    now_s as i64,
+                ],
+            )
+            .map_err(|e| WorkshareError::Persistence(format!("insert webhook_deliveries failed: {e}")))?;
+            count += 1;
+        }
+        tx.commit().map_err(|e| WorkshareError::Persistence(format!("commit failed: {e}")))?;
+        Ok(count)
+    }
+
+    fn row_to_webhook_delivery(r: &rusqlite::Row<'_>) -> rusqlite::Result<WebhookDeliveryRecord> {
+        let id: i64 = r.get(0)?;
+        let status_str: String = r.get(6)?;
+        let status = WebhookDeliveryStatus::parse(&status_str).unwrap_or(WebhookDeliveryStatus::DeadLetter);
+        let last_http_status: Option<i64> = r.get(10)?;
+        Ok(WebhookDeliveryRecord {
+            delivery_id: id.to_string(),
+            project_id: r.get(1)?,
+            webhook_id: r.get(2)?,
+            target_url: r.get(3)?,
+            event_type: r.get(4)?,
+            payload_json: r.get(5)?,
+            status,
+            attempts: r.get::<_, i64>(7)?.max(0) as u32,
+            max_attempts: r.get::<_, i64>(8)?.max(1) as u32,
+            next_attempt_at_s: r.get::<_, i64>(9)?.max(0) as u64,
+            last_http_status: last_http_status.and_then(|v| u16::try_from(v).ok()),
+            last_error: r.get(11)?,
+            created_at_s: r.get::<_, i64>(12)?.max(0) as u64,
+            updated_at_s: r.get::<_, i64>(13)?.max(0) as u64,
+        })
+    }
+
+    pub fn list_webhook_deliveries(
+        &self,
+        project_id: &str,
+        actor: &str,
+        limit: usize,
+    ) -> Result<Vec<WebhookDeliveryRecord>, WorkshareError> {
+        let project = self.load_project(project_id)?;
+        project.require_role(actor, Role::can_admin, "list webhook deliveries")?;
+        let capped = limit.clamp(1, 200) as i64;
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT delivery_id, project_id, webhook_id, url, event_type, payload_json, status, attempts, max_attempts, \
+                        next_attempt_at_s, last_http_status, last_error, created_at_s, updated_at_s \
+                 FROM webhook_deliveries WHERE project_id = ?1 ORDER BY delivery_id DESC LIMIT ?2",
+            )
+            .map_err(|e| WorkshareError::Persistence(format!("prepare list_webhook_deliveries failed: {e}")))?;
+        let rows = stmt
+            .query_map(params![project_id, capped], Self::row_to_webhook_delivery)
+            .map_err(|e| WorkshareError::Persistence(format!("query list_webhook_deliveries failed: {e}")))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| WorkshareError::Persistence(format!("row decode failed: {e}")))?);
+        }
+        Ok(out)
+    }
+
+    pub fn replay_dead_letter(
+        &self,
+        project_id: &str,
+        actor: &str,
+        delivery_id: i64,
+        now_s: u64,
+    ) -> Result<WebhookDeliveryRecord, WorkshareError> {
+        let mut conn = self.connect()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| WorkshareError::Persistence(format!("begin immediate failed: {e}")))?;
+        let (project, _) = Self::load_project_in_tx(&tx, project_id)?;
+        project.require_role(actor, Role::can_admin, "replay dead-letter webhook delivery")?;
+        let row: Option<(String, String)> = tx
+            .query_row(
+                "SELECT webhook_id, status FROM webhook_deliveries WHERE delivery_id = ?1 AND project_id = ?2",
+                params![delivery_id, project_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| WorkshareError::Persistence(format!("select webhook_delivery failed: {e}")))?;
+        let (webhook_id, status) = row.ok_or_else(|| WorkshareError::NotFound(format!("webhook delivery `{delivery_id}` not found")))?;
+        if status != "dead_letter" {
+            return Err(WorkshareError::Conflict(format!("webhook delivery `{delivery_id}` is `{status}`, not `dead_letter`")));
+        }
+        let secret_exists: Option<i64> = tx
+            .query_row("SELECT 1 FROM webhook_secrets WHERE project_id = ?1 AND webhook_id = ?2", params![project_id, &webhook_id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|e| WorkshareError::Persistence(format!("select webhook_secrets failed: {e}")))?;
+        if secret_exists.is_none() || !project.webhooks.get(&webhook_id).is_some_and(|w| w.enabled) {
+            return Err(WorkshareError::Conflict(format!("webhook subscription `{webhook_id}` is disabled or no longer exists")));
+        }
+        tx.execute(
+            "UPDATE webhook_deliveries SET status = 'pending', attempts = 0, next_attempt_at_s = ?1, \
+                    last_http_status = NULL, last_error = NULL, claim_token = NULL, locked_until_s = 0, updated_at_s = ?2 \
+             WHERE delivery_id = ?3 AND project_id = ?4",
+            params![now_s as i64, now_s as i64, delivery_id, project_id],
+        )
+        .map_err(|e| WorkshareError::Persistence(format!("replay update failed: {e}")))?;
+        let updated = tx
+            .query_row(
+                "SELECT delivery_id, project_id, webhook_id, url, event_type, payload_json, status, attempts, max_attempts, \
+                        next_attempt_at_s, last_http_status, last_error, created_at_s, updated_at_s \
+                 FROM webhook_deliveries WHERE delivery_id = ?1 AND project_id = ?2",
+                params![delivery_id, project_id],
+                Self::row_to_webhook_delivery,
+            )
+            .map_err(|e| WorkshareError::Persistence(format!("select replayed delivery failed: {e}")))?;
+        tx.commit().map_err(|e| WorkshareError::Persistence(format!("commit failed: {e}")))?;
+        Ok(updated)
+    }
+
+    /// Dispatches due outbound webhook deliveries (`pending` with `next_attempt_at_s <= now_s`,
+    /// or expired `in_flight` leases with `locked_until_s <= now_s`), atomically claiming rows
+    /// inside `BEGIN IMMEDIATE` before releasing the SQLite lock for DNS-pinned HTTP/1.1 I/O.
+    pub async fn dispatch_due_webhooks(
+        &self,
+        project_id: Option<&str>,
+        now_s: u64,
+        limit: usize,
+    ) -> Result<DispatchBatchSummary, WorkshareError> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CLAIM_SEQ: AtomicU64 = AtomicU64::new(1);
+
+        struct PendingJob {
+            row_id: i64,
+            record: WebhookDeliveryRecord,
+            secret: Option<(String, bool)>,
+            claim_token: String,
+        }
+        struct RawPendingRow {
+            row_id: i64,
+            record: WebhookDeliveryRecord,
+            secret: Option<(String, bool)>,
+        }
+
+        let capped = limit.clamp(1, 50) as i64;
+        let lease_until = now_s.saturating_add(crate::webhook_worker::WEBHOOK_CLAIM_LEASE_SECS) as i64;
+        let jobs: Vec<PendingJob> = {
+            let mut conn = self.connect()?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| WorkshareError::Persistence(format!("begin immediate failed: {e}")))?;
+            let sql = if project_id.is_some() {
+                "SELECT d.delivery_id, d.project_id, d.webhook_id, d.url, d.event_type, d.payload_json, d.status, \
+                        d.attempts, d.max_attempts, d.next_attempt_at_s, d.last_http_status, d.last_error, \
+                        d.created_at_s, d.updated_at_s, s.signing_secret, s.allow_loopback_http \
+                 FROM webhook_deliveries d \
+                 LEFT JOIN webhook_secrets s ON d.project_id = s.project_id AND d.webhook_id = s.webhook_id \
+                 WHERE d.project_id = ?1 AND ((d.status = 'pending' AND d.next_attempt_at_s <= ?2) \
+                                           OR (d.status = 'in_flight' AND d.locked_until_s <= ?2)) \
+                 ORDER BY d.delivery_id ASC LIMIT ?3"
+            } else {
+                "SELECT d.delivery_id, d.project_id, d.webhook_id, d.url, d.event_type, d.payload_json, d.status, \
+                        d.attempts, d.max_attempts, d.next_attempt_at_s, d.last_http_status, d.last_error, \
+                        d.created_at_s, d.updated_at_s, s.signing_secret, s.allow_loopback_http \
+                 FROM webhook_deliveries d \
+                 LEFT JOIN webhook_secrets s ON d.project_id = s.project_id AND d.webhook_id = s.webhook_id \
+                 WHERE (d.status = 'pending' AND d.next_attempt_at_s <= ?1) \
+                    OR (d.status = 'in_flight' AND d.locked_until_s <= ?1) \
+                 ORDER BY d.delivery_id ASC LIMIT ?2"
+            };
+            let mut out = Vec::new();
+            {
+                let mut stmt =
+                    tx.prepare(sql).map_err(|e| WorkshareError::Persistence(format!("prepare dispatch_due_webhooks failed: {e}")))?;
+                let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<RawPendingRow> {
+                    let row_id: i64 = r.get(0)?;
+                    let record = Self::row_to_webhook_delivery(r)?;
+                    let sec: Option<String> = r.get(14)?;
+                    let allow: Option<i64> = r.get(15)?;
+                    Ok(RawPendingRow { row_id, record, secret: sec.map(|s| (s, allow.unwrap_or(0) != 0)) })
+                };
+                let rows = if let Some(pid) = project_id {
+                    stmt.query_map(params![pid, now_s as i64, capped], mapper)
+                } else {
+                    stmt.query_map(params![now_s as i64, capped], mapper)
+                }
+                .map_err(|e| WorkshareError::Persistence(format!("query dispatch_due_webhooks failed: {e}")))?;
+                for row in rows {
+                    let RawPendingRow { row_id, record, secret } =
+                        row.map_err(|e| WorkshareError::Persistence(format!("decode pending webhook job failed: {e}")))?;
+                    let seq = CLAIM_SEQ.fetch_add(1, Ordering::Relaxed);
+                    let claim_token = format!("claim-{now_s}-{seq}");
+                    out.push(PendingJob { row_id, record, secret, claim_token });
+                }
+            }
+            for job in &out {
+                tx.execute(
+                    "UPDATE webhook_deliveries SET status = 'in_flight', claim_token = ?1, locked_until_s = ?2, updated_at_s = ?3 \
+                     WHERE delivery_id = ?4",
+                    params![&job.claim_token, lease_until, now_s as i64, job.row_id],
+                )
+                .map_err(|e| WorkshareError::Persistence(format!("claim webhook_delivery failed: {e}")))?;
+            }
+            tx.commit().map_err(|e| WorkshareError::Persistence(format!("claim commit failed: {e}")))?;
+            out
+        };
+
+        let mut summary = DispatchBatchSummary::default();
+        for job in jobs {
+            summary.attempted += 1;
+            let next_attempts = job.record.attempts.saturating_add(1);
+            let (new_status, next_at, http_status, err_msg): (&str, u64, Option<i64>, Option<String>) = match job.secret {
+                None => {
+                    summary.dead_lettered += 1;
+                    ("dead_letter", now_s, None, Some("webhook signing secret missing".to_string()))
+                }
+                Some((secret, allow_loopback)) => match dispatch_signed_webhook_http(&job.record, &secret, allow_loopback, now_s).await {
+                    Ok(status) if (200..300).contains(&status) => {
+                        summary.delivered += 1;
+                        ("delivered", now_s, Some(i64::from(status)), None)
+                    }
+                    Ok(status) => {
+                        let msg = format!("non-2xx HTTP status {status}");
+                        if next_attempts >= job.record.max_attempts {
+                            summary.dead_lettered += 1;
+                            ("dead_letter", now_s, Some(i64::from(status)), Some(msg))
+                        } else {
+                            summary.rescheduled += 1;
+                            ("pending", now_s.saturating_add(webhook_backoff_secs(next_attempts)), Some(i64::from(status)), Some(msg))
+                        }
+                    }
+                    Err(e) => {
+                        if next_attempts >= job.record.max_attempts {
+                            summary.dead_lettered += 1;
+                            ("dead_letter", now_s, None, Some(e))
+                        } else {
+                            summary.rescheduled += 1;
+                            ("pending", now_s.saturating_add(webhook_backoff_secs(next_attempts)), None, Some(e))
+                        }
+                    }
+                },
+            };
+            let mut conn = self.connect()?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| WorkshareError::Persistence(format!("begin immediate failed: {e}")))?;
+            tx.execute(
+                "UPDATE webhook_deliveries SET status = ?1, attempts = ?2, next_attempt_at_s = ?3, \
+                        last_http_status = ?4, last_error = ?5, claim_token = NULL, locked_until_s = 0, updated_at_s = ?6 \
+                 WHERE delivery_id = ?7 AND status = 'in_flight' AND claim_token = ?8",
+                params![
+                    new_status,
+                    i64::from(next_attempts),
+                    next_at as i64,
+                    http_status,
+                    err_msg.as_deref(),
+                    now_s as i64,
+                    job.row_id,
+                    &job.claim_token
+                ],
+            )
+            .map_err(|e| WorkshareError::Persistence(format!("update webhook_delivery failed: {e}")))?;
+            tx.commit().map_err(|e| WorkshareError::Persistence(format!("commit failed: {e}")))?;
+        }
+        Ok(summary)
     }
 }

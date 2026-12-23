@@ -35,6 +35,10 @@ const ALLOWED_WEBHOOK_EVENTS: &[&str] = &[
     "artifact_attached",
     "model_linked",
     "revision_restored",
+    "submittal_created",
+    "submittal_reviewed",
+    "submittal_published",
+    "bcf_imported",
 ];
 
 // ============================================================================
@@ -354,37 +358,10 @@ pub fn validate_webhook_url(raw: &str, allow_loopback_http: bool) -> Result<Stri
     }
     let is_loopback_name = host == "localhost" || host.ends_with(".localhost");
     if let Ok(ip) = host.parse::<IpAddr>() {
-        let is_loopback = ip.is_loopback();
-        let is_forbidden_ip = match ip {
-            IpAddr::V4(v4) => {
-                let oct = v4.octets();
-                v4.is_private()
-                    || v4.is_link_local()
-                    || v4.is_unspecified()
-                    || v4.is_broadcast()
-                    || v4.is_multicast()
-                    || oct[0] == 0 // 0.0.0.0/8 ("this network")
-                    || (oct[0] == 100 && (64..=127).contains(&oct[1])) // CGNAT 100.64.0.0/10
-                    || (oct[0] == 192 && oct[1] == 0 && oct[2] == 0) // 192.0.0.0/24 IETF protocol assignments
-                    || (oct[0] == 198 && (oct[1] == 18 || oct[1] == 19)) // 198.18.0.0/15 benchmarking
-            }
-            IpAddr::V6(v6) => {
-                let segs = v6.segments();
-                v6.is_unspecified()
-                    || v6.is_multicast()
-                    || ((segs[0] & 0xfe00) == 0xfc00) // ULA fc00::/7
-                    || ((segs[0] & 0xffc0) == 0xfe80) // link-local fe80::/10
-                    || v6.to_ipv4_mapped().is_some() // ::ffff:0:0/96
-                    || (segs[0..6] == [0; 6] && !v6.is_loopback()) // IPv4-compatible ::/96
-                    || (segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0; 4]) // NAT64 64:ff9b::/96
-                    || (segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001) // NAT64 64:ff9b:1::/48
-                    || segs[0] == 0x2002 // 6to4 2002::/16
-            }
-        };
-        if is_forbidden_ip || (is_loopback && !allow_loopback_http) {
+        if is_blocked_ip(ip, allow_loopback_http) {
             return Err(WorkshareError::InvalidInput(format!("webhook host `{host}` is blocked by SSRF policy")));
         }
-        if !is_https && !(allow_loopback_http && is_loopback) {
+        if !is_https && !(allow_loopback_http && ip.is_loopback()) {
             return Err(WorkshareError::InvalidInput("webhook url must use https://".to_string()));
         }
     } else {
@@ -407,6 +384,40 @@ pub fn validate_webhook_url(raw: &str, allow_loopback_http: bool) -> Result<Stri
         }
     }
     Ok(url)
+}
+
+/// Returns `true` if `ip` is blocked by SSRF policy (private, link-local, CGNAT, ULA,
+/// IPv4-mapped/transition, unspecified, multicast, or loopback when `allow_loopback_http` is false).
+pub(crate) fn is_blocked_ip(ip: IpAddr, allow_loopback_http: bool) -> bool {
+    if ip.is_loopback() {
+        return !allow_loopback_http;
+    }
+    match ip {
+        IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || oct[0] == 0 // 0.0.0.0/8 ("this network")
+                || (oct[0] == 100 && (64..=127).contains(&oct[1])) // CGNAT 100.64.0.0/10
+                || (oct[0] == 192 && oct[1] == 0 && oct[2] == 0) // 192.0.0.0/24 IETF protocol assignments
+                || (oct[0] == 198 && (oct[1] == 18 || oct[1] == 19)) // 198.18.0.0/15 benchmarking
+        }
+        IpAddr::V6(v6) => {
+            let segs = v6.segments();
+            v6.is_unspecified()
+                || v6.is_multicast()
+                || ((segs[0] & 0xfe00) == 0xfc00) // ULA fc00::/7
+                || ((segs[0] & 0xffc0) == 0xfe80) // link-local fe80::/10
+                || v6.to_ipv4_mapped().is_some() // ::ffff:0:0/96
+                || (segs[0..6] == [0; 6] && !v6.is_loopback()) // IPv4-compatible ::/96
+                || (segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0; 4]) // NAT64 64:ff9b::/96
+                || (segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001) // NAT64 64:ff9b:1::/48
+                || segs[0] == 0x2002 // 6to4 2002::/16
+        }
+    }
 }
 
 /// Computes an HMAC-SHA256 webhook signature header (`t=<ts>,v1=<hex>`) over `"{ts}." || payload`.

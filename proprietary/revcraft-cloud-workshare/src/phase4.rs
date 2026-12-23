@@ -23,7 +23,7 @@ pub const MAX_CLASH_ELEMENTS: usize = 2_000;
 pub const MAX_CLASH_FINDINGS: usize = 500;
 pub const MAX_ISSUE_ELEMENTS: usize = 500;
 
-fn check_clean_text(field: &str, raw: &str, max_len: usize, allow_empty: bool) -> Result<String, WorkshareError> {
+pub(crate) fn check_clean_text(field: &str, raw: &str, max_len: usize, allow_empty: bool) -> Result<String, WorkshareError> {
     let normalized = raw.replace("\r\n", "\n");
     let trimmed = normalized.trim();
     if !allow_empty && trimmed.is_empty() {
