@@ -11,6 +11,7 @@
 //! - `/Global/EngineeringFamilyCatalog` (paged gzip `RCEF` v1 parametric family formulas/constraints, MEP hydraulics & panel schedules, structural analytical model/loads & native titleblocks, Phase 12)
 //! - `/Global/BuildingPerformanceCatalog` (paged gzip `RCBP` v1 energy/gbXML spaces & HVAC zones, areas/color-fill/egress, model groups & assemblies, 2D detail components & steel connections, Phase 13)
 //! - `/Global/InterchangeQtoCatalog` (paged gzip `RCIQ` v1 4D CPM construction sequencing & 5D QTO cost takeoff, plus live IFC4 STEP, COBie 2.4, SVG 1.1 sheet & DXF R12 plan exporters, Phase 14)
+//! - `/Global/FabricationScanCatalog` (paged gzip `RCFS` v1 Scan-to-BIM E57/LAS point clouds, structural/MEP fabrication spools & cut lists, phased demolition/renovation deltas & clash-free coordination views, Phase 15)
 //! - `/Partitions/21+` (paged gzip partitions with 64-bit [2024+] or 32-bit [<=2023] records & native `GElement` 3D meshes)
 //! - `/RevitPreview4.0` (clean-room generated PNG thumbnail)
 //! - `/TransmissionData` (clean-room UTF-16LE XML manifest)
@@ -24,6 +25,7 @@ pub mod phase11;
 pub mod phase12;
 pub mod phase13;
 pub mod phase14;
+pub mod phase15;
 pub mod phase2;
 pub mod phase3;
 pub mod phase4;
@@ -97,6 +99,13 @@ pub use phase14::{
     Cobie24Bundle, CostRateSpec, CpmTaskRow, Ifc4ExportResult, InterchangeQtoCatalog, MAX_INTERCHANGE_QTO_CATALOG_DECOMPRESSED_BYTES,
     Project4D5DReport, QtoCostLineItem, QtoUnit, ScheduleTask4DSpec, decode_interchange_qto_catalog, deterministic_ifc_guid,
     encode_interchange_qto_catalog, validate_interchange_qto_catalog,
+};
+pub use phase15::{
+    CoordinationClashFinding, CoordinationViewReport, CoordinationViewSpec, CutListPiece, FabricationCutList, FabricationCutListReport,
+    FabricationDiscipline, FabricationScanCatalog, FabricationSpoolSpec, FabricationStatus,
+    MAX_FABRICATION_SCAN_CATALOG_DECOMPRESSED_BYTES, PhasedRenovationDeltaReport, PointCloudFormat, PointCloudSample, PointCloudScanSpec,
+    RenovationCategoryDelta, RenovationPhaseStatus, ScanDeviationReport, ScanDeviationRow, VoxelIndexSummary,
+    decode_fabrication_scan_catalog, encode_fabrication_scan_catalog, validate_fabrication_scan_catalog,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -213,6 +222,9 @@ pub enum CategoryId {
     ModelGroup,
     Assembly,
     StructuralConnection,
+    PointCloud,
+    FabricationPipework,
+    FabricationDuctwork,
     Custom(i64),
 }
 
@@ -302,6 +314,9 @@ impl CategoryId {
             Self::ModelGroup => -2_000_095,
             Self::Assembly => -2_000_267,
             Self::StructuralConnection => -2_009_030,
+            Self::PointCloud => -2_006_110,
+            Self::FabricationPipework => -2_008_208,
+            Self::FabricationDuctwork => -2_008_203,
             Self::Custom(id) => id,
         }
     }
@@ -391,6 +406,9 @@ impl CategoryId {
             -2_000_095 => Self::ModelGroup,
             -2_000_267 => Self::Assembly,
             -2_009_030 => Self::StructuralConnection,
+            -2_006_110 => Self::PointCloud,
+            -2_008_208 => Self::FabricationPipework,
+            -2_008_203 => Self::FabricationDuctwork,
             other => Self::Custom(other),
         }
     }
@@ -634,6 +652,9 @@ pub struct RvtWriter {
     pub structural_connections: Vec<StructuralConnectionSpec>,
     pub cost_rates: Vec<CostRateSpec>,
     pub schedule_tasks_4d: Vec<ScheduleTask4DSpec>,
+    pub point_clouds: Vec<PointCloudScanSpec>,
+    pub fabrication_spools: Vec<FabricationSpoolSpec>,
+    pub coordination_views: Vec<CoordinationViewSpec>,
     pub class_tag_overrides: Vec<(u32, u16)>,
     pub partition_assignments: Vec<(u32, u32)>,
     hosted_opening_hosts: Vec<(u32, u32)>,
@@ -729,6 +750,9 @@ impl RvtWriter {
             structural_connections: Vec::new(),
             cost_rates: Vec::new(),
             schedule_tasks_4d: Vec::new(),
+            point_clouds: Vec::new(),
+            fabrication_spools: Vec::new(),
+            coordination_views: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -843,6 +867,9 @@ impl RvtWriter {
             structural_connections: Vec::new(),
             cost_rates: Vec::new(),
             schedule_tasks_4d: Vec::new(),
+            point_clouds: Vec::new(),
+            fabrication_spools: Vec::new(),
+            coordination_views: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -1443,6 +1470,7 @@ impl RvtWriter {
         self.validate_phase12(&mut ids)?;
         self.validate_phase13(&mut ids)?;
         self.validate_phase14(&mut ids)?;
+        self.validate_phase15(&mut ids)?;
         let grid_ids: BTreeSet<u32> = self.grids.iter().map(|g| g.id).collect();
         let mut seen_part = BTreeSet::new();
         for &(eid, pid) in &self.partition_assignments {
@@ -1535,6 +1563,10 @@ impl RvtWriter {
         if let Some(ref iq_cat) = self.interchange_qto_catalog() {
             let iq_stream = paged(&phase14::encode_interchange_qto_catalog(iq_cat)?);
             file.create_stream("/Global/InterchangeQtoCatalog")?.write_all(&iq_stream)?;
+        }
+        if let Some(ref fs_cat) = self.fabrication_scan_catalog() {
+            let fs_stream = paged(&phase15::encode_fabrication_scan_catalog(fs_cat)?);
+            file.create_stream("/Global/FabricationScanCatalog")?.write_all(&fs_stream)?;
         }
 
         file.create_storage("/Partitions")?;
@@ -12279,5 +12311,546 @@ mod tests {
         let mut bad_bool = raw.clone();
         bad_bool[bool_pos] = 2;
         assert!(decode_interchange_qto_catalog(&gzip(&bad_bool).unwrap()).is_err());
+    }
+
+    #[test]
+    fn phase15_scan_to_bim_fabrication_spools_renovation_delta_and_coord_views_roundtrip() {
+        for release in [2023u32, 2024u32, 2026u32] {
+            let mut w = RvtWriter::new_project(release, format!("C:\\BIM\\Phase15_{release}.rvt"));
+            w.add_level(LevelSpec { id: 1001, name: "Level 1".to_string(), elevation_feet: 0.0, building_story: true });
+            w.add_type(TypeSpec { id: 1501, category: CategoryId::Wall });
+            w.add_type(TypeSpec { id: 1502, category: CategoryId::Beam });
+            w.add_type(TypeSpec { id: 1503, category: CategoryId::Pipe });
+            w.add_type(TypeSpec { id: 1504, category: CategoryId::Door });
+
+            // Phases: Existing (5001) -> Renovation (5002) -> Future (5003)
+            w.add_phase(PhaseSpec { id: 5001, name: "Existing".to_string(), description: String::new() }).unwrap();
+            w.add_phase(PhaseSpec { id: 5002, name: "Renovation".to_string(), description: String::new() }).unwrap();
+            w.add_phase(PhaseSpec { id: 5003, name: "Future".to_string(), description: String::new() }).unwrap();
+
+            let ft = |m: f64| m / METERS_PER_FOOT;
+            // Wall 2001 (Existing, kept): x in [0, 6]m, y in [0, 0.2]m, z in [0, 3]m
+            w.add_element(ElementSpec {
+                id: 2001,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox { min: [0.0, 0.0, 0.0], max: [ft(6.0), ft(0.2), ft(3.0)] },
+                refs: vec![1001, 1501],
+            });
+            w.assign_element_phase(2001, 5001, None).unwrap();
+            // Hosted Door 2002 inside Wall 2001 (must NOT trigger a coordination clash with host Wall 2001)
+            w.add_element(ElementSpec {
+                id: 2002,
+                category: CategoryId::Door,
+                placed: true,
+                bbox: FeetBox { min: [ft(1.0), 0.0, 0.0], max: [ft(1.9), ft(0.2), ft(2.1)] },
+                refs: vec![2001, 1504],
+            });
+            w.hosted_opening_hosts.push((2002, 2001));
+            w.assign_element_phase(2002, 5001, None).unwrap();
+
+            // Wall 2003 (Demolished in Renovation): x in [0, 4]m, y in [5, 5.2]m, z in [0, 3]m
+            w.add_element(ElementSpec {
+                id: 2003,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox { min: [0.0, ft(5.0), 0.0], max: [ft(4.0), ft(5.2), ft(3.0)] },
+                refs: vec![1001, 1501],
+            });
+            w.assign_element_phase(2003, 5001, Some(5002)).unwrap();
+
+            // Wall 2004 (New in Renovation): x in [0, 5]m, y in [8, 8.2]m, z in [0, 3]m
+            w.add_element(ElementSpec {
+                id: 2004,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox { min: [0.0, ft(8.0), 0.0], max: [ft(5.0), ft(8.2), ft(3.0)] },
+                refs: vec![1001, 1501],
+            });
+            w.assign_element_phase(2004, 5002, None).unwrap();
+
+            // Wall 2005 (Future phase 5003 — must be excluded from Renovation phase 5002)
+            w.add_element(ElementSpec {
+                id: 2005,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox { min: [0.0, ft(10.0), 0.0], max: [ft(2.0), ft(10.1), ft(2.5)] },
+                refs: vec![1001, 1501],
+            });
+            w.assign_element_phase(2005, 5003, None).unwrap();
+
+            // Structural Beam 2010 (New in Renovation): 6.0m span at z in [2.6, 3.0]m
+            w.add_element(ElementSpec {
+                id: 2010,
+                category: CategoryId::Beam,
+                placed: true,
+                bbox: FeetBox { min: [0.0, ft(3.0), ft(2.6)], max: [ft(6.0), ft(3.3), ft(3.0)] },
+                refs: vec![1001, 1502],
+            });
+            w.assign_element_phase(2010, 5002, None).unwrap();
+
+            // Pipe 2011 (New in Renovation, clash-free below beam at z in [2.1, 2.2]m, 4.0m run)
+            w.add_element(ElementSpec {
+                id: 2011,
+                category: CategoryId::Pipe,
+                placed: true,
+                bbox: FeetBox { min: [ft(1.0), ft(2.0), ft(2.1)], max: [ft(1.1), ft(6.0), ft(2.2)] },
+                refs: vec![1001, 1503],
+            });
+            w.assign_element_phase(2011, 5002, None).unwrap();
+
+            // Pipe 2012 (New in Renovation, deliberately clashes with Beam 2010 at z in [2.7, 2.8]m)
+            w.add_element(ElementSpec {
+                id: 2012,
+                category: CategoryId::Pipe,
+                placed: true,
+                bbox: FeetBox { min: [ft(2.0), ft(2.5), ft(2.7)], max: [ft(2.1), ft(4.5), ft(2.8)] },
+                refs: vec![1001, 1503],
+            });
+            w.assign_element_phase(2012, 5002, None).unwrap();
+
+            // View for coordination views
+            w.add_view(ViewSpec {
+                id: 6001,
+                name: "L1 Coordination".to_string(),
+                kind: ViewKind::FloorPlan,
+                discipline: ViewDiscipline::Coordination,
+                scale: 50,
+                level_id: Some(1001),
+                phase_id: Some(5002),
+                crop_box_m: Some(([0.0, 0.0, 0.0], [15.0, 15.0, 4.0])),
+            })
+            .unwrap();
+
+            // Phase 15.1: Scan-to-BIM Point Cloud (E57) with translated registration (+1.0m X)
+            w.add_point_cloud_scan(PointCloudScanSpec {
+                id: 15001,
+                name: "=L1_Laser_Scan|East".to_string(),
+                format: PointCloudFormat::E57,
+                source_path: "scans/level1_east.e57".to_string(),
+                registration: Transform3D { origin_m: [1.0, 0.0, 0.0], axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] },
+                voxel_size_m: 0.25,
+                samples: vec![
+                    // Transforms to (2.0, 0.0, 1.5) -> exact surface of Wall 2001 (dev = 0.0)
+                    PointCloudSample { position_m: [1.0, 0.0, 1.5], intensity: 4000, classification: 6 },
+                    // Transforms to (3.0, -0.01, 1.5) -> 0.01m outside Wall 2001 (within 0.02m tol)
+                    PointCloudSample { position_m: [2.0, -0.01, 1.5], intensity: 4200, classification: 6 },
+                    // Transforms to (4.0, -0.05, 1.5) -> 0.05m outside Wall 2001 (OUT of 0.02m tol)
+                    PointCloudSample { position_m: [3.0, -0.05, 1.5], intensity: 3900, classification: 6 },
+                    // Transforms to (50.0, 50.0, 50.0) -> far unmatched point
+                    PointCloudSample { position_m: [49.0, 50.0, 50.0], intensity: 100, classification: 1 },
+                ],
+            });
+
+            // Phase 15.2: Fabrication Spools (Steel + Piping)
+            w.add_fabrication_spool(FabricationSpoolSpec {
+                id: 15010,
+                spool_code: "+STL-001".to_string(),
+                name: "Main Framing Beam Spool".to_string(),
+                discipline: FabricationDiscipline::StructuralSteel,
+                status: FabricationStatus::IssuedForFab,
+                material_grade: "ASTM A992".to_string(),
+                member_element_ids: vec![2010],
+                shop_weld_count: 6,
+                field_weld_count: 2,
+                unit_weight_kg_per_m: 52.0,
+            });
+            w.add_fabrication_spool(FabricationSpoolSpec {
+                id: 15011,
+                spool_code: "PIP-101".to_string(),
+                name: "Chilled Water Header".to_string(),
+                discipline: FabricationDiscipline::Piping,
+                status: FabricationStatus::InShop,
+                material_grade: "ASTM A53 Gr B".to_string(),
+                member_element_ids: vec![2011, 2012],
+                shop_weld_count: 4,
+                field_weld_count: 3,
+                unit_weight_kg_per_m: 14.5,
+            });
+
+            // Phase 15.3: Coordination Views (1 clash-free Arch Wall+Door, 1 clashing Struct Beam+MEP Pipe)
+            w.add_coordination_view(CoordinationViewSpec {
+                id: 15020,
+                name: "Arch Wall-Door Hosted Check".to_string(),
+                view_id: 6001,
+                phase_id: Some(5002),
+                clearance_tolerance_m: 0.0,
+                discipline_categories: vec![CategoryId::Wall, CategoryId::Door],
+            });
+            w.add_coordination_view(CoordinationViewSpec {
+                id: 15021,
+                name: "Struct-MEP Overhead Check".to_string(),
+                view_id: 6001,
+                phase_id: Some(5002),
+                clearance_tolerance_m: 0.02,
+                discipline_categories: vec![CategoryId::Beam, CategoryId::Pipe],
+            });
+
+            // Verify Scan-to-BIM deviation analysis
+            let scan_rep = w.analyze_scan_deviations(15001, 0.02).unwrap();
+            assert_eq!(scan_rep.voxel_summary.total_points, 4);
+            assert_eq!(scan_rep.voxel_summary.occupied_voxels, 4);
+            assert_eq!(scan_rep.unmatched_points, 1);
+            assert_eq!(scan_rep.total_out_of_tolerance_points, 1);
+            assert!(!scan_rep.all_within_tolerance);
+            let w_row = scan_rep.rows.iter().find(|r| r.element_id == 2001).unwrap();
+            assert_eq!(w_row.sample_count, 3);
+            assert!((w_row.max_deviation_m - 0.05).abs() < 1e-6);
+            assert!(!w_row.within_tolerance);
+            assert!(scan_rep.to_markdown().contains("\\|East"));
+            assert!(scan_rep.to_csv().contains("2001,Wall,3,"));
+
+            // Verify Fabrication Cut Lists
+            let fab_rep = w.evaluate_all_fabrication_cut_lists().unwrap();
+            assert_eq!(fab_rep.spools.len(), 2);
+            assert_eq!(fab_rep.total_pieces, 3);
+            assert!((fab_rep.total_length_m - 12.0).abs() < 1e-4); // 6.0 + 4.0 + 2.0
+            assert!((fab_rep.total_mass_kg - (6.0 * 52.0 + 6.0 * 14.5)).abs() < 1e-2);
+            assert_eq!(fab_rep.total_shop_welds, 10);
+            assert_eq!(fab_rep.total_field_welds, 5);
+            // Formula-injection neutralization on "+STL-001"
+            assert!(fab_rep.to_csv().contains("'+STL-001,"));
+            assert!(fab_rep.to_markdown().contains("PIP-101"));
+
+            // Verify Phased Demolition / Renovation Delta Schedule (Phase 5002 = Renovation)
+            let reno = w.evaluate_phased_renovation_delta(5002).unwrap();
+            assert_eq!(reno.target_phase_name, "Renovation");
+            let wall_delta = reno.rows.iter().find(|r| r.category == "Wall").unwrap();
+            assert_eq!(wall_delta.existing_count, 1); // 2001
+            assert_eq!(wall_delta.demolished_count, 1); // 2003
+            assert_eq!(wall_delta.new_count, 1); // 2004
+            assert_eq!(wall_delta.temporary_count, 0); // 2005 is in Future phase 5003, excluded from 5002
+            assert_eq!(wall_delta.net_count_delta, 0);
+            // New wall 2004 (5*0.2*3 = 3.0 m3) - Demo wall 2003 (4*0.2*3 = 2.4 m3) = +0.6 m3
+            assert!((wall_delta.net_volume_delta_m3 - 0.6).abs() < 1e-4);
+            assert!(reno.to_csv().contains("Renovation,Wall,1,1,1,0,0,"));
+            assert!(reno.to_markdown().contains("| Wall | 1 | 1 | 1 | 0 | +0 |"));
+
+            // Verify Coordination Views
+            let cv_arch = w.evaluate_coordination_view(15020).unwrap();
+            assert!(cv_arch.clash_free); // Hosted Door 2002 vs Wall 2001 excluded!
+            let cv_mep = w.evaluate_coordination_view(15021).unwrap();
+            assert!(!cv_mep.clash_free);
+            assert_eq!(cv_mep.findings.len(), 1);
+            assert_eq!(cv_mep.findings[0].element_a, 2010);
+            assert_eq!(cv_mep.findings[0].element_b, 2012);
+            assert!(cv_mep.to_markdown().contains("CLASHES DETECTED"));
+
+            // Full .rvt CFB binary round-trip verification of `/Global/FabricationScanCatalog`
+            let bytes = w.to_bytes().unwrap();
+            let mut cfb_doc = cfb::CompoundFile::open(Cursor::new(bytes)).unwrap();
+            let mut paged_buf = Vec::new();
+            std::io::Read::read_to_end(&mut cfb_doc.open_stream("/Global/FabricationScanCatalog").unwrap(), &mut paged_buf).unwrap();
+            let unpaged = unpage_cfb_stream(&paged_buf).unwrap();
+            let decoded = decode_fabrication_scan_catalog(&unpaged).unwrap();
+            assert_eq!(decoded, w.fabrication_scan_catalog().unwrap());
+        }
+    }
+
+    #[test]
+    fn phase15_negative_and_adversarial_rcfs_validation_tests() {
+        let valid_pc = PointCloudScanSpec {
+            id: 100,
+            name: "Scan A".to_string(),
+            format: PointCloudFormat::E57,
+            source_path: "scans/a.e57".to_string(),
+            registration: Transform3D::identity(),
+            voxel_size_m: 0.1,
+            samples: vec![PointCloudSample { position_m: [1.0, 2.0, 3.0], intensity: 10, classification: 6 }],
+        };
+
+        // 1. Point cloud path traversal, extension mismatch, bad voxel size, non-orthonormal transform, non-finite point
+        for bad_path in ["../a.e57", "/abs/a.e57", "C:/a.e57", "scans\\a.e57", "scans/a.las"] {
+            let mut pc = valid_pc.clone();
+            pc.source_path = bad_path.to_string();
+            assert!(validate_fabrication_scan_catalog(&FabricationScanCatalog { point_clouds: vec![pc], ..Default::default() }).is_err());
+        }
+        for bad_vox in [0.0, 0.01, 10.1, f64::NAN, f64::INFINITY] {
+            let mut pc = valid_pc.clone();
+            pc.voxel_size_m = bad_vox;
+            assert!(validate_fabrication_scan_catalog(&FabricationScanCatalog { point_clouds: vec![pc], ..Default::default() }).is_err());
+        }
+        {
+            let mut pc = valid_pc.clone();
+            pc.registration.axes = [[2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            assert!(validate_fabrication_scan_catalog(&FabricationScanCatalog { point_clouds: vec![pc], ..Default::default() }).is_err());
+        }
+        {
+            let mut pc = valid_pc.clone();
+            pc.samples[0].position_m[0] = f64::NAN;
+            assert!(validate_fabrication_scan_catalog(&FabricationScanCatalog { point_clouds: vec![pc], ..Default::default() }).is_err());
+        }
+
+        // 2. Fabrication spool negative checks: duplicate spool code, empty members, duplicate member, bad unit weight
+        let valid_sp = FabricationSpoolSpec {
+            id: 200,
+            spool_code: "SP-1".to_string(),
+            name: "Spool 1".to_string(),
+            discipline: FabricationDiscipline::Piping,
+            status: FabricationStatus::Detailing,
+            material_grade: "A53".to_string(),
+            member_element_ids: vec![10],
+            shop_weld_count: 1,
+            field_weld_count: 1,
+            unit_weight_kg_per_m: 12.0,
+        };
+        let mut dup_sp = valid_sp.clone();
+        dup_sp.id = 201;
+        assert!(
+            validate_fabrication_scan_catalog(&FabricationScanCatalog {
+                fabrication_spools: vec![valid_sp.clone(), dup_sp],
+                ..Default::default()
+            })
+            .is_err()
+        );
+        for bad_wt in [0.0, -5.0, 10_000.1, f64::NAN] {
+            let mut sp = valid_sp.clone();
+            sp.unit_weight_kg_per_m = bad_wt;
+            assert!(
+                validate_fabrication_scan_catalog(&FabricationScanCatalog { fabrication_spools: vec![sp], ..Default::default() }).is_err()
+            );
+        }
+
+        // 3. Coordination view negative checks: empty categories, duplicate category, bad tolerance
+        let valid_cv = CoordinationViewSpec {
+            id: 300,
+            name: "CV-1".to_string(),
+            view_id: 6001,
+            phase_id: None,
+            clearance_tolerance_m: 0.05,
+            discipline_categories: vec![CategoryId::Beam, CategoryId::Pipe],
+        };
+        for bad_tol in [-0.01, 2.1, f64::NAN] {
+            let mut cv = valid_cv.clone();
+            cv.clearance_tolerance_m = bad_tol;
+            assert!(
+                validate_fabrication_scan_catalog(&FabricationScanCatalog { coordination_views: vec![cv], ..Default::default() }).is_err()
+            );
+        }
+        {
+            let mut cv = valid_cv.clone();
+            cv.discipline_categories = vec![CategoryId::Beam, CategoryId::Beam];
+            assert!(
+                validate_fabrication_scan_catalog(&FabricationScanCatalog { coordination_views: vec![cv], ..Default::default() }).is_err()
+            );
+        }
+
+        // 4. Adversarial RCFS v1 binary decoder checks: magic, version, EOF, trailing byte, zip bomb, enum/opt corruption
+        assert!(decode_fabrication_scan_catalog(&gzip(b"NOPE\x01\x00\x00\x00").unwrap()).is_err());
+        assert!(decode_fabrication_scan_catalog(&gzip(b"RCFS\x02\x00\x00\x00").unwrap()).is_err());
+        assert!(decode_fabrication_scan_catalog(&gzip(b"RCFS\x01\x00").unwrap()).is_err());
+        let empty_gz = encode_fabrication_scan_catalog(&FabricationScanCatalog::default()).unwrap();
+        let mut raw_empty = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&empty_gz[..]), &mut raw_empty).unwrap();
+        raw_empty.push(0xAA);
+        assert!(decode_fabrication_scan_catalog(&gzip(&raw_empty).unwrap()).is_err());
+        let bomb = vec![0u8; MAX_FABRICATION_SCAN_CATALOG_DECOMPRESSED_BYTES + 64];
+        assert!(decode_fabrication_scan_catalog(&gzip(&bomb).unwrap()).is_err());
+
+        // Corrupt PointCloudFormat tag, FabricationDiscipline tag, FabricationStatus tag, and phase_id option tag
+        let full_cat = FabricationScanCatalog {
+            point_clouds: vec![valid_pc.clone()],
+            fabrication_spools: vec![valid_sp.clone()],
+            coordination_views: vec![valid_cv.clone()],
+        };
+        let mut raw = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&encode_fabrication_scan_catalog(&full_cat).unwrap()[..]), &mut raw)
+            .unwrap();
+        // PointCloud: id=100 (4) + "Scan A" (10) -> format tag (0)
+        let pc_marker = [100u8, 0, 0, 0, 6, 0, 0, 0, b'S', b'c', b'a', b'n', b' ', b'A'];
+        let fmt_pos = raw.windows(pc_marker.len()).position(|w| w == pc_marker).unwrap() + pc_marker.len();
+        assert_eq!(raw[fmt_pos], 0);
+        let mut bad_fmt = raw.clone();
+        bad_fmt[fmt_pos] = 99;
+        assert!(decode_fabrication_scan_catalog(&gzip(&bad_fmt).unwrap()).is_err());
+
+        // FabricationSpool: id=200 (4) + "SP-1" (8) + "Spool 1" (11) -> discipline (1), status (0)
+        let sp_marker = [200u8, 0, 0, 0, 4, 0, 0, 0, b'S', b'P', b'-', b'1', 7, 0, 0, 0, b'S', b'p', b'o', b'o', b'l', b' ', b'1'];
+        let disc_pos = raw.windows(sp_marker.len()).position(|w| w == sp_marker).unwrap() + sp_marker.len();
+        assert_eq!(raw[disc_pos], 1);
+        assert_eq!(raw[disc_pos + 1], 0);
+        let mut bad_disc = raw.clone();
+        bad_disc[disc_pos] = 99;
+        assert!(decode_fabrication_scan_catalog(&gzip(&bad_disc).unwrap()).is_err());
+        let mut bad_stat = raw.clone();
+        bad_stat[disc_pos + 1] = 99;
+        assert!(decode_fabrication_scan_catalog(&gzip(&bad_stat).unwrap()).is_err());
+
+        // CoordinationView: id=300 (4) + "CV-1" (8) + view_id=6001 (4) -> phase_id opt tag (0)
+        let cv_marker = [44u8, 1, 0, 0, 4, 0, 0, 0, b'C', b'V', b'-', b'1', 0x71, 0x17, 0, 0];
+        let opt_pos = raw.windows(cv_marker.len()).position(|w| w == cv_marker).unwrap() + cv_marker.len();
+        assert_eq!(raw[opt_pos], 0);
+        let mut bad_opt = raw.clone();
+        bad_opt[opt_pos] = 2;
+        assert!(decode_fabrication_scan_catalog(&gzip(&bad_opt).unwrap()).is_err());
+
+        // 5. Additional Round 1 P1/P2 edge-case coverage:
+        // (a) Las14 positive (.las and .laz) and negative (.e57 mismatch)
+        for ok_path in ["scans/site.las", "scans/site.LAZ"] {
+            let mut las = valid_pc.clone();
+            las.format = PointCloudFormat::Las14;
+            las.source_path = ok_path.to_string();
+            assert!(validate_fabrication_scan_catalog(&FabricationScanCatalog { point_clouds: vec![las], ..Default::default() }).is_ok());
+        }
+        {
+            let mut las_bad = valid_pc.clone();
+            las_bad.format = PointCloudFormat::Las14;
+            las_bad.source_path = "scans/site.e57".to_string();
+            assert!(
+                validate_fabrication_scan_catalog(&FabricationScanCatalog { point_clouds: vec![las_bad], ..Default::default() }).is_err()
+            );
+        }
+
+        // (b) Rotated (90 deg Z) and mirrored (det == -1) orthonormal Transform3D
+        {
+            let mut rot_pc = valid_pc.clone();
+            rot_pc.registration = Transform3D { origin_m: [1.0, 2.0, 0.0], axes: [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]] };
+            rot_pc.samples = vec![PointCloudSample { position_m: [1.0, 0.0, 3.0], intensity: 100, classification: 6 }];
+            let idx = rot_pc.build_voxel_index().unwrap();
+            assert!((idx.world_min_m[0] - 1.0).abs() < 1e-9);
+            assert!((idx.world_min_m[1] - 3.0).abs() < 1e-9);
+            assert!((idx.world_min_m[2] - 3.0).abs() < 1e-9);
+        }
+        {
+            let mut mir_pc = valid_pc.clone();
+            mir_pc.registration = Transform3D { origin_m: [0.0, 0.0, 0.0], axes: [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] };
+            mir_pc.samples = vec![PointCloudSample { position_m: [2.0, 1.0, 0.0], intensity: 100, classification: 6 }];
+            let idx = mir_pc.build_voxel_index().unwrap();
+            assert!((idx.world_min_m[0] + 2.0).abs() < 1e-9);
+        }
+
+        // (c) Voxel f64->i64 overflow guard (extreme coordinate)
+        {
+            let mut big_pc = valid_pc.clone();
+            big_pc.samples = vec![PointCloudSample { position_m: [1e18, 0.0, 0.0], intensity: 1, classification: 1 }];
+            assert!(big_pc.build_voxel_index().is_err());
+        }
+
+        // (d) Empty members, duplicate member, empty discipline categories
+        {
+            let mut sp_empty = valid_sp.clone();
+            sp_empty.member_element_ids.clear();
+            assert!(
+                validate_fabrication_scan_catalog(&FabricationScanCatalog { fabrication_spools: vec![sp_empty], ..Default::default() })
+                    .is_err()
+            );
+            let mut sp_dup_mem = valid_sp.clone();
+            sp_dup_mem.member_element_ids = vec![10, 10];
+            assert!(
+                validate_fabrication_scan_catalog(&FabricationScanCatalog { fabrication_spools: vec![sp_dup_mem], ..Default::default() })
+                    .is_err()
+            );
+            let mut cv_empty = valid_cv.clone();
+            cv_empty.discipline_categories.clear();
+            assert!(
+                validate_fabrication_scan_catalog(&FabricationScanCatalog { coordination_views: vec![cv_empty], ..Default::default() })
+                    .is_err()
+            );
+        }
+
+        // (e) Writer-level error paths: inside-AABB deviation, missing IDs, dangling members, invalid tolerance_m, Temporary phase status
+        {
+            let ft = |m: f64| m / 0.3048;
+            let mut w = RvtWriter::new_project(2026, "phase15_edge.rvt");
+            w.add_level(LevelSpec { id: 1001, name: "L1".to_string(), elevation_feet: 0.0, building_story: true });
+            w.add_phase(PhaseSpec { id: 5001, name: "Existing".to_string(), description: String::new() }).unwrap();
+            w.add_phase(PhaseSpec { id: 5002, name: "Renovation".to_string(), description: String::new() }).unwrap();
+            w.add_element(ElementSpec {
+                id: 2001,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox { min: [0.0, ft(-0.1), 0.0], max: [ft(4.0), ft(0.1), ft(3.0)] },
+                refs: vec![1001],
+            });
+            w.add_element(ElementSpec {
+                id: 2002,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox { min: [0.0, ft(5.0), 0.0], max: [ft(2.0), ft(5.2), ft(3.0)] },
+                refs: vec![1001],
+            });
+            w.add_view(ViewSpec {
+                id: 6001,
+                name: "3D Coord".to_string(),
+                kind: ViewKind::ThreeD,
+                discipline: ViewDiscipline::Coordination,
+                level_id: None,
+                phase_id: Some(5002),
+                scale: 100,
+                crop_box_m: None,
+            })
+            .unwrap();
+            // Inside-AABB point (2.0, 0.0, 1.5 is 0.10m inside Wall 2001 AABB [0..4, -0.1..0.1, 0..3], nearest face y=+/-0.1)
+            w.add_point_cloud_scan(PointCloudScanSpec {
+                id: 15100,
+                name: "Inside AABB Scan".to_string(),
+                format: PointCloudFormat::Las14,
+                source_path: "scans/inside.las".to_string(),
+                registration: Transform3D::identity(),
+                voxel_size_m: 0.2,
+                samples: vec![PointCloudSample { position_m: [2.0, 0.0, 1.5], intensity: 500, classification: 6 }],
+            });
+            let inside_tight = w.analyze_scan_deviations(15100, 0.01).unwrap();
+            assert!(!inside_tight.all_within_tolerance);
+            assert_eq!(inside_tight.rows.len(), 1);
+            assert!((inside_tight.rows[0].max_deviation_m - 0.1).abs() < 1e-6);
+            let inside_loose = w.analyze_scan_deviations(15100, 0.15).unwrap();
+            assert!(inside_loose.all_within_tolerance);
+
+            // Invalid tolerance_m on analyze_scan_deviations
+            for bad_tol in [-0.01, 10.1, f64::NAN, f64::INFINITY] {
+                assert!(w.analyze_scan_deviations(15100, bad_tol).is_err());
+            }
+
+            // Missing scan_id, spool_id, phase_id, coord_view_id
+            assert!(w.analyze_scan_deviations(99999, 0.02).is_err());
+            assert!(w.generate_fabrication_cut_list(99999).is_err());
+            assert!(w.evaluate_phased_renovation_delta(99999).is_err());
+            assert!(w.evaluate_coordination_view(99999).is_err());
+
+            // Temporary phase status (created & demolished in phase 5002): counted in delta & excluded from coordination view
+            w.element_phases.push(ElementPhaseSpec { element_id: 2002, created_phase_id: 5002, demolished_phase_id: Some(5002) });
+            let temp_delta = w.evaluate_phased_renovation_delta(5002).unwrap();
+            assert_eq!(temp_delta.total_temporary, 1);
+            w.add_coordination_view(CoordinationViewSpec {
+                id: 15120,
+                name: "Temp Exclusion Check".to_string(),
+                view_id: 6001,
+                phase_id: Some(5002),
+                clearance_tolerance_m: 0.0,
+                discipline_categories: vec![CategoryId::Wall],
+            });
+            let temp_cv = w.evaluate_coordination_view(15120).unwrap();
+            assert_eq!(temp_cv.checked_elements, 1); // Only 2001 active; Temporary 2002 excluded!
+
+            // Dangling member_element_ids in validate_phase15 and generate_fabrication_cut_list
+            w.add_fabrication_spool(FabricationSpoolSpec {
+                id: 15110,
+                spool_code: "BAD-1".to_string(),
+                name: "Dangling Member Spool".to_string(),
+                discipline: FabricationDiscipline::Piping,
+                status: FabricationStatus::Detailing,
+                material_grade: "A53".to_string(),
+                member_element_ids: vec![77777],
+                shop_weld_count: 1,
+                field_weld_count: 0,
+                unit_weight_kg_per_m: 10.0,
+            });
+            assert!(w.generate_fabrication_cut_list(15110).is_err());
+            assert!(w.to_bytes().is_err());
+
+            // Missing view_id on coordination view rejected by validate_phase15
+            let mut w_bad_view = RvtWriter::new_project(2026, "bad_view.rvt");
+            w_bad_view.add_level(LevelSpec { id: 1001, name: "L1".to_string(), elevation_feet: 0.0, building_story: true });
+            w_bad_view.add_coordination_view(CoordinationViewSpec {
+                id: 15121,
+                name: "Missing View".to_string(),
+                view_id: 88888,
+                phase_id: None,
+                clearance_tolerance_m: 0.0,
+                discipline_categories: vec![CategoryId::Wall],
+            });
+            assert!(w_bad_view.to_bytes().is_err());
+        }
     }
 }
