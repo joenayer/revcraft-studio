@@ -15,6 +15,10 @@ use crate::phase4::{
     BorrowRequest, ClashCheckInput, ClashFinding, CoordinationIssue, CreateIssueInput, DeltaSyncPacket, DesignPackage, IssueComment,
     IssueStatus, SharePackageInput, TransitionIssueInput,
 };
+use crate::phase5::{
+    AttachArtifactInput, AuditChainEntry, AuditChainReport, CreateWebhookInput, LinkModelInput, LinkedModelRef, ModelArtifact,
+    WebhookSubscription,
+};
 use crate::{
     CentralHub, ConflictResolution, DeltaOp, ElementRecord, HostedProject, PublishSnapshot, RevisionEntry, Role, SnapshotDiff, SyncOutcome,
     WorksetLease, WorkshareError,
@@ -572,5 +576,261 @@ impl SqliteWorkshareStore {
         let mut hub = CentralHub::new_in_memory();
         hub.import_project(project);
         hub.list_design_packages(project_id, actor)
+    }
+
+    // ========================================================================
+    // Phase 5: Artifacts, Cross-Project Linked Models, Audit Chain & Webhooks
+    // ========================================================================
+
+    fn load_project_in_tx(tx: &rusqlite::Transaction<'_>, project_id: &str) -> Result<(HostedProject, i64), WorkshareError> {
+        let row: Option<(i64, String)> = tx
+            .query_row("SELECT version, payload_json FROM projects WHERE project_id = ?1", params![project_id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+            .map_err(|e| WorkshareError::Persistence(format!("select project failed: {e}")))?;
+        let (version, json) = row.ok_or_else(|| WorkshareError::ProjectNotFound(project_id.to_string()))?;
+        let project: HostedProject = serde_json::from_str(&json).map_err(|e| WorkshareError::Persistence(e.to_string()))?;
+        Ok((project, version))
+    }
+
+    pub fn validate_attach_artifact_preconditions(
+        &self,
+        project_id: &str,
+        actor: &str,
+        input: &AttachArtifactInput,
+    ) -> Result<(), WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        hub.validate_attach_artifact_preconditions(project_id, actor, input)
+    }
+
+    pub fn attach_artifact(
+        &self,
+        project_id: &str,
+        actor: &str,
+        input: AttachArtifactInput,
+        blob_sha256: String,
+        size_bytes: usize,
+        now_s: u64,
+    ) -> Result<ModelArtifact, WorkshareError> {
+        self.mutate_project(project_id, actor, "artifact_attached", now_s, |hub| {
+            let art = hub.attach_artifact(project_id, actor, input, blob_sha256, size_bytes, now_s)?;
+            let detail = format!("id={} kind={}", art.id, art.kind.extension());
+            Ok((art, detail))
+        })
+    }
+
+    pub fn list_artifacts(&self, project_id: &str, actor: &str, snapshot_tag: Option<&str>) -> Result<Vec<ModelArtifact>, WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        hub.list_artifacts(project_id, actor, snapshot_tag)
+    }
+
+    pub fn get_artifact(&self, project_id: &str, actor: &str, artifact_id: &str) -> Result<ModelArtifact, WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        hub.get_artifact(project_id, actor, artifact_id)
+    }
+
+    pub fn link_model(&self, project_id: &str, actor: &str, input: LinkModelInput, now_s: u64) -> Result<LinkedModelRef, WorkshareError> {
+        let mut conn = self.connect()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| WorkshareError::Persistence(format!("begin immediate failed: {e}")))?;
+        let (host, version) = Self::load_project_in_tx(&tx, project_id)?;
+        // Enforce host RBAC before touching source_project_id (prevents existence leaks).
+        host.require_role(actor, Role::can_edit, "link external model")?;
+        if input.source_project_id == project_id {
+            return Err(WorkshareError::InvalidInput("cannot link a project to itself".to_string()));
+        }
+        let (source_proj, _) = Self::load_project_in_tx(&tx, &input.source_project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(host);
+        hub.import_project(source_proj);
+        let link = hub.link_model(project_id, actor, input, now_s)?;
+        let detail = format!("id={} source={} tag={}", link.id, link.source_project_id, link.source_snapshot_tag);
+        let updated = hub.export_project(project_id)?;
+        let updated_json = serde_json::to_string(updated).map_err(|e| WorkshareError::Persistence(e.to_string()))?;
+        let affected = tx
+            .execute(
+                "UPDATE projects SET version = ?1, payload_json = ?2, updated_at_s = ?3 WHERE project_id = ?4 AND version = ?5",
+                params![version + 1, &updated_json, now_s as i64, project_id, version],
+            )
+            .map_err(|e| WorkshareError::Persistence(format!("update project failed: {e}")))?;
+        if affected != 1 {
+            return Err(WorkshareError::Persistence("optimistic version conflict".to_string()));
+        }
+        tx.execute(
+            "INSERT INTO audit_events(project_id, actor, event_type, detail, created_at_s) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![project_id, actor, "model_linked", &detail, now_s as i64],
+        )
+        .map_err(|e| WorkshareError::Persistence(format!("insert audit failed: {e}")))?;
+        tx.commit().map_err(|e| WorkshareError::Persistence(format!("commit failed: {e}")))?;
+        Ok(link)
+    }
+
+    pub fn sync_linked_model(
+        &self,
+        project_id: &str,
+        actor: &str,
+        link_id: &str,
+        new_snapshot_tag: &str,
+        now_s: u64,
+    ) -> Result<LinkedModelRef, WorkshareError> {
+        self.sync_linked_model_scoped(project_id, actor, link_id, new_snapshot_tag, now_s, |_| Ok(()))
+    }
+
+    pub fn sync_linked_model_scoped<F>(
+        &self,
+        project_id: &str,
+        actor: &str,
+        link_id: &str,
+        new_snapshot_tag: &str,
+        now_s: u64,
+        check_source_scope: F,
+    ) -> Result<LinkedModelRef, WorkshareError>
+    where
+        F: FnOnce(&str) -> Result<(), WorkshareError>,
+    {
+        let mut conn = self.connect()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| WorkshareError::Persistence(format!("begin immediate failed: {e}")))?;
+        let (host, version) = Self::load_project_in_tx(&tx, project_id)?;
+        // Enforce host RBAC before checking link_id or loading source project.
+        host.require_role(actor, Role::can_edit, "sync linked model")?;
+        let source_id = host
+            .linked_models
+            .get(link_id)
+            .ok_or_else(|| WorkshareError::NotFound(format!("linked model `{link_id}` not found")))?
+            .source_project_id
+            .clone();
+        check_source_scope(&source_id)?;
+        let (source_proj, _) = Self::load_project_in_tx(&tx, &source_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(host);
+        hub.import_project(source_proj);
+        let link = hub.sync_linked_model(project_id, actor, link_id, new_snapshot_tag, now_s)?;
+        let detail = format!("id={} tag={}", link.id, link.source_snapshot_tag);
+        let updated = hub.export_project(project_id)?;
+        let updated_json = serde_json::to_string(updated).map_err(|e| WorkshareError::Persistence(e.to_string()))?;
+        let affected = tx
+            .execute(
+                "UPDATE projects SET version = ?1, payload_json = ?2, updated_at_s = ?3 WHERE project_id = ?4 AND version = ?5",
+                params![version + 1, &updated_json, now_s as i64, project_id, version],
+            )
+            .map_err(|e| WorkshareError::Persistence(format!("update project failed: {e}")))?;
+        if affected != 1 {
+            return Err(WorkshareError::Persistence("optimistic version conflict".to_string()));
+        }
+        tx.execute(
+            "INSERT INTO audit_events(project_id, actor, event_type, detail, created_at_s) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![project_id, actor, "model_link_synced", &detail, now_s as i64],
+        )
+        .map_err(|e| WorkshareError::Persistence(format!("insert audit failed: {e}")))?;
+        tx.commit().map_err(|e| WorkshareError::Persistence(format!("commit failed: {e}")))?;
+        Ok(link)
+    }
+
+    pub fn unlink_model(&self, project_id: &str, actor: &str, link_id: &str, now_s: u64) -> Result<(), WorkshareError> {
+        self.mutate_project(project_id, actor, "model_unlinked", now_s, |hub| {
+            hub.unlink_model(project_id, actor, link_id, now_s)?;
+            Ok(((), format!("id={link_id}")))
+        })
+    }
+
+    pub fn list_linked_models(&self, project_id: &str, actor: &str) -> Result<Vec<LinkedModelRef>, WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        hub.list_linked_models(project_id, actor)
+    }
+
+    pub fn run_federated_clash_check(
+        &self,
+        project_id: &str,
+        actor: &str,
+        link_id: &str,
+        host_workset: Option<&str>,
+        tolerance_m: f64,
+    ) -> Result<Vec<ClashFinding>, WorkshareError> {
+        self.run_federated_clash_check_scoped(project_id, actor, link_id, host_workset, tolerance_m, |_| Ok(()))
+    }
+
+    pub fn run_federated_clash_check_scoped<F>(
+        &self,
+        project_id: &str,
+        actor: &str,
+        link_id: &str,
+        host_workset: Option<&str>,
+        tolerance_m: f64,
+        check_source_scope: F,
+    ) -> Result<Vec<ClashFinding>, WorkshareError>
+    where
+        F: FnOnce(&str) -> Result<(), WorkshareError>,
+    {
+        let mut conn = self.connect()?;
+        let tx = conn.transaction().map_err(|e| WorkshareError::Persistence(format!("begin read tx failed: {e}")))?;
+        let (host, _) = Self::load_project_in_tx(&tx, project_id)?;
+        // Enforce host RBAC before checking link_id or loading source project.
+        host.require_role(actor, Role::can_read_live, "run federated clash check")?;
+        let source_id = host
+            .linked_models
+            .get(link_id)
+            .ok_or_else(|| WorkshareError::NotFound(format!("linked model `{link_id}` not found")))?
+            .source_project_id
+            .clone();
+        check_source_scope(&source_id)?;
+        let (source, _) = Self::load_project_in_tx(&tx, &source_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(host);
+        hub.import_project(source);
+        hub.run_federated_clash_check(project_id, actor, link_id, host_workset, tolerance_m)
+    }
+
+    pub fn verify_audit_chain(&self, project_id: &str, actor: &str) -> Result<AuditChainReport, WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        hub.verify_audit_chain(project_id, actor)
+    }
+
+    pub fn list_audit_chain(&self, project_id: &str, actor: &str, limit: usize) -> Result<Vec<AuditChainEntry>, WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        hub.list_audit_chain(project_id, actor, limit)
+    }
+
+    pub fn create_webhook(
+        &self,
+        project_id: &str,
+        actor: &str,
+        input: CreateWebhookInput,
+        now_s: u64,
+    ) -> Result<WebhookSubscription, WorkshareError> {
+        self.mutate_project(project_id, actor, "webhook_created", now_s, |hub| {
+            let sub = hub.create_webhook(project_id, actor, input, now_s)?;
+            let detail = format!("id={}", sub.id);
+            Ok((sub, detail))
+        })
+    }
+
+    pub fn list_webhooks(&self, project_id: &str, actor: &str) -> Result<Vec<WebhookSubscription>, WorkshareError> {
+        let project = self.load_project(project_id)?;
+        let mut hub = CentralHub::new_in_memory();
+        hub.import_project(project);
+        hub.list_webhooks(project_id, actor)
+    }
+
+    pub fn delete_webhook(&self, project_id: &str, actor: &str, webhook_id: &str, now_s: u64) -> Result<(), WorkshareError> {
+        self.mutate_project(project_id, actor, "webhook_deleted", now_s, |hub| {
+            hub.delete_webhook(project_id, actor, webhook_id, now_s)?;
+            Ok(((), format!("id={webhook_id}")))
+        })
     }
 }

@@ -13,6 +13,7 @@ pub mod auth;
 pub mod blob_store;
 pub mod client;
 pub mod phase4;
+pub mod phase5;
 pub mod server;
 pub mod sqlite_store;
 
@@ -221,6 +222,14 @@ pub struct HostedProject {
     #[serde(default)]
     pub design_packages: BTreeMap<String, phase4::DesignPackage>,
     #[serde(default)]
+    pub artifacts: BTreeMap<String, phase5::ModelArtifact>,
+    #[serde(default)]
+    pub linked_models: BTreeMap<String, phase5::LinkedModelRef>,
+    #[serde(default)]
+    pub audit_chain: Vec<phase5::AuditChainEntry>,
+    #[serde(default)]
+    pub webhooks: BTreeMap<String, phase5::WebhookSubscription>,
+    #[serde(default)]
     pub next_seq: u64,
 }
 
@@ -383,6 +392,10 @@ impl CentralHub {
             borrow_requests: BTreeMap::new(),
             issues: BTreeMap::new(),
             design_packages: BTreeMap::new(),
+            artifacts: BTreeMap::new(),
+            linked_models: BTreeMap::new(),
+            audit_chain: Vec::new(),
+            webhooks: BTreeMap::new(),
             next_seq: 0,
         };
         self.projects.insert(id.clone(), project);
@@ -2321,5 +2334,486 @@ mod tests {
             assert_ne!(next_issue.id, issues[0].id);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase5_artifacts_linked_models_audit_chain_and_webhooks_unit_and_adversarial() {
+        use crate::phase5::{
+            ArtifactKind, AttachArtifactInput, CreateWebhookInput, LinkModelInput, sign_webhook_payload, validate_artifact_bytes,
+            validate_webhook_url, verify_webhook_signature,
+        };
+
+        // 1. Magic-byte validation (valid + adversarial mismatch + empty).
+        let rvt_bytes = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0x00, 0x01];
+        let ifc_bytes = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n";
+        let bcf_bytes = b"PK\x03\x04dummy-bcf-zip";
+        let pdf_bytes = b"%PDF-1.7\n%EOF\n";
+        let bimc_bytes = b"{\"schema\":\"bimcraft-v1\"}";
+        assert!(validate_artifact_bytes(ArtifactKind::Rvt, &rvt_bytes).is_ok());
+        assert!(validate_artifact_bytes(ArtifactKind::Rfa, &rvt_bytes).is_ok());
+        assert!(validate_artifact_bytes(ArtifactKind::Ifc, ifc_bytes).is_ok());
+        assert!(validate_artifact_bytes(ArtifactKind::Bcf, bcf_bytes).is_ok());
+        assert!(validate_artifact_bytes(ArtifactKind::Pdf, pdf_bytes).is_ok());
+        assert!(validate_artifact_bytes(ArtifactKind::Bimc, bimc_bytes).is_ok());
+        assert!(matches!(validate_artifact_bytes(ArtifactKind::Rvt, b"NOT_OLE2"), Err(WorkshareError::InvalidInput(_))));
+        assert!(matches!(validate_artifact_bytes(ArtifactKind::Pdf, b"<html>"), Err(WorkshareError::InvalidInput(_))));
+        assert!(matches!(validate_artifact_bytes(ArtifactKind::Ifc, b"hello"), Err(WorkshareError::InvalidInput(_))));
+        assert!(matches!(validate_artifact_bytes(ArtifactKind::Bcf, b"notzip"), Err(WorkshareError::InvalidInput(_))));
+        assert!(matches!(validate_artifact_bytes(ArtifactKind::Bimc, b""), Err(WorkshareError::InvalidInput(_))));
+
+        // 2. Setup two projects (arch host + mep source) and verify artifacts, RBAC, and Viewer visibility.
+        let mut hub = CentralHub::new_in_memory();
+        hub.create_project("arch", "Arch Tower", "admin", 100).unwrap();
+        hub.create_project("mep", "MEP Systems", "admin", 100).unwrap();
+        hub.set_member_role("arch", "admin", "editor", Role::Editor).unwrap();
+        hub.set_member_role("arch", "admin", "viewer", Role::Viewer).unwrap();
+        hub.set_member_role("mep", "admin", "editor", Role::Editor).unwrap();
+
+        // Populate arch element at [0,0,0]..[4,4,3] and publish S1.
+        hub.borrow_workset("arch", "editor", "Architecture", 102, 600).unwrap();
+        let mut arch_props = BTreeMap::new();
+        arch_props.insert("bbox_min".into(), serde_json::json!([0.0, 0.0, 0.0]));
+        arch_props.insert("bbox_max".into(), serde_json::json!([4.0, 4.0, 3.0]));
+        hub.sync_delta(
+            "arch",
+            "editor",
+            0,
+            "Add arch wall",
+            vec![DeltaOp::Upsert { id: "W-1".into(), workset: "Architecture".into(), category: "Walls".into(), properties: arch_props }],
+            &BTreeMap::new(),
+            103,
+        )
+        .unwrap();
+        hub.publish_snapshot("arch", "admin", "S1", "Arch DD", 104).unwrap();
+
+        // Attach unpublished artifact + published-snapshot artifact; Viewer sees only published one.
+        let sha_a = crate::blob_store::sha256_hex(&rvt_bytes);
+        let sha_b = crate::blob_store::sha256_hex(ifc_bytes);
+        // Reject path traversal filename.
+        assert!(matches!(
+            hub.attach_artifact(
+                "arch",
+                "editor",
+                AttachArtifactInput { name: "../evil.rvt".into(), kind: ArtifactKind::Rvt, snapshot_tag: None, package_id: None },
+                sha_a.clone(),
+                rvt_bytes.len(),
+                105,
+            ),
+            Err(WorkshareError::InvalidInput(_))
+        ));
+        // Reject Viewer attaching artifact.
+        assert!(matches!(
+            hub.attach_artifact(
+                "arch",
+                "viewer",
+                AttachArtifactInput { name: "x.rvt".into(), kind: ArtifactKind::Rvt, snapshot_tag: Some("S1".into()), package_id: None },
+                sha_a.clone(),
+                rvt_bytes.len(),
+                105,
+            ),
+            Err(WorkshareError::Unauthorized { .. })
+        ));
+        let art_live = hub
+            .attach_artifact(
+                "arch",
+                "editor",
+                AttachArtifactInput { name: "wip.rvt".into(), kind: ArtifactKind::Rvt, snapshot_tag: None, package_id: None },
+                sha_a,
+                rvt_bytes.len(),
+                106,
+            )
+            .unwrap();
+        let art_pub = hub
+            .attach_artifact(
+                "arch",
+                "editor",
+                AttachArtifactInput { name: "dd.ifc".into(), kind: ArtifactKind::Ifc, snapshot_tag: Some("S1".into()), package_id: None },
+                sha_b,
+                ifc_bytes.len(),
+                107,
+            )
+            .unwrap();
+        assert_eq!(hub.list_artifacts("arch", "editor", None).unwrap().len(), 2);
+        let viewer_list = hub.list_artifacts("arch", "viewer", None).unwrap();
+        assert_eq!(viewer_list.len(), 1);
+        assert_eq!(viewer_list[0].id, art_pub.id);
+        assert!(matches!(hub.get_artifact("arch", "viewer", &art_live.id), Err(WorkshareError::Unauthorized { .. })));
+
+        // 3. Cross-project linked models + 3D rotated/translated federated clash check.
+        // Put MEP duct at [0,0,0]..[1,1,1] in local MEP coords; after +90 deg Z rotation + [2,2,1] offset,
+        // it sits at [1,2,1]..[2,3,2], which intersects arch wall W-1 [0,0,0]..[4,4,3]!
+        hub.borrow_workset("mep", "editor", "MEP", 108, 600).unwrap();
+        let mut mep_props = BTreeMap::new();
+        mep_props.insert("bbox_min".into(), serde_json::json!([0.0, 0.0, 0.0]));
+        mep_props.insert("bbox_max".into(), serde_json::json!([1.0, 1.0, 1.0]));
+        hub.sync_delta(
+            "mep",
+            "editor",
+            0,
+            "Add MEP duct",
+            vec![DeltaOp::Upsert { id: "D-1".into(), workset: "MEP".into(), category: "Ducts".into(), properties: mep_props }],
+            &BTreeMap::new(),
+            109,
+        )
+        .unwrap();
+        hub.publish_snapshot("mep", "admin", "MEP-1", "MEP Base", 110).unwrap();
+
+        // Self-link rejected.
+        assert!(matches!(
+            hub.link_model(
+                "arch",
+                "editor",
+                LinkModelInput {
+                    source_project_id: "arch".into(),
+                    source_snapshot_tag: "S1".into(),
+                    discipline: "Arch".into(),
+                    offset_m: [0.0, 0.0, 0.0],
+                    rotation_deg: 0.0,
+                },
+                111,
+            ),
+            Err(WorkshareError::InvalidInput(_))
+        ));
+        // Non-member of source project rejected.
+        hub.set_member_role("arch", "admin", "arch_only", Role::Editor).unwrap();
+        assert!(matches!(
+            hub.link_model(
+                "arch",
+                "arch_only",
+                LinkModelInput {
+                    source_project_id: "mep".into(),
+                    source_snapshot_tag: "MEP-1".into(),
+                    discipline: "MEP".into(),
+                    offset_m: [0.0, 0.0, 0.0],
+                    rotation_deg: 0.0,
+                },
+                112,
+            ),
+            Err(WorkshareError::Unauthorized { .. })
+        ));
+        let link = hub
+            .link_model(
+                "arch",
+                "editor",
+                LinkModelInput {
+                    source_project_id: "mep".into(),
+                    source_snapshot_tag: "MEP-1".into(),
+                    discipline: "MEP".into(),
+                    offset_m: [2.0, 2.0, 1.0],
+                    rotation_deg: 90.0,
+                },
+                113,
+            )
+            .unwrap();
+        let clashes = hub.run_federated_clash_check("arch", "editor", &link.id, Some("Architecture"), 0.0).unwrap();
+        assert_eq!(clashes.len(), 1);
+        assert_eq!(clashes[0].element_a, "W-1");
+        assert_eq!(clashes[0].element_b, "link:mep:D-1");
+        assert!((clashes[0].overlap_volume_m3 - 1.0).abs() < 1e-6);
+
+        // Publish MEP-2 moved far away ([50,50,0]..[51,51,1]), sync link, verify 0 clashes.
+        let mut mep_far = BTreeMap::new();
+        mep_far.insert("bbox_min".into(), serde_json::json!([50.0, 50.0, 0.0]));
+        mep_far.insert("bbox_max".into(), serde_json::json!([51.0, 51.0, 1.0]));
+        hub.sync_delta(
+            "mep",
+            "editor",
+            1,
+            "Move duct",
+            vec![DeltaOp::Upsert { id: "D-1".into(), workset: "MEP".into(), category: "Ducts".into(), properties: mep_far }],
+            &BTreeMap::new(),
+            114,
+        )
+        .unwrap();
+        hub.publish_snapshot("mep", "admin", "MEP-2", "MEP Shifted", 115).unwrap();
+        let synced = hub.sync_linked_model("arch", "editor", &link.id, "MEP-2", 116).unwrap();
+        assert_eq!(synced.source_snapshot_tag, "MEP-2");
+        assert!(hub.run_federated_clash_check("arch", "editor", &link.id, None, 0.0).unwrap().is_empty());
+
+        // 4. SSRF-safe webhook URL validation, Admin-only RBAC, and HMAC-SHA256 signing.
+        assert!(validate_webhook_url("https://hooks.example.com/bim", false).is_ok());
+        assert!(validate_webhook_url("http://127.0.0.1:9000/hook", false).is_err());
+        assert!(validate_webhook_url("http://127.0.0.1:9000/hook", true).is_ok());
+        assert!(validate_webhook_url("https://169.254.169.254/latest/meta-data", false).is_err());
+        assert!(validate_webhook_url("https://10.0.0.5/hook", false).is_err());
+        assert!(validate_webhook_url("https://192.168.1.10/hook", false).is_err());
+        assert!(validate_webhook_url("https://user:pass@hooks.example.com/hook", false).is_err());
+        assert!(validate_webhook_url("https://service.internal/hook", false).is_err());
+        // Trailing-dot, non-canonical IPv4, IPv6 transition, backslash, and invalid port SSRF blocks.
+        assert!(validate_webhook_url("https://127.0.0.1./hook", false).is_err());
+        assert!(validate_webhook_url("https://169.254.169.254./latest", false).is_err());
+        assert!(validate_webhook_url("https://localhost./hook", false).is_err());
+        assert!(validate_webhook_url("https://0177.0.0.1/hook", false).is_err());
+        assert!(validate_webhook_url("https://0x7f.0.0.1/hook", false).is_err());
+        assert!(validate_webhook_url("https://127.1/hook", false).is_err());
+        assert!(validate_webhook_url("https://[::127.0.0.1]/hook", false).is_err());
+        assert!(validate_webhook_url("https://[64:ff9b::127.0.0.1]/hook", false).is_err());
+        assert!(validate_webhook_url("https://[2002:7f00:1::]/hook", false).is_err());
+        assert!(validate_webhook_url("https://0.1.2.3/hook", false).is_err());
+        assert!(validate_webhook_url("https://192.0.0.1/hook", false).is_err());
+        assert!(validate_webhook_url("https://198.18.0.1/hook", false).is_err());
+        assert!(validate_webhook_url("https://hooks.example.com:99999/hook", false).is_err());
+        assert!(validate_webhook_url("https://hooks.example.com\\@127.0.0.1/hook", false).is_err());
+
+        // Link offset bounds / NaN validation.
+        assert!(
+            hub.link_model(
+                "arch",
+                "editor",
+                LinkModelInput {
+                    source_project_id: "mep".into(),
+                    source_snapshot_tag: "MEP-2".into(),
+                    discipline: "MEP-Bad".into(),
+                    offset_m: [f64::NAN, 0.0, 0.0],
+                    rotation_deg: 0.0,
+                },
+                116,
+            )
+            .is_err()
+        );
+        assert!(
+            hub.link_model(
+                "arch",
+                "editor",
+                LinkModelInput {
+                    source_project_id: "mep".into(),
+                    source_snapshot_tag: "MEP-2".into(),
+                    discipline: "MEP-Far".into(),
+                    offset_m: [2.0e7, 0.0, 0.0],
+                    rotation_deg: 0.0,
+                },
+                116,
+            )
+            .is_err()
+        );
+
+        let webhook_secret = "whsec_super_secret_signing_key_32_bytes";
+        // Editor cannot create webhook (Admin only).
+        assert!(matches!(
+            hub.create_webhook(
+                "arch",
+                "editor",
+                CreateWebhookInput {
+                    url: "https://hooks.example.com/bim".into(),
+                    events: vec!["publish_snapshot".into()],
+                    secret: webhook_secret.into(),
+                    allow_loopback_http: false,
+                },
+                117,
+            ),
+            Err(WorkshareError::Unauthorized { .. })
+        ));
+        let wh = hub
+            .create_webhook(
+                "arch",
+                "admin",
+                CreateWebhookInput {
+                    url: "https://hooks.example.com/bim".into(),
+                    events: vec!["publish_snapshot".into(), "artifact_attached".into()],
+                    secret: webhook_secret.into(),
+                    allow_loopback_http: false,
+                },
+                118,
+            )
+            .unwrap();
+        assert_eq!(wh.secret_sha256, crate::blob_store::sha256_hex(webhook_secret.as_bytes()));
+        let sig = sign_webhook_payload(webhook_secret, 1_700_000_000, b"{\"event\":\"publish_snapshot\"}");
+        assert!(verify_webhook_signature(webhook_secret, &sig, b"{\"event\":\"publish_snapshot\"}", 1_700_000_010, 300));
+        assert!(!verify_webhook_signature(webhook_secret, &sig, b"{\"event\":\"tampered\"}", 1_700_000_010, 300));
+        assert!(!verify_webhook_signature("wrong-secret-at-least-16-chars", &sig, b"{\"event\":\"publish_snapshot\"}", 1_700_000_010, 300));
+        assert!(!verify_webhook_signature(webhook_secret, &sig, b"{\"event\":\"publish_snapshot\"}", 1_700_000_999, 300));
+
+        // 5. Tamper-evident SHA-256 hash-chained audit log verification, recent-tail listing & tamper detection.
+        let report = hub.verify_audit_chain("arch", "admin").unwrap();
+        assert!(report.valid);
+        assert!(report.entry_count >= 5);
+        assert!(!report.head_hash.is_empty());
+
+        let tail = hub.list_audit_chain("arch", "admin", 2).unwrap();
+        assert_eq!(tail.len(), 2);
+        assert_eq!(tail[0].seq, (report.entry_count - 1) as u64);
+        assert_eq!(tail[1].seq, report.entry_count as u64);
+
+        // Fail-closed federated clash check when source snapshot SHA-256 diverges from linked SHA-256.
+        let mut mep_tampered = hub.export_project("mep").unwrap().clone();
+        mep_tampered.snapshots.get_mut("MEP-2").unwrap().sha256 = "0".repeat(64);
+        hub.import_project(mep_tampered);
+        assert!(matches!(hub.run_federated_clash_check("arch", "editor", &link.id, None, 0.0), Err(WorkshareError::Persistence(_))));
+
+        // Tamper one entry directly and verify fail-closed detection.
+        let mut proj = hub.export_project("arch").unwrap().clone();
+        proj.audit_chain[1].detail = "TAMPERED".into();
+        hub.import_project(proj);
+        let bad_report = hub.verify_audit_chain("arch", "admin").unwrap();
+        assert!(!bad_report.valid);
+        assert_eq!(bad_report.first_broken_seq, Some(2));
+    }
+
+    #[tokio::test]
+    async fn phase5_http_client_artifacts_links_audit_chain_and_webhooks_e2e() {
+        use crate::auth::AuthConfig;
+        use crate::blob_store::SnapshotBlobStore;
+        use crate::client::WorkshareClient;
+        use crate::phase5::{ArtifactKind, CreateWebhookInput, LinkModelInput};
+        use crate::server::{WorkshareServerState, build_router};
+        use crate::sqlite_store::SqliteWorkshareStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("workshare.db");
+        let blob_dir = dir.path().join("blobs");
+        let store = SqliteWorkshareStore::open(&db_path).unwrap();
+        let blobs = SnapshotBlobStore::open(&blob_dir).unwrap();
+        let auth = AuthConfig::new("phase5-e2e-jwt-secret-32-bytes-ok!").unwrap();
+
+        let state = WorkshareServerState::with_blob_store(store, auth.clone(), blobs);
+        let router = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let admin_tok = auth.issue_jwt("admin", 3600, now, None).unwrap();
+        let viewer_tok = auth.issue_jwt("viewer", 3600, now, None).unwrap();
+        let base_url = format!("http://{addr}");
+        let admin = WorkshareClient::new(&base_url, &admin_tok).unwrap();
+        let viewer = WorkshareClient::new(&base_url, &viewer_tok).unwrap();
+
+        // Create two projects, add elements, publish snapshots.
+        admin.create_project("p5-arch", "Arch", &["Architecture"]).await.unwrap();
+        admin.create_project("p5-mep", "MEP", &["MEP"]).await.unwrap();
+        admin.set_member_role("p5-arch", "viewer", Role::Viewer).await.unwrap();
+
+        admin.borrow_workset("p5-arch", "Architecture", 600).await.unwrap();
+        let mut p_arch = BTreeMap::new();
+        p_arch.insert("bbox_min".into(), serde_json::json!([0.0, 0.0, 0.0]));
+        p_arch.insert("bbox_max".into(), serde_json::json!([3.0, 3.0, 3.0]));
+        admin
+            .sync_delta(
+                "p5-arch",
+                0,
+                vec![DeltaOp::Upsert { id: "W-1".into(), workset: "Architecture".into(), category: "Walls".into(), properties: p_arch }],
+                BTreeMap::new(),
+                "Wall",
+            )
+            .await
+            .unwrap();
+        admin.publish_snapshot("p5-arch", "R1", "Arch R1").await.unwrap();
+
+        admin.borrow_workset("p5-mep", "MEP", 600).await.unwrap();
+        let mut p_mep = BTreeMap::new();
+        p_mep.insert("bbox_min".into(), serde_json::json!([1.0, 1.0, 1.0]));
+        p_mep.insert("bbox_max".into(), serde_json::json!([2.0, 2.0, 2.0]));
+        admin
+            .sync_delta(
+                "p5-mep",
+                0,
+                vec![DeltaOp::Upsert { id: "P-1".into(), workset: "MEP".into(), category: "Pipes".into(), properties: p_mep }],
+                BTreeMap::new(),
+                "Pipe",
+            )
+            .await
+            .unwrap();
+        admin.publish_snapshot("p5-mep", "M1", "MEP M1").await.unwrap();
+
+        // Artifact upload + download + Viewer RBAC rejection on upload.
+        let rvt_payload = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0xDE, 0xAD, 0xBE, 0xEF];
+        assert!(matches!(
+            viewer.attach_artifact("p5-arch", "nope.rvt", ArtifactKind::Rvt, &rvt_payload, Some("R1"), None).await,
+            Err(WorkshareError::Unauthorized { .. })
+        ));
+        let art = admin.attach_artifact("p5-arch", "tower-r1.rvt", ArtifactKind::Rvt, &rvt_payload, Some("R1"), None).await.unwrap();
+        assert_eq!(admin.list_artifacts("p5-arch", Some("R1")).await.unwrap().len(), 1);
+        let downloaded = viewer.download_artifact("p5-arch", &art.id).await.unwrap();
+        assert_eq!(downloaded, rvt_payload);
+
+        // > 4 MiB artifact upload + download over HTTP proves per-route 46 MiB body cap works.
+        let mut large_rvt = vec![0u8; 5 * 1024 * 1024];
+        large_rvt[..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+        let large_art = admin.attach_artifact("p5-arch", "tower-large.rvt", ArtifactKind::Rvt, &large_rvt, Some("R1"), None).await.unwrap();
+        let large_dl = viewer.download_artifact("p5-arch", &large_art.id).await.unwrap();
+        assert_eq!(large_dl.len(), large_rvt.len());
+
+        // Project-scoped token (only p5-arch) must be rejected on cross-project link/sync/federated clash.
+        let scoped_tok = auth.issue_jwt("admin", 3600, now, Some(vec!["p5-arch".to_string()])).unwrap();
+        let scoped_client = WorkshareClient::new(&base_url, &scoped_tok).unwrap();
+        assert!(matches!(
+            scoped_client
+                .link_model(
+                    "p5-arch",
+                    &LinkModelInput {
+                        source_project_id: "p5-mep".into(),
+                        source_snapshot_tag: "M1".into(),
+                        discipline: "MEP-Scoped".into(),
+                        offset_m: [0.0, 0.0, 0.0],
+                        rotation_deg: 0.0,
+                    },
+                )
+                .await,
+            Err(WorkshareError::Unauthorized { .. })
+        ));
+
+        // Link MEP model and run federated clash check.
+        let link = admin
+            .link_model(
+                "p5-arch",
+                &LinkModelInput {
+                    source_project_id: "p5-mep".into(),
+                    source_snapshot_tag: "M1".into(),
+                    discipline: "MEP".into(),
+                    offset_m: [0.0, 0.0, 0.0],
+                    rotation_deg: 0.0,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(admin.list_linked_models("p5-arch").await.unwrap().len(), 1);
+        assert!(matches!(scoped_client.sync_linked_model("p5-arch", &link.id, "M1").await, Err(WorkshareError::Unauthorized { .. })));
+        assert!(matches!(
+            scoped_client.run_federated_clash_check("p5-arch", &link.id, Some("Architecture"), 0.0).await,
+            Err(WorkshareError::Unauthorized { .. })
+        ));
+        let clashes = admin.run_federated_clash_check("p5-arch", &link.id, Some("Architecture"), 0.0).await.unwrap();
+        assert_eq!(clashes.len(), 1);
+
+        // Webhook CRUD (keep one webhook active to test SQLite persistence across reopen).
+        let wh = admin
+            .create_webhook(
+                "p5-arch",
+                &CreateWebhookInput {
+                    url: "https://hooks.example.com/revcraft".into(),
+                    events: vec!["artifact_attached".into()],
+                    secret: "whsec_http_e2e_signing_secret_32_bytes".into(),
+                    allow_loopback_http: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(admin.list_webhooks("p5-arch").await.unwrap().len(), 1);
+
+        // Audit chain verification over HTTP (2 artifacts + 1 link + 1 webhook = 4 entries).
+        let report = admin.verify_audit_chain("p5-arch").await.unwrap();
+        assert!(report.valid);
+        assert_eq!(report.entry_count, 4);
+        assert!(!admin.list_audit_chain("p5-arch", 20).await.unwrap().is_empty());
+
+        srv.abort();
+
+        // SQLite drop + reopen persistence verification for Phase 5 state.
+        let reopened = SqliteWorkshareStore::open(&db_path).unwrap();
+        assert_eq!(reopened.list_artifacts("p5-arch", "admin", Some("R1")).unwrap().len(), 2);
+        assert_eq!(reopened.list_linked_models("p5-arch", "admin").unwrap().len(), 1);
+        assert_eq!(reopened.list_webhooks("p5-arch", "admin").unwrap().len(), 1);
+        let reopened_report = reopened.verify_audit_chain("p5-arch", "admin").unwrap();
+        assert!(reopened_report.valid);
+        assert_eq!(reopened_report.entry_count, report.entry_count);
+        assert_eq!(reopened_report.head_hash, report.head_hash);
+
+        // Verify unlink & webhook delete still succeed after reopen.
+        reopened.unlink_model("p5-arch", "admin", &link.id, now + 10).unwrap();
+        assert!(reopened.list_linked_models("p5-arch", "admin").unwrap().is_empty());
+        reopened.delete_webhook("p5-arch", "admin", &wh.id, now + 11).unwrap();
+        assert!(reopened.list_webhooks("p5-arch", "admin").unwrap().is_empty());
     }
 }

@@ -9,6 +9,10 @@ description = "Private, self-hostable cloud worksharing engine, sync client, sna
 name = "revcraft-cloud-server"
 path = "src/bin/revcraft_cloud_server.rs"
 
+[[bin]]
+name = "revcraft-cloud"
+path = "src/bin/revcraft_cloud.rs"
+
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"

@@ -8,6 +8,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use futures_util::StreamExt;
 use http::{Method, Request, StatusCode, Uri};
 use http_body_util::{BodyExt, Full, Limited};
@@ -25,6 +27,9 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use crate::blob_store::{is_valid_sha256_hex, sha256_hex};
 use crate::phase4::{
     BorrowRequest, ClashFinding, CoordinationIssue, CreateIssueInput, DeltaSyncPacket, DesignPackage, IssueComment, IssueStatus,
+};
+use crate::phase5::{
+    ArtifactKind, AuditChainEntry, AuditChainReport, CreateWebhookInput, LinkModelInput, LinkedModelRef, ModelArtifact, WebhookSubscription,
 };
 use crate::server::WorkshareEvent;
 use crate::{
@@ -416,6 +421,117 @@ impl WorkshareClient {
     pub async fn list_design_packages(&self, project_id: &str) -> Result<Vec<DesignPackage>, WorkshareError> {
         let path = format!("/v1/projects/{}/packages", pct_encode_segment(project_id));
         self.request_json::<serde_json::Value, _>(Method::GET, &path, None, true).await
+    }
+
+    // ---- Phase 5: Native Artifacts, Linked Models, Hash-Chained Audit & Webhooks ----
+
+    pub async fn attach_artifact(
+        &self,
+        project_id: &str,
+        name: &str,
+        kind: ArtifactKind,
+        data: &[u8],
+        snapshot_tag: Option<&str>,
+        package_id: Option<&str>,
+    ) -> Result<ModelArtifact, WorkshareError> {
+        let req = serde_json::json!({
+            "name": name,
+            "kind": kind,
+            "snapshot_tag": snapshot_tag,
+            "package_id": package_id,
+            "data_base64": BASE64_STD.encode(data),
+        });
+        let path = format!("/v1/projects/{}/artifacts", pct_encode_segment(project_id));
+        self.request_json(Method::POST, &path, Some(&req), true).await
+    }
+
+    pub async fn list_artifacts(&self, project_id: &str, snapshot_tag: Option<&str>) -> Result<Vec<ModelArtifact>, WorkshareError> {
+        let path = match snapshot_tag {
+            Some(tag) => format!("/v1/projects/{}/artifacts?snapshot_tag={}", pct_encode_segment(project_id), pct_encode_segment(tag)),
+            None => format!("/v1/projects/{}/artifacts", pct_encode_segment(project_id)),
+        };
+        self.request_json::<serde_json::Value, _>(Method::GET, &path, None, true).await
+    }
+
+    pub async fn download_artifact(&self, project_id: &str, artifact_id: &str) -> Result<Vec<u8>, WorkshareError> {
+        let path = format!("/v1/projects/{}/artifacts/{}/download", pct_encode_segment(project_id), pct_encode_segment(artifact_id));
+        let (status, headers, bytes) = self.send_raw(Method::GET, &path, None, true).await?;
+        if !status.is_success() {
+            return Err(map_http_error(status, &bytes));
+        }
+        if let Some(expected_hdr) = headers.get("x-revcraft-artifact-sha256").and_then(|v| v.to_str().ok()) {
+            if !is_valid_sha256_hex(expected_hdr) {
+                return Err(WorkshareError::Persistence(format!("server returned invalid artifact sha256 header: {expected_hdr}")));
+            }
+            let actual = sha256_hex(&bytes);
+            if actual != expected_hdr {
+                return Err(WorkshareError::Persistence(format!(
+                    "artifact digest mismatch for {artifact_id}: expected {expected_hdr}, got {actual}"
+                )));
+            }
+        }
+        Ok(bytes)
+    }
+
+    pub async fn link_model(&self, project_id: &str, input: &LinkModelInput) -> Result<LinkedModelRef, WorkshareError> {
+        let path = format!("/v1/projects/{}/links", pct_encode_segment(project_id));
+        self.request_json(Method::POST, &path, Some(input), true).await
+    }
+
+    pub async fn list_linked_models(&self, project_id: &str) -> Result<Vec<LinkedModelRef>, WorkshareError> {
+        let path = format!("/v1/projects/{}/links", pct_encode_segment(project_id));
+        self.request_json::<serde_json::Value, _>(Method::GET, &path, None, true).await
+    }
+
+    pub async fn sync_linked_model(&self, project_id: &str, link_id: &str, snapshot_tag: &str) -> Result<LinkedModelRef, WorkshareError> {
+        let req = serde_json::json!({ "snapshot_tag": snapshot_tag });
+        let path = format!("/v1/projects/{}/links/{}/sync", pct_encode_segment(project_id), pct_encode_segment(link_id));
+        self.request_json(Method::POST, &path, Some(&req), true).await
+    }
+
+    pub async fn unlink_model(&self, project_id: &str, link_id: &str) -> Result<(), WorkshareError> {
+        let path = format!("/v1/projects/{}/links/{}", pct_encode_segment(project_id), pct_encode_segment(link_id));
+        self.request_empty::<serde_json::Value>(Method::DELETE, &path, None).await
+    }
+
+    pub async fn run_federated_clash_check(
+        &self,
+        project_id: &str,
+        link_id: &str,
+        host_workset: Option<&str>,
+        tolerance_m: f64,
+    ) -> Result<Vec<ClashFinding>, WorkshareError> {
+        let req = serde_json::json!({
+            "host_workset": host_workset,
+            "tolerance_m": tolerance_m,
+        });
+        let path = format!("/v1/projects/{}/links/{}/clash-check", pct_encode_segment(project_id), pct_encode_segment(link_id));
+        self.request_json(Method::POST, &path, Some(&req), true).await
+    }
+
+    pub async fn verify_audit_chain(&self, project_id: &str) -> Result<AuditChainReport, WorkshareError> {
+        let path = format!("/v1/projects/{}/audit/verify", pct_encode_segment(project_id));
+        self.request_json::<serde_json::Value, _>(Method::GET, &path, None, true).await
+    }
+
+    pub async fn list_audit_chain(&self, project_id: &str, limit: usize) -> Result<Vec<AuditChainEntry>, WorkshareError> {
+        let path = format!("/v1/projects/{}/audit-chain?limit={limit}", pct_encode_segment(project_id));
+        self.request_json::<serde_json::Value, _>(Method::GET, &path, None, true).await
+    }
+
+    pub async fn create_webhook(&self, project_id: &str, input: &CreateWebhookInput) -> Result<WebhookSubscription, WorkshareError> {
+        let path = format!("/v1/projects/{}/webhooks", pct_encode_segment(project_id));
+        self.request_json(Method::POST, &path, Some(input), true).await
+    }
+
+    pub async fn list_webhooks(&self, project_id: &str) -> Result<Vec<WebhookSubscription>, WorkshareError> {
+        let path = format!("/v1/projects/{}/webhooks", pct_encode_segment(project_id));
+        self.request_json::<serde_json::Value, _>(Method::GET, &path, None, true).await
+    }
+
+    pub async fn delete_webhook(&self, project_id: &str, webhook_id: &str) -> Result<(), WorkshareError> {
+        let path = format!("/v1/projects/{}/webhooks/{}", pct_encode_segment(project_id), pct_encode_segment(webhook_id));
+        self.request_empty::<serde_json::Value>(Method::DELETE, &path, None).await
     }
 
     async fn request_json<B: Serialize, R: DeserializeOwned>(

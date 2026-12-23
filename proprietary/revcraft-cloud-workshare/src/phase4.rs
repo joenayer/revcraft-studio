@@ -38,7 +38,7 @@ fn check_clean_text(field: &str, raw: &str, max_len: usize, allow_empty: bool) -
     Ok(trimmed.to_string())
 }
 
-fn check_clean_single_line(field: &str, raw: &str, max_len: usize) -> Result<String, WorkshareError> {
+pub(crate) fn check_clean_single_line(field: &str, raw: &str, max_len: usize) -> Result<String, WorkshareError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(WorkshareError::InvalidInput(format!("{field} cannot be empty")));
@@ -82,7 +82,7 @@ fn validate_iso_date(raw: &str) -> Result<String, WorkshareError> {
     Ok(s.to_string())
 }
 
-fn next_id(project: &mut HostedProject, prefix: &str) -> String {
+pub(crate) fn next_id(project: &mut HostedProject, prefix: &str) -> String {
     project.next_seq = project.next_seq.saturating_add(1);
     format!("{prefix}-{:04}", project.next_seq)
 }
@@ -314,7 +314,7 @@ pub struct ClashFinding {
     pub issue_id: Option<String>,
 }
 
-fn extract_aabb(props: &BTreeMap<String, Value>) -> Option<([f64; 3], [f64; 3])> {
+pub(crate) fn extract_aabb(props: &BTreeMap<String, Value>) -> Option<([f64; 3], [f64; 3])> {
     let parse_vec3 = |v: &Value| -> Option<[f64; 3]> {
         let arr = v.as_array()?;
         if arr.len() != 3 {

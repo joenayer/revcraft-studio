@@ -8,8 +8,10 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
@@ -19,10 +21,17 @@ use crate::phase4::{
     BorrowRequest, ClashCheckInput, ClashFinding, CoordinationIssue, CreateIssueInput, DeltaSyncPacket, DesignPackage, IssueComment,
     IssueStatus, SharePackageInput, TransitionIssueInput,
 };
+use crate::phase5::{
+    ArtifactKind, AttachArtifactInput, AuditChainReport, CreateWebhookInput, LinkModelInput, LinkedModelRef, ModelArtifact,
+    WebhookSubscription, validate_artifact_bytes,
+};
 use crate::sqlite_store::SqliteWorkshareStore;
 use crate::{ConflictResolution, DeltaOp, RevisionEntry, Role, SyncOutcome, WorksetLease, WorkshareError};
 
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+/// Per-route JSON body cap for `/v1/projects/{project_id}/artifacts` so a 32 MiB binary
+/// base64-encoded (~42.7 MiB) plus JSON metadata fits cleanly without raising the global 4 MiB cap.
+const MAX_ARTIFACT_BODY_BYTES: usize = 46 * 1024 * 1024;
 const EVENT_BUS_CAPACITY: usize = 256;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -81,6 +90,19 @@ pub fn build_router(state: WorkshareServerState) -> Router {
         .route("/v1/projects/{project_id}/clash-check", post(run_clash_check))
         .route("/v1/projects/{project_id}/packages", get(list_design_packages).post(share_design_package))
         .route("/v1/projects/{project_id}/packages/{package_id}/consume", post(consume_design_package))
+        .route(
+            "/v1/projects/{project_id}/artifacts",
+            get(list_artifacts).post(attach_artifact).layer(DefaultBodyLimit::max(MAX_ARTIFACT_BODY_BYTES)),
+        )
+        .route("/v1/projects/{project_id}/artifacts/{artifact_id}/download", get(download_artifact))
+        .route("/v1/projects/{project_id}/links", get(list_linked_models).post(link_model))
+        .route("/v1/projects/{project_id}/links/{link_id}", delete(unlink_model))
+        .route("/v1/projects/{project_id}/links/{link_id}/sync", post(sync_linked_model))
+        .route("/v1/projects/{project_id}/links/{link_id}/clash-check", post(run_federated_clash_check))
+        .route("/v1/projects/{project_id}/audit/verify", get(verify_audit_chain))
+        .route("/v1/projects/{project_id}/audit-chain", get(list_audit_chain))
+        .route("/v1/projects/{project_id}/webhooks", get(list_webhooks).post(create_webhook))
+        .route("/v1/projects/{project_id}/webhooks/{webhook_id}", delete(delete_webhook))
         .route("/v1/projects/{project_id}/snapshots", post(publish_snapshot))
         .route("/v1/projects/{project_id}/snapshots/{tag}", get(get_snapshot))
         .route("/v1/projects/{project_id}/snapshots/{tag}/blob", get(get_snapshot_blob))
@@ -1140,4 +1162,332 @@ async fn consume_design_package(
         timestamp_s: now_s,
     });
     Ok(Json(pkg))
+}
+
+// ============================================================================
+// Phase 5 HTTP Handlers
+// ============================================================================
+
+#[derive(Deserialize)]
+struct AttachArtifactReq {
+    name: String,
+    kind: ArtifactKind,
+    #[serde(default)]
+    snapshot_tag: Option<String>,
+    #[serde(default)]
+    package_id: Option<String>,
+    data_base64: String,
+}
+
+async fn attach_artifact(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<AttachArtifactReq>,
+) -> Result<(StatusCode, Json<ModelArtifact>), ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let blobs = state
+        .blobs
+        .clone()
+        .ok_or_else(|| WorkshareError::InvalidInput("artifact storage requires SnapshotBlobStore to be enabled".to_string()))?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let actor = principal.user.clone();
+    let input = AttachArtifactInput { name: req.name, kind: req.kind, snapshot_tag: req.snapshot_tag, package_id: req.package_id };
+    let data_base64 = req.data_base64;
+    let art = tokio::task::spawn_blocking(move || {
+        // Validate RBAC, name, snapshot/package refs, and uniqueness BEFORE base64 decode & disk write.
+        store.validate_attach_artifact_preconditions(&pid, &actor, &input)?;
+        let raw_bytes =
+            BASE64_STD.decode(data_base64.trim()).map_err(|e| WorkshareError::InvalidInput(format!("invalid data_base64: {e}")))?;
+        validate_artifact_bytes(input.kind, &raw_bytes)?;
+        let meta = blobs.put_bytes(&raw_bytes)?;
+        store.attach_artifact(&pid, &actor, input, meta.blob_sha256, meta.size_bytes, now_s)
+    })
+    .await
+    .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state.emit(WorkshareEvent {
+        project_id,
+        event_type: "artifact_attached".to_string(),
+        actor: principal.user,
+        revision: None,
+        detail: format!("id={} kind={}", art.id, art.kind.extension()),
+        timestamp_s: now_s,
+    });
+    Ok((StatusCode::CREATED, Json(art)))
+}
+
+#[derive(Deserialize, Default)]
+struct ArtifactListQuery {
+    #[serde(default)]
+    snapshot_tag: Option<String>,
+}
+
+async fn list_artifacts(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    Query(q): Query<ArtifactListQuery>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ModelArtifact>>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user;
+    let items = tokio::task::spawn_blocking(move || store.list_artifacts(&project_id, &actor, q.snapshot_tag.as_deref()))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    Ok(Json(items))
+}
+
+async fn download_artifact(
+    State(state): State<WorkshareServerState>,
+    Path((project_id, artifact_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let blobs = state
+        .blobs
+        .clone()
+        .ok_or_else(|| WorkshareError::InvalidInput("artifact storage requires SnapshotBlobStore to be enabled".to_string()))?;
+    let store = state.store.clone();
+    let actor = principal.user;
+    let (art, bytes) = tokio::task::spawn_blocking(move || {
+        let art = store.get_artifact(&project_id, &actor, &artifact_id)?;
+        let bytes = blobs.get_bytes(&art.blob_sha256)?;
+        Ok::<_, WorkshareError>((art, bytes))
+    })
+    .await
+    .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    let hdrs = resp.headers_mut();
+    if let Ok(v) = art.kind.content_type().parse() {
+        hdrs.insert("content-type", v);
+    }
+    if let Ok(v) = format!("\"{}\"", art.blob_sha256).parse() {
+        hdrs.insert("etag", v);
+    }
+    if let Ok(v) = art.blob_sha256.parse() {
+        hdrs.insert("x-revcraft-artifact-sha256", v);
+    }
+    Ok(resp)
+}
+
+async fn link_model(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<LinkModelInput>,
+) -> Result<(StatusCode, Json<LinkedModelRef>), ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    principal.check_project_scope(&input.source_project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let actor = principal.user.clone();
+    let link = tokio::task::spawn_blocking(move || store.link_model(&pid, &actor, input, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state.emit(WorkshareEvent {
+        project_id,
+        event_type: "model_linked".to_string(),
+        actor: principal.user,
+        revision: None,
+        detail: format!("id={} source={}", link.id, link.source_project_id),
+        timestamp_s: now_s,
+    });
+    Ok((StatusCode::CREATED, Json(link)))
+}
+
+async fn list_linked_models(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<LinkedModelRef>>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user;
+    let items = tokio::task::spawn_blocking(move || store.list_linked_models(&project_id, &actor))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    Ok(Json(items))
+}
+
+#[derive(Deserialize)]
+struct SyncLinkReq {
+    snapshot_tag: String,
+}
+
+async fn sync_linked_model(
+    State(state): State<WorkshareServerState>,
+    Path((project_id, link_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(req): Json<SyncLinkReq>,
+) -> Result<Json<LinkedModelRef>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let actor = principal.user.clone();
+    let scope_principal = principal.clone();
+    let updated = tokio::task::spawn_blocking(move || {
+        store.sync_linked_model_scoped(&pid, &actor, &link_id, &req.snapshot_tag, now_s, |src| scope_principal.check_project_scope(src))
+    })
+    .await
+    .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state.emit(WorkshareEvent {
+        project_id,
+        event_type: "model_link_synced".to_string(),
+        actor: principal.user,
+        revision: None,
+        detail: format!("id={} tag={}", updated.id, updated.source_snapshot_tag),
+        timestamp_s: now_s,
+    });
+    Ok(Json(updated))
+}
+
+async fn unlink_model(
+    State(state): State<WorkshareServerState>,
+    Path((project_id, link_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let lid = link_id.clone();
+    let actor = principal.user.clone();
+    tokio::task::spawn_blocking(move || store.unlink_model(&pid, &actor, &lid, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    state.emit(WorkshareEvent {
+        project_id,
+        event_type: "model_unlinked".to_string(),
+        actor: principal.user,
+        revision: None,
+        detail: format!("id={link_id}"),
+        timestamp_s: now_s,
+    });
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, Default)]
+struct FederatedClashReq {
+    #[serde(default)]
+    host_workset: Option<String>,
+    #[serde(default)]
+    tolerance_m: f64,
+}
+
+async fn run_federated_clash_check(
+    State(state): State<WorkshareServerState>,
+    Path((project_id, link_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(req): Json<FederatedClashReq>,
+) -> Result<Json<Vec<ClashFinding>>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user.clone();
+    let findings = tokio::task::spawn_blocking(move || {
+        store.run_federated_clash_check_scoped(&project_id, &actor, &link_id, req.host_workset.as_deref(), req.tolerance_m, |src| {
+            principal.check_project_scope(src)
+        })
+    })
+    .await
+    .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    Ok(Json(findings))
+}
+
+async fn verify_audit_chain(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<AuditChainReport>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user;
+    let report = tokio::task::spawn_blocking(move || store.verify_audit_chain(&project_id, &actor))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    Ok(Json(report))
+}
+
+async fn list_audit_chain(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    Query(q): Query<EventsQuery>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<crate::phase5::AuditChainEntry>>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user;
+    let items = tokio::task::spawn_blocking(move || store.list_audit_chain(&project_id, &actor, q.limit))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    Ok(Json(items))
+}
+
+async fn create_webhook(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<CreateWebhookInput>,
+) -> Result<(StatusCode, Json<WebhookSubscription>), ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let pid = project_id.clone();
+    let actor = principal.user.clone();
+    let sub = tokio::task::spawn_blocking(move || store.create_webhook(&pid, &actor, input, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    Ok((StatusCode::CREATED, Json(sub)))
+}
+
+async fn list_webhooks(
+    State(state): State<WorkshareServerState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<WebhookSubscription>>, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user;
+    let items = tokio::task::spawn_blocking(move || store.list_webhooks(&project_id, &actor))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    Ok(Json(items))
+}
+
+async fn delete_webhook(
+    State(state): State<WorkshareServerState>,
+    Path((project_id, webhook_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let now_s = unix_now_s();
+    let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
+    principal.check_project_scope(&project_id)?;
+    let store = state.store.clone();
+    let actor = principal.user;
+    tokio::task::spawn_blocking(move || store.delete_webhook(&project_id, &actor, &webhook_id, now_s))
+        .await
+        .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
+    Ok(StatusCode::NO_CONTENT)
 }
