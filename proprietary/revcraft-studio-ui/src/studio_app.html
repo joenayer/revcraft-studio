@@ -42,6 +42,7 @@
   .section-title { padding: 8px 10px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); border-bottom: 1px solid var(--border); background: rgba(255,255,255,0.02); }
   .scroll { flex: 1; overflow-y: auto; padding: 8px 10px; }
   .viewport-wrap { position: relative; background: radial-gradient(circle at 50% 35%, #1b2432 0%, #0d1117 100%); overflow: hidden; }
+  .viewport-wrap.drop-active { outline: 2px dashed var(--accent); outline-offset: -4px; }
   canvas { display: block; width: 100%; height: 100%; cursor: grab; }
   canvas:active { cursor: grabbing; }
   .hud-top { position: absolute; top: 10px; left: 10px; display: flex; gap: 6px; z-index: 2; }
@@ -80,6 +81,12 @@
       <span class="badge" id="ws-status" aria-live="polite">WS: Offline</span>
     </div>
     <div class="toolbar">
+      <select id="import-mode" title="Import Mode">
+        <option value="merge">Import: Merge</option>
+        <option value="replace">Import: Replace</option>
+      </select>
+      <button type="button" id="btn-import-file" title="Open local .ifc or .rvt file">Open .IFC / .RVT</button>
+      <input type="file" id="import-file-input" accept=".ifc,.rvt" style="display:none" />
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
       <button type="button" data-export-kind="rvt" data-export-filename="revcraft-studio.rvt">Export .RVT</button>
@@ -153,7 +160,7 @@
         <button type="button" id="cam-reset">Reset</button>
       </div>
       <canvas id="viewport"></canvas>
-      <div class="hud-bottom">Drag: Orbit &middot; Shift+Drag: Move Selected / Pan &middot; Wheel: Zoom &middot; Ctrl+Z/Y: Undo/Redo &middot; Click: Select</div>
+      <div class="hud-bottom">Drag: Orbit &middot; Gizmo X/Y/Z/S: Move/Resize Selected &middot; Shift+Drag: Move/Pan &middot; Drop .IFC/.RVT to Import &middot; Wheel: Zoom &middot; Ctrl+Z/Y: Undo/Redo</div>
     </main>
 
     <aside class="right">

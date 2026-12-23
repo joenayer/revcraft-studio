@@ -1,4 +1,4 @@
-// RevCraft Studio — Zero-CDN Interactive 3D BIM & Cloud Workshare Client (Phase 2)
+// RevCraft Studio — Zero-CDN Interactive 3D BIM & Cloud Workshare Client (Phase 3)
 'use strict';
 
 const state = {
@@ -13,6 +13,8 @@ const state = {
   activeView: '3D Isometric',
   cam: { yaw: -0.68, pitch: 0.52, zoom: 34, panX: 0, panY: 0, target: [5, 4, 1.5] },
   renderedQuads: [],
+  gizmoHandles: [],
+  hoveredGizmo: null,
   drag: null,
   ws: null,
   heartbeatTimer: null,
@@ -235,6 +237,7 @@ async function connectStudioWs() {
           msg.event_type === 'element_updated' ||
           msg.event_type === 'element_deleted' ||
           msg.event_type === 'scene_changed' ||
+          msg.event_type === 'model_imported' ||
           msg.event_type === 'section_box_updated' ||
           msg.event_type === 'cloud_synced' ||
           msg.event_type === 'resync_required'
@@ -769,6 +772,45 @@ async function syncToCloud() {
   }
 }
 
+async function importBimFile(file) {
+  if (!file) return;
+  const lower = (file.name || '').toLowerCase();
+  const fmt = lower.endsWith('.ifc') ? 'ifc' : (lower.endsWith('.rvt') ? 'rvt' : null);
+  if (!fmt) {
+    setStatus('Import failed: please select a .ifc or .rvt file');
+    return;
+  }
+  if (file.size > 4 * 1024 * 1024) {
+    setStatus('Import failed: file exceeds 4 MiB limit');
+    return;
+  }
+  const modeSel = document.getElementById('import-mode');
+  const mode = modeSel && modeSel.value === 'replace' ? 'replace' : 'merge';
+  try {
+    setStatus('Importing ' + file.name + ' (' + mode + ')...');
+    const buf = await file.arrayBuffer();
+    const qs = '?mode=' + encodeURIComponent(mode) + '&filename=' + encodeURIComponent(file.name);
+    const res = await fetch('/api/studio/import/' + fmt + qs, {
+      method: 'POST',
+      headers: { ...authHeaders(), 'Content-Type': 'application/octet-stream' },
+      body: buf,
+    });
+    if (res.status === 401) {
+      openAuthModal();
+      return;
+    }
+    if (!res.ok) throw new Error(await res.text());
+    const data = await res.json();
+    await refreshAll();
+    setStatus(
+      'Imported ' + data.imported_count + ' elements from ' + data.filename +
+      ' (' + data.schema + ', ' + data.mode + '; ' + data.skipped_count + ' notes)'
+    );
+  } catch (e) {
+    setStatus('Import failed: ' + e.message);
+  }
+}
+
 async function downloadExport(kind, filename) {
   try {
     setStatus('Generating ' + filename + '...');
@@ -954,6 +996,15 @@ function render3d() {
     }
   }
 
+  // Render interactive 3D transform gizmo handles on the selected element
+  state.gizmoHandles = [];
+  if (state.selectedId != null && state.scene) {
+    const sel = state.scene.elements.find(el => el.id === state.selectedId);
+    if (sel && isVisible(sel)) {
+      drawTransformGizmo(ctx, sel, w, h);
+    }
+  }
+
   // Render live remote collaborator 3D cursors & workset badges
   if (state.collab && state.collab.presence) {
     ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
@@ -983,9 +1034,126 @@ function render3d() {
   }
 }
 
+function drawTransformGizmo(ctx, el, w, h) {
+  const cx = (el.bbox_min_m[0] + el.bbox_max_m[0]) * 0.5;
+  const cy = (el.bbox_min_m[1] + el.bbox_max_m[1]) * 0.5;
+  const cz = (el.bbox_min_m[2] + el.bbox_max_m[2]) * 0.5;
+  const origin = [cx, cy, cz];
+  const o2 = projectPoint(origin, w, h);
+  const armLen = Math.max(1.2, Math.min(3.5, 48 / Math.max(8, state.cam.zoom)));
+
+  const axes = [
+    { kind: 'x', vec: [1, 0, 0], color: '#ef4444', label: 'X' },
+    { kind: 'y', vec: [0, 1, 0], color: '#22c55e', label: 'Y' },
+    { kind: 'z', vec: [0, 0, 1], color: '#3b82f6', label: 'Z' },
+  ];
+  ctx.save();
+  ctx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  for (const ax of axes) {
+    const tipWorld = [origin[0] + ax.vec[0] * armLen, origin[1] + ax.vec[1] * armLen, origin[2] + ax.vec[2] * armLen];
+    const t2 = projectPoint(tipWorld, w, h);
+    const active = state.hoveredGizmo === ax.kind || (state.drag && state.drag.gizmo === ax.kind);
+    ctx.strokeStyle = ax.color;
+    ctx.lineWidth = active ? 3.5 : 2.2;
+    ctx.beginPath();
+    ctx.moveTo(o2[0], o2[1]);
+    ctx.lineTo(t2[0], t2[1]);
+    ctx.stroke();
+
+    ctx.fillStyle = active ? '#ffffff' : ax.color;
+    ctx.strokeStyle = '#0f1318';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(t2[0], t2[1], active ? 8 : 6.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = active ? ax.color : '#ffffff';
+    ctx.fillText(ax.label, t2[0] - 3.5, t2[1] + 3.5);
+    state.gizmoHandles.push({
+      kind: ax.kind,
+      x: t2[0],
+      y: t2[1],
+      radius: 12,
+      vec: ax.vec,
+      origin,
+    });
+  }
+
+  // Corner resize grip ("S") at bbox_max_m
+  const cornerWorld = [el.bbox_max_m[0], el.bbox_max_m[1], el.bbox_max_m[2]];
+  const c2 = projectPoint(cornerWorld, w, h);
+  const sActive = state.hoveredGizmo === 'scale' || (state.drag && state.drag.gizmo === 'scale');
+  ctx.fillStyle = sActive ? '#ffffff' : '#f59e0b';
+  ctx.strokeStyle = '#0f1318';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(c2[0], c2[1] - 8);
+  ctx.lineTo(c2[0] + 8, c2[1]);
+  ctx.lineTo(c2[0], c2[1] + 8);
+  ctx.lineTo(c2[0] - 8, c2[1]);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#0f1318';
+  ctx.fillText('S', c2[0] - 3.5, c2[1] + 3.5);
+  state.gizmoHandles.push({
+    kind: 'scale',
+    x: c2[0],
+    y: c2[1],
+    radius: 13,
+    vec: [1, 1, 0],
+    origin: cornerWorld,
+  });
+  ctx.restore();
+}
+
+function hitTestGizmoHandle(mx, my) {
+  for (let i = state.gizmoHandles.length - 1; i >= 0; i--) {
+    const g = state.gizmoHandles[i];
+    const dx = mx - g.x;
+    const dy = my - g.y;
+    if (dx * dx + dy * dy <= g.radius * g.radius) {
+      return g;
+    }
+  }
+  return null;
+}
+
 function bindEvents() {
   for (const btn of document.querySelectorAll('[data-export-kind]')) {
     btn.addEventListener('click', () => downloadExport(btn.dataset.exportKind, btn.dataset.exportFilename));
+  }
+  const importInput = document.getElementById('import-file-input');
+  document.getElementById('btn-import-file').addEventListener('click', () => {
+    if (importInput) importInput.click();
+  });
+  if (importInput) {
+    importInput.addEventListener('change', () => {
+      if (importInput.files && importInput.files[0]) {
+        importBimFile(importInput.files[0]);
+        importInput.value = '';
+      }
+    });
+  }
+  const vpWrap = document.querySelector('.viewport-wrap');
+  if (vpWrap) {
+    vpWrap.addEventListener('dragover', e => {
+      e.preventDefault();
+      vpWrap.classList.add('drop-active');
+    });
+    vpWrap.addEventListener('dragleave', e => {
+      if (!e.relatedTarget || !vpWrap.contains(e.relatedTarget)) {
+        vpWrap.classList.remove('drop-active');
+      }
+    });
+    vpWrap.addEventListener('drop', e => {
+      e.preventDefault();
+      vpWrap.classList.remove('drop-active');
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+        importBimFile(e.dataTransfer.files[0]);
+      }
+    });
   }
   document.getElementById('btn-undo').addEventListener('click', undoAction);
   document.getElementById('btn-redo').addEventListener('click', redoAction);
@@ -1017,7 +1185,25 @@ function bindEvents() {
   document.getElementById('auth-token-input').addEventListener('keydown', e => {
     if (e.key === 'Enter') { e.preventDefault(); saveAuthToken(); }
   });
+  function cancelActiveDrag() {
+    if (state.drag && state.drag.moveElem && state.drag.origMin && state.drag.origMax) {
+      state.drag.moveElem.bbox_min_m = state.drag.origMin;
+      state.drag.moveElem.bbox_max_m = state.drag.origMax;
+      renderProperties();
+      setStatus('Transform cancelled');
+    }
+    state.drag = null;
+    render3d();
+  }
+
+  window.addEventListener('blur', () => {
+    if (state.drag) cancelActiveDrag();
+  });
   window.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && state.drag) {
+      cancelActiveDrag();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
@@ -1035,19 +1221,90 @@ function bindEvents() {
 
   const vp = document.getElementById('viewport');
   vp.addEventListener('mousedown', e => {
-    const moveElem = e.shiftKey && state.selectedId != null && state.scene
+    const rect = vp.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const gizmoHit = hitTestGizmoHandle(mx, my);
+    const selElem = state.selectedId != null && state.scene
       ? state.scene.elements.find(el => el.id === state.selectedId)
       : null;
+    if (gizmoHit && selElem) {
+      state.drag = {
+        x: e.clientX,
+        y: e.clientY,
+        shift: false,
+        moved: false,
+        gizmo: gizmoHit.kind,
+        gizmoVec: gizmoHit.vec,
+        moveElem: selElem,
+        origMin: selElem.bbox_min_m.slice(),
+        origMax: selElem.bbox_max_m.slice(),
+      };
+      return;
+    }
+    const moveElem = e.shiftKey && selElem ? selElem : null;
     const origMin = moveElem ? moveElem.bbox_min_m.slice() : null;
     const origMax = moveElem ? moveElem.bbox_max_m.slice() : null;
-    state.drag = { x: e.clientX, y: e.clientY, shift: e.shiftKey, moved: false, moveElem, origMin, origMax };
+    state.drag = { x: e.clientX, y: e.clientY, shift: e.shiftKey, moved: false, gizmo: null, moveElem, origMin, origMax };
   });
   window.addEventListener('mousemove', e => {
-    if (!state.drag) return;
+    if (!state.drag) {
+      const rect = vp.getBoundingClientRect();
+      const hit = hitTestGizmoHandle(e.clientX - rect.left, e.clientY - rect.top);
+      const nextHover = hit ? hit.kind : null;
+      if (nextHover !== state.hoveredGizmo) {
+        state.hoveredGizmo = nextHover;
+        vp.style.cursor = nextHover ? 'move' : 'grab';
+        render3d();
+      }
+      return;
+    }
     const dx = e.clientX - state.drag.x;
     const dy = e.clientY - state.drag.y;
     if (Math.abs(dx) + Math.abs(dy) > 3) state.drag.moved = true;
-    if (state.drag.moveElem) {
+    if (state.drag.gizmo && state.drag.moveElem) {
+      const el = state.drag.moveElem;
+      const w = vp.clientWidth || 800;
+      const h = vp.clientHeight || 600;
+      if (state.drag.gizmo === 'scale') {
+        const zoom = Math.max(8, state.cam.zoom);
+        const cy = Math.cos(state.cam.yaw);
+        const sy = Math.sin(state.cam.yaw);
+        const spRaw = Math.sin(state.cam.pitch);
+        const sp = Math.abs(spRaw) < 0.2 ? (spRaw < 0 ? -0.2 : 0.2) : spRaw;
+        const rx = dx / zoom;
+        const ry = dy / (zoom * sp);
+        const deltaX = rx * cy + ry * sy;
+        const deltaY = -rx * sy + ry * cy;
+        const curLx = Math.max(0.05, Math.min(500, (el.bbox_max_m[0] - el.bbox_min_m[0]) + deltaX));
+        const curWy = Math.max(0.05, Math.min(500, (el.bbox_max_m[1] - el.bbox_min_m[1]) + deltaY));
+        el.bbox_max_m[0] = el.bbox_min_m[0] + curLx;
+        el.bbox_max_m[1] = el.bbox_min_m[1] + curWy;
+        setStatus('Resize #' + el.id + ': ' + curLx.toFixed(2) + 'm x ' + curWy.toFixed(2) + 'm');
+      } else {
+        const axis = state.drag.gizmoVec;
+        const p0 = projectPoint([0, 0, 0], w, h);
+        const p1 = projectPoint(axis, w, h);
+        const sx = p1[0] - p0[0];
+        const sy = p1[1] - p0[1];
+        const denom = sx * sx + sy * sy;
+        const deltaM = denom >= 36 ? ((dx * sx + dy * sy) / denom) : 0;
+        const idx = state.drag.gizmo === 'x' ? 0 : (state.drag.gizmo === 'y' ? 1 : 2);
+        el.bbox_min_m[idx] += deltaM;
+        el.bbox_max_m[idx] += deltaM;
+        setStatus('Move #' + el.id + ' ' + state.drag.gizmo.toUpperCase() + ' = ' + el.bbox_min_m[idx].toFixed(2) + 'm');
+      }
+      const editX = document.getElementById('edit-x');
+      const editY = document.getElementById('edit-y');
+      const editZ = document.getElementById('edit-z');
+      const editDx = document.getElementById('edit-dx');
+      const editDy = document.getElementById('edit-dy');
+      if (editX) editX.value = el.bbox_min_m[0].toFixed(2);
+      if (editY) editY.value = el.bbox_min_m[1].toFixed(2);
+      if (editZ) editZ.value = el.bbox_min_m[2].toFixed(2);
+      if (editDx) editDx.value = (el.bbox_max_m[0] - el.bbox_min_m[0]).toFixed(2);
+      if (editDy) editDy.value = (el.bbox_max_m[1] - el.bbox_min_m[1]).toFixed(2);
+    } else if (state.drag.moveElem) {
       const zoom = Math.max(8, state.cam.zoom);
       const cy = Math.cos(state.cam.yaw);
       const sy = Math.sin(state.cam.yaw);
@@ -1081,10 +1338,20 @@ function bindEvents() {
       const el = state.drag.moveElem;
       const rollbackMin = state.drag.origMin;
       const rollbackMax = state.drag.origMax;
+      const patchBody = state.drag.gizmo === 'scale'
+        ? {
+          length_x_m: Math.max(0.05, el.bbox_max_m[0] - el.bbox_min_m[0]),
+          width_y_m: Math.max(0.05, el.bbox_max_m[1] - el.bbox_min_m[1]),
+        }
+        : {
+          x_m: el.bbox_min_m[0],
+          y_m: el.bbox_min_m[1],
+          z_m: el.bbox_min_m[2],
+        };
       apiJson('/api/studio/elements/' + el.id, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ x_m: el.bbox_min_m[0], y_m: el.bbox_min_m[1] }),
+        body: JSON.stringify(patchBody),
       }).then(() => refreshAll()).catch(err => {
         if (rollbackMin && rollbackMax) {
           el.bbox_min_m = rollbackMin;
@@ -1092,7 +1359,7 @@ function bindEvents() {
           renderProperties();
           render3d();
         }
-        setStatus('Move failed: ' + err.message);
+        setStatus('Transform failed: ' + err.message);
       });
     } else if (state.drag && !state.drag.moved) {
       const rect = vp.getBoundingClientRect();

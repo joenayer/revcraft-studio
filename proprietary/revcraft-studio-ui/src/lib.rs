@@ -3,10 +3,11 @@
 //! wiring `revcraft-rvt-writer` (Phases 1–15) and `revcraft-cloud-workshare` (Phases 1–9)
 //! inside a single clean-room, zero-CDN Rust HTTP/WebSocket application.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
@@ -39,6 +40,8 @@ use tokio::sync::broadcast;
 const FT_PER_M: f64 = 1.0 / 0.3048;
 const M_PER_FT: f64 = 0.3048;
 const MAX_STUDIO_BODY_BYTES: usize = 512 * 1024;
+pub const MAX_IMPORT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_IMPORT_SKIPPED_NOTES: usize = 25;
 const MAX_STUDIO_ELEMENTS: usize = 10_000;
 const MAX_COORD_M: f64 = 10_000.0;
 const MIN_DIM_M: f64 = 0.01;
@@ -185,23 +188,51 @@ impl StudioSectionBox {
 
 #[derive(Debug, Clone)]
 enum StudioCommand {
-    Created { element: ElementSpec, phase: Option<ElementPhaseSpec> },
-    Updated { before: ElementSpec, after: ElementSpec },
-    Deleted { element: ElementSpec, phase: Option<ElementPhaseSpec> },
+    Created {
+        element: ElementSpec,
+        phase: Option<ElementPhaseSpec>,
+    },
+    Updated {
+        before: ElementSpec,
+        after: ElementSpec,
+    },
+    Deleted {
+        element: ElementSpec,
+        phase: Option<ElementPhaseSpec>,
+    },
+    Imported {
+        replaced_elements: Vec<ElementSpec>,
+        replaced_phases: Vec<ElementPhaseSpec>,
+        added_elements: Vec<ElementSpec>,
+        added_phases: Vec<ElementPhaseSpec>,
+    },
 }
 
 impl StudioCommand {
-    fn category(&self) -> CategoryId {
+    fn touched_worksets(&self) -> BTreeSet<&'static str> {
+        let mut out = BTreeSet::new();
         match self {
-            Self::Created { element, .. } | Self::Deleted { element, .. } => element.category,
-            Self::Updated { after, .. } => after.category,
+            Self::Created { element, .. } | Self::Deleted { element, .. } => {
+                out.insert(workset_for_category(element.category));
+            }
+            Self::Updated { after, .. } => {
+                out.insert(workset_for_category(after.category));
+            }
+            Self::Imported { replaced_elements, added_elements, .. } => {
+                for e in replaced_elements.iter().chain(added_elements.iter()) {
+                    out.insert(workset_for_category(e.category));
+                }
+            }
         }
+        out
     }
 }
 
 fn workset_for_category(cat: CategoryId) -> &'static str {
     match cat {
-        CategoryId::Column | CategoryId::Beam | CategoryId::Rebar => "Structure",
+        CategoryId::Column | CategoryId::StructuralColumn | CategoryId::Beam | CategoryId::StructuralFoundation | CategoryId::Rebar => {
+            "Structure"
+        }
         CategoryId::Pipe | CategoryId::Duct | CategoryId::CableTray | CategoryId::FabricationPipework | CategoryId::FabricationDuctwork => {
             "MEP"
         }
@@ -661,6 +692,8 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .layer(DefaultBodyLimit::max(MAX_STUDIO_BODY_BYTES))
+        .route("/api/studio/import/ifc", post(import_studio_ifc).layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES)))
+        .route("/api/studio/import/rvt", post(import_studio_rvt).layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES)))
         .with_state(state);
 
     studio_routes.merge(workshare_router)
@@ -1088,6 +1121,20 @@ fn apply_command_inverse(w: &mut RvtWriter, cmd: &StudioCommand) -> u32 {
             }
             element.id
         }
+        StudioCommand::Imported { replaced_elements, replaced_phases, added_elements, .. } => {
+            let added_ids: BTreeSet<u32> = added_elements.iter().map(|e| e.id).collect();
+            w.elements.retain(|e| !added_ids.contains(&e.id));
+            w.element_phases.retain(|ep| !added_ids.contains(&ep.element_id));
+            for e in replaced_elements {
+                w.elements.retain(|x| x.id != e.id);
+                w.elements.push(e.clone());
+            }
+            for ep in replaced_phases {
+                w.element_phases.retain(|x| x.element_id != ep.element_id);
+                w.element_phases.push(*ep);
+            }
+            added_elements.first().map_or(0, |e| e.id)
+        }
     }
 }
 
@@ -1115,6 +1162,20 @@ fn apply_command_forward(w: &mut RvtWriter, cmd: &StudioCommand) -> u32 {
             w.element_phases.retain(|ep| ep.element_id != element.id);
             element.id
         }
+        StudioCommand::Imported { replaced_elements, added_elements, added_phases, .. } => {
+            let replaced_ids: BTreeSet<u32> = replaced_elements.iter().map(|e| e.id).collect();
+            w.elements.retain(|e| !replaced_ids.contains(&e.id));
+            w.element_phases.retain(|ep| !replaced_ids.contains(&ep.element_id));
+            for e in added_elements {
+                w.elements.retain(|x| x.id != e.id);
+                w.elements.push(e.clone());
+            }
+            for ep in added_phases {
+                w.element_phases.retain(|x| x.element_id != ep.element_id);
+                w.element_phases.push(*ep);
+            }
+            added_elements.first().map_or(0, |e| e.id)
+        }
     }
 }
 
@@ -1122,8 +1183,10 @@ async fn undo_studio_action(State(state): State<StudioState>, headers: HeaderMap
     let principal = require_studio_role(&state, &headers, Role::Editor)?;
     let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
     let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
-    let target_cat = hist.undo_stack.back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to undo".to_string()))?.category();
-    ensure_workset_not_locked_by_other(&state, &principal.user, workset_for_category(target_cat))?;
+    let worksets = hist.undo_stack.back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to undo".to_string()))?.touched_worksets();
+    for ws in worksets {
+        ensure_workset_not_locked_by_other(&state, &principal.user, ws)?;
+    }
     let cmd = hist.undo_stack.pop_back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to undo".to_string()))?;
     let element_id = apply_command_inverse(&mut w, &cmd);
     if hist.redo_stack.len() >= MAX_UNDO_HISTORY {
@@ -1143,8 +1206,10 @@ async fn redo_studio_action(State(state): State<StudioState>, headers: HeaderMap
     let principal = require_studio_role(&state, &headers, Role::Editor)?;
     let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
     let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
-    let target_cat = hist.redo_stack.back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to redo".to_string()))?.category();
-    ensure_workset_not_locked_by_other(&state, &principal.user, workset_for_category(target_cat))?;
+    let worksets = hist.redo_stack.back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to redo".to_string()))?.touched_worksets();
+    for ws in worksets {
+        ensure_workset_not_locked_by_other(&state, &principal.user, ws)?;
+    }
     let cmd = hist.redo_stack.pop_back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to redo".to_string()))?;
     let element_id = apply_command_forward(&mut w, &cmd);
     if hist.undo_stack.len() >= MAX_UNDO_HISTORY {
@@ -1770,6 +1835,574 @@ async fn sync_studio_to_cloud(
         state.emit_studio_event("cloud_synced", &principal.user, None, Some(format!("rev={}", synced.revision)));
     }
     sync_result.map(Json)
+}
+
+#[derive(Debug, Deserialize)]
+struct StudioImportQuery {
+    mode: Option<String>,
+    filename: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StudioImportResponse {
+    pub format: String,
+    pub filename: String,
+    pub mode: String,
+    pub schema: String,
+    pub imported_count: usize,
+    pub skipped_count: usize,
+    pub skipped_notes: Vec<String>,
+    pub total_elements: usize,
+    pub undo_depth: usize,
+    pub redo_depth: usize,
+}
+
+fn category_from_revit_id(raw: i64) -> CategoryId {
+    match raw {
+        -2_000_011 => CategoryId::Wall,
+        -2_000_023 => CategoryId::Door,
+        -2_000_014 => CategoryId::Window,
+        -2_000_032 => CategoryId::Floor,
+        -2_000_038 => CategoryId::Ceiling,
+        -2_000_035 => CategoryId::Roof,
+        -2_000_100 => CategoryId::Column,
+        -2_001_330 => CategoryId::StructuralColumn,
+        -2_001_320 => CategoryId::Beam,
+        -2_001_300 => CategoryId::StructuralFoundation,
+        -2_008_000 => CategoryId::Duct,
+        -2_008_130 => CategoryId::CableTray,
+        -2_008_044 => CategoryId::Pipe,
+        -2_000_170 => CategoryId::CurtainPanel,
+        -2_000_171 => CategoryId::CurtainWallMullion,
+        -2_000_120 => CategoryId::Stair,
+        -2_000_126 => CategoryId::Railing,
+        -2_000_151 => CategoryId::GenericModel,
+        -2_000_080 => CategoryId::Furniture,
+        -2_000_240 => CategoryId::Level,
+        -2_000_220 => CategoryId::Grid,
+        -2_000_279 => CategoryId::View,
+        -2_003_100 => CategoryId::Sheet,
+        -2_000_510 => CategoryId::Viewport,
+        other => CategoryId::Custom(other),
+    }
+}
+
+fn sanitize_box_m(mut min_m: [f64; 3], mut max_m: [f64; 3]) -> Option<FeetBox> {
+    if !min_m.iter().all(|v| v.is_finite()) || !max_m.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    for i in 0..3 {
+        if min_m[i] > max_m[i] {
+            std::mem::swap(&mut min_m[i], &mut max_m[i]);
+        }
+        if !(-MAX_COORD_M..=MAX_COORD_M).contains(&min_m[i]) || !(-MAX_COORD_M..=MAX_COORD_M).contains(&max_m[i]) {
+            return None;
+        }
+        if (max_m[i] - min_m[i]) > MAX_DIM_M {
+            return None;
+        }
+        if (max_m[i] - min_m[i]) < MIN_DIM_M {
+            if min_m[i] + MIN_DIM_M <= MAX_COORD_M {
+                max_m[i] = min_m[i] + MIN_DIM_M;
+            } else {
+                min_m[i] = max_m[i] - MIN_DIM_M;
+            }
+        }
+    }
+    Some(FeetBox {
+        min: [m_to_ft(min_m[0]), m_to_ft(min_m[1]), m_to_ft(min_m[2])],
+        max: [m_to_ft(max_m[0]), m_to_ft(max_m[1]), m_to_ft(max_m[2])],
+    })
+}
+
+fn finite_pos_or_min(val: f64, floor: f64) -> Option<f64> {
+    if val.is_finite() { Some(val.max(floor)) } else { None }
+}
+
+fn polygon_bounds_m(boundary: &[bimcraft_core::geom::P2]) -> Option<(f64, f64, f64, f64)> {
+    if boundary.len() < 3 {
+        return None;
+    }
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for p in boundary {
+        if !p.0.is_finite() || !p.1.is_finite() {
+            return None;
+        }
+        let x = p.0 / 1000.0;
+        let y = p.1 / 1000.0;
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_y = min_y.min(y);
+        max_y = max_y.max(y);
+    }
+    Some((min_x, max_x, min_y, max_y))
+}
+
+fn extract_elements_from_bimcraft_model(model: &bimcraft_core::model::Model) -> (Vec<(CategoryId, FeetBox)>, Vec<String>) {
+    use bimcraft_core::model::Element;
+
+    let mut level_elev_m: BTreeMap<bimcraft_core::ids::Guid, f64> = BTreeMap::new();
+    for (id, elem) in model.elements.iter() {
+        if let Element::Level(lvl) = elem
+            && lvl.elevation.is_finite()
+        {
+            level_elev_m.insert(model.guid(*id), lvl.elevation / 1000.0);
+        }
+    }
+    let wall_spans: BTreeMap<bimcraft_core::ids::Guid, ([f64; 2], [f64; 2], f64, f64)> = model
+        .elements
+        .iter()
+        .filter_map(|(id, elem)| {
+            if let Element::Wall(w) = elem {
+                if !w.start.0.is_finite()
+                    || !w.start.1.is_finite()
+                    || !w.end.0.is_finite()
+                    || !w.end.1.is_finite()
+                    || !w.base_offset.is_finite()
+                {
+                    return None;
+                }
+                let z0 = level_elev_m.get(&w.level).copied().unwrap_or(0.0) + w.base_offset / 1000.0;
+                let thick = match model.types.wall.get(&w.type_name) {
+                    Some(t) => finite_pos_or_min(t.thickness / 1000.0, 0.05)?,
+                    None => 0.2,
+                };
+                Some((model.guid(*id), ([w.start.0 / 1000.0, w.start.1 / 1000.0], [w.end.0 / 1000.0, w.end.1 / 1000.0], z0, thick)))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    let mut out = Vec::new();
+    let mut skipped = Vec::new();
+
+    for (id, elem) in model.elements.iter() {
+        let extracted: Option<(CategoryId, [f64; 3], [f64; 3])> = match elem {
+            Element::Wall(w) => {
+                if !w.start.0.is_finite()
+                    || !w.start.1.is_finite()
+                    || !w.end.0.is_finite()
+                    || !w.end.1.is_finite()
+                    || !w.base_offset.is_finite()
+                {
+                    None
+                } else {
+                    let z0 = level_elev_m.get(&w.level).copied().unwrap_or(0.0) + w.base_offset / 1000.0;
+                    let h = if let Some(tl) = w.top_level {
+                        if !w.top_offset.is_finite() {
+                            None
+                        } else {
+                            finite_pos_or_min(level_elev_m.get(&tl).copied().unwrap_or(z0 + 3.0) + w.top_offset / 1000.0 - z0, 0.2)
+                        }
+                    } else {
+                        finite_pos_or_min(w.height / 1000.0, 0.2)
+                    };
+                    let half_t = match model.types.wall.get(&w.type_name) {
+                        Some(t) => finite_pos_or_min(t.thickness / 2000.0, 0.02),
+                        None => Some(0.1),
+                    };
+                    match (h, half_t) {
+                        (Some(h), Some(half_t)) => {
+                            let sx = w.start.0 / 1000.0;
+                            let sy = w.start.1 / 1000.0;
+                            let ex = w.end.0 / 1000.0;
+                            let ey = w.end.1 / 1000.0;
+                            Some((
+                                CategoryId::Wall,
+                                [sx.min(ex) - half_t, sy.min(ey) - half_t, z0],
+                                [sx.max(ex) + half_t, sy.max(ey) + half_t, z0 + h],
+                            ))
+                        }
+                        _ => None,
+                    }
+                }
+            }
+            Element::Floor(fl) => {
+                if !fl.offset.is_finite() {
+                    None
+                } else if let Some((min_x, max_x, min_y, max_y)) = polygon_bounds_m(&fl.boundary) {
+                    let z1 = level_elev_m.get(&fl.level).copied().unwrap_or(0.0) + fl.offset / 1000.0;
+                    let thick = match model.types.floor.get(&fl.type_name) {
+                        Some(t) => finite_pos_or_min(t.thickness / 1000.0, 0.05),
+                        None => Some(0.25),
+                    };
+                    thick.map(|t| (CategoryId::Floor, [min_x, min_y, z1 - t], [max_x, max_y, z1]))
+                } else {
+                    None
+                }
+            }
+            Element::Ceiling(cl) => {
+                if !cl.offset.is_finite() {
+                    None
+                } else {
+                    polygon_bounds_m(&cl.boundary).map(|(min_x, max_x, min_y, max_y)| {
+                        let z0 = level_elev_m.get(&cl.level).copied().unwrap_or(0.0) + cl.offset / 1000.0;
+                        (CategoryId::Ceiling, [min_x, min_y, z0], [max_x, max_y, z0 + 0.1])
+                    })
+                }
+            }
+            Element::Roof(rf) => {
+                if !rf.offset.is_finite() {
+                    None
+                } else {
+                    polygon_bounds_m(&rf.boundary).map(|(min_x, max_x, min_y, max_y)| {
+                        let z0 = level_elev_m.get(&rf.level).copied().unwrap_or(0.0) + rf.offset / 1000.0;
+                        (CategoryId::Roof, [min_x, min_y, z0], [max_x, max_y, z0 + 0.3])
+                    })
+                }
+            }
+            Element::Column(c) | Element::StructuralColumn(c) | Element::Footing(c) => {
+                if !c.at.0.is_finite() || !c.at.1.is_finite() || !c.base_offset.is_finite() {
+                    None
+                } else {
+                    let cat = match elem {
+                        Element::Footing(_) => CategoryId::StructuralFoundation,
+                        Element::StructuralColumn(_) => CategoryId::StructuralColumn,
+                        _ => CategoryId::Column,
+                    };
+                    let z0 = level_elev_m.get(&c.level).copied().unwrap_or(0.0) + c.base_offset / 1000.0;
+                    let h = if let Some(tl) = c.top_level {
+                        if !c.top_offset.is_finite() {
+                            None
+                        } else {
+                            finite_pos_or_min(level_elev_m.get(&tl).copied().unwrap_or(z0 + 3.0) + c.top_offset / 1000.0 - z0, 0.2)
+                        }
+                    } else {
+                        finite_pos_or_min(c.height / 1000.0, 0.2)
+                    };
+                    let dims = match model.column_type(elem) {
+                        Some(t) => finite_pos_or_min(t.width / 2000.0, 0.05).zip(finite_pos_or_min(t.depth / 2000.0, 0.05)),
+                        None => Some((0.2, 0.2)),
+                    };
+                    match (h, dims) {
+                        (Some(h), Some((hw, hd))) => {
+                            let cx = c.at.0 / 1000.0;
+                            let cy = c.at.1 / 1000.0;
+                            Some((cat, [cx - hw, cy - hd, z0], [cx + hw, cy + hd, z0 + h]))
+                        }
+                        _ => None,
+                    }
+                }
+            }
+            Element::Beam(r)
+            | Element::StripFooting(r)
+            | Element::Pipe(r)
+            | Element::Duct(r)
+            | Element::Conduit(r)
+            | Element::CableTray(r) => {
+                let end_off = r.end_offset.unwrap_or(r.offset);
+                if !r.start.0.is_finite()
+                    || !r.start.1.is_finite()
+                    || !r.end.0.is_finite()
+                    || !r.end.1.is_finite()
+                    || !r.offset.is_finite()
+                    || !end_off.is_finite()
+                {
+                    None
+                } else {
+                    let cat = match elem {
+                        Element::Beam(_) => CategoryId::Beam,
+                        Element::StripFooting(_) => CategoryId::StructuralFoundation,
+                        Element::Pipe(_) => CategoryId::Pipe,
+                        Element::Duct(_) => CategoryId::Duct,
+                        _ => CategoryId::CableTray,
+                    };
+                    let lvl_z = level_elev_m.get(&r.level).copied().unwrap_or(0.0);
+                    let z_start = lvl_z + r.offset / 1000.0;
+                    let z_end = lvl_z + end_off / 1000.0;
+                    let dims = match model.run_type(elem) {
+                        Some(t) => finite_pos_or_min(t.width / 2000.0, 0.025).zip(finite_pos_or_min(t.depth / 2000.0, 0.025)),
+                        None => Some((0.15, 0.15)),
+                    };
+                    dims.map(|(hw, hd)| {
+                        let sx = r.start.0 / 1000.0;
+                        let sy = r.start.1 / 1000.0;
+                        let ex = r.end.0 / 1000.0;
+                        let ey = r.end.1 / 1000.0;
+                        (
+                            cat,
+                            [sx.min(ex) - hw, sy.min(ey) - hw, z_start.min(z_end) - hd],
+                            [sx.max(ex) + hw, sy.max(ey) + hw, z_start.max(z_end) + hd],
+                        )
+                    })
+                }
+            }
+            Element::Door(op) | Element::Window(op) => {
+                if !op.offset.is_finite() || !op.sill.is_finite() {
+                    None
+                } else {
+                    let is_door = matches!(elem, Element::Door(_));
+                    let cat = if is_door { CategoryId::Door } else { CategoryId::Window };
+                    wall_spans.get(&op.host).and_then(|(s, e, wz0, thick)| {
+                        let dx = e[0] - s[0];
+                        let dy = e[1] - s[1];
+                        let len = (dx * dx + dy * dy).sqrt().max(1e-6);
+                        let ux = dx / len;
+                        let uy = dy / len;
+                        let off = (op.offset / 1000.0).clamp(0.0, len);
+                        let cx = s[0] + ux * off;
+                        let cy = s[1] + uy * off;
+                        let (w_m, h_m) = if is_door {
+                            match model.types.door.get(&op.type_name) {
+                                Some(t) => (finite_pos_or_min(t.width / 1000.0, 0.2)?, finite_pos_or_min(t.height / 1000.0, 0.2)?),
+                                None => (0.9, 2.1),
+                            }
+                        } else {
+                            match model.types.window.get(&op.type_name) {
+                                Some(t) => (finite_pos_or_min(t.width / 1000.0, 0.2)?, finite_pos_or_min(t.height / 1000.0, 0.2)?),
+                                None => (1.2, 1.2),
+                            }
+                        };
+                        let half_w = 0.5 * w_m;
+                        let half_t = 0.5 * thick;
+                        let z0 = wz0 + (op.sill / 1000.0).max(0.0);
+                        Some((
+                            cat,
+                            [cx - half_w.max(half_t), cy - half_w.max(half_t), z0],
+                            [cx + half_w.max(half_t), cy + half_w.max(half_t), z0 + h_m],
+                        ))
+                    })
+                }
+            }
+            Element::Level(_) | Element::Grid(_) | Element::Room(_) | Element::Tag(_) | Element::Dimension(_) => continue,
+            _ => {
+                skipped.push(format!("Element {id}: category not mapped to studio 3D box"));
+                continue;
+            }
+        };
+
+        if let Some((cat, min_m, max_m)) = extracted {
+            if let Some(bbox) = sanitize_box_m(min_m, max_m) {
+                out.push((cat, bbox));
+            } else {
+                skipped.push(format!("Element {id}: non-finite or out-of-range bounding box"));
+            }
+        } else {
+            skipped.push(format!("Element {id}: non-finite or incomplete geometry"));
+        }
+    }
+
+    (out, skipped)
+}
+
+struct ParsedImportBatch {
+    schema: String,
+    elements: Vec<(CategoryId, FeetBox)>,
+    notes: Vec<String>,
+}
+
+fn parse_ifc_for_studio(bytes: &[u8], filename: &str) -> Result<ParsedImportBatch, (StatusCode, String)> {
+    if bytes.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "empty IFC payload".to_string()));
+    }
+    let imported = bimcraft_core::import::ifc(bytes, filename).map_err(|e| (StatusCode::BAD_REQUEST, format!("IFC import failed: {e}")))?;
+    let (elements, mut notes) = extract_elements_from_bimcraft_model(&imported.model);
+    notes.extend(imported.skipped);
+    Ok(ParsedImportBatch { schema: imported.schema, elements, notes })
+}
+
+fn parse_rvt_for_studio(bytes: &[u8], filename: &str) -> Result<ParsedImportBatch, (StatusCode, String)> {
+    if bytes.len() < 8 {
+        return Err((StatusCode::BAD_REQUEST, "empty or truncated RVT payload".to_string()));
+    }
+    let mut revit = bimcraft_rvt::Revit::from_bytes(bytes.to_vec(), bimcraft_rvt::Limits::default())
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid RVT container: {e}")))?;
+    let release =
+        revit.basic_file_info().ok().and_then(|i| i.property("Format").and_then(|v| v.trim().parse::<u32>().ok())).unwrap_or(2025);
+    let schema = format!("RVT-{release}");
+
+    let mut elements = Vec::new();
+    let mut notes = Vec::new();
+    if let Ok(detailed) = revit.detailed_inventory() {
+        for de in detailed.elements_detail {
+            if !de.placed {
+                continue;
+            }
+            let cat = category_from_revit_id(de.category);
+            if !is_3d_model_category(cat) {
+                continue;
+            }
+            let min_m = [de.bbox_min_mm[0] / 1000.0, de.bbox_min_mm[1] / 1000.0, de.bbox_min_mm[2] / 1000.0];
+            let max_m = [de.bbox_max_mm[0] / 1000.0, de.bbox_max_mm[1] / 1000.0, de.bbox_max_mm[2] / 1000.0];
+            if let Some(bbox) = sanitize_box_m(min_m, max_m) {
+                elements.push((cat, bbox));
+            } else {
+                notes.push(format!("RVT element {}: out-of-range bounding box skipped", de.id));
+            }
+        }
+    }
+
+    if elements.is_empty() {
+        let imported =
+            bimcraft_rvt::import(bytes, filename).map_err(|e| (StatusCode::BAD_REQUEST, format!("RVT parametric import failed: {e}")))?;
+        let (fallback, mut extra_notes) = extract_elements_from_bimcraft_model(&imported.model);
+        elements = fallback;
+        notes.extend(imported.skipped);
+        notes.append(&mut extra_notes);
+    }
+
+    Ok(ParsedImportBatch { schema, elements, notes })
+}
+
+impl StudioState {
+    /// Imports a `.ifc` or `.rvt` byte payload into the active studio model (`mode`: `"merge"` or `"replace"`),
+    /// enforcing active collaborator workset leases, bounded element caps, atomic undo/redo, and WS broadcast.
+    pub fn import_file_bytes(
+        &self,
+        format: &str,
+        mode: &str,
+        filename: &str,
+        actor: &str,
+        bytes: &[u8],
+    ) -> Result<StudioImportResponse, (StatusCode, String)> {
+        if bytes.len() > MAX_IMPORT_BYTES {
+            return Err((StatusCode::PAYLOAD_TOO_LARGE, format!("import file exceeds {MAX_IMPORT_BYTES} bytes")));
+        }
+        let replace = match mode {
+            "merge" => false,
+            "replace" => true,
+            other => return Err((StatusCode::BAD_REQUEST, format!("invalid import mode '{other}' (expected 'merge' or 'replace')"))),
+        };
+        let clean_name = filename
+            .trim()
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+            .unwrap_or(if format == "ifc" { "imported.ifc" } else { "imported.rvt" })
+            .to_string();
+
+        let ParsedImportBatch { schema, elements: parsed, notes } = match format {
+            "ifc" => parse_ifc_for_studio(bytes, &clean_name)?,
+            "rvt" => parse_rvt_for_studio(bytes, &clean_name)?,
+            other => return Err((StatusCode::BAD_REQUEST, format!("unsupported import format '{other}'"))),
+        };
+        if parsed.is_empty() {
+            return Err((StatusCode::BAD_REQUEST, format!("no supported 3D elements found in {clean_name}")));
+        }
+
+        let mut w = self.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+        let mut hist = self.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+
+        let mut touched_worksets: BTreeSet<&'static str> = parsed.iter().map(|(cat, _)| workset_for_category(*cat)).collect();
+        if replace {
+            for existing in w.elements.iter().filter(|e| e.placed && is_3d_model_category(e.category)) {
+                touched_worksets.insert(workset_for_category(existing.category));
+            }
+        }
+        for ws in touched_worksets {
+            ensure_workset_not_locked_by_other(self, actor, ws)?;
+        }
+
+        let existing_3d_count = w.elements.iter().filter(|e| e.placed && is_3d_model_category(e.category)).count();
+        let projected_total = if replace {
+            w.elements.len().saturating_sub(existing_3d_count).saturating_add(parsed.len())
+        } else {
+            w.elements.len().saturating_add(parsed.len())
+        };
+        if projected_total > MAX_STUDIO_ELEMENTS {
+            return Err((StatusCode::BAD_REQUEST, format!("import would exceed element limit ({MAX_STUDIO_ELEMENTS})")));
+        }
+
+        let mut next_id = w.elements.iter().map(|e| e.id).max().unwrap_or(2000).max(2000);
+        if next_id.checked_add(u32::try_from(parsed.len()).unwrap_or(u32::MAX)).is_none() {
+            return Err((StatusCode::BAD_REQUEST, "element ID space exhausted".to_string()));
+        }
+
+        let mut replaced_elements = Vec::new();
+        let mut replaced_phases = Vec::new();
+        if replace {
+            let mut removed_ids = BTreeSet::new();
+            let mut kept = Vec::with_capacity(w.elements.len());
+            for e in w.elements.drain(..) {
+                if e.placed && is_3d_model_category(e.category) {
+                    removed_ids.insert(e.id);
+                    replaced_elements.push(e);
+                } else {
+                    kept.push(e);
+                }
+            }
+            w.elements = kept;
+            let mut kept_phases = Vec::with_capacity(w.element_phases.len());
+            for ep in w.element_phases.drain(..) {
+                if removed_ids.contains(&ep.element_id) {
+                    replaced_phases.push(ep);
+                } else {
+                    kept_phases.push(ep);
+                }
+            }
+            w.element_phases = kept_phases;
+        }
+
+        let default_level_id = w.levels.first().map_or(1001, |l| l.id);
+        let mut added_elements = Vec::with_capacity(parsed.len());
+        let mut added_phases = Vec::with_capacity(parsed.len());
+
+        for (cat, bbox) in parsed {
+            next_id = next_id.checked_add(1).ok_or((StatusCode::BAD_REQUEST, "element ID space exhausted".to_string()))?;
+            let spec = ElementSpec { id: next_id, category: cat, placed: true, bbox, refs: vec![u64::from(default_level_id)] };
+            w.add_element(spec.clone());
+            let _ = w.assign_element_phase(next_id, DEFAULT_PHASE_ID, None);
+            if let Some(ep) = w.element_phases.iter().find(|ep| ep.element_id == next_id).copied() {
+                added_phases.push(ep);
+            }
+            added_elements.push(spec);
+        }
+
+        let imported_count = added_elements.len();
+        hist.push_undo(StudioCommand::Imported { replaced_elements, replaced_phases, added_elements, added_phases });
+        let undo_depth = hist.undo_stack.len();
+        let redo_depth = hist.redo_stack.len();
+        let total_elements = w.elements.iter().filter(|e| e.placed && is_3d_model_category(e.category)).count();
+        drop(hist);
+        drop(w);
+
+        self.emit_studio_event("model_imported", actor, None, Some(format!("{format}:{mode}:{imported_count}")));
+
+        let skipped_count = notes.len();
+        let skipped_notes = notes.into_iter().take(MAX_IMPORT_SKIPPED_NOTES).collect();
+        Ok(StudioImportResponse {
+            format: format.to_string(),
+            filename: clean_name,
+            mode: mode.to_string(),
+            schema,
+            imported_count,
+            skipped_count,
+            skipped_notes,
+            total_elements,
+            undo_depth,
+            redo_depth,
+        })
+    }
+}
+
+async fn import_studio_ifc(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    Query(q): Query<StudioImportQuery>,
+    body: Bytes,
+) -> Result<Json<StudioImportResponse>, (StatusCode, String)> {
+    let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    let mode = q.mode.as_deref().unwrap_or("merge");
+    let filename = q.filename.as_deref().unwrap_or("uploaded.ifc");
+    let resp = state.import_file_bytes("ifc", mode, filename, &principal.user, &body)?;
+    Ok(Json(resp))
+}
+
+async fn import_studio_rvt(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    Query(q): Query<StudioImportQuery>,
+    body: Bytes,
+) -> Result<Json<StudioImportResponse>, (StatusCode, String)> {
+    let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    let mode = q.mode.as_deref().unwrap_or("merge");
+    let filename = q.filename.as_deref().unwrap_or("uploaded.rvt");
+    let resp = state.import_file_bytes("rvt", mode, filename, &principal.user, &body)?;
+    Ok(Json(resp))
 }
 
 #[cfg(test)]
@@ -2614,5 +3247,193 @@ mod tests {
             }
         }
         assert!(saw_resync, "lagged WebSocket subscriber must receive resync_required");
+    }
+
+    #[tokio::test]
+    async fn phase3_live_ifc_and_rvt_file_import_undo_redo_and_workset_guards() {
+        let s = spawn_test_studio().await;
+
+        // Grab live IFC4 and RVT files produced by our own dual-engine showcase
+        let (st, _, ifc_bytes) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(ifc_bytes.starts_with(b"ISO-10303-21;"));
+
+        let (st, _, rvt_bytes) = http_call(s.addr, Method::GET, "/api/studio/export/rvt", Some(&s.viewer_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(rvt_bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]));
+
+        // Helper for raw binary POST with optional bearer token
+        async fn post_bytes(addr: std::net::SocketAddr, uri: &str, token: Option<&str>, bytes: Vec<u8>) -> (StatusCode, Vec<u8>) {
+            let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.unwrap();
+            tokio::spawn(async move {
+                let _ = conn.await;
+            });
+            let mut req = Request::builder().method(Method::POST).uri(uri).header(header::HOST, "localhost");
+            if let Some(t) = token {
+                req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
+            }
+            req = req.header(header::CONTENT_TYPE, "application/octet-stream");
+            let req = req.body(Body::from(bytes)).unwrap();
+            let res = sender.send_request(req).await.unwrap();
+            let status = res.status();
+            let body = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+            (status, body)
+        }
+
+        // Viewer is denied (403) and unauthenticated is denied (401)
+        let (st, _) = post_bytes(s.addr, "/api/studio/import/rvt", None, rvt_bytes.clone()).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        let (st, _) = post_bytes(s.addr, "/api/studio/import/rvt", Some(&s.viewer_tok), rvt_bytes.clone()).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Corrupted / empty / truncated / invalid mode / oversized payloads fail closed
+        let (st, _) = post_bytes(s.addr, "/api/studio/import/rvt", Some(&s.editor_tok), Vec::new()).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _) = post_bytes(s.addr, "/api/studio/import/rvt", Some(&s.editor_tok), b"short".to_vec()).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _) = post_bytes(s.addr, "/api/studio/import/ifc", Some(&s.editor_tok), Vec::new()).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _) = post_bytes(s.addr, "/api/studio/import/rvt", Some(&s.editor_tok), b"not-a-rvt".to_vec()).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _) = post_bytes(s.addr, "/api/studio/import/ifc", Some(&s.editor_tok), b"garbage-ifc".to_vec()).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _) = post_bytes(s.addr, "/api/studio/import/rvt?mode=destroy", Some(&s.editor_tok), rvt_bytes.clone()).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Oversized (> 4 MiB) payload rejected with 413 at both HTTP router and StudioState layers
+        let oversized = vec![b'A'; MAX_IMPORT_BYTES + 1];
+        let (st, _) = post_bytes(s.addr, "/api/studio/import/ifc", Some(&s.editor_tok), oversized.clone()).await;
+        assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
+        let (st, _) = post_bytes(s.addr, "/api/studio/import/rvt", Some(&s.editor_tok), oversized.clone()).await;
+        assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
+        let direct_err = s.state.import_file_bytes("ifc", "merge", "big.ifc", "studio-editor", &oversized).unwrap_err();
+        assert_eq!(direct_err.0, StatusCode::PAYLOAD_TOO_LARGE);
+
+        // Baseline element count
+        let (st, _, b0) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let scene0: StudioSceneResponse = serde_json::from_slice(&b0).unwrap();
+        let initial_count = scene0.elements.len();
+        assert!(initial_count >= 10);
+
+        // Active collaborator workset lock blocks merge import touching that workset (409 Conflict)
+        let now = unix_now_s();
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-admin", "Architecture", now, 300).unwrap();
+        let (st, _) = post_bytes(s.addr, "/api/studio/import/rvt?mode=merge", Some(&s.editor_tok), rvt_bytes.clone()).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        s.state.workshare.store.release_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-admin", "Architecture", false, now).unwrap();
+
+        // Active collaborator workset lock on MEP blocks replace mode even if incoming IFC only touches Architecture
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-admin", "MEP", now, 300).unwrap();
+        let (st, _) = post_bytes(s.addr, "/api/studio/import/ifc?mode=replace", Some(&s.editor_tok), ifc_bytes.clone()).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        s.state.workshare.store.release_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-admin", "MEP", false, now).unwrap();
+        let (st, _, b_after_conflict) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let scene_after_conflict: StudioSceneResponse = serde_json::from_slice(&b_after_conflict).unwrap();
+        assert_eq!(scene_after_conflict.elements.len(), initial_count);
+
+        // Subscribe to Studio event bus to verify model_imported broadcast
+        let mut ws_rx = s.state.studio_events.subscribe();
+
+        // Live .rvt import (merge mode) succeeds, adds placed elements, and supports atomic Undo/Redo
+        let (st, rvt_res_bytes) =
+            post_bytes(s.addr, "/api/studio/import/rvt?mode=merge&filename=model.rvt", Some(&s.editor_tok), rvt_bytes.clone()).await;
+        assert_eq!(st, StatusCode::OK, "rvt import failed: {}", String::from_utf8_lossy(&rvt_res_bytes));
+        let rvt_res: StudioImportResponse = serde_json::from_slice(&rvt_res_bytes).unwrap();
+        assert_eq!(rvt_res.format, "rvt");
+        assert_eq!(rvt_res.mode, "merge");
+        assert!(rvt_res.imported_count >= 10, "expected >=10 imported RVT elements, got {}", rvt_res.imported_count);
+        assert_eq!(rvt_res.total_elements, initial_count + rvt_res.imported_count);
+        assert_eq!(rvt_res.undo_depth, 1);
+
+        let evt = ws_rx.recv().await.unwrap();
+        assert_eq!(evt.event_type, "model_imported");
+        assert_eq!(evt.actor, "studio-editor");
+
+        // Atomic Undo reverts the entire imported batch in one step
+        let (st, _, undo_b) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let undo_res: UndoRedoResponse = serde_json::from_slice(&undo_b).unwrap();
+        assert_eq!(undo_res.scene_element_count, initial_count);
+
+        // Atomic Redo reapplies the imported batch
+        let (st, _, redo_b) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let redo_res: UndoRedoResponse = serde_json::from_slice(&redo_b).unwrap();
+        assert_eq!(redo_res.scene_element_count, initial_count + rvt_res.imported_count);
+
+        // Snapshot full pre-replace scene (id, category, bbox_min_m, bbox_max_m) before replace-mode IFC import
+        let (st, _, pre_replace_b) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let pre_replace_scene: StudioSceneResponse = serde_json::from_slice(&pre_replace_b).unwrap();
+        let pre_replace_snapshot: Vec<(u32, String, [f64; 3], [f64; 3])> =
+            pre_replace_scene.elements.iter().map(|e| (e.id, e.category.clone(), e.bbox_min_m, e.bbox_max_m)).collect();
+
+        // Live .ifc import (replace mode) replaces scene with monotonic non-colliding IDs and Undo restores exact scene
+        let (st, ifc_res_bytes) =
+            post_bytes(s.addr, "/api/studio/import/ifc?mode=replace&filename=tower.ifc", Some(&s.editor_tok), ifc_bytes).await;
+        assert_eq!(st, StatusCode::OK, "ifc import failed: {}", String::from_utf8_lossy(&ifc_res_bytes));
+        let ifc_res: StudioImportResponse = serde_json::from_slice(&ifc_res_bytes).unwrap();
+        assert_eq!(ifc_res.format, "ifc");
+        assert_eq!(ifc_res.mode, "replace");
+        assert!(ifc_res.imported_count > 0, "expected >0 imported IFC elements");
+        assert_eq!(ifc_res.total_elements, ifc_res.imported_count);
+
+        // Verify monotonic ID allocation on replace (no reuse of replaced element IDs)
+        let (st, _, post_replace_b) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let post_replace_scene: StudioSceneResponse = serde_json::from_slice(&post_replace_b).unwrap();
+        let max_pre_id = pre_replace_snapshot.iter().map(|(id, _, _, _)| *id).max().unwrap_or(2000);
+        assert!(post_replace_scene.elements.iter().all(|e| e.id > max_pre_id));
+
+        // Undo of replace restores exact pre-replace elements (IDs, categories, and bounding boxes)
+        let (st, _, undo_b2) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let undo_res2: UndoRedoResponse = serde_json::from_slice(&undo_b2).unwrap();
+        assert_eq!(undo_res2.scene_element_count, initial_count + rvt_res.imported_count);
+
+        let (st, _, restored_b) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let restored_scene: StudioSceneResponse = serde_json::from_slice(&restored_b).unwrap();
+        let restored_snapshot: Vec<(u32, String, [f64; 3], [f64; 3])> =
+            restored_scene.elements.iter().map(|e| (e.id, e.category.clone(), e.bbox_min_m, e.bbox_max_m)).collect();
+        assert_eq!(restored_snapshot, pre_replace_snapshot);
+
+        // Unit guards: StructuralColumn/StructuralFoundation -> Structure workset, sanitize_box_m bounds, and NaN rejection
+        assert_eq!(workset_for_category(CategoryId::StructuralColumn), "Structure");
+        assert_eq!(workset_for_category(CategoryId::StructuralFoundation), "Structure");
+        assert!(sanitize_box_m([0.0, 0.0, 0.0], [MAX_DIM_M + 1.0, 1.0, 1.0]).is_none());
+        let edge_box = sanitize_box_m([MAX_COORD_M, 0.0, 0.0], [MAX_COORD_M, 1.0, 1.0]).unwrap();
+        assert!(edge_box.max[0] > edge_box.min[0]);
+        assert!(sanitize_box_m([f64::NAN, 0.0, 0.0], [1.0, 1.0, 1.0]).is_none());
+        assert!(
+            polygon_bounds_m(&[
+                bimcraft_core::geom::P2(0.0, 0.0),
+                bimcraft_core::geom::P2(1000.0, f64::NAN),
+                bimcraft_core::geom::P2(1000.0, 1000.0),
+            ])
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn phase3_html_and_js_expose_3d_transform_gizmos_and_file_import_under_strict_csp() {
+        assert!(STUDIO_APP_HTML.contains("id=\"btn-import-file\""));
+        assert!(STUDIO_APP_HTML.contains("id=\"import-file-input\""));
+        assert!(STUDIO_APP_HTML.contains("id=\"import-mode\""));
+        assert!(STUDIO_APP_JS.contains("drawTransformGizmo"));
+        assert!(STUDIO_APP_JS.contains("hitTestGizmoHandle"));
+        assert!(STUDIO_APP_JS.contains("/api/studio/import/"));
+        assert!(STUDIO_APP_JS.contains("denom >= 36"));
+        assert!(STUDIO_APP_JS.contains("file.size > 4 * 1024 * 1024"));
+        assert!(STUDIO_APP_JS.contains("cancelActiveDrag"));
+        for forbidden_html in ["onclick=", "onchange=", "oninput=", "ondrop=", "<script>"] {
+            assert!(!STUDIO_APP_HTML.contains(forbidden_html), "forbidden inline HTML construct: {forbidden_html}");
+        }
+        for forbidden_js in ["innerHTML", "outerHTML", "eval(", "document.write"] {
+            assert!(!STUDIO_APP_JS.contains(forbidden_js), "forbidden JS sink: {forbidden_js}");
+        }
     }
 }

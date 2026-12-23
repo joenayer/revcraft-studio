@@ -2,7 +2,7 @@
 
 **Repository:** `joenayer/revcraft-studio` (Private & Proprietary)  
 **Crate:** `proprietary/revcraft-studio-ui`  
-**Status:** Phase 1 Completed & Verified (`cd0728b14`); Phase 2 Completed & Verified (Real-Time WebSocket Multi-User Presence & Workset-Lock Cursors, Direct 3D Viewport Manipulation with Server-Authoritative Undo/Redo, and Live 3D Section-Box / Clipping-Plane Slicing)
+**Status:** Phase 1 Completed & Verified (`cd0728b14`); Phase 2 Completed & Verified (`43acae912`); Phase 3 Completed & Verified (Packaged Native Desktop Window Shell `revcraft-studio-desktop` with optional `wry`+`tao` WebView, Interactive 3D Transform Gizmo Handles X/Y/Z + Camera-Aware Corner Resize Grip, and Live `.ifc` / `.rvt` File Open & Import with Atomic Undo/Redo; 6/6 guardrails, 86/86 tests, Round 2 5/5 Gemini subagents APPROVE)
 
 ## 1. Architecture & Isolation
 - Lives strictly under `proprietary/revcraft-studio-ui/` (`0` diff and `0` untracked files on `crates/core`, `crates/rvt`, `crates/cowork`, root `Cargo.toml`; `0` Autodesk binary assets; `#![forbid(unsafe_code)]` in both `src/lib.rs` and `src/bin/revcraft_studio_ui.rs`).
@@ -33,6 +33,8 @@
 | `GET` | `/api/studio/export/dxf` | `Viewer+` | Exports live DXF R12 floor plan (`AC1009`, `$MEASUREMENT`). |
 | `GET` | `/api/studio/export/svg` | `Viewer+` | Exports live 2D SVG 1.1 architectural sheet (`image/svg+xml`). |
 | `GET` | `/api/studio/export/cobie` | `Viewer+` | Exports live 10-sheet COBie 2.4 bundle as JSON `BTreeMap<String, String>`. |
+| `POST` | `/api/studio/import/ifc` | `Editor+` | Imports a raw IFC2x3/IFC4 STEP file (up to `MAX_IMPORT_BYTES = 4 MiB`, `?mode=merge\|replace&filename=...`) via `bimcraft-core::import::ifc`, enforcing workset leases, element caps, atomic `StudioCommand::Imported` undo/redo, and `model_imported` WS broadcast. |
+| `POST` | `/api/studio/import/rvt` | `Editor+` | Imports a raw `.rvt` MS-CFB file (up to `MAX_IMPORT_BYTES = 4 MiB`, `?mode=merge\|replace&filename=...`) via `bimcraft-rvt::Revit::detailed_inventory` + parametric fallback, enforcing workset leases, element caps, atomic undo/redo, and `model_imported` WS broadcast. |
 | `GET` | `/api/studio/analytics/summary` | `Viewer+` | Returns `StudioAnalyticsSummary` (Phases 14–15: 4D CPM, 5D QTO, Scan-to-BIM deviations, Fabrication Spools, Phased Renovation Delta, Coordination View clashes). |
 | `GET` | `/api/studio/cloud/status` | `Viewer+` | Returns `StudioCloudStatus` (central revision, workset count, open BCF issues, active presence, stored artifacts). |
 | `POST` | `/api/studio/cloud/sync` | `Editor+` | Borrows discipline worksets (`now`, 300s TTL; returns `409` on lock conflict), commits `sync_delta`, stores `.rvt` SHA-256 blob + `ModelArtifact`, computes Cloud `ClashMatrixReport`, and cleanly releases acquired workset leases on completion or error. |
@@ -51,4 +53,5 @@
   - `REVCRAFT_STUDIO_ADDR` (optional, default `127.0.0.1:8790`)
   - `REVCRAFT_STUDIO_DATA_DIR` (optional, default `./revcraft-studio-data`)
   - `REVCRAFT_STUDIO_ADMIN` (optional, default `studio-admin`)
-- **CLI Flags**: `--help` / `-h`, `--print-dev-token` (local dev only; prints 12-hour HS256 JWT on stdout). `--secret*` / `--token*` flags are rejected with exit code `2`.
+- **CLI Flags (`revcraft-studio-ui`)**: `--help` / `-h`, `--print-dev-token` (local dev only; prints 12-hour HS256 JWT on stdout). `--secret*` / `--token*` flags are rejected with exit code `2`.
+- **Native Desktop Shell (`revcraft-studio-desktop`)**: Packaged loopback-only (`127.0.0.1`) native desktop launcher (`#![forbid(unsafe_code)]`) with CSPRNG ephemeral HS256 secret, bounded `--open-file <path.ifc|.rvt>` startup preload (`<= MAX_IMPORT_BYTES`), `--port`, `--data-dir`, `--admin`, `--title`, `--headless`, and optional `--features desktop-webview` (`tao` + `wry` embedded WebKit2GTK/WebView2/WKWebView window with exact-origin `sessionStorage` bootstrap and origin-pinned navigation handler).
