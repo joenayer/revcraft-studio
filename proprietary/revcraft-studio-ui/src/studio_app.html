@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RevCraft Studio — Interactive 3D BIM &amp; Cloud Workshare</title>
+<style>
+  :root {
+    --bg: #0f1318;
+    --panel: #161c24;
+    --panel-alt: #1d2530;
+    --border: #2a3444;
+    --text: #e6edf3;
+    --muted: #8b9bb0;
+    --accent: #3b82f6;
+    --accent-hover: #2563eb;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --err: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+  .app { display: grid; grid-template-rows: 46px 1fr 26px; height: 100vh; }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--border); gap: 8px; }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; letter-spacing: 0.2px; }
+  .badge { font-size: 11px; padding: 2px 6px; border-radius: 4px; background: #1e3a5f; color: #93c5fd; font-weight: 500; }
+  .toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  button, select, input { background: var(--panel-alt); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 5px 9px; font: inherit; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 500; }
+  button.primary:hover { background: var(--accent-hover); }
+  .workspace { display: grid; grid-template-columns: 270px 1fr 340px; min-height: 0; }
+  @media (max-width: 960px) {
+    html, body { overflow: auto; }
+    .app { height: auto; min-height: 100vh; }
+    .workspace { grid-template-columns: 1fr; }
+    .viewport-wrap { min-height: 360px; }
+  }
+  aside { background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  aside.right { border-right: none; border-left: 1px solid var(--border); }
+  .section-title { padding: 8px 10px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); border-bottom: 1px solid var(--border); background: rgba(255,255,255,0.02); }
+  .scroll { flex: 1; overflow-y: auto; padding: 8px 10px; }
+  .viewport-wrap { position: relative; background: radial-gradient(circle at 50% 35%, #1b2432 0%, #0d1117 100%); overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  .hud-top { position: absolute; top: 10px; left: 10px; display: flex; gap: 6px; z-index: 2; }
+  .hud-bottom { position: absolute; bottom: 10px; left: 10px; background: rgba(15,19,24,0.82); border: 1px solid var(--border); border-radius: 4px; padding: 5px 8px; font-size: 11px; color: var(--muted); }
+  .tabs { display: flex; border-bottom: 1px solid var(--border); }
+  .tabs button { flex: 1; border: none; border-radius: 0; background: transparent; padding: 8px 4px; font-size: 12px; color: var(--muted); border-bottom: 2px solid transparent; }
+  .tabs button.active { color: var(--text); border-bottom-color: var(--accent); background: rgba(59,130,246,0.08); }
+  .elem-row { display: flex; align-items: center; justify-content: space-between; padding: 5px 7px; border-radius: 4px; cursor: pointer; margin-bottom: 2px; border: 1px solid transparent; }
+  .elem-row:hover { background: var(--panel-alt); }
+  .elem-row.selected { background: rgba(59,130,246,0.16); border-color: var(--accent); }
+  .swatch { width: 9px; height: 9px; border-radius: 2px; display: inline-block; margin-right: 6px; }
+  .kv { display: grid; grid-template-columns: 115px 1fr; gap: 4px 8px; font-size: 12px; margin-bottom: 8px; }
+  .kv .k { color: var(--muted); }
+  .card { background: var(--panel-alt); border: 1px solid var(--border); border-radius: 5px; padding: 8px; margin-bottom: 8px; }
+  .card h4 { margin: 0 0 6px 0; font-size: 12px; color: #cbd5e1; }
+  .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
+  .form-grid label { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--muted); }
+  .form-grid .full { grid-column: 1 / -1; }
+  .form-err { display: none; color: var(--err); font-size: 11px; margin-top: 4px; }
+  .toggle-row { display: flex; align-items: center; justify-content: space-between; padding: 3px 0; font-size: 12px; }
+  .svg-frame { background: #fff; border-radius: 4px; padding: 4px; overflow: auto; max-height: 520px; }
+  footer { display: flex; align-items: center; justify-content: space-between; padding: 0 12px; background: var(--panel); border-top: 1px solid var(--border); font-size: 11px; color: var(--muted); }
+  .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.7); display: none; align-items: center; justify-content: center; z-index: 20; }
+  .modal-backdrop.open { display: flex; }
+  .modal { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; width: 420px; max-width: 92vw; }
+  .modal h3 { margin: 0 0 8px 0; }
+  .modal select, .modal input { width: 100%; margin: 6px 0 10px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <span>RevCraft Studio</span>
+      <span class="badge" id="project-badge">Connecting...</span>
+    </div>
+    <div class="toolbar">
+      <button type="button" data-export-kind="rvt" data-export-filename="revcraft-studio.rvt">Export .RVT</button>
+      <button type="button" data-export-kind="ifc4" data-export-filename="revcraft-studio.ifc">IFC4</button>
+      <button type="button" data-export-kind="dxf" data-export-filename="revcraft-plan.dxf">DXF R12</button>
+      <button type="button" data-export-kind="svg" data-export-filename="revcraft-sheet.svg">SVG Sheet</button>
+      <button type="button" data-export-kind="cobie" data-export-filename="revcraft-cobie24.json">COBie 2.4</button>
+      <button type="button" class="primary" id="btn-sync-cloud">Sync to Cloud</button>
+      <button type="button" id="btn-open-auth">Auth Token</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <aside>
+      <div class="section-title">Disciplines &amp; Layers</div>
+      <div style="padding:8px 10px;border-bottom:1px solid var(--border);">
+        <label class="toggle-row"><span>Architecture (Walls/Floors/Doors)</span><input type="checkbox" id="vis-arch" checked /></label>
+        <label class="toggle-row"><span>Structure (Columns/Beams/Grids)</span><input type="checkbox" id="vis-struct" checked /></label>
+        <label class="toggle-row"><span>MEP (Pipes/Ducts/Equipment)</span><input type="checkbox" id="vis-mep" checked /></label>
+        <label class="toggle-row"><span>Scan-to-BIM Point Cloud</span><input type="checkbox" id="vis-pc" checked /></label>
+      </div>
+      <div class="section-title">Elements (<span id="elem-count">0</span>)</div>
+      <div class="scroll" id="element-list"></div>
+      <div class="section-title">Quick-Add Parametric Element</div>
+      <div style="padding:8px 10px;border-top:1px solid var(--border);">
+        <div class="form-grid">
+          <label class="full">Category
+            <select id="add-cat">
+              <option value="Wall">Wall</option>
+              <option value="Floor">Floor</option>
+              <option value="Roof">Roof</option>
+              <option value="Door">Door</option>
+              <option value="Window">Window</option>
+              <option value="Column">Column</option>
+              <option value="Beam">Beam</option>
+              <option value="Pipe">Pipe</option>
+              <option value="Duct">Duct</option>
+            </select>
+          </label>
+          <label>X (m)<input type="number" id="add-x" value="3.0" step="0.5" min="-10000" max="10000" required /></label>
+          <label>Y (m)<input type="number" id="add-y" value="4.0" step="0.5" min="-10000" max="10000" required /></label>
+          <label>Len X (m)<input type="number" id="add-dx" value="3.0" step="0.2" min="0.01" max="500" required /></label>
+          <label>Wid Y (m)<input type="number" id="add-dy" value="0.25" step="0.05" min="0.01" max="500" required /></label>
+          <label>Hgt Z (m)<input type="number" id="add-dz" value="3.0" step="0.2" min="0.01" max="500" required /></label>
+          <label>Base Z (m)<input type="number" id="add-z" value="0.0" step="0.5" min="-10000" max="10000" required /></label>
+          <div class="form-err full" id="add-form-err" role="alert"></div>
+          <button type="button" class="primary full" id="btn-place-elem">Place Element</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="viewport-wrap">
+      <div class="hud-top">
+        <button type="button" id="cam-iso">Iso</button>
+        <button type="button" id="cam-top">Top Plan</button>
+        <button type="button" id="cam-front">Front</button>
+        <button type="button" id="cam-reset">Reset</button>
+      </div>
+      <canvas id="viewport"></canvas>
+      <div class="hud-bottom">Drag: Orbit &middot; Shift+Drag: Pan &middot; Wheel: Zoom &middot; Click: Select Element</div>
+    </main>
+
+    <aside class="right">
+      <div class="tabs" role="tablist" aria-label="Inspector Tabs">
+        <button type="button" class="active" role="tab" aria-selected="true" data-tab="props">Properties</button>
+        <button type="button" role="tab" aria-selected="false" data-tab="analytics">Analytics</button>
+        <button type="button" role="tab" aria-selected="false" data-tab="sheet">2D Sheet</button>
+        <button type="button" role="tab" aria-selected="false" data-tab="cloud">Cloud</button>
+      </div>
+      <div class="scroll" id="tab-props" role="tabpanel"></div>
+      <div class="scroll" id="tab-analytics" role="tabpanel" style="display:none"></div>
+      <div class="scroll" id="tab-sheet" role="tabpanel" style="display:none"></div>
+      <div class="scroll" id="tab-cloud" role="tabpanel" style="display:none"></div>
+    </aside>
+  </div>
+
+  <footer>
+    <span id="status-msg" aria-live="polite">Ready</span>
+    <span id="cloud-rev">Cloud Rev: --</span>
+  </footer>
+</div>
+
+<div class="modal-backdrop" id="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+  <div class="modal">
+    <h3 id="auth-modal-title">RevCraft Studio Authentication</h3>
+    <p style="margin:0;color:var(--muted);font-size:12px;">Select Bearer JWT or X-API-Key for this studio instance (stored in sessionStorage only).</p>
+    <select id="auth-mode-select" aria-label="Authentication header type">
+      <option value="bearer">Authorization: Bearer JWT</option>
+      <option value="api_key">X-API-Key</option>
+    </select>
+    <input type="password" id="auth-token-input" placeholder="Paste JWT or API key..." />
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button type="button" id="btn-auth-cancel">Cancel</button>
+      <button type="button" class="primary" id="btn-auth-save">Connect</button>
+    </div>
+  </div>
+</div>
+
+<script src="/app.js" defer></script>
+</body>
+</html>

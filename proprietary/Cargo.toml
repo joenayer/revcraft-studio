@@ -3,4 +3,5 @@ resolver = "2"
 members = [
     "revcraft-rvt-writer",
     "revcraft-cloud-workshare",
+    "revcraft-studio-ui",
 ]
