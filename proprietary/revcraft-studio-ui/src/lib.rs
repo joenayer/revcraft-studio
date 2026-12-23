@@ -40,7 +40,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 mod phase5;
+mod phase6;
 pub use phase5::*;
+pub use phase6::*;
 
 const FT_PER_M: f64 = 1.0 / 0.3048;
 const M_PER_FT: f64 = 0.3048;
@@ -74,7 +76,7 @@ pub const DEFAULT_SCAN_ID: u32 = 15001;
 pub const DEFAULT_PHASE_ID: u32 = 5002;
 pub const DEFAULT_COORD_VIEW_ID: u32 = 15021;
 
-fn unix_now_s() -> u64 {
+pub(crate) fn unix_now_s() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
@@ -702,6 +704,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/schedules/qto", get(get_studio_schedule_qto))
         .route("/api/studio/export/schedule-csv", get(export_studio_schedule_csv))
         .route("/api/studio/export/schedule-pdf", get(export_studio_schedule_pdf))
+        .route("/api/studio/clashes", get(get_studio_clashes))
+        .route("/api/studio/clashes/sync-bcf", post(sync_studio_clashes_to_bcf))
+        .route("/api/studio/export/clash-csv", get(export_studio_clash_csv))
+        .route("/api/studio/export/clash-pdf", get(export_studio_clash_pdf))
         .route("/api/studio/undo", post(undo_studio_action))
         .route("/api/studio/redo", post(redo_studio_action))
         .route("/api/studio/section-box", get(get_section_box).put(update_section_box))
@@ -1410,11 +1416,17 @@ pub struct StudioWorksetLock {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StudioCollaborationSnapshot {
+    #[serde(default)]
+    pub current_user: Option<String>,
     pub presence: Vec<StudioCursorEntry>,
     pub workset_locks: Vec<StudioWorksetLock>,
 }
 
-fn build_collaboration_snapshot(state: &StudioState, now: u64) -> Result<StudioCollaborationSnapshot, (StatusCode, String)> {
+fn build_collaboration_snapshot(
+    state: &StudioState,
+    now: u64,
+    current_user: Option<String>,
+) -> Result<StudioCollaborationSnapshot, (StatusCode, String)> {
     let project = state
         .workshare
         .store
@@ -1457,15 +1469,15 @@ fn build_collaboration_snapshot(state: &StudioState, now: u64) -> Result<StudioC
         })
         .collect();
 
-    Ok(StudioCollaborationSnapshot { presence, workset_locks })
+    Ok(StudioCollaborationSnapshot { current_user, presence, workset_locks })
 }
 
 async fn get_studio_collaboration(
     State(state): State<StudioState>,
     headers: HeaderMap,
 ) -> Result<Json<StudioCollaborationSnapshot>, (StatusCode, String)> {
-    let _principal = require_studio_role(&state, &headers, Role::Viewer)?;
-    let snap = build_collaboration_snapshot(&state, unix_now_s())?;
+    let principal = require_studio_role(&state, &headers, Role::Viewer)?;
+    let snap = build_collaboration_snapshot(&state, unix_now_s(), Some(principal.user))?;
     Ok(Json(snap))
 }
 
@@ -1512,7 +1524,7 @@ async fn post_studio_presence(
         );
     }
 
-    let snap = build_collaboration_snapshot(&state, now)?;
+    let snap = build_collaboration_snapshot(&state, now, Some(principal.user.clone()))?;
     state.emit_studio_event("presence_updated", &principal.user, req.selected_element_id, active_workset);
     Ok(Json(snap))
 }
@@ -2580,7 +2592,7 @@ pub struct TransitionStudioBcfPinRequest {
     pub note: Option<String>,
 }
 
-fn map_workshare_error(err: WorkshareError) -> (StatusCode, String) {
+pub(crate) fn map_workshare_error(err: WorkshareError) -> (StatusCode, String) {
     match err {
         WorkshareError::Unauthenticated(m) => (StatusCode::UNAUTHORIZED, m),
         WorkshareError::Unauthorized { .. } => (StatusCode::FORBIDDEN, err.to_string()),
@@ -2640,7 +2652,7 @@ fn validate_bcf_element_ids(raw: &[String]) -> Result<Vec<String>, (StatusCode, 
     Ok(out)
 }
 
-fn build_pin_viewpoint(pin_m: [f64; 3], camera_position_m: Option<[f64; 3]>) -> Result<IssueViewpoint, (StatusCode, String)> {
+pub(crate) fn build_pin_viewpoint(pin_m: [f64; 3], camera_position_m: Option<[f64; 3]>) -> Result<IssueViewpoint, (StatusCode, String)> {
     validate_coord("pin_m.x", pin_m[0])?;
     validate_coord("pin_m.y", pin_m[1])?;
     validate_coord("pin_m.z", pin_m[2])?;
@@ -4384,5 +4396,419 @@ mod tests {
         assert!(STUDIO_APP_HTML.contains("id=\"tab-families\""));
         assert!(STUDIO_APP_JS.contains("/api/studio/families"));
         assert!(STUDIO_APP_JS.contains("family_updated"));
+    }
+
+    #[test]
+    fn phase6_obb_sat_geometry_hard_clearance_rotated_and_separated() {
+        // 1. Hard axis-aligned overlap
+        let a = OrientedBox3D::from_aabb_m([0.0, 0.0, 0.0], [2.0, 2.0, 2.0], 0.0);
+        let b = OrientedBox3D::from_aabb_m([1.5, 0.5, 0.5], [3.5, 1.5, 1.5], 0.0);
+        let (pen, is_hard) = obb_sat_test(&a, &b, 0.0).expect("expected hard clash");
+        assert!(is_hard);
+        assert!((pen - 0.5).abs() < 1e-6);
+
+        // 2. Coplanar face touch (wall resting on slab) must NOT be a hard clash
+        let slab = OrientedBox3D::from_aabb_m([0.0, 0.0, -0.25], [10.0, 10.0, 0.0], 0.0);
+        let wall = OrientedBox3D::from_aabb_m([0.0, 0.0, 0.0], [10.0, 0.25, 3.0], 0.0);
+        assert!(obb_sat_test(&slab, &wall, 0.0).is_none());
+
+        // 3. Clearance clash when separated by 0.05m and tolerance_m = 0.10m
+        let c = OrientedBox3D::from_aabb_m([2.05, 0.0, 0.0], [3.0, 2.0, 2.0], 0.0);
+        assert!(obb_sat_test(&a, &c, 0.0).is_none());
+        let (gap, is_hard_c) = obb_sat_test(&a, &c, 0.10).expect("expected clearance clash");
+        assert!(!is_hard_c);
+        assert!((gap - 0.05).abs() < 1e-6);
+        assert!(obb_sat_test(&a, &c, 0.02).is_none());
+
+        // 4. Rotated 45-deg OBBs separated diagonally along rotated axis
+        let r1 = OrientedBox3D::from_aabb_m([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], std::f64::consts::FRAC_PI_4);
+        let r2 = OrientedBox3D::from_aabb_m([1.15, 1.15, 0.0], [2.15, 2.15, 1.0], std::f64::consts::FRAC_PI_4);
+        assert!(obb_sat_test(&r1, &r2, 0.0).is_none(), "SAT should separate diagonal 45-deg OBBs");
+
+        // 5. Rotated 45-deg OBBs that DO intersect
+        let r3 = OrientedBox3D::from_aabb_m([0.35, 0.35, 0.0], [1.35, 1.35, 1.0], std::f64::consts::FRAC_PI_4);
+        let (r_pen, r_hard) = obb_sat_test(&r1, &r3, 0.0).expect("expected rotated OBB intersection");
+        assert!(r_hard);
+        assert!(r_pen > 0.1);
+
+        // 6. True Euclidean diagonal clearance: (0.08, 0.08) => sqrt(0.0128) ~= 0.113137m
+        //    Must NOT false-positive at tolerance 0.10m (L-inf would), MUST fire at 0.12m.
+        let d1 = OrientedBox3D::from_aabb_m([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], 0.0);
+        let d2 = OrientedBox3D::from_aabb_m([1.08, 1.08, 0.0], [2.08, 2.08, 1.0], 0.0);
+        assert!(obb_sat_test(&d1, &d2, 0.10).is_none(), "diagonal gap 0.1131m must not trigger 0.10m clearance");
+        let (diag_gap, diag_hard) = obb_sat_test(&d1, &d2, 0.12).expect("diagonal gap 0.1131m must trigger 0.12m clearance");
+        assert!(!diag_hard);
+        assert!((diag_gap - (0.08_f64.hypot(0.08))).abs() < 1e-5);
+
+        // 7. Non-finite coordinates / tolerance fail closed
+        let nan_box = OrientedBox3D::from_aabb_m([f64::NAN, 0.0, 0.0], [1.0, 1.0, 1.0], 0.0);
+        assert!(obb_sat_test(&nan_box, &a, 0.0).is_none());
+        assert!(obb_sat_test(&a, &b, f64::NAN).is_none());
+        assert!(obb_sat_test(&a, &b, f64::INFINITY).is_none());
+    }
+
+    #[tokio::test]
+    async fn phase6_clash_detection_dedup_bcf_sync_and_csv_pdf_exports() {
+        let s = spawn_test_studio().await;
+
+        // Place a new intersecting Structural Beam and MEP Pipe at (2..6, 2..2.3, 2.0..2.4)
+        let beam_body = serde_json::json!({
+            "category": "Beam",
+            "x_m": 2.0,
+            "y_m": 2.0,
+            "z_m": 2.0,
+            "length_x_m": 4.0,
+            "width_y_m": 0.3,
+            "height_z_m": 0.4
+        })
+        .to_string();
+        let (st, _, b_raw) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.editor_tok), Some(&beam_body)).await;
+        assert_eq!(st, StatusCode::CREATED);
+        let beam_el: SceneElementDto = serde_json::from_slice(&b_raw).unwrap();
+
+        let pipe_body = serde_json::json!({
+            "category": "Pipe",
+            "x_m": 3.5,
+            "y_m": 1.0,
+            "z_m": 2.1,
+            "length_x_m": 0.2,
+            "width_y_m": 2.5,
+            "height_z_m": 0.2
+        })
+        .to_string();
+        let (st, _, p_raw) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.editor_tok), Some(&pipe_body)).await;
+        assert_eq!(st, StatusCode::CREATED);
+        let pipe_el: SceneElementDto = serde_json::from_slice(&p_raw).unwrap();
+
+        // Place a near-miss Pipe separated by 0.05m above the Beam for Clearance E2E
+        let near_pipe_body = serde_json::json!({
+            "category": "Pipe",
+            "x_m": 4.5,
+            "y_m": 2.05,
+            "z_m": 2.45,
+            "length_x_m": 0.2,
+            "width_y_m": 0.2,
+            "height_z_m": 0.2
+        })
+        .to_string();
+        let (st, _, np_raw) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.editor_tok), Some(&near_pipe_body)).await;
+        assert_eq!(st, StatusCode::CREATED);
+        let near_pipe_el: SceneElementDto = serde_json::from_slice(&np_raw).unwrap();
+
+        // 1. Run clash scan filtered to Structure vs MEP (hard only at tolerance 0.0)
+        let (st, _, clash_raw) = http_call(
+            s.addr,
+            Method::GET,
+            "/api/studio/clashes?tolerance_m=0.0&discipline_a=Structure&discipline_b=MEP",
+            Some(&s.viewer_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let report: StudioClashReport = serde_json::from_slice(&clash_raw).unwrap();
+        let expected_key = canonical_clash_key(beam_el.id, pipe_el.id);
+        let found = report.clashes.iter().find(|c| c.clash_key == expected_key).expect("expected Beam-Pipe hard clash");
+        assert_eq!(found.severity, "Hard");
+        assert_eq!(found.geometry_mode, "AABB/SAT");
+        assert!(found.penetration_m > 0.15);
+        assert!(found.overlap_volume_m3 > 0.005);
+        assert!(found.centroid_m[0] >= 3.5 && found.centroid_m[0] <= 3.7);
+        assert!(found.existing_bcf_issue_id.is_none());
+
+        // 1b. HTTP Clearance clash E2E with tolerance_m=0.10
+        let (st, _, clear_raw) = http_call(
+            s.addr,
+            Method::GET,
+            "/api/studio/clashes?tolerance_m=0.10&discipline_a=Structure&discipline_b=MEP",
+            Some(&s.viewer_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let clear_report: StudioClashReport = serde_json::from_slice(&clear_raw).unwrap();
+        let near_key = canonical_clash_key(beam_el.id, near_pipe_el.id);
+        let near_found = clear_report.clashes.iter().find(|c| c.clash_key == near_key).expect("expected Beam-Pipe clearance clash");
+        assert_eq!(near_found.severity, "Clearance");
+        assert!((near_found.penetration_m - 0.05).abs() < 1e-4);
+
+        // 1c. include_hosted_openings=false skips Wall-Door pair, true includes it
+        let h_wall_body = serde_json::json!({
+            "category": "Wall",
+            "x_m": 20.0,
+            "y_m": 20.0,
+            "z_m": 0.0,
+            "length_x_m": 4.0,
+            "width_y_m": 0.25,
+            "height_z_m": 3.0
+        })
+        .to_string();
+        let (st, _, hw_raw) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.editor_tok), Some(&h_wall_body)).await;
+        assert_eq!(st, StatusCode::CREATED);
+        let hw_el: SceneElementDto = serde_json::from_slice(&hw_raw).unwrap();
+
+        let h_door_body = serde_json::json!({
+            "category": "Door",
+            "x_m": 21.0,
+            "y_m": 19.95,
+            "z_m": 0.0,
+            "length_x_m": 0.9,
+            "width_y_m": 0.35,
+            "height_z_m": 2.1
+        })
+        .to_string();
+        let (st, _, hd_raw) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.editor_tok), Some(&h_door_body)).await;
+        assert_eq!(st, StatusCode::CREATED);
+        let hd_el: SceneElementDto = serde_json::from_slice(&hd_raw).unwrap();
+        let hosted_key = canonical_clash_key(hw_el.id, hd_el.id);
+
+        let (st, _, no_hosted_raw) =
+            http_call(s.addr, Method::GET, "/api/studio/clashes?tolerance_m=0.0&include_hosted_openings=false", Some(&s.viewer_tok), None)
+                .await;
+        assert_eq!(st, StatusCode::OK);
+        let no_hosted: StudioClashReport = serde_json::from_slice(&no_hosted_raw).unwrap();
+        assert!(!no_hosted.clashes.iter().any(|c| c.clash_key == hosted_key), "hosted Wall-Door pair must be skipped by default");
+
+        let (st, _, with_hosted_raw) =
+            http_call(s.addr, Method::GET, "/api/studio/clashes?tolerance_m=0.0&include_hosted_openings=true", Some(&s.viewer_tok), None)
+                .await;
+        assert_eq!(st, StatusCode::OK);
+        let with_hosted: StudioClashReport = serde_json::from_slice(&with_hosted_raw).unwrap();
+        assert!(
+            with_hosted.clashes.iter().any(|c| c.clash_key == hosted_key),
+            "hosted Wall-Door pair must appear when include_hosted_openings=true"
+        );
+
+        // 2. Sync clashes to BCF (first pass creates deduplicated BCF pin + emits clashes_synced WS event)
+        let mut ws_rx = s.state.studio_events.subscribe();
+        let sync_body = serde_json::json!({
+            "tolerance_m": 0.0,
+            "discipline_a": "Structure",
+            "discipline_b": "MEP"
+        })
+        .to_string();
+        let (st, _, sync1_raw) =
+            http_call(s.addr, Method::POST, "/api/studio/clashes/sync-bcf", Some(&s.reviewer_tok), Some(&sync_body)).await;
+        assert_eq!(st, StatusCode::CREATED);
+        let sync1: SyncClashesBcfResponse = serde_json::from_slice(&sync1_raw).unwrap();
+        assert!(sync1.created_count >= 1);
+        let linked_issue_id = sync1
+            .report
+            .clashes
+            .iter()
+            .find(|c| c.clash_key == expected_key)
+            .and_then(|c| c.existing_bcf_issue_id.clone())
+            .expect("expected linked BCF issue id");
+
+        let ws_ev = ws_rx.try_recv().expect("expected clashes_synced WS event on sync create");
+        assert_eq!(ws_ev.event_type, "clashes_synced");
+
+        // 3. Second sync must be 100% idempotent (0 new BCF issues created, no WS event emitted)
+        let (st, _, sync2_raw) =
+            http_call(s.addr, Method::POST, "/api/studio/clashes/sync-bcf", Some(&s.reviewer_tok), Some(&sync_body)).await;
+        assert_eq!(st, StatusCode::OK);
+        let sync2: SyncClashesBcfResponse = serde_json::from_slice(&sync2_raw).unwrap();
+        assert_eq!(sync2.created_count, 0);
+        assert!(sync2.skipped_existing_count >= 1);
+        assert!(ws_rx.try_recv().is_err(), "no clashes_synced WS event should emit when created_count == 0");
+
+        // 3b. Closing the BCF issue allows sync-bcf to re-create a fresh BCF pin if clash still exists
+        let close_body = serde_json::json!({ "status": "closed", "note": "Closed before re-check" }).to_string();
+        let (st, _, _) = http_call(
+            s.addr,
+            Method::POST,
+            &format!("/api/studio/bcf/pins/{linked_issue_id}/transition"),
+            Some(&s.reviewer_tok),
+            Some(&close_body),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        // Drain bcf_pin_updated WS event
+        let _ = ws_rx.try_recv();
+
+        let (st, _, sync3_raw) =
+            http_call(s.addr, Method::POST, "/api/studio/clashes/sync-bcf", Some(&s.reviewer_tok), Some(&sync_body)).await;
+        assert_eq!(st, StatusCode::CREATED);
+        let sync3: SyncClashesBcfResponse = serde_json::from_slice(&sync3_raw).unwrap();
+        assert!(sync3.created_count >= 1);
+        let new_issue_id = sync3
+            .report
+            .clashes
+            .iter()
+            .find(|c| c.clash_key == expected_key)
+            .and_then(|c| c.existing_bcf_issue_id.clone())
+            .expect("expected re-created BCF issue id after Closed");
+        assert_ne!(new_issue_id, linked_issue_id);
+
+        // 4. CSV Clash Export
+        let (st, hdrs, csv_raw) = http_call(
+            s.addr,
+            Method::GET,
+            "/api/studio/export/clash-csv?discipline_a=Structure&discipline_b=MEP",
+            Some(&s.viewer_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(hdrs.get(header::X_CONTENT_TYPE_OPTIONS).and_then(|v| v.to_str().ok()), Some("nosniff"));
+        let csv_str = String::from_utf8(csv_raw).unwrap();
+        assert!(csv_str.starts_with("ClashKey,Severity,GeometryMode,"));
+        assert!(csv_str.contains(&expected_key));
+        assert!(csv_str.contains("\r\n"));
+
+        // 5. Pure-Rust PDF 1.4 Clash Export
+        let (st, hdrs, pdf_raw) = http_call(
+            s.addr,
+            Method::GET,
+            "/api/studio/export/clash-pdf?discipline_a=Structure&discipline_b=MEP",
+            Some(&s.viewer_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(hdrs.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()), Some("application/pdf"));
+        assert_eq!(hdrs.get(header::X_CONTENT_TYPE_OPTIONS).and_then(|v| v.to_str().ok()), Some("nosniff"));
+        assert!(pdf_raw.starts_with(b"%PDF-1.4\n"));
+        let pdf_s = String::from_utf8_lossy(&pdf_raw);
+        assert!(pdf_s.contains("AUTOMATED 3D CLASH DETECTION REPORT"));
+        assert!(pdf_s.contains("xref\n") && pdf_s.ends_with("%%EOF\n"));
+
+        // 6. Collaboration snapshot includes current_user for client-side conflict banner
+        let (st, _, collab_raw) = http_call(s.addr, Method::GET, "/api/studio/collaboration", Some(&s.editor_tok), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let collab: StudioCollaborationSnapshot = serde_json::from_slice(&collab_raw).unwrap();
+        assert_eq!(collab.current_user.as_deref(), Some("studio-editor"));
+    }
+
+    #[tokio::test]
+    async fn phase6_clash_rbac_401_403_and_input_validation_400() {
+        let s = spawn_test_studio().await;
+
+        // Unauthenticated -> 401 on all 4 Phase 6 routes
+        for (m, path, body) in [
+            (Method::GET, "/api/studio/clashes", None),
+            (Method::POST, "/api/studio/clashes/sync-bcf", Some("{}")),
+            (Method::GET, "/api/studio/export/clash-csv", None),
+            (Method::GET, "/api/studio/export/clash-pdf", None),
+        ] {
+            let (st, _, _) = http_call(s.addr, m, path, None, body).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "expected 401 on {path}");
+        }
+
+        // Viewer -> 403 on POST /api/studio/clashes/sync-bcf (Reviewer+ required)
+        let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/clashes/sync-bcf", Some(&s.viewer_tok), Some("{}")).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Invalid tolerance_m -> 400
+        let (st, _, _) = http_call(s.addr, Method::GET, "/api/studio/clashes?tolerance_m=-0.2", Some(&s.viewer_tok), None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        let (st, _, _) = http_call(s.addr, Method::GET, "/api/studio/clashes?tolerance_m=2.5", Some(&s.viewer_tok), None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Invalid discipline -> 400
+        let (st, _, _) = http_call(s.addr, Method::GET, "/api/studio/clashes?discipline_a=PlumbingMagic", Some(&s.viewer_tok), None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Invalid max_create (0 and >100) -> 400; valid max_create=1 succeeds
+        let (st, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/clashes/sync-bcf", Some(&s.reviewer_tok), Some(r#"{"max_create":0}"#)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        let (st, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/clashes/sync-bcf", Some(&s.reviewer_tok), Some(r#"{"max_create":101}"#)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        let (st, _, cap_raw) =
+            http_call(s.addr, Method::POST, "/api/studio/clashes/sync-bcf", Some(&s.reviewer_tok), Some(r#"{"max_create":1}"#)).await;
+        assert!(st == StatusCode::OK || st == StatusCode::CREATED);
+        let cap_resp: SyncClashesBcfResponse = serde_json::from_slice(&cap_raw).unwrap();
+        assert!(cap_resp.created_count <= 1);
+
+        // CSV formula-injection neutralization check
+        let inj_report = StudioClashReport {
+            project_name: "=CMD()".to_string(),
+            tolerance_m: 0.0,
+            total_clashes: 1,
+            hard_clashes: 1,
+            clearance_clashes: 0,
+            linked_bcf_count: 0,
+            truncated: false,
+            clashes: vec![StudioClashItem {
+                clash_key: "el-1:el-2".to_string(),
+                element_a_id: 1,
+                element_a_mark: "=SUM(A1)".to_string(),
+                element_a_category: "+Beam".to_string(),
+                element_a_workset: "-Structure".to_string(),
+                element_b_id: 2,
+                element_b_mark: "@Pipe".to_string(),
+                element_b_category: "Pipe".to_string(),
+                element_b_workset: "MEP".to_string(),
+                severity: "Hard".to_string(),
+                geometry_mode: "AABB/SAT".to_string(),
+                penetration_m: 0.1,
+                overlap_volume_m3: 0.01,
+                centroid_m: [1.0, 2.0, 3.0],
+                existing_bcf_issue_id: None,
+            }],
+        };
+        let inj_csv = export_clash_csv(&inj_report);
+        assert!(inj_csv.contains("'=SUM(A1)"), "leading '=' must be neutralized in clash CSV");
+        assert!(inj_csv.contains("'+Beam"), "leading '+' must be neutralized in clash CSV");
+        assert!(inj_csv.contains("'-Structure"), "leading '-' must be neutralized in clash CSV");
+        assert!(inj_csv.contains("'@Pipe"), "leading '@' must be neutralized in clash CSV");
+
+        // Multi-page PDF unit check (30 clashes => 2 pages)
+        let clashes: Vec<StudioClashItem> = (1..=30)
+            .map(|i| StudioClashItem {
+                clash_key: format!("el-100:el-{}", 200 + i),
+                element_a_id: 100,
+                element_a_mark: "B-100".to_string(),
+                element_a_category: "Beam".to_string(),
+                element_a_workset: "Structure".to_string(),
+                element_b_id: 200 + i,
+                element_b_mark: format!("P-{i}"),
+                element_b_category: "Pipe".to_string(),
+                element_b_workset: "MEP".to_string(),
+                severity: "Hard".to_string(),
+                geometry_mode: "AABB/SAT".to_string(),
+                penetration_m: 0.125,
+                overlap_volume_m3: 0.0085,
+                centroid_m: [3.0, 2.0, 2.5],
+                existing_bcf_issue_id: None,
+            })
+            .collect();
+        let multi = StudioClashReport {
+            project_name: "MultiClash (Test)".to_string(),
+            tolerance_m: 0.0,
+            total_clashes: clashes.len(),
+            hard_clashes: clashes.len(),
+            clearance_clashes: 0,
+            linked_bcf_count: 0,
+            truncated: false,
+            clashes,
+        };
+        let pdf = export_clash_pdf(&multi);
+        let pdf_s = String::from_utf8_lossy(&pdf);
+        assert!(pdf_s.contains("/Count 2 >>"), "expected 2-page clash PDF");
+        assert!(pdf_s.contains("xref\n") && pdf_s.ends_with("%%EOF\n"));
+    }
+
+    #[test]
+    fn phase6_ui_clashes_presence_bar_and_conflict_banner_static_contract() {
+        assert!(STUDIO_APP_HTML.contains("id=\"collab-presence-bar\""));
+        assert!(STUDIO_APP_HTML.contains("role=\"group\""));
+        assert!(STUDIO_APP_HTML.contains("id=\"workset-conflict-banner\""));
+        assert!(STUDIO_APP_HTML.contains("data-tab=\"clashes\""));
+        assert!(STUDIO_APP_HTML.contains("id=\"tab-clashes\""));
+        assert!(STUDIO_APP_JS.contains("renderCollabPresenceBar"));
+        assert!(STUDIO_APP_JS.contains("renderWorksetConflictBanner"));
+        assert!(STUDIO_APP_JS.contains("clashScanSeq"));
+        assert!(STUDIO_APP_JS.contains("reconcileHighlightedClash"));
+        assert!(STUDIO_APP_JS.contains("safeHexColor"));
+        assert!(STUDIO_APP_JS.contains("/api/studio/clashes"));
+        assert!(STUDIO_APP_JS.contains("/api/studio/clashes/sync-bcf"));
+        assert!(STUDIO_APP_JS.contains("clash-csv"));
+        assert!(STUDIO_APP_JS.contains("clash-pdf"));
+        assert!(STUDIO_APP_JS.contains("clashes_synced"));
     }
 }

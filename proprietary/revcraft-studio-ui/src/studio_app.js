@@ -1,4 +1,4 @@
-// RevCraft Studio — Zero-CDN Interactive 3D BIM & Cloud Workshare Client (Phase 5)
+// RevCraft Studio — Zero-CDN Interactive 3D BIM & Cloud Workshare Client (Phase 6)
 'use strict';
 
 const state = {
@@ -14,6 +14,15 @@ const state = {
   schedule: null,
   scheduleFilterCat: 'ALL',
   scheduleSearch: '',
+  clashes: null,
+  clashToleranceM: 0.0,
+  clashDiscA: 'ALL',
+  clashDiscB: 'ALL',
+  clashIncludeHosted: false,
+  clashBusy: false,
+  highlightedClash: null,
+  worksetConflictOverride: null,
+  worksetConflictWorkset: null,
   selectedPinId: null,
   bcfPinMode: false,
   draft2dMode: false,
@@ -87,6 +96,9 @@ function saveAuthToken() {
   const input = document.getElementById('auth-token-input');
   state.authMode = modeSel && modeSel.value === 'api_key' ? 'api_key' : 'bearer';
   state.token = input ? input.value.trim() : '';
+  state.worksetConflictOverride = null;
+  state.worksetConflictWorkset = null;
+  state.highlightedClash = null;
   sessionStorage.setItem('revcraft_auth_mode', state.authMode);
   sessionStorage.setItem('revcraft_token', state.token);
   closeAuthModal();
@@ -112,7 +124,13 @@ async function apiJson(url, opts = {}) {
     throw new Error('Unauthorized — enter Bearer JWT or API key');
   }
   if (!res.ok) {
-    throw new Error(await res.text());
+    const errText = await res.text();
+    if (res.status === 409 && /workset|lease|locked/i.test(errText)) {
+      state.worksetConflictOverride = errText;
+      state.worksetConflictWorkset = activeWorksetForSelection();
+      renderWorksetConflictBanner();
+    }
+    throw new Error(errText);
   }
   return res.json();
 }
@@ -148,12 +166,14 @@ function updateUndoRedoButtons() {
 }
 
 let refreshSeq = 0;
+let clashScanSeq = 0;
 
 async function refreshAll() {
   const seq = ++refreshSeq;
+  const cSeq = ++clashScanSeq;
   try {
     setStatus('Loading live BIM model & Cloud Workshare...');
-    const [scene, analytics, cloud, collab, bcfPins, families, schedule] = await Promise.all([
+    const [scene, analytics, cloud, collab, bcfPins, families, schedule, clashes] = await Promise.all([
       apiJson('/api/studio/scene'),
       apiJson('/api/studio/analytics/summary'),
       apiJson('/api/studio/cloud/status'),
@@ -167,6 +187,10 @@ async function refreshAll() {
         return null;
       }),
       apiJson('/api/studio/schedules/qto').catch(err => {
+        if (err && /401|auth/i.test(String(err.message || ''))) throw err;
+        return null;
+      }),
+      apiJson(buildClashQueryUrl('/api/studio/clashes')).catch(err => {
         if (err && /401|auth/i.test(String(err.message || ''))) throw err;
         return null;
       }),
@@ -184,6 +208,11 @@ async function refreshAll() {
       }
     }
     if (schedule && Array.isArray(schedule.rows)) state.schedule = schedule;
+    if (clashes && Array.isArray(clashes.clashes) && cSeq === clashScanSeq) {
+      state.clashes = clashes;
+      reconcileHighlightedClash(clashes);
+    }
+    clearStaleWorksetConflictOverride();
     if (scene.section_box) {
       state.sectionBox = scene.section_box;
       syncSectionBoxInputs();
@@ -193,10 +222,13 @@ async function refreshAll() {
     document.getElementById('cloud-rev').textContent =
       'Cloud Rev #' + cloud.revision + ' · ' + cloud.workset_count + ' worksets · ' +
       collab.presence.length + ' online · ' + cloud.open_issue_count + ' BCF issues';
+    renderCollabPresenceBar();
+    renderWorksetConflictBanner();
     renderElementList();
     renderProperties();
     renderSchedules();
     renderFamilies();
+    renderClashes();
     renderAnalytics();
     renderCloud();
     render3d();
@@ -210,6 +242,9 @@ async function refreshAll() {
 async function refreshCollaborationOnly() {
   try {
     state.collab = await apiJson('/api/studio/collaboration');
+    clearStaleWorksetConflictOverride();
+    renderCollabPresenceBar();
+    renderWorksetConflictBanner();
     renderCloud();
     render3d();
   } catch (_e) {
@@ -291,6 +326,7 @@ async function connectStudioWs() {
           msg.event_type === 'bcf_pin_created' ||
           msg.event_type === 'bcf_pin_updated' ||
           msg.event_type === 'family_updated' ||
+          msg.event_type === 'clashes_synced' ||
           msg.event_type === 'resync_required'
         ) {
           refreshAll();
@@ -343,6 +379,8 @@ async function sendPresenceHeartbeat() {
         ttl_s: 60,
       }),
     });
+    renderCollabPresenceBar();
+    renderWorksetConflictBanner();
     renderCloud();
     render3d();
   } catch (_e) {
@@ -363,7 +401,13 @@ function isVisible(el) {
 }
 
 function selectElement(id) {
+  const prevWs = activeWorksetForSelection();
   state.selectedId = id;
+  if (activeWorksetForSelection() !== prevWs) {
+    state.worksetConflictOverride = null;
+    state.worksetConflictWorkset = null;
+  }
+  renderWorksetConflictBanner();
   renderElementList();
   renderProperties();
   renderSchedules();
@@ -1299,13 +1343,14 @@ function switchTab(name) {
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-selected', active ? 'true' : 'false');
   }
-  for (const id of ['props', 'schedules', 'families', 'analytics', 'sheet', 'cloud']) {
+  for (const id of ['props', 'schedules', 'families', 'clashes', 'analytics', 'sheet', 'cloud']) {
     const panel = document.getElementById('tab-' + id);
     if (panel) panel.style.display = id === name ? 'block' : 'none';
   }
   if (name === 'sheet') loadSheetPreview();
   if (name === 'schedules') renderSchedules();
   if (name === 'families') renderFamilies();
+  if (name === 'clashes') renderClashes(true);
 }
 
 function parseFiniteInput(id, label, min, max) {
@@ -2550,6 +2595,34 @@ function render3d() {
   // Render 3D BCF clash & coordination pins
   drawBcfPins(ctx, w, h);
 
+  // Render highlighted Phase 6 clash intersection centroid marker
+  if (state.highlightedClash && Array.isArray(state.highlightedClash.centroid_m)) {
+    const hc = state.highlightedClash;
+    const p2 = projectPoint(hc.centroid_m, w, h);
+    ctx.save();
+    ctx.strokeStyle = hc.severity === 'Hard' ? '#ef4444' : '#f59e0b';
+    ctx.fillStyle = hc.severity === 'Hard' ? 'rgba(239,68,68,0.28)' : 'rgba(245,158,11,0.28)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(p2[0], p2[1], 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(p2[0] - 18, p2[1]);
+    ctx.lineTo(p2[0] + 18, p2[1]);
+    ctx.moveTo(p2[0], p2[1] - 18);
+    ctx.lineTo(p2[0], p2[1] + 18);
+    ctx.stroke();
+    ctx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    const label = hc.severity.toUpperCase() + ' CLASH ' + hc.clash_key;
+    const tw = ctx.measureText(label).width;
+    ctx.fillStyle = 'rgba(15,19,24,0.92)';
+    ctx.fillRect(p2[0] + 16, p2[1] - 10, tw + 10, 18);
+    ctx.fillStyle = hc.severity === 'Hard' ? '#fca5a5' : '#fcd34d';
+    ctx.fillText(label, p2[0] + 21, p2[1] + 3);
+    ctx.restore();
+  }
+
   // Render live remote collaborator 3D cursors & workset badges
   if (state.collab && state.collab.presence) {
     ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
@@ -3215,6 +3288,463 @@ function bindEvents() {
     render3d();
   }, { passive: false });
   window.addEventListener('resize', render3d);
+}
+
+function buildClashQueryUrl(basePath) {
+  const params = new URLSearchParams();
+  const tol = Number.isFinite(state.clashToleranceM) ? Math.max(0, Math.min(1, state.clashToleranceM)) : 0;
+  params.set('tolerance_m', tol.toFixed(3));
+  if (state.clashDiscA && state.clashDiscA !== 'ALL') params.set('discipline_a', state.clashDiscA);
+  if (state.clashDiscB && state.clashDiscB !== 'ALL') params.set('discipline_b', state.clashDiscB);
+  if (state.clashIncludeHosted) params.set('include_hosted_openings', 'true');
+  return basePath + '?' + params.toString();
+}
+
+function safeHexColor(raw, fallback) {
+  return typeof raw === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(raw) ? raw : fallback;
+}
+
+function reconcileHighlightedClash(report) {
+  if (!state.highlightedClash) return;
+  if (!report || !Array.isArray(report.clashes)) {
+    state.highlightedClash = null;
+    return;
+  }
+  const match = report.clashes.find(c => c.clash_key === state.highlightedClash.clash_key);
+  state.highlightedClash = match || null;
+}
+
+function clearStaleWorksetConflictOverride() {
+  if (!state.worksetConflictOverride || !state.collab || !Array.isArray(state.collab.workset_locks)) return;
+  const me = state.collab.current_user || null;
+  const targetWs = state.worksetConflictWorkset || activeWorksetForSelection();
+  const stillLocked = state.collab.workset_locks.some(
+    l => l.workset === targetWs && l.owner && (!me || l.owner !== me)
+  );
+  if (!stillLocked) {
+    state.worksetConflictOverride = null;
+    state.worksetConflictWorkset = null;
+  }
+}
+
+function renderCollabPresenceBar() {
+  const bar = document.getElementById('collab-presence-bar');
+  if (!bar) return;
+  bar.textContent = '';
+  if (!state.collab || !Array.isArray(state.collab.presence) || state.collab.presence.length === 0) {
+    return;
+  }
+  const me = state.collab.current_user || null;
+  for (const p of state.collab.presence) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'presence-chip' + (me && p.user === me ? ' self' : '');
+    const ws = p.active_workset || 'General';
+    const desc = p.user + ' · ' + ws + (p.active_view ? ' · ' + p.active_view : '') +
+      (p.selected_element_id != null ? ' · Element #' + p.selected_element_id : '');
+    chip.title = desc;
+    chip.setAttribute('aria-label', 'Focus collaborator ' + desc);
+    const dot = document.createElement('span');
+    dot.className = 'presence-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    dot.style.background = safeHexColor(p.color_hex, '#3b82f6');
+    chip.appendChild(dot);
+    const label = me && p.user === me ? p.user + ' (you)' : p.user;
+    chip.appendChild(document.createTextNode(label));
+    chip.addEventListener('click', () => {
+      if (p.selected_element_id != null) {
+        selectElement(p.selected_element_id);
+      }
+      if (Array.isArray(p.cursor_m) && p.cursor_m.length === 3 && p.cursor_m.every(Number.isFinite)) {
+        state.cam.target = p.cursor_m.slice();
+        state.cam.zoom = Math.max(state.cam.zoom, 42);
+        render3d();
+      }
+      setStatus('Focused collaborator ' + p.user + ' [' + ws + ']');
+    });
+    bar.appendChild(chip);
+  }
+}
+
+function renderWorksetConflictBanner() {
+  const banner = document.getElementById('workset-conflict-banner');
+  if (!banner) return;
+  banner.textContent = '';
+
+  let conflictMsg = null;
+  let isHardError = false;
+
+  if (state.worksetConflictOverride) {
+    conflictMsg = state.worksetConflictOverride;
+    isHardError = true;
+  } else if (state.collab && Array.isArray(state.collab.workset_locks)) {
+    const me = state.collab.current_user || null;
+    const activeWs = activeWorksetForSelection();
+    const lock = state.collab.workset_locks.find(
+      l => l.workset === activeWs && l.owner && (!me || l.owner !== me)
+    );
+    if (lock) {
+      const nowS = Math.floor(Date.now() / 1000);
+      const remS = lock.expires_at_s ? Math.max(0, lock.expires_at_s - nowS) : 0;
+      conflictMsg = 'Workset Conflict: "' + lock.workset + '" is locked by ' + lock.owner +
+        (remS > 0 ? ' (' + remS + 's remaining)' : '') +
+        ' — edits to elements on this workset will be rejected (409).';
+    }
+  }
+
+  if (!conflictMsg) {
+    banner.style.display = 'none';
+    banner.classList.remove('error');
+    return;
+  }
+
+  banner.style.display = 'flex';
+  banner.classList.toggle('error', isHardError);
+
+  const msgSpan = document.createElement('span');
+  msgSpan.textContent = conflictMsg;
+  banner.appendChild(msgSpan);
+
+  const actions = document.createElement('span');
+  actions.style.display = 'inline-flex';
+  actions.style.gap = '6px';
+  actions.style.flexShrink = '0';
+
+  const wsBtn = document.createElement('button');
+  wsBtn.type = 'button';
+  wsBtn.textContent = 'View Worksets';
+  wsBtn.addEventListener('click', () => switchTab('cloud'));
+  actions.appendChild(wsBtn);
+
+  if (state.worksetConflictOverride) {
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.textContent = 'Dismiss';
+    dismissBtn.addEventListener('click', () => {
+      state.worksetConflictOverride = null;
+      state.worksetConflictWorkset = null;
+      renderWorksetConflictBanner();
+    });
+    actions.appendChild(dismissBtn);
+  }
+  banner.appendChild(actions);
+}
+
+async function runClashScan() {
+  if (state.clashBusy) return;
+  const seq = ++clashScanSeq;
+  state.clashBusy = true;
+  renderClashes(true);
+  try {
+    setStatus('Running AABB/SAT 3D clash detection scan...');
+    const report = await apiJson(buildClashQueryUrl('/api/studio/clashes'));
+    if (seq !== clashScanSeq) return;
+    state.clashes = report;
+    reconcileHighlightedClash(report);
+    render3d();
+    setStatus('Clash scan complete: ' + report.total_clashes + ' clash(es) (' +
+      report.hard_clashes + ' Hard, ' + report.clearance_clashes + ' Clearance)');
+  } catch (e) {
+    if (seq !== clashScanSeq) return;
+    setStatus('Clash scan failed: ' + e.message);
+  } finally {
+    state.clashBusy = false;
+    renderClashes(true);
+  }
+}
+
+async function syncClashesToBcf() {
+  if (state.clashBusy) return;
+  const seq = ++clashScanSeq;
+  state.clashBusy = true;
+  renderClashes(true);
+  try {
+    setStatus('Auto-generating deduplicated BCF clash pins...');
+    const tol = Number.isFinite(state.clashToleranceM) ? Math.max(0, Math.min(1, state.clashToleranceM)) : 0.0;
+    const payload = {
+      tolerance_m: tol,
+      discipline_a: state.clashDiscA === 'ALL' ? null : state.clashDiscA,
+      discipline_b: state.clashDiscB === 'ALL' ? null : state.clashDiscB,
+      include_hosted_openings: Boolean(state.clashIncludeHosted),
+    };
+    const res = await apiJson('/api/studio/clashes/sync-bcf', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (seq !== clashScanSeq) return;
+    state.clashes = res.report;
+    reconcileHighlightedClash(res.report);
+    const wsOpen = state.ws && state.ws.readyState === WebSocket.OPEN;
+    if (!wsOpen || res.created_count === 0) {
+      // Refresh BCF pins + cloud status without redundant clash rescan when WS is offline
+      const [bcfPins, cloud] = await Promise.all([
+        apiJson('/api/studio/bcf/pins').catch(() => null),
+        apiJson('/api/studio/cloud/status').catch(() => null),
+      ]);
+      if (Array.isArray(bcfPins)) state.bcfPins = bcfPins;
+      if (cloud) state.cloud = cloud;
+      renderCloud();
+      render3d();
+    }
+    setStatus('BCF Sync complete: ' + res.created_count + ' created, ' +
+      res.skipped_existing_count + ' existing deduplicated');
+  } catch (e) {
+    if (seq !== clashScanSeq) return;
+    setStatus('BCF clash sync failed: ' + e.message);
+  } finally {
+    state.clashBusy = false;
+    renderClashes(true);
+  }
+}
+
+async function downloadClashExport(kind, filename) {
+  try {
+    setStatus('Generating ' + filename + '...');
+    const res = await fetch(buildClashQueryUrl('/api/studio/export/' + kind), { headers: authHeaders() });
+    if (res.status === 401) {
+      openAuthModal();
+      return;
+    }
+    if (!res.ok) throw new Error(await res.text());
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    setStatus('Downloaded ' + filename + ' (' + blob.size + ' bytes)');
+  } catch (e) {
+    setStatus('Clash export failed: ' + e.message);
+  }
+}
+
+function focusClash(clash) {
+  if (state.highlightedClash && state.highlightedClash.clash_key === clash.clash_key) {
+    state.highlightedClash = null;
+    renderClashes(true);
+    render3d();
+    setStatus('Cleared clash highlight');
+    return;
+  }
+  state.highlightedClash = clash;
+  state.selectedId = clash.element_a_id;
+  if (Array.isArray(clash.centroid_m) && clash.centroid_m.length === 3 && clash.centroid_m.every(Number.isFinite)) {
+    state.cam.target = clash.centroid_m.slice();
+    state.cam.zoom = Math.max(state.cam.zoom, 48);
+  }
+  renderWorksetConflictBanner();
+  renderElementList();
+  renderProperties();
+  renderClashes(true);
+  render3d();
+  setStatus('Focused ' + clash.severity + ' clash ' + clash.clash_key + ' at (' +
+    clash.centroid_m.map(v => Number(v).toFixed(2)).join(', ') + ') m');
+}
+
+function renderClashes(force) {
+  const box = document.getElementById('tab-clashes');
+  if (!box || box.style.display === 'none') return;
+  if (!force && document.activeElement && box.contains(document.activeElement) &&
+      (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'SELECT')) {
+    return;
+  }
+  box.textContent = '';
+
+  const report = state.clashes;
+
+  const ctrlCard = document.createElement('div');
+  ctrlCard.className = 'card';
+  const ch = document.createElement('h4');
+  ch.textContent = 'AABB / SAT Clash Detection Engine';
+  ctrlCard.appendChild(ch);
+
+  const grid = document.createElement('div');
+  grid.className = 'form-grid';
+
+  const tolLab = document.createElement('label');
+  tolLab.textContent = 'Tolerance (m)';
+  const tolInp = document.createElement('input');
+  tolInp.type = 'number';
+  tolInp.min = '0';
+  tolInp.max = '1';
+  tolInp.step = '0.02';
+  tolInp.value = String(state.clashToleranceM);
+  tolInp.addEventListener('input', () => {
+    const v = Number(tolInp.value);
+    if (Number.isFinite(v)) state.clashToleranceM = Math.max(0, Math.min(1, v));
+  });
+  tolInp.addEventListener('change', () => {
+    const v = Number(tolInp.value);
+    state.clashToleranceM = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
+    tolInp.value = String(state.clashToleranceM);
+  });
+  tolLab.appendChild(tolInp);
+  grid.appendChild(tolLab);
+
+  const hostLab = document.createElement('label');
+  hostLab.textContent = 'Hosted Openings';
+  const hostSel = document.createElement('select');
+  for (const [val, txt] of [['false', 'Skip Door/Win in Wall'], ['true', 'Include All']]) {
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = txt;
+    if (String(state.clashIncludeHosted) === val) opt.selected = true;
+    hostSel.appendChild(opt);
+  }
+  hostSel.addEventListener('change', () => {
+    state.clashIncludeHosted = hostSel.value === 'true';
+  });
+  hostLab.appendChild(hostSel);
+  grid.appendChild(hostLab);
+
+  const discOpts = ['ALL', 'Architecture', 'Structure', 'MEP'];
+  const daLab = document.createElement('label');
+  daLab.textContent = 'Discipline A';
+  const daSel = document.createElement('select');
+  for (const d of discOpts) {
+    const opt = document.createElement('option');
+    opt.value = d;
+    opt.textContent = d;
+    if (state.clashDiscA === d) opt.selected = true;
+    daSel.appendChild(opt);
+  }
+  daSel.addEventListener('change', () => { state.clashDiscA = daSel.value; });
+  daLab.appendChild(daSel);
+  grid.appendChild(daLab);
+
+  const dbLab = document.createElement('label');
+  dbLab.textContent = 'Discipline B';
+  const dbSel = document.createElement('select');
+  for (const d of discOpts) {
+    const opt = document.createElement('option');
+    opt.value = d;
+    opt.textContent = d;
+    if (state.clashDiscB === d) opt.selected = true;
+    dbSel.appendChild(opt);
+  }
+  dbSel.addEventListener('change', () => { state.clashDiscB = dbSel.value; });
+  dbLab.appendChild(dbSel);
+  grid.appendChild(dbLab);
+
+  const runBtn = document.createElement('button');
+  runBtn.type = 'button';
+  runBtn.className = 'primary';
+  runBtn.disabled = Boolean(state.clashBusy);
+  runBtn.textContent = state.clashBusy ? 'Scanning...' : 'Run Clash Scan';
+  runBtn.addEventListener('click', runClashScan);
+  grid.appendChild(runBtn);
+
+  const syncBtn = document.createElement('button');
+  syncBtn.type = 'button';
+  syncBtn.disabled = Boolean(state.clashBusy);
+  syncBtn.textContent = 'Sync BCF Pins';
+  syncBtn.addEventListener('click', syncClashesToBcf);
+  grid.appendChild(syncBtn);
+
+  const csvBtn = document.createElement('button');
+  csvBtn.type = 'button';
+  csvBtn.textContent = 'Export CSV';
+  csvBtn.addEventListener('click', () => downloadClashExport('clash-csv', 'revcraft-clashes.csv'));
+  grid.appendChild(csvBtn);
+
+  const pdfBtn = document.createElement('button');
+  pdfBtn.type = 'button';
+  pdfBtn.textContent = 'Export PDF';
+  pdfBtn.addEventListener('click', () => downloadClashExport('clash-pdf', 'revcraft-clashes.pdf'));
+  grid.appendChild(pdfBtn);
+
+  ctrlCard.appendChild(grid);
+  box.appendChild(ctrlCard);
+
+  if (!report) {
+    const empty = document.createElement('div');
+    empty.style.color = 'var(--muted)';
+    empty.textContent = 'Click "Run Clash Scan" to detect 3D interferences.';
+    box.appendChild(empty);
+    return;
+  }
+
+  const sumCard = document.createElement('div');
+  sumCard.className = 'card';
+  const sh = document.createElement('h4');
+  sh.textContent = 'Clash Summary (' + report.total_clashes + (report.truncated ? '+ capped' : '') + ')';
+  sumCard.appendChild(sh);
+  const kv = document.createElement('div');
+  kv.className = 'kv';
+  for (const [k, v] of [
+    ['Hard Clashes', String(report.hard_clashes)],
+    ['Clearance Clashes', String(report.clearance_clashes)],
+    ['BCF Pins Linked', String(report.linked_bcf_count)],
+    ['Tolerance', Number(report.tolerance_m).toFixed(3) + ' m'],
+  ]) {
+    const ks = document.createElement('span');
+    ks.className = 'k';
+    ks.textContent = k;
+    const vs = document.createElement('span');
+    vs.textContent = v;
+    kv.appendChild(ks);
+    kv.appendChild(vs);
+  }
+  sumCard.appendChild(kv);
+  box.appendChild(sumCard);
+
+  if (report.clashes.length === 0) {
+    const okCard = document.createElement('div');
+    okCard.className = 'card';
+    okCard.style.color = 'var(--ok)';
+    okCard.textContent = 'Zero clashes detected for current filter and tolerance.';
+    box.appendChild(okCard);
+    return;
+  }
+
+  for (const c of report.clashes) {
+    const row = document.createElement('div');
+    row.className = 'card';
+    row.style.cursor = 'pointer';
+    row.setAttribute('role', 'button');
+    row.setAttribute('tabindex', '0');
+    const isActive = Boolean(state.highlightedClash && state.highlightedClash.clash_key === c.clash_key);
+    row.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    if (isActive) {
+      row.style.borderColor = 'var(--accent)';
+    }
+    const top = document.createElement('div');
+    top.style.display = 'flex';
+    top.style.justifyContent = 'space-between';
+    top.style.alignItems = 'center';
+    top.style.marginBottom = '4px';
+
+    const title = document.createElement('strong');
+    title.style.fontSize = '12px';
+    title.textContent = c.element_a_mark + ' (' + c.element_a_category + ') vs ' +
+      c.element_b_mark + ' (' + c.element_b_category + ')';
+    top.appendChild(title);
+
+    const badge = document.createElement('span');
+    badge.className = 'clash-badge ' + (c.severity === 'Hard' ? 'hard' : 'clearance');
+    badge.textContent = c.severity;
+    top.appendChild(badge);
+    row.appendChild(top);
+
+    const meta = document.createElement('div');
+    meta.style.fontSize = '11px';
+    meta.style.color = 'var(--muted)';
+    meta.textContent = c.element_a_workset + ' / ' + c.element_b_workset +
+      ' · Pen/Gap ' + Number(c.penetration_m).toFixed(3) + 'm' +
+      (c.overlap_volume_m3 > 0 ? ' · Vol ' + Number(c.overlap_volume_m3).toFixed(4) + 'm³' : '') +
+      (c.existing_bcf_issue_id ? ' · BCF: ' + c.existing_bcf_issue_id : ' · Unlinked');
+    row.appendChild(meta);
+
+    row.addEventListener('click', () => focusClash(c));
+    row.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        focusClash(c);
+      }
+    });
+    box.appendChild(row);
+  }
 }
 
 initWebGl2();

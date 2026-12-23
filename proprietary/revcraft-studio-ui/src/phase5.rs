@@ -563,7 +563,7 @@ pub(crate) fn export_schedule_csv(resp: &StudioScheduleResponse) -> String {
     out
 }
 
-fn pdf_escape_ascii(s: &str, max_chars: usize) -> String {
+pub(crate) fn pdf_escape_ascii(s: &str, max_chars: usize) -> String {
     let mut out = String::new();
     for ch in s.chars().take(max_chars) {
         let ascii = if ch.is_ascii() && !ch.is_ascii_control() { ch } else { '?' };

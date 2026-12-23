@@ -89,6 +89,16 @@
   .modal { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; width: 420px; max-width: 92vw; }
   .modal h3 { margin: 0 0 8px 0; }
   .modal select, .modal input { width: 100%; margin: 6px 0 10px; }
+  .presence-bar { display: flex; align-items: center; gap: 5px; overflow-x: auto; max-width: 320px; }
+  .presence-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; background: var(--panel-alt); border: 1px solid var(--border); font-size: 11px; color: var(--text); white-space: nowrap; cursor: pointer; }
+  .presence-chip:hover { border-color: var(--accent); }
+  .presence-chip.self { border-color: rgba(59,130,246,0.55); }
+  .presence-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+  .conflict-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; background: rgba(180,83,9,0.22); border-bottom: 1px solid var(--warn); color: #fde68a; font-size: 12px; z-index: 4; }
+  .conflict-banner.error { background: rgba(185,28,28,0.24); border-bottom-color: var(--err); color: #fecaca; }
+  .clash-badge { font-size: 10px; font-weight: 600; padding: 1px 5px; border-radius: 3px; text-transform: uppercase; }
+  .clash-badge.hard { background: rgba(239,68,68,0.22); color: #fca5a5; border: 1px solid rgba(239,68,68,0.5); }
+  .clash-badge.clearance { background: rgba(245,158,11,0.22); color: #fcd34d; border: 1px solid rgba(245,158,11,0.5); }
 </style>
 </head>
 <body>
@@ -98,6 +108,7 @@
       <span>RevCraft Studio</span>
       <span class="badge" id="project-badge">Connecting...</span>
       <span class="badge" id="ws-status" aria-live="polite">WS: Offline</span>
+      <div class="presence-bar" id="collab-presence-bar" role="group" aria-label="Online Collaborators"></div>
     </div>
     <div class="toolbar">
       <select id="import-mode" title="Import Mode">
@@ -172,6 +183,7 @@
     </aside>
 
     <main class="viewport-wrap">
+      <div class="conflict-banner" id="workset-conflict-banner" role="alert" style="display:none"></div>
       <div class="viewport-grid" id="viewport-grid">
         <div class="pane-3d">
           <div class="hud-top">
@@ -231,6 +243,7 @@
         <button type="button" class="active" role="tab" aria-selected="true" data-tab="props">Properties</button>
         <button type="button" role="tab" aria-selected="false" data-tab="schedules">Schedules</button>
         <button type="button" role="tab" aria-selected="false" data-tab="families">Families</button>
+        <button type="button" role="tab" aria-selected="false" data-tab="clashes">Clashes</button>
         <button type="button" role="tab" aria-selected="false" data-tab="analytics">Analytics</button>
         <button type="button" role="tab" aria-selected="false" data-tab="sheet">2D Sheet</button>
         <button type="button" role="tab" aria-selected="false" data-tab="cloud">Cloud</button>
@@ -238,6 +251,7 @@
       <div class="scroll" id="tab-props" role="tabpanel"></div>
       <div class="scroll" id="tab-schedules" role="tabpanel" style="display:none"></div>
       <div class="scroll" id="tab-families" role="tabpanel" style="display:none"></div>
+      <div class="scroll" id="tab-clashes" role="tabpanel" style="display:none"></div>
       <div class="scroll" id="tab-analytics" role="tabpanel" style="display:none"></div>
       <div class="scroll" id="tab-sheet" role="tabpanel" style="display:none"></div>
       <div class="scroll" id="tab-cloud" role="tabpanel" style="display:none"></div>
