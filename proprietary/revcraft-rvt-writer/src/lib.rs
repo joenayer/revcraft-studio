@@ -10,6 +10,7 @@
 //! - `/Global/DetailRevisionCatalog` (paged gzip `RCDR` v1 view templates, filters, filled regions, detail lines, keynotes & revisions, Phase 11)
 //! - `/Global/EngineeringFamilyCatalog` (paged gzip `RCEF` v1 parametric family formulas/constraints, MEP hydraulics & panel schedules, structural analytical model/loads & native titleblocks, Phase 12)
 //! - `/Global/BuildingPerformanceCatalog` (paged gzip `RCBP` v1 energy/gbXML spaces & HVAC zones, areas/color-fill/egress, model groups & assemblies, 2D detail components & steel connections, Phase 13)
+//! - `/Global/InterchangeQtoCatalog` (paged gzip `RCIQ` v1 4D CPM construction sequencing & 5D QTO cost takeoff, plus live IFC4 STEP, COBie 2.4, SVG 1.1 sheet & DXF R12 plan exporters, Phase 14)
 //! - `/Partitions/21+` (paged gzip partitions with 64-bit [2024+] or 32-bit [<=2023] records & native `GElement` 3D meshes)
 //! - `/RevitPreview4.0` (clean-room generated PNG thumbnail)
 //! - `/TransmissionData` (clean-room UTF-16LE XML manifest)
@@ -22,6 +23,7 @@ pub mod phase10;
 pub mod phase11;
 pub mod phase12;
 pub mod phase13;
+pub mod phase14;
 pub mod phase2;
 pub mod phase3;
 pub mod phase4;
@@ -90,6 +92,11 @@ pub use phase13::{
     OccupancyGroup, SpaceConditionKind, SpaceEnergySummary, SteelConnectionCheckRow, SteelConnectionKind, SteelConnectionReport,
     StructuralConnectionSpec, ThermalEnvelopeSurfaceSpec, ZoneEnergySummary, decode_building_performance_catalog,
     encode_building_performance_catalog, validate_building_performance_catalog,
+};
+pub use phase14::{
+    Cobie24Bundle, CostRateSpec, CpmTaskRow, Ifc4ExportResult, InterchangeQtoCatalog, MAX_INTERCHANGE_QTO_CATALOG_DECOMPRESSED_BYTES,
+    Project4D5DReport, QtoCostLineItem, QtoUnit, ScheduleTask4DSpec, decode_interchange_qto_catalog, deterministic_ifc_guid,
+    encode_interchange_qto_catalog, validate_interchange_qto_catalog,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -625,6 +632,8 @@ pub struct RvtWriter {
     pub assemblies: Vec<AssemblySpec>,
     pub detail_components: Vec<DetailComponentSpec>,
     pub structural_connections: Vec<StructuralConnectionSpec>,
+    pub cost_rates: Vec<CostRateSpec>,
+    pub schedule_tasks_4d: Vec<ScheduleTask4DSpec>,
     pub class_tag_overrides: Vec<(u32, u16)>,
     pub partition_assignments: Vec<(u32, u32)>,
     hosted_opening_hosts: Vec<(u32, u32)>,
@@ -718,6 +727,8 @@ impl RvtWriter {
             assemblies: Vec::new(),
             detail_components: Vec::new(),
             structural_connections: Vec::new(),
+            cost_rates: Vec::new(),
+            schedule_tasks_4d: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -830,6 +841,8 @@ impl RvtWriter {
             assemblies: Vec::new(),
             detail_components: Vec::new(),
             structural_connections: Vec::new(),
+            cost_rates: Vec::new(),
+            schedule_tasks_4d: Vec::new(),
             class_tag_overrides: Vec::new(),
             partition_assignments: Vec::new(),
             hosted_opening_hosts: Vec::new(),
@@ -1429,6 +1442,7 @@ impl RvtWriter {
         self.validate_phase11(&mut ids)?;
         self.validate_phase12(&mut ids)?;
         self.validate_phase13(&mut ids)?;
+        self.validate_phase14(&mut ids)?;
         let grid_ids: BTreeSet<u32> = self.grids.iter().map(|g| g.id).collect();
         let mut seen_part = BTreeSet::new();
         for &(eid, pid) in &self.partition_assignments {
@@ -1517,6 +1531,10 @@ impl RvtWriter {
         if let Some(ref bp_cat) = self.building_performance_catalog() {
             let bp_stream = paged(&phase13::encode_building_performance_catalog(bp_cat)?);
             file.create_stream("/Global/BuildingPerformanceCatalog")?.write_all(&bp_stream)?;
+        }
+        if let Some(ref iq_cat) = self.interchange_qto_catalog() {
+            let iq_stream = paged(&phase14::encode_interchange_qto_catalog(iq_cat)?);
+            file.create_stream("/Global/InterchangeQtoCatalog")?.write_all(&iq_stream)?;
         }
 
         file.create_storage("/Partitions")?;
@@ -11656,5 +11674,610 @@ mod tests {
         let mut bad_bg = raw_sc.clone();
         bad_bg[bg_pos] = 99;
         assert!(decode_raw(&bad_bg).is_err());
+    }
+
+    #[test]
+    fn phase14_ifc4_cobie24_svg_dxf_4d_cpm_5d_qto_cross_release_roundtrip() {
+        for release in [2023u32, 2024, 2025, 2026] {
+            let mut w = RvtWriter::new_project(release, format!("C:\\Projects\\Phase14_{release}.rvt"));
+            w.add_level(LevelSpec { id: 1001, name: "Level 1".to_string(), elevation_feet: 0.0, building_story: true });
+            w.add_level(LevelSpec { id: 1002, name: "Level 2".to_string(), elevation_feet: 4.0 / METERS_PER_FOOT, building_story: true });
+            w.add_phase(PhaseSpec { id: 1101, name: "Phase 1 - Structure".to_string(), description: String::new() }).unwrap();
+            w.add_phase(PhaseSpec { id: 1102, name: "Phase 2 - Envelope".to_string(), description: String::new() }).unwrap();
+            w.set_project_coordinates(ProjectCoordinatesSpec {
+                project_base_point_id: 1201,
+                survey_point_id: 1202,
+                project_base_point_m: [0.0, 0.0, 0.0],
+                survey_point_m: [10.0, 20.0, 5.0],
+                shared_origin_easting_m: 583_000.0,
+                shared_origin_northing_m: 4_507_000.0,
+                shared_origin_elevation_m: 12.5,
+                angle_to_true_north_deg: 15.0,
+                crs_epsg: Some(32618),
+                site_name: "Brooklyn 'North' Site".to_string(),
+            });
+            w.add_grid(GridSpec {
+                id: 1301,
+                label: "A".to_string(),
+                curve: GridCurve::Straight { start_m: [0.0, 0.0], end_m: [0.0, 12.0] },
+                bottom_m: 0.0,
+                top_m: 8.0,
+                start_bubble: false,
+                end_bubble: true,
+                partition_id: None,
+            })
+            .unwrap();
+            // Wall 10m x 0.25m x 3m (area = 30 m2) + Column 0.5m x 0.5m x 4m + Door
+            w.add_element(ElementSpec {
+                id: 2001,
+                category: CategoryId::Wall,
+                bbox: FeetBox::from_feet([0.0, 0.0, 0.0], [10.0 / METERS_PER_FOOT, 0.25 / METERS_PER_FOOT, 3.0 / METERS_PER_FOOT]).unwrap(),
+                refs: vec![1001],
+                placed: true,
+            });
+            w.add_element(ElementSpec {
+                id: 2002,
+                category: CategoryId::StructuralColumn,
+                bbox: FeetBox::from_feet([0.0, 0.0, 0.0], [0.5 / METERS_PER_FOOT, 0.5 / METERS_PER_FOOT, 4.0 / METERS_PER_FOOT]).unwrap(),
+                refs: vec![1001],
+                placed: true,
+            });
+            w.add_element(ElementSpec {
+                id: 2003,
+                category: CategoryId::Door,
+                bbox: FeetBox::from_feet(
+                    [2.0 / METERS_PER_FOOT, 0.0, 0.0],
+                    [3.0 / METERS_PER_FOOT, 0.25 / METERS_PER_FOOT, 2.1 / METERS_PER_FOOT],
+                )
+                .unwrap(),
+                refs: vec![1001],
+                placed: true,
+            });
+            w.add_parameter(ParameterEntry {
+                element_id: 2001,
+                name: "=FireRating".to_string(),
+                group: ParameterGroup::IdentityData,
+                value: ParameterValue::Text("2HR 'Rated' — Café".to_string()),
+                is_shared: false,
+                shared_guid: None,
+            });
+            w.add_rebar_bar_type(RebarBarTypeSpec {
+                id: 2101,
+                name: "#5 Grade 60".to_string(),
+                grade: "ASTM A615 Gr 60".to_string(),
+                bar_diameter_mm: 16.0,
+                standard_bend_diameter_mm: 96.0,
+                standard_hook_bend_diameter_mm: 96.0,
+                material_id: None,
+            });
+            w.add_rebar(RebarSpec {
+                id: 2102,
+                host_element_id: 2002,
+                bar_type_id: 2101,
+                centerline_pts_m: vec![[0.1, 0.1, 0.1], [0.1, 0.1, 3.9]],
+                distribution_dir: [1.0, 0.0, 0.0],
+                array_length_m: 0.3,
+                layout: RebarLayoutRule::FixedNumber { count: 4 },
+                start_hook: None,
+                end_hook: None,
+                cover_mm: 40.0,
+                partition_id: None,
+            });
+            w.add_energy_space(EnergySpaceSpec {
+                id: 2050,
+                number: "101".to_string(),
+                name: "Lobby".to_string(),
+                level_id: 1001,
+                room_id: None,
+                condition: SpaceConditionKind::Conditioned,
+                floor_area_m2: 40.0,
+                volume_m3: 120.0,
+                occupant_count: 10.0,
+                lighting_w_m2: 8.5,
+                equipment_w_m2: 10.0,
+                outdoor_air_l_s_person: 8.5,
+                heating_setpoint_c: 21.0,
+                cooling_setpoint_c: 24.0,
+                infiltration_ach: 0.3,
+                envelope_surfaces: Vec::new(),
+                bbox_min_m: [0.0, 0.0, 0.0],
+                bbox_max_m: [8.0, 5.0, 3.0],
+                partition_id: None,
+            });
+            w.add_assembly(AssemblySpec {
+                id: 2201,
+                name: "Prefab Frame <1>".to_string(),
+                assembly_code: "ASM-01".to_string(),
+                member_ids: vec![2002],
+                origin_m: [0.0, 0.0, 0.0],
+                estimated_mass_kg: 1200.0,
+                sheet_id: None,
+                partition_id: None,
+            });
+            w.add_view(ViewSpec {
+                id: 3001,
+                name: "Level 1 Plan".to_string(),
+                kind: ViewKind::FloorPlan,
+                discipline: ViewDiscipline::Architectural,
+                level_id: Some(1001),
+                scale: 100,
+                phase_id: None,
+                crop_box_m: Some(([0.0, 0.0, 0.0], [20.0, 20.0, 4.0])),
+            })
+            .unwrap();
+            w.add_sheet(SheetSpec {
+                id: 3002,
+                sheet_number: "A101".to_string(),
+                sheet_name: "Level 1 & <Plan> \"A\" '1'".to_string(),
+                width_mm: 914.4,
+                height_mm: 609.6,
+                title_block_name: "ARCH D".to_string(),
+                viewports: vec![ViewportPlacementSpec {
+                    id: 3003,
+                    view_id: 3001,
+                    detail_number: "1".to_string(),
+                    title_on_sheet: "Level 1 Floor Plan".to_string(),
+                    center_mm: [350.0, 300.0],
+                }],
+            })
+            .unwrap();
+            w.add_title_block(TitleBlockSpec {
+                id: 3004,
+                sheet_id: 3002,
+                family_name: "RevCraft TB".to_string(),
+                type_name: "ARCH D".to_string(),
+                paper_size: PaperSizeSpec::ArchD,
+                width_mm: 914.4,
+                height_mm: 609.6,
+                drawn_by: "JM".to_string(),
+                checked_by: "PE".to_string(),
+                designed_by: "RA".to_string(),
+                approved_by: "PM".to_string(),
+                issue_date: "2026-12-23".to_string(),
+                project_number: "RC-14".to_string(),
+                project_name: "Tower <One>".to_string(),
+                client_name: "RevCraft Holdings".to_string(),
+                scale_label: "1:100".to_string(),
+                custom_parameters: Vec::new(),
+                partition_id: None,
+            });
+            w.add_detail_line(DetailLineSpec {
+                id: 3010,
+                view_id: 3001,
+                start_xy_m: [0.0, 0.0],
+                end_xy_m: [10.0, 0.0],
+                style: DetailLineStyle::ThinLines,
+                line_weight: Some(2),
+                color: None,
+                partition_id: None,
+            });
+            w.add_filled_region(FilledRegionSpec {
+                id: 3011,
+                view_id: 3001,
+                name: "Hatch".to_string(),
+                is_masking: false,
+                pattern_kind: FillPatternKind::Drafting,
+                pattern_name: "Concrete".to_string(),
+                foreground_color: [128, 128, 128],
+                background_opaque: false,
+                outer_loop_xy_m: vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]],
+                void_loops_xy_m: Vec::new(),
+                partition_id: None,
+            });
+            w.add_revision(RevisionSpec {
+                id: 3020,
+                sequence_number: 1,
+                revision_number: "1".to_string(),
+                date: "2026-12-23".to_string(),
+                description: "IFC Issue".to_string(),
+                issued_to: "GC".to_string(),
+                issued_by: "Arch".to_string(),
+                issued: true,
+                number_type: RevisionNumberType::Numeric,
+            });
+            w.add_revision_cloud(RevisionCloudSpec {
+                id: 3021,
+                revision_id: 3020,
+                view_or_sheet_id: 3002,
+                boundary_xy_m: vec![[1.0, 1.0], [5.0, 1.0], [5.0, 3.0], [1.0, 3.0]],
+                mark: Some("R1".to_string()),
+                comments: None,
+                tag_id: None,
+                partition_id: None,
+            });
+
+            // Phase 14: 5D Cost Rates (USD + EUR) & 4D CPM Tasks (critical path 14010 -> 14011 -> 14013, non-critical 14012)
+            w.add_cost_rate(CostRateSpec {
+                id: 14001,
+                classification_code: "03 30 00".to_string(),
+                description: "=Exterior Concrete Wall".to_string(),
+                category: CategoryId::Wall,
+                unit: QtoUnit::SquareMeter,
+                unit_cost: 250.0,
+                currency: "USD".to_string(),
+                waste_factor_pct: 10.0,
+            });
+            w.add_cost_rate(CostRateSpec {
+                id: 14002,
+                classification_code: "03 20 00".to_string(),
+                description: "Reinforcing Steel".to_string(),
+                category: CategoryId::Rebar,
+                unit: QtoUnit::Kilogram,
+                unit_cost: 3.50,
+                currency: "USD".to_string(),
+                waste_factor_pct: 5.0,
+            });
+            w.add_cost_rate(CostRateSpec {
+                id: 14003,
+                classification_code: "08 11 00".to_string(),
+                description: "Hollow Metal Doors".to_string(),
+                category: CategoryId::Door,
+                unit: QtoUnit::Each,
+                unit_cost: 1200.0,
+                currency: "EUR".to_string(),
+                waste_factor_pct: 0.0,
+            });
+            w.add_cost_rate(CostRateSpec {
+                id: 14004,
+                classification_code: "05 12 00".to_string(),
+                description: "Prefab Steel Assembly".to_string(),
+                category: CategoryId::Assembly,
+                unit: QtoUnit::Kilogram,
+                unit_cost: 5.0,
+                currency: "USD".to_string(),
+                waste_factor_pct: 0.0,
+            });
+            w.add_schedule_task_4d(ScheduleTask4DSpec {
+                id: 14010,
+                wbs_code: "1.1".to_string(),
+                name: "Columns & Rebar".to_string(),
+                phase_id: Some(1101),
+                start_day: 0,
+                duration_days: 10,
+                predecessor_task_ids: Vec::new(),
+                element_ids: vec![2002, 2102],
+                percent_complete: 100.0,
+            });
+            w.add_schedule_task_4d(ScheduleTask4DSpec {
+                id: 14011,
+                wbs_code: "1.2".to_string(),
+                name: "Exterior Walls".to_string(),
+                phase_id: Some(1102),
+                start_day: 0,
+                duration_days: 15,
+                predecessor_task_ids: vec![14010],
+                element_ids: vec![2001],
+                percent_complete: 50.0,
+            });
+            w.add_schedule_task_4d(ScheduleTask4DSpec {
+                id: 14012,
+                wbs_code: "1.3".to_string(),
+                name: "Prefab Frame".to_string(),
+                phase_id: Some(1101),
+                start_day: 0,
+                duration_days: 5,
+                predecessor_task_ids: vec![14010],
+                element_ids: vec![2201],
+                percent_complete: 0.0,
+            });
+            w.add_schedule_task_4d(ScheduleTask4DSpec {
+                id: 14013,
+                wbs_code: "1.4".to_string(),
+                name: "Door Installation".to_string(),
+                phase_id: Some(1102),
+                start_day: 0,
+                duration_days: 4,
+                predecessor_task_ids: vec![14011, 14012],
+                element_ids: vec![2003],
+                percent_complete: 0.0,
+            });
+
+            // 1. IFC4 STEP export + live bimcraft_core::import::ifc parse check
+            let ifc = w.export_ifc4().unwrap();
+            assert!(ifc.step_text.starts_with("ISO-10303-21;\n"));
+            assert!(ifc.step_text.contains("FILE_SCHEMA(('IFC4'));"));
+            assert!(ifc.step_text.contains("IFCPROJECT("));
+            assert!(ifc.step_text.contains("IFCSITE("));
+            assert!(ifc.step_text.contains("Brooklyn ''North'' Site"));
+            assert!(ifc.step_text.contains("IFCWALL("));
+            assert!(ifc.step_text.contains("IFCCOLUMN("));
+            assert!(ifc.step_text.contains("IFCDOOR("));
+            assert!(ifc.step_text.contains("IFCREINFORCINGBAR("));
+            assert!(ifc.step_text.contains("IFCELEMENTASSEMBLY("));
+            assert!(ifc.step_text.contains("IFCSPACE("));
+            assert!(ifc.step_text.contains("'StoreyToSpaces'"));
+            assert!(ifc.step_text.contains("IFCPROPERTYSET("));
+            assert!(ifc.step_text.contains("2HR ''Rated'' \\X2\\2014\\X0\\ Caf\\X2\\00E9\\X0\\"));
+            assert_eq!(ifc.storey_count, 2);
+            assert_eq!(ifc.element_count, 6);
+            assert_eq!(ifc.property_set_count, 1);
+            // Verify IFC4 WR31: IFCSPACE step ID must appear in StoreyToSpaces IFCRELAGGREGATES,
+            // never inside IFCRELCONTAINEDINSPATIALSTRUCTURE.
+            let space_step =
+                ifc.step_text.lines().find(|l| l.contains("=IFCSPACE(")).and_then(|l| l.split('=').next()).expect("IFCSPACE step id");
+            let agg_line = ifc.step_text.lines().find(|l| l.contains("'StoreyToSpaces'")).expect("StoreyToSpaces");
+            assert!(agg_line.contains(space_step), "IFCSPACE {space_step} must be in IFCRELAGGREGATES");
+            for cont_line in ifc.step_text.lines().filter(|l| l.contains("=IFCRELCONTAINEDINSPATIALSTRUCTURE(")) {
+                assert!(!cont_line.contains(space_step), "IFCSPACE {space_step} must NOT be in IFCRELCONTAINEDINSPATIALSTRUCTURE");
+            }
+            let g1 = deterministic_ifc_guid(&w.info.guid, "ELEM", 2001);
+            let g2 = deterministic_ifc_guid(&w.info.guid, "ELEM", 2002);
+            assert_eq!(g1.len(), 22);
+            assert_eq!(g1, deterministic_ifc_guid(&w.info.guid, "ELEM", 2001));
+            assert_ne!(g1, g2);
+            assert!(g1.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$'));
+            let parsed_ifc = bimcraft_core::import::ifc(ifc.step_text.as_bytes(), "Phase14.ifc").expect("IFC4 parse");
+            assert_eq!(parsed_ifc.model.levels().len(), 2);
+            assert!(parsed_ifc.model.elements.len() >= 5, "expected >= 5 imported IFC elements, got {}", parsed_ifc.model.elements.len());
+            assert!(parsed_ifc.model.elements.values().any(|e| matches!(e, bimcraft_core::model::Element::Wall(_))));
+            assert!(parsed_ifc.model.elements.values().any(|e| matches!(e, bimcraft_core::model::Element::Column(_))));
+
+            // 2. COBie 2.4 10-sheet bundle + formula-injection neutralization
+            let cobie = w.export_cobie_2_4();
+            assert!(cobie.facility_csv.contains("Brooklyn 'North' Site"));
+            assert!(cobie.floor_csv.contains("Level 1"));
+            assert!(cobie.floor_csv.contains("Level 2"));
+            assert!(cobie.component_csv.contains("RVT-2001"));
+            assert!(cobie.assembly_csv.contains("ASM-01"));
+            assert!(cobie.attribute_csv.contains("'=FireRating"));
+            assert!(cobie.coordinate_csv.contains("ProjectBasePoint"));
+
+            // 3. 2D SVG Sheet Plot & AutoCAD DXF R12 Plan Export
+            let svg = w.export_sheet_svg(3002).unwrap();
+            assert!(svg.contains("version=\"1.1\""));
+            assert!(svg.contains("width=\"914.40mm\" height=\"609.60mm\""));
+            assert!(svg.contains("Level 1 &amp; &lt;Plan&gt; &quot;A&quot; &apos;1&apos;"));
+            assert!(svg.contains("Tower &lt;One&gt;"));
+            assert!(svg.contains("id=\"titleblock\""));
+            assert!(svg.contains("id=\"viewport-3003\""));
+            assert!(svg.contains("<polygon "));
+            let dxf = w.export_plan_dxf(3001).unwrap();
+            assert!(dxf.contains("$ACADVER\n1\nAC1009"));
+            assert!(dxf.contains("$MEASUREMENT\n70\n1\n"));
+            assert!(!dxf.contains("$INSUNITS"));
+            assert!(dxf.contains("0\nTABLE\n2\nLTYPE\n70\n1\n0\nLTYPE\n2\nCONTINUOUS\n"));
+            assert!(dxf.contains("S-GRID"));
+            assert!(dxf.contains("A-WALL"));
+            assert!(dxf.contains("0\nPOLYLINE\n"));
+            assert!(dxf.ends_with("0\nEOF\n"));
+
+            // 4. 4D CPM & 5D QTO exact numeric verification
+            let qto = w.evaluate_4d_5d_qto().unwrap();
+            assert_eq!(qto.project_duration_days, 29); // 10 + 15 + 4
+            assert_eq!(qto.critical_task_ids, vec![14010, 14011, 14013]);
+            let t_noncrit = qto.cpm_tasks.iter().find(|t| t.task_id == 14012).unwrap();
+            assert_eq!(t_noncrit.early_start, 10);
+            assert_eq!(t_noncrit.early_finish, 15);
+            assert_eq!(t_noncrit.late_start, 20);
+            assert_eq!(t_noncrit.late_finish, 25);
+            assert_eq!(t_noncrit.total_float, 10);
+            assert!(!t_noncrit.is_critical);
+
+            // Wall = 10 * 3 = 30 m2, +10% waste = 33 m2 * $250 = $8,250.00
+            assert!((qto.qto_lines[0].net_quantity - 30.0).abs() < 1e-6);
+            assert!((qto.qto_lines[0].gross_quantity_with_waste - 33.0).abs() < 1e-6);
+            assert!((qto.qto_lines[0].total_cost - 8250.0).abs() < 1e-4);
+            // Rebar mass > 0, Assembly = 1200 kg * $5 = $6,000, Door = 1 * 1200 EUR
+            assert!(qto.qto_lines[1].net_quantity > 20.0);
+            assert!((qto.qto_lines[2].total_cost - 1200.0).abs() < 1e-6);
+            assert!((qto.qto_lines[3].total_cost - 6000.0).abs() < 1e-6);
+            assert_eq!(qto.totals_by_currency.len(), 2);
+            assert!((qto.totals_by_currency["EUR"] - 1200.0).abs() < 1e-6);
+            assert!(qto.totals_by_currency["USD"] > 14_300.0);
+            assert!(qto.to_csv().contains("'=Exterior Concrete Wall"));
+            assert!(qto.to_markdown().contains("YES"));
+
+            // 5. Full .rvt MS-CFB serialization + RCIQ v1 round-trip
+            let bytes = w.to_bytes().unwrap();
+            let mut cfb_doc = cfb::CompoundFile::open(Cursor::new(&bytes)).unwrap();
+            let mut paged_buf = Vec::new();
+            std::io::Read::read_to_end(&mut cfb_doc.open_stream("/Global/InterchangeQtoCatalog").unwrap(), &mut paged_buf).unwrap();
+            let decoded = decode_interchange_qto_catalog(&unpage_cfb_stream(&paged_buf).unwrap()).unwrap();
+            assert_eq!(decoded, w.interchange_qto_catalog().unwrap());
+        }
+    }
+
+    #[test]
+    fn phase14_negative_and_adversarial_rciq_validation_tests() {
+        // 1. Invalid currency & waste_factor_pct
+        for bad_curr in ["usd", "US", "US1", "EURO"] {
+            assert!(
+                CostRateSpec {
+                    id: 1,
+                    classification_code: "03 00 00".to_string(),
+                    description: "Concrete".to_string(),
+                    category: CategoryId::Wall,
+                    unit: QtoUnit::CubicMeter,
+                    unit_cost: 100.0,
+                    currency: bad_curr.to_string(),
+                    waste_factor_pct: 5.0,
+                }
+                .validate()
+                .is_err()
+            );
+        }
+        for bad_waste in [-1.0, 100.1, f64::NAN] {
+            assert!(
+                CostRateSpec {
+                    id: 1,
+                    classification_code: "03 00 00".to_string(),
+                    description: "Concrete".to_string(),
+                    category: CategoryId::Wall,
+                    unit: QtoUnit::CubicMeter,
+                    unit_cost: 100.0,
+                    currency: "USD".to_string(),
+                    waste_factor_pct: bad_waste,
+                }
+                .validate()
+                .is_err()
+            );
+        }
+
+        // 2. ScheduleTask4DSpec: duration 0, self-dep, percent_complete bounds, cyclic DAG, u32 overflow
+        for bad_pct in [-0.1, 100.1, f64::NAN] {
+            assert!(
+                ScheduleTask4DSpec {
+                    id: 10,
+                    wbs_code: "1.1".to_string(),
+                    name: "BadPct".to_string(),
+                    phase_id: None,
+                    start_day: 0,
+                    duration_days: 5,
+                    predecessor_task_ids: Vec::new(),
+                    element_ids: Vec::new(),
+                    percent_complete: bad_pct,
+                }
+                .validate()
+                .is_err()
+            );
+        }
+        assert!(
+            ScheduleTask4DSpec {
+                id: 10,
+                wbs_code: "1.1".to_string(),
+                name: "Zero".to_string(),
+                phase_id: None,
+                start_day: 0,
+                duration_days: 0,
+                predecessor_task_ids: Vec::new(),
+                element_ids: Vec::new(),
+                percent_complete: 0.0,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            ScheduleTask4DSpec {
+                id: 10,
+                wbs_code: "1.1".to_string(),
+                name: "Self".to_string(),
+                phase_id: None,
+                start_day: 0,
+                duration_days: 5,
+                predecessor_task_ids: vec![10],
+                element_ids: Vec::new(),
+                percent_complete: 0.0,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            validate_interchange_qto_catalog(&InterchangeQtoCatalog {
+                cost_rates: Vec::new(),
+                schedule_tasks_4d: vec![
+                    ScheduleTask4DSpec {
+                        id: 10,
+                        wbs_code: "1.1".to_string(),
+                        name: "A".to_string(),
+                        phase_id: None,
+                        start_day: 0,
+                        duration_days: 5,
+                        predecessor_task_ids: vec![11],
+                        element_ids: Vec::new(),
+                        percent_complete: 0.0,
+                    },
+                    ScheduleTask4DSpec {
+                        id: 11,
+                        wbs_code: "1.2".to_string(),
+                        name: "B".to_string(),
+                        phase_id: None,
+                        start_day: 0,
+                        duration_days: 5,
+                        predecessor_task_ids: vec![10],
+                        element_ids: Vec::new(),
+                        percent_complete: 0.0,
+                    },
+                ],
+            })
+            .is_err()
+        );
+
+        // 3. Writer cross-ref failures + unknown sheet/view export errors
+        let mut w = RvtWriter::new_project(2025, "C:\\Projects\\BadP14.rvt");
+        w.add_level(LevelSpec { id: 1001, name: "L1".to_string(), elevation_feet: 0.0, building_story: true });
+        assert!(w.export_sheet_svg(9999).is_err());
+        assert!(w.export_plan_dxf(9999).is_err());
+        w.add_schedule_task_4d(ScheduleTask4DSpec {
+            id: 20,
+            wbs_code: "1.1".to_string(),
+            name: "BadPhase".to_string(),
+            phase_id: Some(9999),
+            start_day: 0,
+            duration_days: 3,
+            predecessor_task_ids: Vec::new(),
+            element_ids: Vec::new(),
+            percent_complete: 0.0,
+        });
+        assert!(w.to_bytes().is_err());
+
+        let mut w2 = RvtWriter::new_project(2025, "C:\\Projects\\BadP14El.rvt");
+        w2.add_level(LevelSpec { id: 1001, name: "L1".to_string(), elevation_feet: 0.0, building_story: true });
+        w2.add_schedule_task_4d(ScheduleTask4DSpec {
+            id: 21,
+            wbs_code: "1.1".to_string(),
+            name: "BadElem".to_string(),
+            phase_id: None,
+            start_day: 0,
+            duration_days: 3,
+            predecessor_task_ids: Vec::new(),
+            element_ids: vec![9999],
+            percent_complete: 0.0,
+        });
+        assert!(w2.to_bytes().is_err());
+
+        // 4. Adversarial RCIQ v1 binary decoder checks: magic, version, EOF, trailing byte, zip bomb, enum & bool tags
+        assert!(decode_interchange_qto_catalog(&gzip(b"NOPE\x01\x00\x00\x00").unwrap()).is_err());
+        assert!(decode_interchange_qto_catalog(&gzip(b"RCIQ\x02\x00\x00\x00").unwrap()).is_err());
+        assert!(decode_interchange_qto_catalog(&gzip(b"RCIQ\x01\x00").unwrap()).is_err());
+        let valid_gz = encode_interchange_qto_catalog(&InterchangeQtoCatalog::default()).unwrap();
+        let mut raw_empty = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&valid_gz[..]), &mut raw_empty).unwrap();
+        raw_empty.push(0xFF);
+        assert!(decode_interchange_qto_catalog(&gzip(&raw_empty).unwrap()).is_err());
+        let bomb = vec![0u8; MAX_INTERCHANGE_QTO_CATALOG_DECOMPRESSED_BYTES + 64];
+        assert!(decode_interchange_qto_catalog(&gzip(&bomb).unwrap()).is_err());
+
+        // Corrupt QtoUnit tag (99) & opt_u32 bool tag (2)
+        let cat = InterchangeQtoCatalog {
+            cost_rates: vec![CostRateSpec {
+                id: 50,
+                classification_code: "C".to_string(),
+                description: "D".to_string(),
+                category: CategoryId::Wall,
+                unit: QtoUnit::Kilogram,
+                unit_cost: 10.0,
+                currency: "USD".to_string(),
+                waste_factor_pct: 0.0,
+            }],
+            schedule_tasks_4d: vec![ScheduleTask4DSpec {
+                id: 60,
+                wbs_code: "W".to_string(),
+                name: "N".to_string(),
+                phase_id: None,
+                start_day: 0,
+                duration_days: 2,
+                predecessor_task_ids: Vec::new(),
+                element_ids: Vec::new(),
+                percent_complete: 0.0,
+            }],
+        };
+        let mut raw = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&encode_interchange_qto_catalog(&cat).unwrap()[..]), &mut raw)
+            .unwrap();
+        // Locate CostRate: id=50 (4) + "C" (5) + "D" (5) + cat (-2_000_011 i64 LE, 8) -> next byte is QtoUnit (4)
+        let cr_marker = [50u8, 0, 0, 0, 1, 0, 0, 0, b'C', 1, 0, 0, 0, b'D'];
+        let unit_pos = raw.windows(cr_marker.len()).position(|w| w == cr_marker).unwrap() + cr_marker.len() + 8;
+        assert_eq!(raw[unit_pos], 4);
+        let mut bad_unit = raw.clone();
+        bad_unit[unit_pos] = 99;
+        assert!(decode_interchange_qto_catalog(&gzip(&bad_unit).unwrap()).is_err());
+
+        // Locate Task: id=60 (4) + "W" (5) + "N" (5) -> next byte is opt_u32 bool (0)
+        let t_marker = [60u8, 0, 0, 0, 1, 0, 0, 0, b'W', 1, 0, 0, 0, b'N'];
+        let bool_pos = raw.windows(t_marker.len()).position(|w| w == t_marker).unwrap() + t_marker.len();
+        assert_eq!(raw[bool_pos], 0);
+        let mut bad_bool = raw.clone();
+        bad_bool[bool_pos] = 2;
+        assert!(decode_interchange_qto_catalog(&gzip(&bad_bool).unwrap()).is_err());
     }
 }
