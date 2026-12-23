@@ -1685,17 +1685,27 @@ async fn archive_submittal(
     Ok(Json(sub))
 }
 
+#[derive(Deserialize)]
+struct BcfExportQuery {
+    version: Option<String>,
+}
+
 async fn export_bcfzip(
     State(state): State<WorkshareServerState>,
     Path(project_id): Path<String>,
+    Query(q): Query<BcfExportQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let now_s = unix_now_s();
     let principal = authenticate_request(&state.auth, &headers, None, now_s)?;
     principal.check_project_scope(&project_id)?;
+    let version = match q.version.as_deref() {
+        Some(v) => crate::bcf_zip::BcfVersion::parse_str(v)?,
+        None => crate::bcf_zip::BcfVersion::V2_1,
+    };
     let store = state.store.clone();
     let actor = principal.user;
-    let bytes = tokio::task::spawn_blocking(move || store.export_bcfzip(&project_id, &actor))
+    let bytes = tokio::task::spawn_blocking(move || store.export_bcfzip_with_version(&project_id, &actor, version))
         .await
         .map_err(|e| WorkshareError::Persistence(format!("join error: {e}")))??;
     let digest = sha256_hex(&bytes);

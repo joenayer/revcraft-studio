@@ -8,6 +8,7 @@
 use std::env;
 use std::process::ExitCode;
 
+use revcraft_cloud_workshare::bcf_zip::BcfVersion;
 use revcraft_cloud_workshare::client::WorkshareClient;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -24,7 +25,7 @@ enum CliCommand {
     Artifacts { project_id: String },
     AuditVerify { project_id: String },
     Submittals { project_id: String },
-    BcfExport { project_id: String, out_path: String },
+    BcfExport { project_id: String, out_path: String, version: BcfVersion },
     WebhookDeliveries { project_id: String, limit: usize },
 }
 
@@ -101,8 +102,13 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
             Ok(CliCommand::Submittals { project_id: args[1].clone() })
         }
         "bcf-export" => {
-            ensure_argc(args, 3, 3, "revcraft-cloud bcf-export <project_id> <out_path.bcfzip>")?;
-            Ok(CliCommand::BcfExport { project_id: args[1].clone(), out_path: args[2].clone() })
+            ensure_argc(args, 3, 5, "revcraft-cloud bcf-export <project_id> <out_path.bcfzip> [--version 2.1|3.0]")?;
+            let version = match args.len() {
+                3 => BcfVersion::V2_1,
+                5 if args[3] == "--version" => BcfVersion::parse_str(&args[4]).map_err(|e| e.to_string())?,
+                _ => return Err("usage: revcraft-cloud bcf-export <project_id> <out_path.bcfzip> [--version 2.1|3.0]".to_string()),
+            };
+            Ok(CliCommand::BcfExport { project_id: args[1].clone(), out_path: args[2].clone(), version })
         }
         "webhook-deliveries" => {
             ensure_argc(args, 2, 3, "revcraft-cloud webhook-deliveries <project_id> [limit]")?;
@@ -125,7 +131,7 @@ fn print_help() {
         "revcraft-cloud — Self-hosted RevCraft Cloud Worksharing CLI\n\n\
          ENVIRONMENT:\n\
          \x20 REVCRAFT_CLOUD_URL    Base server URL (default: http://127.0.0.1:8787)\n\
-         \x20 REVCRAFT_CLOUD_TOKEN  HS256 JWT bearer token (required for project commands)\n\n\
+         \x20 REVCRAFT_CLOUD_TOKEN  Bearer token (HS256/OIDC JWT or API key; required for project commands)\n\n\
          COMMANDS:\n\
          \x20 status <project_id>\n\
          \x20 borrow <project_id> <workset> [ttl_s]\n\
@@ -138,7 +144,7 @@ fn print_help() {
          \x20 artifacts <project_id>\n\
          \x20 audit-verify <project_id>\n\
          \x20 submittals <project_id>\n\
-         \x20 bcf-export <project_id> <out_path.bcfzip>\n\
+         \x20 bcf-export <project_id> <out_path.bcfzip> [--version 2.1|3.0]\n\
          \x20 webhook-deliveries <project_id> [limit]"
     );
 }
@@ -198,9 +204,11 @@ async fn main() -> ExitCode {
             to_json(r)
         }),
         CliCommand::Submittals { project_id } => client.list_submittals(&project_id, None).await.and_then(to_json),
-        CliCommand::BcfExport { project_id, out_path } => match client.export_bcfzip(&project_id).await {
+        CliCommand::BcfExport { project_id, out_path, version } => match client.export_bcfzip_with_version(&project_id, version).await {
             Ok(bytes) => match std::fs::write(&out_path, &bytes) {
-                Ok(()) => Ok(serde_json::json!({ "project_id": project_id, "path": out_path, "bytes": bytes.len() })),
+                Ok(()) => {
+                    Ok(serde_json::json!({ "project_id": project_id, "path": out_path, "version": version.as_str(), "bytes": bytes.len() }))
+                }
                 Err(e) => Err(revcraft_cloud_workshare::WorkshareError::Persistence(format!("write `{out_path}` failed: {e}"))),
             },
             Err(e) => Err(e),
@@ -249,8 +257,13 @@ mod tests {
         assert_eq!(parse_args(&s(&["submittals", "p1"])).unwrap(), CliCommand::Submittals { project_id: "p1".into() });
         assert_eq!(
             parse_args(&s(&["bcf-export", "p1", "issues.bcfzip"])).unwrap(),
-            CliCommand::BcfExport { project_id: "p1".into(), out_path: "issues.bcfzip".into() }
+            CliCommand::BcfExport { project_id: "p1".into(), out_path: "issues.bcfzip".into(), version: BcfVersion::V2_1 }
         );
+        assert_eq!(
+            parse_args(&s(&["bcf-export", "p1", "issues3.bcfzip", "--version", "3.0"])).unwrap(),
+            CliCommand::BcfExport { project_id: "p1".into(), out_path: "issues3.bcfzip".into(), version: BcfVersion::V3_0 }
+        );
+        assert!(parse_args(&s(&["bcf-export", "p1", "issues3.bcfzip", "--version", "4.0"])).is_err());
         assert_eq!(
             parse_args(&s(&["webhook-deliveries", "p1", "10"])).unwrap(),
             CliCommand::WebhookDeliveries { project_id: "p1".into(), limit: 10 }

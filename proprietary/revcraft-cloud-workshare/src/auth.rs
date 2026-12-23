@@ -1,24 +1,30 @@
 //! Self-hosted authentication for RevCraft Cloud Worksharing:
-//! - HS256 JWT tokens signed and verified via `ring::hmac` (strictly rejects `alg: none` or mismatched alg)
+//! - HS256 internal JWT tokens signed and verified via `ring::hmac`
+//! - Enterprise OIDC / JWKS asymmetric JWT federation (RS256 & ES256 via `ring::signature`)
+//!   with strict anti-algorithm-confusion, `kid` key rotation, and `iss`/`aud`/`nbf`/`exp` enforcement
 //! - Scoped API keys stored exclusively as SHA-256 hex digests (never plaintext)
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ring::{digest, hmac};
+use ring::{digest, hmac, signature};
 use serde::{Deserialize, Serialize};
 
 use crate::WorkshareError;
 
 const JWT_ISSUER: &str = "revcraft-cloud-workshare";
 const MIN_JWT_SECRET_BYTES: usize = 32;
+const MIN_RSA_MODULUS_BYTES: usize = 256; // 2048-bit minimum RSA key
 const MAX_CLOCK_SKEW_S: u64 = 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct JwtHeader {
     alg: String,
-    typ: String,
+    #[serde(default)]
+    typ: Option<String>,
+    #[serde(default)]
+    kid: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -29,6 +35,84 @@ pub struct JwtClaims {
     pub exp: u64,
     #[serde(default)]
     pub projects: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum OidcAudience {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl OidcAudience {
+    fn contains(&self, expected: &str) -> bool {
+        match self {
+            Self::One(s) => s == expected,
+            Self::Many(list) => list.iter().any(|s| s == expected),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct OidcClaims {
+    iss: String,
+    aud: OidcAudience,
+    sub: String,
+    exp: u64,
+    #[serde(default)]
+    iat: Option<u64>,
+    #[serde(default)]
+    nbf: Option<u64>,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    preferred_username: Option<String>,
+    #[serde(default)]
+    projects: Option<Vec<String>>,
+}
+
+/// Supported JWK public key types for enterprise OIDC/JWKS SSO federation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JwkPublicKey {
+    /// RSA public key components (`n` >= 2048 bits, `e` big-endian unsigned) for `RS256`.
+    Rsa { n: Vec<u8>, e: Vec<u8> },
+    /// NIST P-256 uncompressed coordinates (`x`, `y` each 32 bytes) for `ES256`.
+    EcP256 { x: [u8; 32], y: [u8; 32] },
+}
+
+/// Configured OIDC Identity Provider (e.g., Okta, Entra ID, Auth0, Keycloak) with JWKS keys.
+#[derive(Debug, Clone)]
+pub struct OidcProviderConfig {
+    pub issuer: String,
+    pub audience: String,
+    pub user_claim: String,
+    pub keys: BTreeMap<String, JwkPublicKey>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JwksDocument {
+    keys: Vec<JwkEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JwkEntry {
+    kty: String,
+    #[serde(default)]
+    kid: Option<String>,
+    #[serde(rename = "use", default)]
+    key_use: Option<String>,
+    #[serde(default)]
+    alg: Option<String>,
+    #[serde(default)]
+    n: Option<String>,
+    #[serde(default)]
+    e: Option<String>,
+    #[serde(default)]
+    crv: Option<String>,
+    #[serde(default)]
+    x: Option<String>,
+    #[serde(default)]
+    y: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +146,7 @@ pub struct ApiKeyRecord {
 pub struct AuthConfig {
     jwt_secret: Vec<u8>,
     api_key_hashes: BTreeMap<String, ApiKeyRecord>,
+    oidc_providers: BTreeMap<String, OidcProviderConfig>,
 }
 
 impl AuthConfig {
@@ -70,7 +155,109 @@ impl AuthConfig {
         if secret.len() < MIN_JWT_SECRET_BYTES {
             return Err(WorkshareError::InvalidInput(format!("JWT secret must be at least {MIN_JWT_SECRET_BYTES} bytes")));
         }
-        Ok(Self { jwt_secret: secret, api_key_hashes: BTreeMap::new() })
+        Ok(Self { jwt_secret: secret, api_key_hashes: BTreeMap::new(), oidc_providers: BTreeMap::new() })
+    }
+
+    /// Registers or rotates an enterprise OIDC Identity Provider from an RFC 7517 JWKS JSON document
+    /// (`{"keys": [...]}`). Supports `RS256` (RSA >= 2048-bit) and `ES256` (P-256) keys keyed by `kid`.
+    pub fn add_oidc_provider_jwks_json(
+        &mut self,
+        issuer: impl Into<String>,
+        audience: impl Into<String>,
+        user_claim: Option<&str>,
+        jwks_json: &str,
+    ) -> Result<usize, WorkshareError> {
+        let issuer = issuer.into().trim().to_string();
+        let audience = audience.into().trim().to_string();
+        if issuer.is_empty() || issuer == JWT_ISSUER {
+            return Err(WorkshareError::InvalidInput("OIDC issuer must be non-empty and distinct from internal issuer".to_string()));
+        }
+        if audience.is_empty() {
+            return Err(WorkshareError::InvalidInput("OIDC audience must be non-empty".to_string()));
+        }
+        let claim = user_claim.unwrap_or("sub").trim().to_string();
+        if !matches!(claim.as_str(), "sub" | "email" | "preferred_username") {
+            return Err(WorkshareError::InvalidInput(format!(
+                "unsupported OIDC user_claim `{claim}` (expected sub, email, or preferred_username)"
+            )));
+        }
+        let doc: JwksDocument =
+            serde_json::from_str(jwks_json).map_err(|e| WorkshareError::InvalidInput(format!("invalid JWKS JSON: {e}")))?;
+        let mut keys = BTreeMap::new();
+        for entry in doc.keys {
+            if let Some(u) = entry.key_use.as_deref()
+                && u != "sig"
+            {
+                continue;
+            }
+            let Some(kid) = entry.kid.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            if keys.contains_key(kid) {
+                return Err(WorkshareError::InvalidInput(format!("duplicate JWKS kid `{kid}`")));
+            }
+            match entry.kty.as_str() {
+                "RSA" => {
+                    if let Some(alg) = entry.alg.as_deref()
+                        && alg != "RS256"
+                    {
+                        continue;
+                    }
+                    let (Some(n_b64), Some(e_b64)) = (entry.n.as_deref(), entry.e.as_deref()) else {
+                        return Err(WorkshareError::InvalidInput(format!("RSA JWK `{kid}` missing n/e")));
+                    };
+                    let n_raw = URL_SAFE_NO_PAD
+                        .decode(n_b64)
+                        .map_err(|_| WorkshareError::InvalidInput(format!("RSA JWK `{kid}` invalid base64url n")))?;
+                    let e_raw = URL_SAFE_NO_PAD
+                        .decode(e_b64)
+                        .map_err(|_| WorkshareError::InvalidInput(format!("RSA JWK `{kid}` invalid base64url e")))?;
+                    let n_trimmed = n_raw.iter().skip_while(|&&b| b == 0).copied().collect::<Vec<u8>>();
+                    let e_trimmed = e_raw.iter().skip_while(|&&b| b == 0).copied().collect::<Vec<u8>>();
+                    if n_trimmed.len() < MIN_RSA_MODULUS_BYTES {
+                        return Err(WorkshareError::InvalidInput(format!("RSA JWK `{kid}` modulus must be >= 2048 bits")));
+                    }
+                    let valid_exp = !e_trimmed.is_empty()
+                        && (e_trimmed.len() > 1 || e_trimmed[0] >= 3)
+                        && e_trimmed.last().is_some_and(|&b| b & 1 == 1);
+                    if !valid_exp {
+                        return Err(WorkshareError::InvalidInput(format!("RSA JWK `{kid}` exponent must be odd and >= 3")));
+                    }
+                    keys.insert(kid.to_string(), JwkPublicKey::Rsa { n: n_trimmed, e: e_trimmed });
+                }
+                "EC" => {
+                    if let Some(alg) = entry.alg.as_deref()
+                        && alg != "ES256"
+                    {
+                        continue;
+                    }
+                    if entry.crv.as_deref() != Some("P-256") {
+                        continue;
+                    }
+                    let (Some(x_b64), Some(y_b64)) = (entry.x.as_deref(), entry.y.as_deref()) else {
+                        return Err(WorkshareError::InvalidInput(format!("EC JWK `{kid}` missing x/y")));
+                    };
+                    let x_raw = URL_SAFE_NO_PAD
+                        .decode(x_b64)
+                        .map_err(|_| WorkshareError::InvalidInput(format!("EC JWK `{kid}` invalid base64url x")))?;
+                    let y_raw = URL_SAFE_NO_PAD
+                        .decode(y_b64)
+                        .map_err(|_| WorkshareError::InvalidInput(format!("EC JWK `{kid}` invalid base64url y")))?;
+                    let x: [u8; 32] =
+                        x_raw.try_into().map_err(|_| WorkshareError::InvalidInput(format!("EC JWK `{kid}` x must be 32 bytes")))?;
+                    let y: [u8; 32] =
+                        y_raw.try_into().map_err(|_| WorkshareError::InvalidInput(format!("EC JWK `{kid}` y must be 32 bytes")))?;
+                    keys.insert(kid.to_string(), JwkPublicKey::EcP256 { x, y });
+                }
+                _ => {}
+            }
+        }
+        if keys.is_empty() {
+            return Err(WorkshareError::InvalidInput("JWKS contains no supported RS256/ES256 signing keys with kid".to_string()));
+        }
+        let count = keys.len();
+        self.oidc_providers.insert(issuer.clone(), OidcProviderConfig { issuer, audience, user_claim: claim, keys });
+        Ok(count)
     }
 
     /// Registers a raw API key by storing only its SHA-256 digest.
@@ -117,7 +304,7 @@ impl AuthConfig {
         if ttl_s == 0 {
             return Err(WorkshareError::InvalidInput("JWT ttl_s must be > 0".to_string()));
         }
-        let header = JwtHeader { alg: "HS256".to_string(), typ: "JWT".to_string() };
+        let header = JwtHeader { alg: "HS256".to_string(), typ: Some("JWT".to_string()), kid: None };
         let claims =
             JwtClaims { sub, iss: JWT_ISSUER.to_string(), iat: now_s, exp: now_s.saturating_add(ttl_s), projects: allowed_projects };
         let header_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).map_err(|e| WorkshareError::Persistence(e.to_string()))?);
@@ -138,36 +325,119 @@ impl AuthConfig {
             URL_SAFE_NO_PAD.decode(parts[0]).map_err(|_| WorkshareError::Unauthenticated("invalid JWT header encoding".to_string()))?;
         let header: JwtHeader =
             serde_json::from_slice(&header_bytes).map_err(|_| WorkshareError::Unauthenticated("invalid JWT header JSON".to_string()))?;
-        if header.alg != "HS256" || header.typ != "JWT" {
-            return Err(WorkshareError::Unauthenticated("unsupported JWT alg/typ".to_string()));
-        }
+        match header.alg.as_str() {
+            "HS256" => {
+                if header.typ.as_deref() != Some("JWT") {
+                    return Err(WorkshareError::Unauthenticated("unsupported JWT typ".to_string()));
+                }
+                let sig_bytes = URL_SAFE_NO_PAD
+                    .decode(parts[2])
+                    .map_err(|_| WorkshareError::Unauthenticated("invalid JWT signature encoding".to_string()))?;
+                let signing_input = format!("{}.{}", parts[0], parts[1]);
+                let key = hmac::Key::new(hmac::HMAC_SHA256, &self.jwt_secret);
+                hmac::verify(&key, signing_input.as_bytes(), &sig_bytes)
+                    .map_err(|_| WorkshareError::Unauthenticated("invalid JWT signature".to_string()))?;
 
-        let sig_bytes =
-            URL_SAFE_NO_PAD.decode(parts[2]).map_err(|_| WorkshareError::Unauthenticated("invalid JWT signature encoding".to_string()))?;
-        let signing_input = format!("{}.{}", parts[0], parts[1]);
-        let key = hmac::Key::new(hmac::HMAC_SHA256, &self.jwt_secret);
-        hmac::verify(&key, signing_input.as_bytes(), &sig_bytes)
-            .map_err(|_| WorkshareError::Unauthenticated("invalid JWT signature".to_string()))?;
+                let claims_bytes = URL_SAFE_NO_PAD
+                    .decode(parts[1])
+                    .map_err(|_| WorkshareError::Unauthenticated("invalid JWT claims encoding".to_string()))?;
+                let claims: JwtClaims = serde_json::from_slice(&claims_bytes)
+                    .map_err(|_| WorkshareError::Unauthenticated("invalid JWT claims JSON".to_string()))?;
+                if claims.iss != JWT_ISSUER {
+                    return Err(WorkshareError::Unauthenticated("invalid JWT issuer".to_string()));
+                }
+                if claims.sub.trim().is_empty() {
+                    return Err(WorkshareError::Unauthenticated("empty JWT subject".to_string()));
+                }
+                if claims.exp <= now_s {
+                    return Err(WorkshareError::Unauthenticated("JWT expired".to_string()));
+                }
+                if claims.iat > now_s.saturating_add(MAX_CLOCK_SKEW_S) {
+                    return Err(WorkshareError::Unauthenticated("JWT issued in the future".to_string()));
+                }
 
-        let claims_bytes =
-            URL_SAFE_NO_PAD.decode(parts[1]).map_err(|_| WorkshareError::Unauthenticated("invalid JWT claims encoding".to_string()))?;
-        let claims: JwtClaims =
-            serde_json::from_slice(&claims_bytes).map_err(|_| WorkshareError::Unauthenticated("invalid JWT claims JSON".to_string()))?;
-        if claims.iss != JWT_ISSUER {
-            return Err(WorkshareError::Unauthenticated("invalid JWT issuer".to_string()));
-        }
-        if claims.sub.trim().is_empty() {
-            return Err(WorkshareError::Unauthenticated("empty JWT subject".to_string()));
-        }
-        if claims.exp <= now_s {
-            return Err(WorkshareError::Unauthenticated("JWT expired".to_string()));
-        }
-        if claims.iat > now_s.saturating_add(MAX_CLOCK_SKEW_S) {
-            return Err(WorkshareError::Unauthenticated("JWT issued in the future".to_string()));
-        }
+                let allowed_projects = claims.projects.map(|v| v.into_iter().collect());
+                Ok(AuthenticatedPrincipal { user: claims.sub, allowed_projects, expires_at_s: Some(claims.exp), api_key_hash: None })
+            }
+            "RS256" | "ES256" => {
+                if let Some(typ) = header.typ.as_deref()
+                    && !typ.eq_ignore_ascii_case("jwt")
+                    && !typ.eq_ignore_ascii_case("at+jwt")
+                {
+                    return Err(WorkshareError::Unauthenticated("unsupported OIDC JWT typ".to_string()));
+                }
+                let kid = header
+                    .kid
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| WorkshareError::Unauthenticated("OIDC JWT missing kid header".to_string()))?;
+                let claims_bytes = URL_SAFE_NO_PAD
+                    .decode(parts[1])
+                    .map_err(|_| WorkshareError::Unauthenticated("invalid OIDC JWT claims encoding".to_string()))?;
+                let claims: OidcClaims = serde_json::from_slice(&claims_bytes)
+                    .map_err(|_| WorkshareError::Unauthenticated("invalid OIDC JWT claims JSON".to_string()))?;
+                let provider = self
+                    .oidc_providers
+                    .get(&claims.iss)
+                    .ok_or_else(|| WorkshareError::Unauthenticated("untrusted OIDC issuer".to_string()))?;
+                let jwk = provider.keys.get(kid).ok_or_else(|| WorkshareError::Unauthenticated("unknown OIDC JWKS kid".to_string()))?;
 
-        let allowed_projects = claims.projects.map(|v| v.into_iter().collect());
-        Ok(AuthenticatedPrincipal { user: claims.sub, allowed_projects, expires_at_s: Some(claims.exp), api_key_hash: None })
+                let sig_bytes = URL_SAFE_NO_PAD
+                    .decode(parts[2])
+                    .map_err(|_| WorkshareError::Unauthenticated("invalid OIDC JWT signature encoding".to_string()))?;
+                let signing_input = format!("{}.{}", parts[0], parts[1]);
+
+                match (header.alg.as_str(), jwk) {
+                    ("RS256", JwkPublicKey::Rsa { n, e }) => {
+                        let rsa = signature::RsaPublicKeyComponents { n: n.as_slice(), e: e.as_slice() };
+                        rsa.verify(&signature::RSA_PKCS1_2048_8192_SHA256, signing_input.as_bytes(), &sig_bytes)
+                            .map_err(|_| WorkshareError::Unauthenticated("invalid RS256 OIDC signature".to_string()))?;
+                    }
+                    ("ES256", JwkPublicKey::EcP256 { x, y }) => {
+                        let mut sec1 = [0u8; 65];
+                        sec1[0] = 0x04;
+                        sec1[1..33].copy_from_slice(x);
+                        sec1[33..65].copy_from_slice(y);
+                        let pub_key = signature::UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_FIXED, &sec1);
+                        pub_key
+                            .verify(signing_input.as_bytes(), &sig_bytes)
+                            .map_err(|_| WorkshareError::Unauthenticated("invalid ES256 OIDC signature".to_string()))?;
+                    }
+                    _ => {
+                        return Err(WorkshareError::Unauthenticated("OIDC JWT alg does not match JWK key type".to_string()));
+                    }
+                }
+
+                if !claims.aud.contains(&provider.audience) {
+                    return Err(WorkshareError::Unauthenticated("invalid OIDC JWT audience".to_string()));
+                }
+                if claims.exp <= now_s {
+                    return Err(WorkshareError::Unauthenticated("OIDC JWT expired".to_string()));
+                }
+                if let Some(nbf) = claims.nbf
+                    && nbf > now_s.saturating_add(MAX_CLOCK_SKEW_S)
+                {
+                    return Err(WorkshareError::Unauthenticated("OIDC JWT not yet valid (nbf)".to_string()));
+                }
+                if let Some(iat) = claims.iat
+                    && iat > now_s.saturating_add(MAX_CLOCK_SKEW_S)
+                {
+                    return Err(WorkshareError::Unauthenticated("OIDC JWT issued in the future".to_string()));
+                }
+                let user = match provider.user_claim.as_str() {
+                    "email" => claims.email.unwrap_or_default(),
+                    "preferred_username" => claims.preferred_username.unwrap_or_default(),
+                    _ => claims.sub,
+                };
+                if user.trim().is_empty() {
+                    return Err(WorkshareError::Unauthenticated("empty OIDC user claim".to_string()));
+                }
+                let allowed_projects = claims.projects.map(|v| v.into_iter().collect());
+                Ok(AuthenticatedPrincipal { user, allowed_projects, expires_at_s: Some(claims.exp), api_key_hash: None })
+            }
+            _ => Err(WorkshareError::Unauthenticated("unsupported JWT alg".to_string())),
+        }
     }
 
     pub fn verify_api_key(&self, raw_key: &str, now_s: u64) -> Result<AuthenticatedPrincipal, WorkshareError> {

@@ -1,4 +1,4 @@
-//! Hardened Pure-Rust buildingSMART BCF 2.1 `.bcfzip` Import & Export.
+//! Hardened Pure-Rust buildingSMART BCF 2.1 / 3.0 `.bcfzip` Import & Export.
 //!
 //! Enforces strict ZIP-bomb & XXE/Billion-Laughs hardening:
 //! - Compressed archive cap: `16 MiB`
@@ -23,6 +23,30 @@ pub const MAX_BCFZIP_COMPRESSED_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_BCFZIP_UNCOMPRESSED_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_BCFZIP_ENTRIES: usize = 512;
 pub const MAX_BCFZIP_COMPRESSION_RATIO: usize = 100;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum BcfVersion {
+    #[default]
+    V2_1,
+    V3_0,
+}
+
+impl BcfVersion {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::V2_1 => "2.1",
+            Self::V3_0 => "3.0",
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Result<Self, WorkshareError> {
+        match raw.trim() {
+            "2.1" => Ok(Self::V2_1),
+            "3.0" => Ok(Self::V3_0),
+            other => Err(WorkshareError::InvalidInput(format!("unsupported BCF version `{other}` (expected `2.1` or `3.0`)"))),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BcfImportReport {
@@ -369,15 +393,16 @@ fn extract_xml_attr(xml: &str, tag: &str, attr: &str) -> Result<Option<String>, 
         return Ok(None);
     };
     let header = &xml[start..start + gt];
-    let pat = format!("{attr}=\"");
-    let Some(a_start) = header.find(&pat) else {
-        return Ok(None);
-    };
-    let val_start = a_start + pat.len();
-    let Some(val_end) = header[val_start..].find('"') else {
-        return Ok(None);
-    };
-    Ok(Some(unescape_xml_strict(&header[val_start..val_start + val_end])?))
+    for quote in ['"', '\''] {
+        let pat = format!("{attr}={quote}");
+        if let Some(a_start) = header.find(&pat) {
+            let val_start = a_start + pat.len();
+            if let Some(val_end) = header[val_start..].find(quote) {
+                return Ok(Some(unescape_xml_strict(&header[val_start..val_start + val_end])?));
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn extract_xyz(xml: &str, block_tag: &str) -> Result<Option<[f64; 3]>, WorkshareError> {
@@ -449,10 +474,13 @@ fn status_to_bcf(s: IssueStatus) -> &'static str {
     }
 }
 
-fn render_markup_xml(issue: &CoordinationIssue) -> String {
+fn render_markup_xml(issue: &CoordinationIssue, version: BcfVersion) -> String {
     let mut xml = String::new();
     xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     xml.push_str("<Markup>\n");
+    if version == BcfVersion::V3_0 {
+        xml.push_str("  <Header/>\n");
+    }
     xml.push_str(&format!(
         "  <Topic Guid=\"{}\" TopicType=\"{}\" TopicStatus=\"{}\">\n",
         escape_xml(&issue.id),
@@ -469,12 +497,29 @@ fn render_markup_xml(issue: &CoordinationIssue) -> String {
         xml.push_str(&format!("    <DueDate>{}</DueDate>\n", escape_xml(due)));
     }
     xml.push_str(&format!("    <Description>{}</Description>\n", escape_xml(&issue.description)));
-    xml.push_str("  </Topic>\n");
-    for c in &issue.comments {
-        xml.push_str(&format!("  <Comment Guid=\"{}\">\n", escape_xml(&c.id)));
-        xml.push_str(&format!("    <Author>{}</Author>\n", escape_xml(&c.author)));
-        xml.push_str(&format!("    <Comment>{}</Comment>\n", escape_xml(&c.body)));
-        xml.push_str("  </Comment>\n");
+    match version {
+        BcfVersion::V2_1 => {
+            xml.push_str("  </Topic>\n");
+            for c in &issue.comments {
+                xml.push_str(&format!("  <Comment Guid=\"{}\">\n", escape_xml(&c.id)));
+                xml.push_str(&format!("    <Author>{}</Author>\n", escape_xml(&c.author)));
+                xml.push_str(&format!("    <Comment>{}</Comment>\n", escape_xml(&c.body)));
+                xml.push_str("  </Comment>\n");
+            }
+        }
+        BcfVersion::V3_0 => {
+            if !issue.comments.is_empty() {
+                xml.push_str("    <Comments>\n");
+                for c in &issue.comments {
+                    xml.push_str(&format!("      <Comment Guid=\"{}\">\n", escape_xml(&c.id)));
+                    xml.push_str(&format!("        <Author>{}</Author>\n", escape_xml(&c.author)));
+                    xml.push_str(&format!("        <Comment>{}</Comment>\n", escape_xml(&c.body)));
+                    xml.push_str("      </Comment>\n");
+                }
+                xml.push_str("    </Comments>\n");
+            }
+            xml.push_str("  </Topic>\n");
+        }
     }
     xml.push_str("</Markup>\n");
     xml
@@ -486,7 +531,7 @@ fn render_viewpoint_xml(vp: &IssueViewpoint) -> String {
         vp.camera_target_m[1] - vp.camera_position_m[1],
         vp.camera_target_m[2] - vp.camera_position_m[2],
     ];
-    format!(
+    let mut xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <VisualizationInfo>\n\
          \x20 <PerspectiveCamera>\n\
@@ -494,8 +539,7 @@ fn render_viewpoint_xml(vp: &IssueViewpoint) -> String {
          \x20   <CameraDirection><X>{:.6}</X><Y>{:.6}</Y><Z>{:.6}</Z></CameraDirection>\n\
          \x20   <CameraUpVector><X>{:.6}</X><Y>{:.6}</Y><Z>{:.6}</Z></CameraUpVector>\n\
          \x20   <FieldOfView>60.0</FieldOfView>\n\
-         \x20 </PerspectiveCamera>\n\
-         </VisualizationInfo>\n",
+         \x20 </PerspectiveCamera>\n",
         vp.camera_position_m[0],
         vp.camera_position_m[1],
         vp.camera_position_m[2],
@@ -505,21 +549,136 @@ fn render_viewpoint_xml(vp: &IssueViewpoint) -> String {
         vp.camera_up[0],
         vp.camera_up[1],
         vp.camera_up[2],
-    )
+    );
+    if let (Some(min), Some(max)) = (vp.section_box_min_m, vp.section_box_max_m) {
+        let mid = [0.5 * (min[0] + max[0]), 0.5 * (min[1] + max[1]), 0.5 * (min[2] + max[2])];
+        let planes = [
+            ([min[0], mid[1], mid[2]], [-1.0_f64, 0.0, 0.0]),
+            ([max[0], mid[1], mid[2]], [1.0_f64, 0.0, 0.0]),
+            ([mid[0], min[1], mid[2]], [0.0_f64, -1.0, 0.0]),
+            ([mid[0], max[1], mid[2]], [0.0_f64, 1.0, 0.0]),
+            ([mid[0], mid[1], min[2]], [0.0_f64, 0.0, -1.0]),
+            ([mid[0], mid[1], max[2]], [0.0_f64, 0.0, 1.0]),
+        ];
+        xml.push_str("  <ClippingPlanes>\n");
+        for (loc, norm) in planes {
+            xml.push_str(&format!(
+                "    <ClippingPlane>\n\
+                 \x20     <Location><X>{:.6}</X><Y>{:.6}</Y><Z>{:.6}</Z></Location>\n\
+                 \x20     <Direction><X>{:.6}</X><Y>{:.6}</Y><Z>{:.6}</Z></Direction>\n\
+                 \x20   </ClippingPlane>\n",
+                loc[0], loc[1], loc[2], norm[0], norm[1], norm[2]
+            ));
+        }
+        xml.push_str("  </ClippingPlanes>\n");
+    }
+    xml.push_str("</VisualizationInfo>\n");
+    xml
+}
+
+type SectionBoxBounds = Option<([f64; 3], [f64; 3])>;
+
+fn extract_clipping_section_box(xml: &str) -> Result<SectionBoxBounds, WorkshareError> {
+    const OPEN: &str = "<ClippingPlanes>";
+    const CLOSE: &str = "</ClippingPlanes>";
+    let Some(start) = xml.find(OPEN) else {
+        return Ok(None);
+    };
+    let body_start = start + OPEN.len();
+    let Some(rel_end) = xml[body_start..].find(CLOSE) else {
+        return Err(WorkshareError::InvalidInput("unclosed XML block <ClippingPlanes>".to_string()));
+    };
+    let mut rest = &xml[body_start..body_start + rel_end];
+    let mut mins: [Option<f64>; 3] = [None, None, None];
+    let mut maxs: [Option<f64>; 3] = [None, None, None];
+    let mut plane_count = 0usize;
+    while let Some(p_start) = rest.find("<ClippingPlane") {
+        let after_tag = &rest[p_start + "<ClippingPlane".len()..];
+        let next_ch = after_tag.chars().next();
+        if !matches!(next_ch, Some('>') | Some(' ') | Some('\t') | Some('\r') | Some('\n')) {
+            rest = after_tag;
+            continue;
+        }
+        let Some(gt_rel) = after_tag.find('>') else {
+            return Err(WorkshareError::InvalidInput("unclosed XML tag <ClippingPlane".to_string()));
+        };
+        plane_count += 1;
+        if plane_count > 64 {
+            return Err(WorkshareError::InvalidInput("too many <ClippingPlane> elements in viewpoint.bcfv".to_string()));
+        }
+        let inner_start = p_start + "<ClippingPlane".len() + gt_rel + 1;
+        let Some(p_end) = rest[inner_start..].find("</ClippingPlane>") else {
+            return Err(WorkshareError::InvalidInput("unclosed XML block <ClippingPlane>".to_string()));
+        };
+        let plane_xml = &rest[inner_start..inner_start + p_end];
+        let loc = extract_xyz(plane_xml, "Location")?
+            .ok_or_else(|| WorkshareError::InvalidInput("missing <Location> inside <ClippingPlane>".to_string()))?;
+        let dir = extract_xyz(plane_xml, "Direction")?
+            .ok_or_else(|| WorkshareError::InvalidInput("missing <Direction> inside <ClippingPlane>".to_string()))?;
+        let abs = [dir[0].abs(), dir[1].abs(), dir[2].abs()];
+        let eps = 1e-6;
+        let set_bound = |slot: &mut Option<f64>, val: f64, label: &str| -> Result<(), WorkshareError> {
+            if slot.is_some() {
+                return Err(WorkshareError::InvalidInput(format!("duplicate axis-aligned <ClippingPlane> for {label}")));
+            }
+            *slot = Some(val);
+            Ok(())
+        };
+        if abs[0] > 0.9 && abs[1] < eps && abs[2] < eps {
+            if dir[0] < 0.0 {
+                set_bound(&mut mins[0], loc[0], "-X")?;
+            } else {
+                set_bound(&mut maxs[0], loc[0], "+X")?;
+            }
+        } else if abs[1] > 0.9 && abs[0] < eps && abs[2] < eps {
+            if dir[1] < 0.0 {
+                set_bound(&mut mins[1], loc[1], "-Y")?;
+            } else {
+                set_bound(&mut maxs[1], loc[1], "+Y")?;
+            }
+        } else if abs[2] > 0.9 && abs[0] < eps && abs[1] < eps {
+            if dir[2] < 0.0 {
+                set_bound(&mut mins[2], loc[2], "-Z")?;
+            } else {
+                set_bound(&mut maxs[2], loc[2], "+Z")?;
+            }
+        }
+        rest = &rest[inner_start + p_end + "</ClippingPlane>".len()..];
+    }
+    if let ([Some(x0), Some(y0), Some(z0)], [Some(x1), Some(y1), Some(z1)]) = (mins, maxs) {
+        Ok(Some(([x0, y0, z0], [x1, y1, z1])))
+    } else {
+        Ok(None)
+    }
 }
 
 impl CentralHub {
     /// Exports project coordination issues as a buildingSMART BCF 2.1 `.bcfzip` archive.
     /// Requires `Role::can_read_live`.
     pub fn export_bcfzip(&self, project_id: &str, actor: &str, status_filter: Option<IssueStatus>) -> Result<Vec<u8>, WorkshareError> {
+        self.export_bcfzip_with_version(project_id, actor, status_filter, BcfVersion::V2_1)
+    }
+
+    /// Exports project coordination issues as a buildingSMART BCF 2.1 or 3.0 `.bcfzip` archive.
+    /// Requires `Role::can_read_live`.
+    pub fn export_bcfzip_with_version(
+        &self,
+        project_id: &str,
+        actor: &str,
+        status_filter: Option<IssueStatus>,
+        version: BcfVersion,
+    ) -> Result<Vec<u8>, WorkshareError> {
         let proj = self.projects.get(project_id).ok_or_else(|| WorkshareError::ProjectNotFound(project_id.to_string()))?;
         proj.require_role(actor, Role::can_read_live, "export BCF archive")?;
 
         let mut entries = Vec::new();
-        entries.push(("bcf.version".to_string(), b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Version VersionId=\"2.1\"/>\n".to_vec()));
+        entries.push((
+            "bcf.version".to_string(),
+            format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Version VersionId=\"{}\"/>\n", version.as_str()).into_bytes(),
+        ));
         for issue in proj.issues.values().filter(|i| status_filter.is_none_or(|st| i.status == st)) {
             let folder = issue.id.replace(['/', '\\'], "_");
-            entries.push((format!("{folder}/markup.bcf"), render_markup_xml(issue).into_bytes()));
+            entries.push((format!("{folder}/markup.bcf"), render_markup_xml(issue, version).into_bytes()));
             if let Some(vp) = &issue.viewpoint {
                 entries.push((format!("{folder}/viewpoint.bcfv"), render_viewpoint_xml(vp).into_bytes()));
             }
@@ -527,7 +686,7 @@ impl CentralHub {
         write_zip_stored(&entries)
     }
 
-    /// Imports issues from a hardened BCF 2.1 `.bcfzip` archive into `project_id`, skipping
+    /// Imports issues from a hardened BCF 2.1 / 3.0 `.bcfzip` archive into `project_id`, skipping
     /// duplicates by matching existing title+description. Requires `Role::can_read_live` (same as `create_issue`).
     pub fn import_bcfzip(
         &mut self,
@@ -545,6 +704,9 @@ impl CentralHub {
             let ver_xml =
                 std::str::from_utf8(ver_bytes).map_err(|_| WorkshareError::InvalidInput("bcf.version is not valid UTF-8".to_string()))?;
             reject_unsafe_xml(ver_xml)?;
+            if let Some(ver_id) = extract_xml_attr(ver_xml, "Version", "VersionId")? {
+                let _ = BcfVersion::parse_str(&ver_id)?;
+            }
         }
 
         // Group topics by top-level directory containing markup.bcf
@@ -605,12 +767,16 @@ impl CentralHub {
                     extract_xyz(vp_xml, "CameraDirection")?,
                     extract_xyz(vp_xml, "CameraUpVector")?,
                 ) {
+                    let (section_box_min_m, section_box_max_m) = match extract_clipping_section_box(vp_xml)? {
+                        Some((min, max)) => (Some(min), Some(max)),
+                        None => (None, None),
+                    };
                     let vp = IssueViewpoint {
                         camera_position_m: pos,
                         camera_target_m: [pos[0] + dir[0], pos[1] + dir[1], pos[2] + dir[2]],
                         camera_up: up,
-                        section_box_min_m: None,
-                        section_box_max_m: None,
+                        section_box_min_m,
+                        section_box_max_m,
                     };
                     vp.validate()?;
                     Some(vp)

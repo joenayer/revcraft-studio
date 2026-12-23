@@ -43,7 +43,12 @@ fn usage() -> &'static str {
        --issue-token <user>        Mint an HS256 JWT for <user>, print to stdout, and exit\n\
        --ttl-s <seconds>           Token TTL for --issue-token (default: 3600)\n\
        --project <project_id>      Optional project scope for --issue-token (repeatable)\n\
-       -h, --help                  Show this help\n"
+       -h, --help                  Show this help\n\n\
+     OPTIONAL ENTERPRISE OIDC/JWKS ENV VARS (RS256 & ES256 SSO; REVCRAFT_JWT_SECRET remains mandatory):\n\
+       REVCRAFT_OIDC_ISSUER        Expected OIDC `iss` claim (e.g. https://login.microsoftonline.com/.../v2.0)\n\
+       REVCRAFT_OIDC_AUDIENCE      Expected OIDC `aud` claim (client/app ID)\n\
+       REVCRAFT_OIDC_JWKS_JSON     Static JWKS JSON document containing RSA/EC P-256 public keys\n\
+       REVCRAFT_OIDC_USER_CLAIM    Optional claim mapped to username (sub|email|preferred_username, default: sub)\n"
 }
 
 fn parse_args(args: &[String]) -> Result<Option<CliConfig>, String> {
@@ -187,6 +192,15 @@ async fn main() -> ExitCode {
         }
     }
 
+    let oidc_iss = std::env::var("REVCRAFT_OIDC_ISSUER").ok().filter(|s| !s.trim().is_empty());
+    let oidc_aud = std::env::var("REVCRAFT_OIDC_AUDIENCE").ok().filter(|s| !s.trim().is_empty());
+    let oidc_jwks = std::env::var("REVCRAFT_OIDC_JWKS_JSON").ok().filter(|s| !s.trim().is_empty());
+    let oidc_claim = std::env::var("REVCRAFT_OIDC_USER_CLAIM").ok().filter(|s| !s.trim().is_empty());
+    if let Err(e) = configure_oidc_from_env(&mut auth, oidc_iss, oidc_aud, oidc_jwks, oidc_claim) {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
+    }
+
     let store = match SqliteWorkshareStore::open(&cfg.db) {
         Ok(s) => s,
         Err(e) => {
@@ -247,4 +261,51 @@ async fn main() -> ExitCode {
         return ExitCode::from(1);
     }
     ExitCode::SUCCESS
+}
+
+fn configure_oidc_from_env(
+    auth: &mut AuthConfig,
+    oidc_iss: Option<String>,
+    oidc_aud: Option<String>,
+    oidc_jwks: Option<String>,
+    oidc_claim: Option<String>,
+) -> Result<bool, String> {
+    match (oidc_iss, oidc_aud, oidc_jwks, oidc_claim) {
+        (Some(iss), Some(aud), Some(jwks), claim) => {
+            auth.add_oidc_provider_jwks_json(iss, aud, claim.as_deref(), &jwks)
+                .map_err(|e| format!("invalid OIDC/JWKS configuration: {e}"))?;
+            Ok(true)
+        }
+        (None, None, None, None) => Ok(false),
+        _ => {
+            Err("partial OIDC configuration; set all of REVCRAFT_OIDC_ISSUER, REVCRAFT_OIDC_AUDIENCE, and REVCRAFT_OIDC_JWKS_JSON"
+                .to_string())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configure_oidc_from_env_fails_closed_on_partial_or_invalid_config() {
+        let mut auth = AuthConfig::new(b"0123456789abcdef0123456789abcdef".to_vec()).unwrap();
+        assert!(!configure_oidc_from_env(&mut auth, None, None, None, None).unwrap());
+        // Stray REVCRAFT_OIDC_USER_CLAIM without issuer/audience/jwks must fail closed.
+        assert!(configure_oidc_from_env(&mut auth, None, None, None, Some("email".into())).is_err());
+        // Partial issuer without jwks must fail closed.
+        assert!(configure_oidc_from_env(&mut auth, Some("https://idp.example".into()), Some("app".into()), None, None).is_err());
+        // Invalid JWKS must fail closed.
+        assert!(
+            configure_oidc_from_env(
+                &mut auth,
+                Some("https://idp.example".into()),
+                Some("app".into()),
+                Some("{\"keys\":[]}".into()),
+                Some("email".into()),
+            )
+            .is_err()
+        );
+    }
 }

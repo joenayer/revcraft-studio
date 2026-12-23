@@ -3552,4 +3552,707 @@ mod tests {
         assert_eq!(persisted_deliv.len(), 1);
         assert_eq!(persisted_deliv[0].status, WebhookDeliveryStatus::Delivered);
     }
+
+    #[tokio::test]
+    async fn phase7_rustls_https_webhook_egress_succeeds_and_fails_closed_on_untrusted_cert() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        use crate::phase5::verify_webhook_signature;
+        use crate::webhook_worker::{
+            WebhookDeliveryRecord, WebhookDeliveryStatus, WebhookTlsConfig, dispatch_signed_webhook_http_with_tls,
+        };
+
+        let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string(), "127.0.0.1".to_string()]).unwrap();
+        let cert_der = certified.cert.der().to_vec();
+        let key_der = certified.key_pair.serialize_der();
+
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let server_cfg = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![rustls_pki_types::CertificateDer::from(cert_der.clone())],
+                rustls_pki_types::PrivateKeyDer::Pkcs8(rustls_pki_types::PrivatePkcs8KeyDer::from(key_der)),
+            )
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_cfg));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hook_secret = "phase7-tls-webhook-secret-9999".to_string();
+        let secret_srv = hook_secret.clone();
+        let verified_hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = verified_hits.clone();
+        let observed_req_lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let req_lines_srv = observed_req_lines.clone();
+
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((tcp, _)) = listener.accept().await else {
+                    break;
+                };
+                let acc = acceptor.clone();
+                let sec = secret_srv.clone();
+                let hits = hits_srv.clone();
+                let req_lines = req_lines_srv.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acc.accept(tcp).await else {
+                        return;
+                    };
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let header_end = loop {
+                        let Ok(n) = tls.read(&mut tmp).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let hdr_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                    if let Some(first_line) = hdr_str.lines().next() {
+                        req_lines.lock().unwrap().push(first_line.to_string());
+                    }
+                    let content_len: usize = hdr_str
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok()).flatten()
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < header_end + content_len {
+                        let Ok(n) = tls.read(&mut tmp).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    let body = &buf[header_end..header_end + content_len];
+                    let sig = hdr_str
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("x-revcraft-signature").then(|| v.trim().to_string())
+                        })
+                        .unwrap_or_default();
+                    if verify_webhook_signature(&sec, &sig, body, 1_700_000_100, 300) {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        let _ = tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
+                    } else {
+                        let _ = tls.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 7\r\nConnection: close\r\n\r\nbad sig").await;
+                    }
+                    let _ = tls.shutdown().await;
+                });
+            }
+        });
+
+        let delivery = WebhookDeliveryRecord {
+            delivery_id: "1".to_string(),
+            project_id: "p7-tls".to_string(),
+            webhook_id: "wh-1".to_string(),
+            target_url: format!("https://127.0.0.1:{}/hook", addr.port()),
+            event_type: "submittal_published".to_string(),
+            payload_json: r#"{"event":"submittal_published","id":"sub-1"}"#.to_string(),
+            status: WebhookDeliveryStatus::InFlight,
+            attempts: 1,
+            max_attempts: 5,
+            next_attempt_at_s: 1_700_000_100,
+            last_http_status: None,
+            last_error: None,
+            created_at_s: 1_700_000_090,
+            updated_at_s: 1_700_000_100,
+        };
+
+        // 1. Trusted custom root CA succeeds over native rustls TLS 1.2/1.3 with HMAC verification.
+        let custom_tls = WebhookTlsConfig::with_custom_root_ca_der(cert_der).unwrap();
+        let status =
+            dispatch_signed_webhook_http_with_tls(&delivery, &hook_secret, true, 1_700_000_100, Some(custom_tls.clone())).await.unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(verified_hits.load(Ordering::SeqCst), 1);
+
+        // 2. Query + fragment URL without slash (`?a=1#frag`) normalizes to `/?a=1` and strips `#frag`.
+        let mut query_delivery = delivery.clone();
+        query_delivery.target_url = format!("https://127.0.0.1:{}?a=1#frag", addr.port());
+        let status_q =
+            dispatch_signed_webhook_http_with_tls(&query_delivery, &hook_secret, true, 1_700_000_100, Some(custom_tls)).await.unwrap();
+        assert_eq!(status_q, 200);
+        assert_eq!(verified_hits.load(Ordering::SeqCst), 2);
+        {
+            let lines = observed_req_lines.lock().unwrap();
+            assert_eq!(lines.last().map(String::as_str), Some("POST /?a=1 HTTP/1.1"));
+        }
+
+        // 3. Default WebPKI roots must fail closed against the self-signed certificate.
+        let default_tls = WebhookTlsConfig::default_webpki().unwrap();
+        let err = dispatch_signed_webhook_http_with_tls(&delivery, &hook_secret, true, 1_700_000_101, Some(default_tls)).await.unwrap_err();
+        assert!(err.contains("TLS handshake failed"), "expected TLS handshake failure, got {err:?}");
+
+        // 4. Trusted CA with mismatched SAN (`other.example` vs `127.0.0.1`) must fail closed on SNI/hostname verification.
+        let mismatched = rcgen::generate_simple_self_signed(vec!["other.example".to_string()]).unwrap();
+        let mismatched_cert_der = mismatched.cert.der().to_vec();
+        let mismatched_key_der = mismatched.key_pair.serialize_der();
+        #[allow(deprecated)]
+        let mismatch_provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mismatch_server_cfg = rustls::ServerConfig::builder_with_provider(mismatch_provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![rustls_pki_types::CertificateDer::from(mismatched_cert_der.clone())],
+                rustls_pki_types::PrivateKeyDer::Pkcs8(rustls_pki_types::PrivatePkcs8KeyDer::from(mismatched_key_der)),
+            )
+            .unwrap();
+        let mismatch_acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(mismatch_server_cfg));
+        let mismatch_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mismatch_addr = mismatch_listener.local_addr().unwrap();
+        let mismatch_srv = tokio::spawn(async move {
+            if let Ok((tcp, _)) = mismatch_listener.accept().await {
+                let _ = mismatch_acceptor.accept(tcp).await;
+            }
+        });
+        let mismatch_tls = WebhookTlsConfig::with_custom_root_ca_der(mismatched_cert_der).unwrap();
+        let mut mismatch_delivery = delivery.clone();
+        mismatch_delivery.target_url = format!("https://127.0.0.1:{}/hook", mismatch_addr.port());
+        let mismatch_err = dispatch_signed_webhook_http_with_tls(&mismatch_delivery, &hook_secret, true, 1_700_000_102, Some(mismatch_tls))
+            .await
+            .unwrap_err();
+        assert!(mismatch_err.contains("TLS handshake failed"), "expected SNI/SAN mismatch TLS failure, got {mismatch_err:?}");
+
+        mismatch_srv.abort();
+        srv.abort();
+    }
+
+    #[test]
+    fn phase7_enterprise_oidc_jwks_es256_rotation_and_adversarial_rejections() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+        use ring::hmac;
+        use ring::rand::SystemRandom;
+        use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair, RSA_PKCS1_SHA256, RsaKeyPair};
+
+        use crate::auth::AuthConfig;
+
+        // Throwaway test-only 2048-bit RSA PKCS#1 DER key for RS256 E2E signing verification.
+        const TEST_RSA2048_PKCS1_DER_B64: &str = "MIIEogIBAAKCAQEA2S96XdyqXNRO+ZeaCfMSGOLIp04wzJL9L7Ds5PLR7tp9PUyrk4qMcxC2DGBaI/jHv6F4F/kHgrvtaVY7XxGNwbMse3qcHpghM2kvt95eEDcgZquiOm49jIO0SbrjgV2+sjBKIJXhX5CQrad9+eGLqwOlK4IObsKkCYMa0W6CzJR8/icu03L1buzLZXBQ7hif05geSk0It3hayimAKF/cxxyG8jXNPIXf0HQM2FUc204tLETArLghOuq87JfWSS2sEV6tlGWh7ffV0Vle60CUy13z6HvRCjoqpOBLWynWktePIKqZD1hNwjMgbj845M+toUGD97sPQUZ4XK/x/YvTnwIDAQABAoIBAA8UNvc9rbhckeUjYPGwO4FDJvJIFqbwIlMFgipn2iqEEe5Hx0vVnT2/RccjM2727rYVLwzfCztI8p6oet51Y2BfoRwrnZuZgrNFP30RG8/IEWBU1KJ2P/YPDjKQ9AsUfVEgKC1jVUP4z2AMgSMbGpgzhxa3uhUiP22yTrzcDYnIOWBuABYQkyH8k2MV5KNwE4VzFluIihSr1njhkf7jv8JRlGxSlQOII3TRaUtvGm9LEGWgr1VMAoMt0i/r+inC5D6IBQDcnV4eu9mVw3IuHfPd+Cqp+URFKHI1K74zVUEoPPqZ0Chw1Xn5JzsB/LZRMkOuO9sDDYQmEGGyAIj60eECgYEA8UdwTXCKV3DL5Tp7z3IyKm64KJCzwaa0V29t2yN6OlQt1veo74kJKh5mfVhXVLdnZeViMVptpnbFFDB3tf346vyKQnay74CM9aVFtiGJZWLUKm+1CAqJx2V8k8O+5/CnBuwsf70recH6GERhTXNSzm4gBiruS9wqrD6qmlTOLn8CgYEA5m+4FGvh+f7uvVJ2kfgCwq/PLTYCK8t759u4SQPJQGZZI8CBtRB9Dq9oIEnpLbxjsl/QTh19IppYPIx7Ok+NzCG6GtGKjP2l4Innz5yXFJdXy+4vzS0zFxOtT2lVyihkkQJ6b8y2p7cME6Qoe2/0gfsmiyX4a7WMhBGowp98CuECgYABcIKsA5rfsK2WvYWVlEHWXPi+TTa1VhBHYUPPheOpy2zGlo2seC3U0X+dCdTjjYCRbA/s6XQ0BQth9nQQYuaESGNuyBSDN0ogAQ9sacDPGQrZAfebh6yQwvs+SnGuIpJsiSYu0Osce9rJIEdQVfrNfny0bLclPrgGdQ1BhHYCcwKBgA/F+e277L32C1V+PYuEVHwLGL1ZgxCIXzThv12QGsiDuPpPhRFlzYmhzBjZtlJhINnm4RVXw2cI9Z0/aHf3Vhdw/5IyYa+A9UfHaMy3RUgti97zsOX0gBjGSgizhyHNXgTnDIZ2ltIoH3WAuRyp7yyuilbgBH8q8DFiHBEmZZFBAoGAS+/4dDJgoU9E+wKg29T8vlMLc/E2rZVzuRTXW1s6LeEGeHkvYEa1Qqzu/JXvTxpbtsyMUIZLD6dQ/qHY9EXs2rq8hh9td5UU4AZnoucOe8SeIRmNX3V2ngzhYp8/LoRrBOxjfhlcjWoOjh51uspd0/b37Ds+oN64bvjGkkW66oo=";
+
+        let rng = SystemRandom::new();
+        let pkcs8_1 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let kp1 = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8_1.as_ref(), &rng).unwrap();
+        let pkcs8_2 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let kp2 = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8_2.as_ref(), &rng).unwrap();
+
+        let rsa_der = STANDARD.decode(TEST_RSA2048_PKCS1_DER_B64).unwrap();
+        let rsa_kp = RsaKeyPair::from_der(&rsa_der).unwrap();
+        // Extract (n, e) big-endian unsigned bytes from PKCS#1 RSAPublicKey DER (`SEQUENCE { INTEGER n, INTEGER e }`).
+        fn read_der_tlv(buf: &[u8], expected_tag: u8) -> (&[u8], &[u8]) {
+            assert_eq!(buf[0], expected_tag);
+            let (len, hdr) = if buf[1] & 0x80 == 0 {
+                (buf[1] as usize, 2)
+            } else {
+                let nbytes = (buf[1] & 0x7f) as usize;
+                let mut l = 0usize;
+                for &b in &buf[2..2 + nbytes] {
+                    l = (l << 8) | (b as usize);
+                }
+                (l, 2 + nbytes)
+            };
+            (&buf[hdr..hdr + len], &buf[hdr + len..])
+        }
+        let (seq_body, _) = read_der_tlv(rsa_kp.public_key().as_ref(), 0x30);
+        let (n_raw, rest) = read_der_tlv(seq_body, 0x02);
+        let (e_raw, _) = read_der_tlv(rest, 0x02);
+        let rsa_n = n_raw.strip_prefix(&[0x00]).unwrap_or(n_raw);
+        let rsa_e = e_raw.strip_prefix(&[0x00]).unwrap_or(e_raw);
+
+        let pub1 = kp1.public_key().as_ref();
+        assert_eq!(pub1.len(), 65);
+        assert_eq!(pub1[0], 0x04);
+        let pub2 = kp2.public_key().as_ref();
+        assert_eq!(pub2.len(), 65);
+
+        let jwks = serde_json::json!({
+            "keys": [
+                {
+                    "kty": "EC",
+                    "crv": "P-256",
+                    "kid": "es-k1",
+                    "x": URL_SAFE_NO_PAD.encode(&pub1[1..33]),
+                    "y": URL_SAFE_NO_PAD.encode(&pub1[33..65])
+                },
+                {
+                    "kty": "EC",
+                    "crv": "P-256",
+                    "kid": "es-k2",
+                    "x": URL_SAFE_NO_PAD.encode(&pub2[1..33]),
+                    "y": URL_SAFE_NO_PAD.encode(&pub2[33..65])
+                },
+                {
+                    "kty": "RSA",
+                    "kid": "rsa-k1",
+                    "n": URL_SAFE_NO_PAD.encode(rsa_n),
+                    "e": URL_SAFE_NO_PAD.encode(rsa_e)
+                }
+            ]
+        })
+        .to_string();
+
+        let mut auth = AuthConfig::new(b"0123456789abcdef0123456789abcdef".to_vec()).unwrap();
+        auth.add_oidc_provider_jwks_json("https://idp.studio.test", "revcraft-client", Some("email"), &jwks).unwrap();
+
+        let sign_es256 = |kp: &EcdsaKeyPair, kid: &str, payload: serde_json::Value| -> String {
+            let hdr = URL_SAFE_NO_PAD.encode(serde_json::json!({"alg": "ES256", "typ": "JWT", "kid": kid}).to_string());
+            let body = URL_SAFE_NO_PAD.encode(payload.to_string());
+            let signing_input = format!("{hdr}.{body}");
+            let sig = kp.sign(&rng, signing_input.as_bytes()).unwrap();
+            format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref()))
+        };
+
+        let sign_rs256 = |kp: &RsaKeyPair, kid: &str, payload: serde_json::Value| -> String {
+            let hdr = URL_SAFE_NO_PAD.encode(serde_json::json!({"alg": "RS256", "typ": "JWT", "kid": kid}).to_string());
+            let body = URL_SAFE_NO_PAD.encode(payload.to_string());
+            let signing_input = format!("{hdr}.{body}");
+            let mut sig = vec![0u8; kp.public().modulus_len()];
+            kp.sign(&RSA_PKCS1_SHA256, &rng, signing_input.as_bytes(), &mut sig).unwrap();
+            format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(&sig))
+        };
+
+        let now_s = 1_700_000_500;
+        // Valid ES256 with kid-1 + string aud + email mapping.
+        let tok1 = sign_es256(
+            &kp1,
+            "es-k1",
+            serde_json::json!({
+                "iss": "https://idp.studio.test",
+                "aud": "revcraft-client",
+                "sub": "oid-123",
+                "email": "alice@studio.test",
+                "iat": now_s - 10,
+                "exp": now_s + 600
+            }),
+        );
+        let p1 = auth.verify_jwt(&tok1, now_s).unwrap();
+        assert_eq!(p1.user, "alice@studio.test");
+
+        // Key rotation: valid ES256 with kid-2 + array aud + nbf.
+        let tok2 = sign_es256(
+            &kp2,
+            "es-k2",
+            serde_json::json!({
+                "iss": "https://idp.studio.test",
+                "aud": ["other-app", "revcraft-client"],
+                "sub": "oid-456",
+                "email": "bob@studio.test",
+                "nbf": now_s - 5,
+                "iat": now_s - 5,
+                "exp": now_s + 600
+            }),
+        );
+        let p2 = auth.verify_jwt(&tok2, now_s).unwrap();
+        assert_eq!(p2.user, "bob@studio.test");
+
+        // Valid RS256 end-to-end signed token + tampered RS256 rejection.
+        let tok_rsa = sign_rs256(
+            &rsa_kp,
+            "rsa-k1",
+            serde_json::json!({
+                "iss": "https://idp.studio.test",
+                "aud": "revcraft-client",
+                "sub": "oid-rsa-789",
+                "email": "carol@studio.test",
+                "iat": now_s - 10,
+                "exp": now_s + 600
+            }),
+        );
+        let p_rsa = auth.verify_jwt(&tok_rsa, now_s).unwrap();
+        assert_eq!(p_rsa.user, "carol@studio.test");
+
+        let mut tampered_rsa = tok_rsa.clone();
+        tampered_rsa.pop();
+        tampered_rsa.push(if tok_rsa.ends_with('A') { 'B' } else { 'A' });
+        let err_rsa = auth.verify_jwt(&tampered_rsa, now_s).unwrap_err();
+        assert!(matches!(&err_rsa, WorkshareError::Unauthenticated(m) if m.contains("invalid RS256 OIDC signature")), "got {err_rsa:?}");
+
+        // Adversarial 1: alg=none rejected.
+        let none_hdr = URL_SAFE_NO_PAD.encode(r#"{"alg":"none","typ":"JWT","kid":"es-k1"}"#);
+        let valid_body = tok1.split('.').nth(1).unwrap();
+        let err_none = auth.verify_jwt(&format!("{none_hdr}.{valid_body}."), now_s).unwrap_err();
+        assert!(matches!(&err_none, WorkshareError::Unauthenticated(m) if m.contains("unsupported JWT alg")), "got {err_none:?}");
+
+        // Adversarial 2: wrong audience rejected (with valid `sub` so aud check is what fires).
+        let bad_aud = sign_es256(
+            &kp1,
+            "es-k1",
+            serde_json::json!({
+                "iss": "https://idp.studio.test",
+                "aud": "wrong-client",
+                "sub": "oid-test",
+                "email": "alice@studio.test",
+                "exp": now_s + 600
+            }),
+        );
+        let err_aud = auth.verify_jwt(&bad_aud, now_s).unwrap_err();
+        assert!(matches!(&err_aud, WorkshareError::Unauthenticated(m) if m.contains("invalid OIDC JWT audience")), "got {err_aud:?}");
+
+        // Adversarial 3: wrong issuer rejected.
+        let bad_iss = sign_es256(
+            &kp1,
+            "es-k1",
+            serde_json::json!({
+                "iss": "https://evil.test",
+                "aud": "revcraft-client",
+                "sub": "oid-test",
+                "email": "alice@studio.test",
+                "exp": now_s + 600
+            }),
+        );
+        let err_iss = auth.verify_jwt(&bad_iss, now_s).unwrap_err();
+        assert!(matches!(&err_iss, WorkshareError::Unauthenticated(m) if m.contains("untrusted OIDC issuer")), "got {err_iss:?}");
+
+        // Adversarial 4: unknown kid rejected.
+        let bad_kid = sign_es256(
+            &kp1,
+            "unknown-kid",
+            serde_json::json!({
+                "iss": "https://idp.studio.test",
+                "aud": "revcraft-client",
+                "sub": "oid-test",
+                "email": "alice@studio.test",
+                "exp": now_s + 600
+            }),
+        );
+        let err_kid = auth.verify_jwt(&bad_kid, now_s).unwrap_err();
+        assert!(matches!(&err_kid, WorkshareError::Unauthenticated(m) if m.contains("unknown OIDC JWKS kid")), "got {err_kid:?}");
+
+        // Adversarial 5: expired & future nbf rejected.
+        let expired = sign_es256(
+            &kp1,
+            "es-k1",
+            serde_json::json!({
+                "iss": "https://idp.studio.test",
+                "aud": "revcraft-client",
+                "sub": "oid-test",
+                "email": "alice@studio.test",
+                "exp": now_s - 1
+            }),
+        );
+        let err_exp = auth.verify_jwt(&expired, now_s).unwrap_err();
+        assert!(matches!(&err_exp, WorkshareError::Unauthenticated(m) if m.contains("OIDC JWT expired")), "got {err_exp:?}");
+
+        let future_nbf = sign_es256(
+            &kp1,
+            "es-k1",
+            serde_json::json!({
+                "iss": "https://idp.studio.test",
+                "aud": "revcraft-client",
+                "sub": "oid-test",
+                "email": "alice@studio.test",
+                "nbf": now_s + 300,
+                "exp": now_s + 600
+            }),
+        );
+        let err_nbf = auth.verify_jwt(&future_nbf, now_s).unwrap_err();
+        assert!(matches!(&err_nbf, WorkshareError::Unauthenticated(m) if m.contains("not yet valid")), "got {err_nbf:?}");
+
+        // Adversarial 6: tampered ES256 signature rejected.
+        let mut tampered = tok1.clone();
+        tampered.pop();
+        tampered.push(if tok1.ends_with('A') { 'B' } else { 'A' });
+        let err_tamper = auth.verify_jwt(&tampered, now_s).unwrap_err();
+        assert!(
+            matches!(&err_tamper, WorkshareError::Unauthenticated(m) if m.contains("invalid ES256 OIDC signature")),
+            "got {err_tamper:?}"
+        );
+
+        // Adversarial 7: algorithm-confusion attacks rejected.
+        // 7a: HS256 signed with JWK public key bytes must NOT verify against OIDC JWK or HS256 secret.
+        let hs_hdr = URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT","kid":"rsa-k1"}"#);
+        let hs_body = URL_SAFE_NO_PAD.encode(
+            serde_json::json!({
+                "iss": "https://idp.studio.test",
+                "aud": "revcraft-client",
+                "sub": "attacker",
+                "email": "attacker@studio.test",
+                "iat": now_s,
+                "exp": now_s + 600
+            })
+            .to_string(),
+        );
+        let hs_input = format!("{hs_hdr}.{hs_body}");
+        let forged_hmac = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, rsa_n), hs_input.as_bytes());
+        let hs_confused = format!("{hs_input}.{}", URL_SAFE_NO_PAD.encode(forged_hmac.as_ref()));
+        let err_hs = auth.verify_jwt(&hs_confused, now_s).unwrap_err();
+        assert!(matches!(&err_hs, WorkshareError::Unauthenticated(m) if m.contains("invalid JWT signature")), "got {err_hs:?}");
+
+        // 7b: RS256 header referencing an EC JWK kid must fail closed.
+        let rs_on_ec = sign_rs256(
+            &rsa_kp,
+            "es-k1",
+            serde_json::json!({
+                "iss": "https://idp.studio.test",
+                "aud": "revcraft-client",
+                "sub": "oid-test",
+                "email": "alice@studio.test",
+                "exp": now_s + 600
+            }),
+        );
+        let err_rs_ec = auth.verify_jwt(&rs_on_ec, now_s).unwrap_err();
+        assert!(matches!(&err_rs_ec, WorkshareError::Unauthenticated(m) if m.contains("does not match JWK key type")), "got {err_rs_ec:?}");
+
+        // 7c: ES256 header referencing an RSA JWK kid must fail closed.
+        let es_on_rsa = sign_es256(
+            &kp1,
+            "rsa-k1",
+            serde_json::json!({
+                "iss": "https://idp.studio.test",
+                "aud": "revcraft-client",
+                "sub": "oid-test",
+                "email": "alice@studio.test",
+                "exp": now_s + 600
+            }),
+        );
+        let err_es_rsa = auth.verify_jwt(&es_on_rsa, now_s).unwrap_err();
+        assert!(
+            matches!(&err_es_rsa, WorkshareError::Unauthenticated(m) if m.contains("does not match JWK key type")),
+            "got {err_es_rsa:?}"
+        );
+
+        // Adversarial 8: JWKS ingestion hardening (weak RSA, zero-padded weak RSA, even exponent, duplicate kid).
+        let weak_rsa = serde_json::json!({
+            "keys": [{
+                "kty": "RSA",
+                "kid": "weak-rsa",
+                "n": URL_SAFE_NO_PAD.encode(vec![0xABu8; 128]),
+                "e": URL_SAFE_NO_PAD.encode([0x01u8, 0x00, 0x01])
+            }]
+        })
+        .to_string();
+        assert!(matches!(
+            auth.add_oidc_provider_jwks_json("https://weak.test", "app", Some("sub"), &weak_rsa),
+            Err(WorkshareError::InvalidInput(_))
+        ));
+
+        let mut padded_weak_n = vec![0x00u8; 128];
+        padded_weak_n.extend_from_slice(&[0xABu8; 128]);
+        let padded_weak_rsa = serde_json::json!({
+            "keys": [{
+                "kty": "RSA",
+                "kid": "padded-weak",
+                "n": URL_SAFE_NO_PAD.encode(&padded_weak_n),
+                "e": URL_SAFE_NO_PAD.encode([0x01u8, 0x00, 0x01])
+            }]
+        })
+        .to_string();
+        assert!(matches!(
+            auth.add_oidc_provider_jwks_json("https://padded.test", "app", Some("sub"), &padded_weak_rsa),
+            Err(WorkshareError::InvalidInput(_))
+        ));
+
+        let even_exp_rsa = serde_json::json!({
+            "keys": [{
+                "kty": "RSA",
+                "kid": "even-exp",
+                "n": URL_SAFE_NO_PAD.encode(rsa_n),
+                "e": URL_SAFE_NO_PAD.encode([0x01u8, 0x00, 0x02])
+            }]
+        })
+        .to_string();
+        assert!(matches!(
+            auth.add_oidc_provider_jwks_json("https://even.test", "app", Some("sub"), &even_exp_rsa),
+            Err(WorkshareError::InvalidInput(_))
+        ));
+
+        let dup_kid_jwks = serde_json::json!({
+            "keys": [
+                {
+                    "kty": "EC",
+                    "crv": "P-256",
+                    "kid": "dup-k",
+                    "x": URL_SAFE_NO_PAD.encode(&pub1[1..33]),
+                    "y": URL_SAFE_NO_PAD.encode(&pub1[33..65])
+                },
+                {
+                    "kty": "EC",
+                    "crv": "P-256",
+                    "kid": "dup-k",
+                    "x": URL_SAFE_NO_PAD.encode(&pub2[1..33]),
+                    "y": URL_SAFE_NO_PAD.encode(&pub2[33..65])
+                }
+            ]
+        })
+        .to_string();
+        assert!(matches!(
+            auth.add_oidc_provider_jwks_json("https://dup.test", "app", Some("sub"), &dup_kid_jwks),
+            Err(WorkshareError::InvalidInput(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn phase7_bcf_3_0_and_clipping_planes_section_box_roundtrip_and_http_e2e() {
+        use crate::auth::AuthConfig;
+        use crate::bcf_zip::{BcfVersion, read_zip_hardened, write_zip_stored};
+        use crate::client::WorkshareClient;
+        use crate::phase4::{CreateIssueInput, IssueKind, IssuePriority, IssueViewpoint};
+        use crate::server::{WorkshareServerState, build_router};
+        use crate::sqlite_store::SqliteWorkshareStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("phase7_bcf3.db");
+        let store = SqliteWorkshareStore::open(&db_path).unwrap();
+        let auth = AuthConfig::new(b"phase7-bcf3-jwt-secret-0123456789".to_vec()).unwrap();
+        let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let admin_tok = auth.issue_jwt("admin", 3600, now_s, None).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_router(WorkshareServerState::new(store, auth));
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let admin = WorkshareClient::new(format!("http://{addr}"), admin_tok.clone()).unwrap();
+        admin.create_project("p7-src", "BCF 3.0 Source", &[]).await.unwrap();
+        let issue = admin
+            .create_issue(
+                "p7-src",
+                &CreateIssueInput {
+                    title: "Duct vs Beam Level 3".into(),
+                    description: "Clipping box centered on grid B4".into(),
+                    kind: IssueKind::Clash,
+                    priority: IssuePriority::Critical,
+                    assignee: Some("admin".into()),
+                    due_date: Some("2026-12-31".into()),
+                    element_ids: vec![],
+                    viewpoint: Some(IssueViewpoint {
+                        camera_position_m: [10.0, 20.0, 5.0],
+                        camera_target_m: [0.0, 0.0, 2.0],
+                        camera_up: [0.0, 0.0, 1.0],
+                        section_box_min_m: Some([-5.0, -2.5, 0.0]),
+                        section_box_max_m: Some([12.5, 8.0, 4.25]),
+                    }),
+                },
+            )
+            .await
+            .unwrap();
+        admin.add_issue_comment("p7-src", &issue.id, "Check clearance under W18x50").await.unwrap();
+
+        // Export BCF 3.0 over HTTP (?version=3.0).
+        let bcf3_bytes = admin.export_bcfzip_with_version("p7-src", BcfVersion::V3_0).await.unwrap();
+        let entries = read_zip_hardened(&bcf3_bytes).unwrap();
+        let ver_xml = std::str::from_utf8(entries.get("bcf.version").unwrap()).unwrap();
+        assert!(ver_xml.contains("VersionId=\"3.0\""));
+        let markup_xml = std::str::from_utf8(entries.get(&format!("{}/markup.bcf", issue.id)).unwrap()).unwrap();
+        assert!(markup_xml.contains("<Header/>"));
+        assert!(markup_xml.contains("<Comments>"));
+        assert!(markup_xml.find("</Comments>").unwrap() < markup_xml.find("</Topic>").unwrap());
+        let vp_xml = std::str::from_utf8(entries.get(&format!("{}/viewpoint.bcfv", issue.id)).unwrap()).unwrap();
+        assert!(vp_xml.contains("<ClippingPlanes>"));
+        assert_eq!(vp_xml.matches("<ClippingPlane>").count(), 6);
+
+        // Import BCF 3.0 into target project over HTTP and verify section box round-trip.
+        admin.create_project("p7-dst", "BCF 3.0 Target", &[]).await.unwrap();
+        let rep = admin.import_bcfzip("p7-dst", &bcf3_bytes).await.unwrap();
+        assert_eq!(rep.imported_count, 1);
+        let imported_issues = admin.list_issues("p7-dst", None).await.unwrap();
+        assert_eq!(imported_issues.len(), 1);
+        let vp = imported_issues[0].viewpoint.as_ref().unwrap();
+        let min = vp.section_box_min_m.unwrap();
+        let max = vp.section_box_max_m.unwrap();
+        for (a, b) in min.iter().zip([-5.0, -2.5, 0.0].iter()) {
+            assert!((a - b).abs() < 1e-5, "section_box_min mismatch: {a} vs {b}");
+        }
+        for (a, b) in max.iter().zip([12.5, 8.0, 4.25].iter()) {
+            assert!((a - b).abs() < 1e-5, "section_box_max mismatch: {a} vs {b}");
+        }
+
+        // Unsupported BCF version in bcf.version (both double- and single-quoted VersionId='4.0') must fail closed.
+        let bad_ver_zip = write_zip_stored(&[
+            ("bcf.version".to_string(), b"<Version VersionId=\"4.0\"/>".to_vec()),
+            ("t1/markup.bcf".to_string(), b"<Markup><Topic><Title>X</Title><Description>Y</Description></Topic></Markup>".to_vec()),
+        ])
+        .unwrap();
+        assert!(matches!(admin.import_bcfzip("p7-dst", &bad_ver_zip).await, Err(WorkshareError::InvalidInput(_))));
+
+        let bad_ver_single_quote_zip = write_zip_stored(&[
+            ("bcf.version".to_string(), b"<Version VersionId='4.0'/>".to_vec()),
+            ("t1/markup.bcf".to_string(), b"<Markup><Topic><Title>X</Title><Description>Y</Description></Topic></Markup>".to_vec()),
+        ])
+        .unwrap();
+        assert!(matches!(admin.import_bcfzip("p7-dst", &bad_ver_single_quote_zip).await, Err(WorkshareError::InvalidInput(_))));
+
+        // Negative <ClippingPlanes>: inverted section box (min >= max) fails closed.
+        let inverted_vp = b"<VisualizationInfo><PerspectiveCamera><CameraViewPoint><X>1</X><Y>1</Y><Z>1</Z></CameraViewPoint><CameraDirection><X>-1</X><Y>0</Y><Z>0</Z></CameraDirection><CameraUpVector><X>0</X><Y>0</Y><Z>1</Z></CameraUpVector></PerspectiveCamera><ClippingPlanes>\
+            <ClippingPlane><Location><X>5.0</X><Y>0</Y><Z>0</Z></Location><Direction><X>-1</X><Y>0</Y><Z>0</Z></Direction></ClippingPlane>\
+            <ClippingPlane><Location><X>2.0</X><Y>0</Y><Z>0</Z></Location><Direction><X>1</X><Y>0</Y><Z>0</Z></Direction></ClippingPlane>\
+            <ClippingPlane><Location><X>0</X><Y>0</Y><Z>0</Z></Location><Direction><X>0</X><Y>-1</Y><Z>0</Z></Direction></ClippingPlane>\
+            <ClippingPlane><Location><X>0</X><Y>4</Y><Z>0</Z></Location><Direction><X>0</X><Y>1</Y><Z>0</Z></Direction></ClippingPlane>\
+            <ClippingPlane><Location><X>0</X><Y>0</Y><Z>0</Z></Location><Direction><X>0</X><Y>0</Y><Z>-1</Z></Direction></ClippingPlane>\
+            <ClippingPlane><Location><X>0</X><Y>0</Y><Z>4</Z></Location><Direction><X>0</X><Y>0</Y><Z>1</Z></Direction></ClippingPlane>\
+            </ClippingPlanes></VisualizationInfo>";
+        let inverted_zip = write_zip_stored(&[
+            ("bcf.version".to_string(), b"<Version VersionId=\"3.0\"/>".to_vec()),
+            ("inv/markup.bcf".to_string(), b"<Markup><Topic><Title>Inv</Title><Description>D</Description></Topic></Markup>".to_vec()),
+            ("inv/viewpoint.bcfv".to_string(), inverted_vp.to_vec()),
+        ])
+        .unwrap();
+        assert!(matches!(admin.import_bcfzip("p7-dst", &inverted_zip).await, Err(WorkshareError::InvalidInput(_))));
+
+        // Negative <ClippingPlanes>: duplicate axis-aligned clipping plane on same axis+sign fails closed.
+        let dup_plane_vp = b"<VisualizationInfo><PerspectiveCamera><CameraViewPoint><X>1</X><Y>1</Y><Z>1</Z></CameraViewPoint><CameraDirection><X>-1</X><Y>0</Y><Z>0</Z></CameraDirection><CameraUpVector><X>0</X><Y>0</Y><Z>1</Z></CameraUpVector></PerspectiveCamera><ClippingPlanes>\
+            <ClippingPlane><Location><X>1</X><Y>0</Y><Z>0</Z></Location><Direction><X>-1</X><Y>0</Y><Z>0</Z></Direction></ClippingPlane>\
+            <ClippingPlane><Location><X>2</X><Y>0</Y><Z>0</Z></Location><Direction><X>-1</X><Y>0</Y><Z>0</Z></Direction></ClippingPlane>\
+            </ClippingPlanes></VisualizationInfo>";
+        let dup_plane_zip = write_zip_stored(&[
+            ("bcf.version".to_string(), b"<Version VersionId=\"3.0\"/>".to_vec()),
+            ("dup/markup.bcf".to_string(), b"<Markup><Topic><Title>Dup</Title><Description>D</Description></Topic></Markup>".to_vec()),
+            ("dup/viewpoint.bcfv".to_string(), dup_plane_vp.to_vec()),
+        ])
+        .unwrap();
+        assert!(matches!(admin.import_bcfzip("p7-dst", &dup_plane_zip).await, Err(WorkshareError::InvalidInput(_))));
+
+        // Negative <ClippingPlanes>: > 64 ClippingPlane elements fails closed.
+        let mut too_many_planes = String::from(
+            "<VisualizationInfo><PerspectiveCamera><CameraViewPoint><X>1</X><Y>1</Y><Z>1</Z></CameraViewPoint><CameraDirection><X>-1</X><Y>0</Y><Z>0</Z></CameraDirection><CameraUpVector><X>0</X><Y>0</Y><Z>1</Z></CameraUpVector></PerspectiveCamera><ClippingPlanes>",
+        );
+        for _ in 0..65 {
+            too_many_planes.push_str("<ClippingPlane><Location><X>0</X><Y>0</Y><Z>0</Z></Location><Direction><X>1</X><Y>1</Y><Z>0</Z></Direction></ClippingPlane>");
+        }
+        too_many_planes.push_str("</ClippingPlanes></VisualizationInfo>");
+        let too_many_zip = write_zip_stored(&[
+            ("bcf.version".to_string(), b"<Version VersionId=\"3.0\"/>".to_vec()),
+            ("many/markup.bcf".to_string(), b"<Markup><Topic><Title>Many</Title><Description>D</Description></Topic></Markup>".to_vec()),
+            ("many/viewpoint.bcfv".to_string(), too_many_planes.into_bytes()),
+        ])
+        .unwrap();
+        assert!(matches!(admin.import_bcfzip("p7-dst", &too_many_zip).await, Err(WorkshareError::InvalidInput(_))));
+
+        // Live HTTP GET /v1/projects/p7-src/bcf/export?version=4.0 returns HTTP 400 Bad Request.
+        {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let req = format!(
+                "GET /v1/projects/p7-src/bcf/export?version=4.0 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {admin_tok}\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut resp = Vec::new();
+            stream.read_to_end(&mut resp).await.unwrap();
+            let resp_str = String::from_utf8_lossy(&resp);
+            assert!(
+                resp_str.starts_with("HTTP/1.1 400 "),
+                "expected HTTP 400 Bad Request for ?version=4.0, got: {}",
+                resp_str.lines().next().unwrap_or("")
+            );
+        }
+
+        srv.abort();
+    }
 }

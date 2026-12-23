@@ -586,7 +586,15 @@ impl WorkshareClient {
     }
 
     pub async fn export_bcfzip(&self, project_id: &str) -> Result<Vec<u8>, WorkshareError> {
-        let path = format!("/v1/projects/{}/bcf/export", pct_encode_segment(project_id));
+        self.export_bcfzip_with_version(project_id, crate::bcf_zip::BcfVersion::V2_1).await
+    }
+
+    pub async fn export_bcfzip_with_version(
+        &self,
+        project_id: &str,
+        version: crate::bcf_zip::BcfVersion,
+    ) -> Result<Vec<u8>, WorkshareError> {
+        let path = format!("/v1/projects/{}/bcf/export?version={}", pct_encode_segment(project_id), version.as_str());
         let (status, headers, bytes) = self.send_raw(Method::GET, &path, None, true).await?;
         if !status.is_success() {
             return Err(map_http_error(status, &bytes));

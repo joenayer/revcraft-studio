@@ -1018,10 +1018,19 @@ impl SqliteWorkshareStore {
     }
 
     pub fn export_bcfzip(&self, project_id: &str, actor: &str) -> Result<Vec<u8>, WorkshareError> {
+        self.export_bcfzip_with_version(project_id, actor, crate::bcf_zip::BcfVersion::V2_1)
+    }
+
+    pub fn export_bcfzip_with_version(
+        &self,
+        project_id: &str,
+        actor: &str,
+        version: crate::bcf_zip::BcfVersion,
+    ) -> Result<Vec<u8>, WorkshareError> {
         let project = self.load_project(project_id)?;
         let mut hub = CentralHub::new_in_memory();
         hub.import_project(project);
-        hub.export_bcfzip(project_id, actor, None)
+        hub.export_bcfzip_with_version(project_id, actor, None, version)
     }
 
     pub fn import_bcfzip(&self, project_id: &str, actor: &str, bytes: &[u8], now_s: u64) -> Result<BcfImportReport, WorkshareError> {
