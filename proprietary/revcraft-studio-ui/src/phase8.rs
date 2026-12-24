@@ -1,0 +1,1610 @@
+//! Phase 8: AI-Agent-Native MCP Server (`2025-03-26`, Streamable HTTP + stdio)
+//! and Structured BIM Tool/Resource Surface for RevCraft Studio.
+//!
+//! Exposes 16 typed, schema-validated BIM tools and 4 live JSON resources over
+//! JSON-RPC 2.0, sharing the exact same `writer -> history -> catalog` lock
+//! order, discipline workset-lease enforcement, RBAC hierarchy, and live
+//! WebSocket event broadcast as the interactive 3D Studio REST API.
+
+use std::collections::BTreeMap;
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use revcraft_cloud_workshare::Role;
+use revcraft_cloud_workshare::blob_store::sha256_hex;
+use revcraft_cloud_workshare::phase4::{IssueKind, IssuePriority};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{
+    CreateElementRequest, CreateFamilyTypeRequest, CreateStudioBcfPinRequest, DEFAULT_SHEET_ID, DEFAULT_VIEW_ID, MAX_COORD_M, MAX_DIM_M,
+    MAX_YAW_DEG, MIN_DIM_M, StudioState, SyncClashesBcfRequest, UpdateElementMetaRequest, UpdateElementRequest, UpdateFamilyTypeRequest,
+    build_collaboration_snapshot, compute_clash_report_async, create_studio_bcf_pin_inner, create_studio_element_inner,
+    create_studio_family_inner, delete_studio_element_inner, export_clash_csv, export_schedule_csv, get_studio_analytics_inner,
+    get_studio_scene_inner, get_studio_schedule_qto_inner, list_studio_bcf_pins_inner, list_studio_families_inner,
+    prevalidate_studio_element_meta, redo_studio_action_inner, require_studio_role_with_member_role, sync_studio_clashes_to_bcf_inner,
+    sync_studio_to_cloud_inner, undo_studio_action_inner, unix_now_s, update_studio_element_inner, update_studio_element_meta_inner,
+    update_studio_family_inner,
+};
+
+pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+pub const MCP_SERVER_NAME: &str = "revcraft-studio-mcp";
+pub const MAX_MCP_EXPORT_TEXT_CHARS: usize = 128_000;
+pub const MAX_MCP_SCENE_LIMIT: usize = 500;
+pub const DEFAULT_MCP_SCENE_LIMIT: usize = 100;
+pub const MAX_MCP_CLASH_LIMIT: usize = 500;
+
+/// MCP tool behavioral annotations per MCP 2025-03-26 specification.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolAnnotations {
+    pub read_only_hint: bool,
+    pub destructive_hint: bool,
+    pub idempotent_hint: bool,
+    pub open_world_hint: bool,
+}
+
+/// Typed MCP tool metadata returned by `tools/list`.
+#[derive(Debug, Clone, Serialize)]
+pub struct McpToolSpec {
+    pub name: &'static str,
+    pub description: &'static str,
+    #[serde(skip_serializing)]
+    pub min_role: Role,
+    #[serde(rename = "inputSchema")]
+    pub input_schema: Value,
+    pub annotations: McpToolAnnotations,
+}
+
+/// Typed MCP resource metadata returned by `resources/list`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpResourceSpec {
+    pub uri: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub mime_type: &'static str,
+}
+
+/// Machine-actionable structured error payload returned inside `tools/call`
+/// (`isError: true`) so AI agents can self-heal without regex-parsing prose.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpToolError {
+    pub code: &'static str,
+    pub tool: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    pub message: String,
+    pub suggestion: String,
+}
+
+fn ro_annotations() -> McpToolAnnotations {
+    McpToolAnnotations { read_only_hint: true, destructive_hint: false, idempotent_hint: true, open_world_hint: false }
+}
+
+fn mut_annotations(destructive: bool, idempotent: bool) -> McpToolAnnotations {
+    McpToolAnnotations { read_only_hint: false, destructive_hint: destructive, idempotent_hint: idempotent, open_world_hint: false }
+}
+
+/// Returns the complete catalog of 16 RevCraft Studio MCP tools with JSON Schema Draft 2020-12.
+pub fn list_mcp_tools() -> Vec<McpToolSpec> {
+    vec![
+        McpToolSpec {
+            name: "revcraft_get_scene",
+            description: "Inspect live 3D BIM model elements (bounds, yaw_rad, category, mark, level, type) with optional filtering and pagination.",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "category": { "type": "string", "description": "Optional category filter (e.g. Wall, Floor, Roof, Door, Window, Column, Beam, Pipe, Duct)." },
+                    "level": { "type": "string", "description": "Optional case-insensitive substring match on element level_name." },
+                    "search": { "type": "string", "description": "Optional case-insensitive substring match on mark, type_name, or comments." },
+                    "offset": { "type": "integer", "minimum": 0, "default": 0, "description": "Zero-based pagination offset." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_MCP_SCENE_LIMIT, "default": DEFAULT_MCP_SCENE_LIMIT, "description": "Max elements returned per page." }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_list_families",
+            description: "List all parametric BIM family types in the live catalog with default dimensions, unit costs, fire ratings, parameters, and live instance counts.",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_get_schedule_qto",
+            description: "Compute the live BIM Schedule & 5D Quantity Takeoff (QTO) with category subtotals and grand total USD cost.",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "include_rows": { "type": "boolean", "default": true, "description": "When false, returns only category subtotals and grand totals to save context." }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_detect_clashes",
+            description: "Run live 15-axis OrientedBox3D OBB/SAT 3D clash detection across physical BIM elements (ingesting native and catalog yaw rotations).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "tolerance_m": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.0, "description": "Clearance tolerance in meters (0.0 for hard clashes only, up to 1.0 m)." },
+                    "discipline_a": { "type": "string", "enum": ["Architecture", "Structure", "MEP"], "description": "Optional discipline filter for side A." },
+                    "discipline_b": { "type": "string", "enum": ["Architecture", "Structure", "MEP"], "description": "Optional discipline filter for side B." },
+                    "include_hosted_openings": { "type": "boolean", "default": false, "description": "Include Door/Window openings hosted in Walls." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_MCP_CLASH_LIMIT, "default": 100, "description": "Max clashes to include in the returned list." }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_list_bcf_pins",
+            description: "List all 3D BCF coordination issues and camera viewpoints in the active project.",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_get_collaboration",
+            description: "Inspect active collaborator presence, 3D cursors, and live discipline workset leases (Architecture, Structure, MEP).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_get_analytics",
+            description: "Retrieve 4D CPM schedule duration, 5D QTO cost summary, Scan-to-BIM deviation stats, fabrication spool mass/welds, renovation deltas, and coordination view status.",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_export_model",
+            description: "Export the live BIM model to IFC4 STEP, DXF R12, SVG 1.1, Schedule CSV, Clash CSV, COBie 2.4 JSON, or native .rvt metadata (SHA-256 + byte length).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["format"],
+                "properties": {
+                    "format": {
+                        "type": "string",
+                        "enum": ["ifc4", "dxf", "svg", "schedule_csv", "clash_csv", "cobie", "rvt"],
+                        "description": "Target export format."
+                    },
+                    "tolerance_m": {
+                        "type": "number",
+                        "minimum": 0.0,
+                        "maximum": 1.0,
+                        "default": 0.0,
+                        "description": "Optional clearance tolerance in meters when format is clash_csv."
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_create_bcf_pin",
+            description: "Place a 3D BCF coordination pin with camera viewpoint in the active project (Reviewer+).",
+            min_role: Role::Reviewer,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["title", "pin_m"],
+                "properties": {
+                    "title": { "type": "string", "minLength": 1, "maxLength": 160, "description": "Concise issue title." },
+                    "description": { "type": "string", "maxLength": 2000, "default": "", "description": "Detailed coordination note." },
+                    "pin_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "3D pin target coordinates [x, y, z] in meters." },
+                    "camera_position_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "Optional 3D camera eye position [x, y, z] in meters." },
+                    "element_ids": { "type": "array", "items": { "type": "string" }, "maxItems": 32, "description": "Optional linked element IDs (e.g. [\"el-2001\"])." },
+                    "kind": { "type": "string", "enum": ["Clash", "Design", "Constructability", "Rfi", "Safety"], "default": "Clash" },
+                    "priority": { "type": "string", "enum": ["Low", "Medium", "High", "Critical"], "default": "High" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_sync_clashes_bcf",
+            description: "Auto-generate deduplicated IssueKind::Clash BCF pins at exact intersection centroids for live detected clashes (Reviewer+).",
+            min_role: Role::Reviewer,
+            annotations: mut_annotations(false, true),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "tolerance_m": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.0 },
+                    "discipline_a": { "type": "string", "enum": ["Architecture", "Structure", "MEP"] },
+                    "discipline_b": { "type": "string", "enum": ["Architecture", "Structure", "MEP"] },
+                    "include_hosted_openings": { "type": "boolean", "default": false },
+                    "max_create": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_create_element",
+            description: "Place a new parametric 3D BIM element into the live model with workset-lease enforcement, atomic undo push, and live WebSocket broadcast (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["category", "x_m", "y_m", "z_m", "length_x_m", "width_y_m", "height_z_m"],
+                "properties": {
+                    "id": { "type": "integer", "minimum": 1, "description": "Optional explicit element ID." },
+                    "category": { "type": "string", "enum": ["Wall", "Floor", "Roof", "Door", "Window", "Column", "Beam", "Pipe", "Duct"] },
+                    "level_id": { "type": "integer", "minimum": 1, "description": "Optional level ID (defaults to Level 1 = 1001)." },
+                    "type_id": { "type": "integer", "minimum": 1, "description": "Optional family type ID matching category." },
+                    "x_m": { "type": "number", "minimum": -MAX_COORD_M, "maximum": MAX_COORD_M },
+                    "y_m": { "type": "number", "minimum": -MAX_COORD_M, "maximum": MAX_COORD_M },
+                    "z_m": { "type": "number", "minimum": -MAX_COORD_M, "maximum": MAX_COORD_M },
+                    "length_x_m": { "type": "number", "minimum": MIN_DIM_M, "maximum": MAX_DIM_M },
+                    "width_y_m": { "type": "number", "minimum": MIN_DIM_M, "maximum": MAX_DIM_M },
+                    "height_z_m": { "type": "number", "minimum": MIN_DIM_M, "maximum": MAX_DIM_M },
+                    "yaw_deg": { "type": "number", "minimum": -MAX_YAW_DEG, "maximum": MAX_YAW_DEG, "description": "Optional Z-axis rotation in degrees." }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_update_element",
+            description: "Translate, resize, rotate (yaw_deg), and/or update BIM metadata (type_id, mark, level_name, comments, unit_cost_override_usd) on an existing 3D element (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, true),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["element_id"],
+                "properties": {
+                    "element_id": { "type": "integer", "minimum": 1 },
+                    "x_m": { "type": "number", "minimum": -MAX_COORD_M, "maximum": MAX_COORD_M },
+                    "y_m": { "type": "number", "minimum": -MAX_COORD_M, "maximum": MAX_COORD_M },
+                    "z_m": { "type": "number", "minimum": -MAX_COORD_M, "maximum": MAX_COORD_M },
+                    "length_x_m": { "type": "number", "minimum": MIN_DIM_M, "maximum": MAX_DIM_M },
+                    "width_y_m": { "type": "number", "minimum": MIN_DIM_M, "maximum": MAX_DIM_M },
+                    "height_z_m": { "type": "number", "minimum": MIN_DIM_M, "maximum": MAX_DIM_M },
+                    "yaw_deg": { "type": "number", "minimum": -MAX_YAW_DEG, "maximum": MAX_YAW_DEG },
+                    "type_id": { "type": "integer", "minimum": 1 },
+                    "mark": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "level_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "comments": { "type": "string", "maxLength": 512 },
+                    "unit_cost_override_usd": { "type": ["number", "null"], "minimum": 0.0, "maximum": 1_000_000.0 },
+                    "apply_type_dims": { "type": "boolean", "default": false }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_delete_element",
+            description: "Delete an existing 3D BIM element from the live model (reversible via revcraft_undo_redo; Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(true, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["element_id"],
+                "properties": {
+                    "element_id": { "type": "integer", "minimum": 1 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_upsert_family",
+            description: "Create a new parametric BIM family type (omit family_id) or update an existing family type with optional apply_to_instances propagation (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "family_id": { "type": "integer", "minimum": 1, "description": "When provided, updates this existing family type; when omitted, creates a new family type." },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "category": { "type": "string", "enum": ["Wall", "Floor", "Roof", "Door", "Window", "Column", "Beam", "Pipe", "Duct"], "description": "Required when creating a new family type." },
+                    "default_dims_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "[length_x_m, width_y_m, height_z_m] in meters." },
+                    "unit_cost_usd": { "type": "number", "minimum": 0.0, "maximum": 1_000_000.0 },
+                    "fire_rating": { "type": "string", "maxLength": 64, "default": "" },
+                    "parameters": { "type": "object", "maxProperties": 16, "additionalProperties": { "type": "string" }, "default": {} },
+                    "apply_to_instances": { "type": "boolean", "default": false, "description": "When updating a family, propagate new default_dims_m to all placed instances with atomic undo." }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_undo_redo",
+            description: "Undo or redo the latest server-authoritative BIM modeling command (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["undo", "redo"] }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_cloud_sync",
+            description: "Borrow discipline worksets, commit live BIM deltas and native .rvt SHA-256 snapshot artifact to Cloud Workshare, and release leases (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
+    ]
+}
+
+/// Returns the 4 live MCP resources readable via `resources/read`.
+pub fn list_mcp_resources() -> Vec<McpResourceSpec> {
+    vec![
+        McpResourceSpec {
+            uri: "revcraft://studio/scene",
+            name: "Live 3D Studio Scene",
+            description: "Current 3D BIM elements, bounds, yaw rotations, levels, grids, section box, and undo/redo depths.",
+            mime_type: "application/json",
+        },
+        McpResourceSpec {
+            uri: "revcraft://studio/clashes",
+            name: "Live OBB/SAT 3D Clash Report",
+            description: "Current hard-clash report computed by the 15-axis OrientedBox3D SAT engine.",
+            mime_type: "application/json",
+        },
+        McpResourceSpec {
+            uri: "revcraft://studio/schedule/qto",
+            name: "Live 5D QTO Schedule",
+            description: "Current BIM schedule rows, category subtotals, and total USD quantity takeoff.",
+            mime_type: "application/json",
+        },
+        McpResourceSpec {
+            uri: "revcraft://studio/spec",
+            name: "RevCraft Studio MCP Capabilities",
+            description: "Protocol version, supported categories, validation bounds, and live tool/resource inventory.",
+            mime_type: "application/json",
+        },
+    ]
+}
+
+fn role_satisfies(actual: Role, required: Role) -> bool {
+    match required {
+        Role::Viewer => true,
+        Role::Reviewer => matches!(actual, Role::Reviewer | Role::Editor | Role::Admin),
+        Role::Editor => matches!(actual, Role::Editor | Role::Admin),
+        Role::Admin => matches!(actual, Role::Admin),
+    }
+}
+
+fn map_http_err_to_mcp(tool: &str, status: StatusCode, msg: String) -> McpToolError {
+    let lower = msg.to_ascii_lowercase();
+    let (code, suggestion) = match status {
+        StatusCode::BAD_REQUEST => {
+            if lower.contains("within") || lower.contains("limit") || lower.contains("exceeds") {
+                (
+                    "OUT_OF_RANGE",
+                    "Adjust numeric coordinates, dimensions, or pagination limits to stay within the documented schema bounds.".to_string(),
+                )
+            } else {
+                ("INVALID_PARAM_VALUE", "Inspect tools/list inputSchema for valid enum values and required fields.".to_string())
+            }
+        }
+        StatusCode::NOT_FOUND => {
+            ("NOT_FOUND", "Call revcraft_get_scene or revcraft_list_families first to verify valid element/family IDs.".to_string())
+        }
+        StatusCode::CONFLICT => {
+            if lower.contains("nothing to undo") || lower.contains("nothing to redo") {
+                (
+                    "UNDO_REDO_EMPTY",
+                    "Check undo_depth and redo_depth via revcraft_get_scene before invoking revcraft_undo_redo.".to_string(),
+                )
+            } else if lower.contains("workset") || lower.contains("locked") || lower.contains("borrow") {
+                (
+                    "WORKSET_CONFLICT",
+                    "Inspect active workset leases with revcraft_get_collaboration and wait for the lock holder to relinquish or switch discipline.".to_string(),
+                )
+            } else {
+                ("CONFLICT", "Refresh the live scene state via revcraft_get_scene and retry with non-conflicting identifiers.".to_string())
+            }
+        }
+        StatusCode::FORBIDDEN => {
+            ("FORBIDDEN_ROLE", "Authenticate with a principal holding Reviewer or Editor role for this project.".to_string())
+        }
+        _ => ("INTERNAL_ERROR", "Retry the request or inspect server logs if the error persists.".to_string()),
+    };
+    McpToolError { code, tool: tool.to_string(), field: None, message: msg, suggestion }
+}
+
+fn mcp_tool_ok(structured: Value, summary_text: String) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": summary_text }],
+        "structuredContent": structured,
+        "isError": false
+    })
+}
+
+fn mcp_tool_err(err: McpToolError) -> Value {
+    let text = format!("[{}] {} — {}", err.code, err.message, err.suggestion);
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "structuredContent": { "error": err },
+        "isError": true
+    })
+}
+
+fn jsonrpc_result(id: Value, result: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": result
+    })
+}
+
+fn jsonrpc_error(id: Value, code: i32, message: impl Into<String>, data: Option<Value>) -> Value {
+    let mut err = json!({
+        "code": code,
+        "message": message.into()
+    });
+    if let Some(d) = data
+        && let Some(obj) = err.as_object_mut()
+    {
+        obj.insert("data".to_string(), d);
+    }
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": err
+    })
+}
+
+fn truncate_utf8_chars(s: &str, max_chars: usize) -> (String, bool) {
+    for (count, (idx, _)) in s.char_indices().enumerate() {
+        if count == max_chars {
+            return (s[..idx].to_string(), true);
+        }
+    }
+    (s.to_string(), false)
+}
+
+fn reject_unknown_keys(tool: &str, obj: &serde_json::Map<String, Value>, allowed: &[&str]) -> Result<(), McpToolError> {
+    for key in obj.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(McpToolError {
+                code: "UNKNOWN_FIELD",
+                tool: tool.to_string(),
+                field: Some(key.clone()),
+                message: format!("unexpected argument '{key}' for {tool}"),
+                suggestion: format!("Allowed fields for {tool}: {}", allowed.join(", ")),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn opt_str<'a>(tool: &str, obj: &'a serde_json::Map<String, Value>, key: &str) -> Result<Option<&'a str>, McpToolError> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => Err(McpToolError {
+            code: "INVALID_TYPE",
+            tool: tool.to_string(),
+            field: Some(key.to_string()),
+            message: format!("argument '{key}' must be a string"),
+            suggestion: format!("Pass '{key}' as a JSON string or omit it."),
+        }),
+    }
+}
+
+fn req_str<'a>(tool: &str, obj: &'a serde_json::Map<String, Value>, key: &str, suggestion: &str) -> Result<&'a str, McpToolError> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Err(McpToolError {
+            code: "MISSING_REQUIRED",
+            tool: tool.to_string(),
+            field: Some(key.to_string()),
+            message: format!("missing required field '{key}'"),
+            suggestion: suggestion.to_string(),
+        }),
+        Some(Value::String(s)) => Ok(s.as_str()),
+        Some(_) => Err(McpToolError {
+            code: "INVALID_TYPE",
+            tool: tool.to_string(),
+            field: Some(key.to_string()),
+            message: format!("argument '{key}' must be a string"),
+            suggestion: suggestion.to_string(),
+        }),
+    }
+}
+
+fn opt_u64(tool: &str, obj: &serde_json::Map<String, Value>, key: &str) -> Result<Option<u64>, McpToolError> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_u64().map(Some).ok_or_else(|| McpToolError {
+            code: "INVALID_TYPE",
+            tool: tool.to_string(),
+            field: Some(key.to_string()),
+            message: format!("argument '{key}' must be a non-negative integer"),
+            suggestion: format!("Pass '{key}' as an unsigned JSON integer."),
+        }),
+    }
+}
+
+fn opt_u32_pos(tool: &str, obj: &serde_json::Map<String, Value>, key: &str) -> Result<Option<u32>, McpToolError> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|&n| n > 0).map(Some).ok_or_else(|| McpToolError {
+            code: "INVALID_TYPE",
+            tool: tool.to_string(),
+            field: Some(key.to_string()),
+            message: format!("argument '{key}' must be a positive integer"),
+            suggestion: format!("Pass '{key}' as a positive 32-bit integer."),
+        }),
+    }
+}
+
+fn req_u32_pos(tool: &str, obj: &serde_json::Map<String, Value>, key: &str, suggestion: &str) -> Result<u32, McpToolError> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Err(McpToolError {
+            code: "MISSING_REQUIRED",
+            tool: tool.to_string(),
+            field: Some(key.to_string()),
+            message: format!("missing required positive integer '{key}'"),
+            suggestion: suggestion.to_string(),
+        }),
+        Some(v) => v.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|&n| n > 0).ok_or_else(|| McpToolError {
+            code: "INVALID_TYPE",
+            tool: tool.to_string(),
+            field: Some(key.to_string()),
+            message: format!("argument '{key}' must be a positive integer"),
+            suggestion: suggestion.to_string(),
+        }),
+    }
+}
+
+fn opt_f64(tool: &str, obj: &serde_json::Map<String, Value>, key: &str) -> Result<Option<f64>, McpToolError> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_f64().map(Some).ok_or_else(|| McpToolError {
+            code: "INVALID_TYPE",
+            tool: tool.to_string(),
+            field: Some(key.to_string()),
+            message: format!("argument '{key}' must be a finite number"),
+            suggestion: format!("Pass '{key}' as a JSON number."),
+        }),
+    }
+}
+
+fn req_f64(tool: &str, obj: &serde_json::Map<String, Value>, key: &str, suggestion: &str) -> Result<f64, McpToolError> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Err(McpToolError {
+            code: "MISSING_REQUIRED",
+            tool: tool.to_string(),
+            field: Some(key.to_string()),
+            message: format!("missing required field '{key}'"),
+            suggestion: suggestion.to_string(),
+        }),
+        Some(v) => v.as_f64().ok_or_else(|| McpToolError {
+            code: "INVALID_TYPE",
+            tool: tool.to_string(),
+            field: Some(key.to_string()),
+            message: format!("argument '{key}' must be a finite number"),
+            suggestion: suggestion.to_string(),
+        }),
+    }
+}
+
+fn opt_bool(tool: &str, obj: &serde_json::Map<String, Value>, key: &str) -> Result<Option<bool>, McpToolError> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(McpToolError {
+            code: "INVALID_TYPE",
+            tool: tool.to_string(),
+            field: Some(key.to_string()),
+            message: format!("argument '{key}' must be a boolean"),
+            suggestion: format!("Pass '{key}' as true or false."),
+        }),
+    }
+}
+
+fn parse_issue_kind(raw: Option<&str>) -> Result<IssueKind, McpToolError> {
+    match raw.unwrap_or("Clash") {
+        "Clash" => Ok(IssueKind::Clash),
+        "Design" => Ok(IssueKind::Design),
+        "Constructability" => Ok(IssueKind::Constructability),
+        "Rfi" => Ok(IssueKind::Rfi),
+        "Safety" => Ok(IssueKind::Safety),
+        other => Err(McpToolError {
+            code: "INVALID_PARAM_VALUE",
+            tool: "revcraft_create_bcf_pin".to_string(),
+            field: Some("kind".to_string()),
+            message: format!("invalid BCF issue kind '{other}'"),
+            suggestion: "Use one of: Clash, Design, Constructability, Rfi, Safety.".to_string(),
+        }),
+    }
+}
+
+fn parse_issue_priority(raw: Option<&str>) -> Result<IssuePriority, McpToolError> {
+    match raw.unwrap_or("High") {
+        "Low" => Ok(IssuePriority::Low),
+        "Medium" => Ok(IssuePriority::Medium),
+        "High" => Ok(IssuePriority::High),
+        "Critical" => Ok(IssuePriority::Critical),
+        other => Err(McpToolError {
+            code: "INVALID_PARAM_VALUE",
+            tool: "revcraft_create_bcf_pin".to_string(),
+            field: Some("priority".to_string()),
+            message: format!("invalid BCF issue priority '{other}'"),
+            suggestion: "Use one of: Low, Medium, High, Critical.".to_string(),
+        }),
+    }
+}
+
+async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_only: bool, tool_name: &str, args: Value) -> Value {
+    let tools = list_mcp_tools();
+    let Some(spec) = tools.iter().find(|t| t.name == tool_name) else {
+        return mcp_tool_err(McpToolError {
+            code: "UNKNOWN_TOOL",
+            tool: tool_name.to_string(),
+            field: Some("name".to_string()),
+            message: format!("unknown MCP tool '{tool_name}'"),
+            suggestion: "Call tools/list to inspect all 16 supported revcraft_* tools.".to_string(),
+        });
+    };
+
+    if !role_satisfies(role, spec.min_role) {
+        return mcp_tool_err(McpToolError {
+            code: "FORBIDDEN_ROLE",
+            tool: tool_name.to_string(),
+            field: None,
+            message: format!("role {role:?} is insufficient for {tool_name} (requires {:?})", spec.min_role),
+            suggestion: format!("Use a token or API key with {:?} or higher project permissions.", spec.min_role),
+        });
+    }
+
+    if read_only && !spec.annotations.read_only_hint {
+        return mcp_tool_err(McpToolError {
+            code: "READ_ONLY_BLOCKED",
+            tool: tool_name.to_string(),
+            field: None,
+            message: format!("mutation tool '{tool_name}' is blocked in --read-only mode"),
+            suggestion: "Restart revcraft-studio-mcp without --read-only to enable BIM editing tools.".to_string(),
+        });
+    }
+
+    let args_obj = match args {
+        Value::Object(map) => map,
+        Value::Null => serde_json::Map::new(),
+        _ => {
+            return mcp_tool_err(McpToolError {
+                code: "INVALID_TYPE",
+                tool: tool_name.to_string(),
+                field: Some("arguments".to_string()),
+                message: "tool arguments must be a JSON object".to_string(),
+                suggestion: "Pass an object matching the tool's inputSchema.".to_string(),
+            });
+        }
+    };
+
+    let outcome: Result<(Value, String, Option<u32>), McpToolError> = match tool_name {
+        "revcraft_get_scene" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &["category", "level", "search", "offset", "limit"])?;
+            let category_filter = opt_str(tool_name, &args_obj, "category")?.map(|s| s.trim().to_ascii_lowercase());
+            let level_filter = opt_str(tool_name, &args_obj, "level")?.map(|s| s.trim().to_ascii_lowercase());
+            let search_filter = opt_str(tool_name, &args_obj, "search")?.map(|s| s.trim().to_ascii_lowercase());
+            let offset = opt_u64(tool_name, &args_obj, "offset")?.unwrap_or(0) as usize;
+            let limit = opt_u64(tool_name, &args_obj, "limit")?.unwrap_or(DEFAULT_MCP_SCENE_LIMIT as u64) as usize;
+            if !(1..=MAX_MCP_SCENE_LIMIT).contains(&limit) {
+                return Err(McpToolError {
+                    code: "OUT_OF_RANGE",
+                    tool: tool_name.to_string(),
+                    field: Some("limit".to_string()),
+                    message: format!("limit must be within 1..={MAX_MCP_SCENE_LIMIT}"),
+                    suggestion: "Pass limit between 1 and 500 (default 100).".to_string(),
+                });
+            }
+            let scene = get_studio_scene_inner(state).map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let filtered: Vec<_> = scene
+                .elements
+                .into_iter()
+                .filter(|el| {
+                    if let Some(ref cat) = category_filter
+                        && !cat.is_empty()
+                        && el.category.to_ascii_lowercase() != *cat
+                    {
+                        return false;
+                    }
+                    if let Some(ref lvl) = level_filter
+                        && !lvl.is_empty()
+                        && !el.level_name.to_ascii_lowercase().contains(lvl)
+                    {
+                        return false;
+                    }
+                    if let Some(ref q) = search_filter
+                        && !q.is_empty()
+                    {
+                        let hit = el.mark.to_ascii_lowercase().contains(q)
+                            || el.type_name.to_ascii_lowercase().contains(q)
+                            || el.comments.to_ascii_lowercase().contains(q)
+                            || el.category.to_ascii_lowercase().contains(q);
+                        if !hit {
+                            return false;
+                        }
+                    }
+                    true
+                })
+                .collect();
+            let total_matched = filtered.len();
+            let start = offset.min(total_matched);
+            let end = start.saturating_add(limit).min(total_matched);
+            let page = filtered[start..end].to_vec();
+            let has_more = end < total_matched;
+            let payload = json!({
+                "project_name": scene.project_name,
+                "revit_release": scene.revit_release,
+                "level_count": scene.level_count,
+                "grid_count": scene.grid_count,
+                "total_matched": total_matched,
+                "offset": offset,
+                "limit": limit,
+                "returned": page.len(),
+                "has_more": has_more,
+                "undo_depth": scene.undo_depth,
+                "redo_depth": scene.redo_depth,
+                "section_box": scene.section_box,
+                "elements": page,
+            });
+            let text = format!(
+                "Scene '{}' ({}): returned {}/{} matched elements (undo={}, redo={}).",
+                scene.project_name,
+                scene.revit_release,
+                end.saturating_sub(start),
+                total_matched,
+                scene.undo_depth,
+                scene.redo_depth
+            );
+            Ok((payload, text, None))
+        })(),
+
+        "revcraft_list_families" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &[])?;
+            let fams = list_studio_families_inner(state).map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let count = fams.len();
+            let payload = json!({ "total_families": count, "families": fams });
+            Ok((payload, format!("Listed {count} BIM family types."), None))
+        })(),
+
+        "revcraft_get_schedule_qto" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &["include_rows"])?;
+            let include_rows = opt_bool(tool_name, &args_obj, "include_rows")?.unwrap_or(true);
+            let sched = get_studio_schedule_qto_inner(state).map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let total_elements = sched.total_elements;
+            let grand_total_usd = sched.grand_total_cost_usd;
+            let payload = if include_rows {
+                serde_json::to_value(&sched).unwrap_or_else(|_| json!({}))
+            } else {
+                json!({
+                    "total_elements": sched.total_elements,
+                    "grand_total_cost_usd": sched.grand_total_cost_usd,
+                    "category_subtotals": sched.category_subtotals,
+                })
+            };
+            Ok((payload, format!("5D QTO Schedule: {total_elements} elements, grand total USD {grand_total_usd:.2}."), None))
+        })(),
+
+        "revcraft_detect_clashes" => {
+            async {
+                reject_unknown_keys(
+                    tool_name,
+                    &args_obj,
+                    &["tolerance_m", "discipline_a", "discipline_b", "include_hosted_openings", "limit"],
+                )?;
+                let tol = opt_f64(tool_name, &args_obj, "tolerance_m")?.unwrap_or(0.0);
+                if !tol.is_finite() || !(0.0..=1.0).contains(&tol) {
+                    return Err(McpToolError {
+                        code: "OUT_OF_RANGE",
+                        tool: tool_name.to_string(),
+                        field: Some("tolerance_m".to_string()),
+                        message: "tolerance_m must be finite within 0.0..=1.0".to_string(),
+                        suggestion: "Pass tolerance_m between 0.0 (hard clashes only) and 1.0 meters.".to_string(),
+                    });
+                }
+                let limit = opt_u64(tool_name, &args_obj, "limit")?.unwrap_or(100) as usize;
+                if !(1..=MAX_MCP_CLASH_LIMIT).contains(&limit) {
+                    return Err(McpToolError {
+                        code: "OUT_OF_RANGE",
+                        tool: tool_name.to_string(),
+                        field: Some("limit".to_string()),
+                        message: format!("limit must be within 1..={MAX_MCP_CLASH_LIMIT}"),
+                        suggestion: "Pass limit between 1 and 500.".to_string(),
+                    });
+                }
+                let disc_a = normalize_mcp_discipline(tool_name, "discipline_a", opt_str(tool_name, &args_obj, "discipline_a")?)?;
+                let disc_b = normalize_mcp_discipline(tool_name, "discipline_b", opt_str(tool_name, &args_obj, "discipline_b")?)?;
+                let include_hosted = opt_bool(tool_name, &args_obj, "include_hosted_openings")?.unwrap_or(false);
+                let mut report = compute_clash_report_async(state, tol, disc_a, disc_b, include_hosted)
+                    .await
+                    .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                let total = report.total_clashes;
+                let rotated = report.rotated_obb_clashes;
+                if report.clashes.len() > limit {
+                    report.clashes.truncate(limit);
+                    report.truncated = true;
+                }
+                let payload = serde_json::to_value(&report).unwrap_or_else(|_| json!({}));
+                Ok((
+                    payload,
+                    format!(
+                        "Detected {total} clash(es) (rotated OBB/SAT: {rotated}, hard: {}, clearance: {}).",
+                        report.hard_clashes, report.clearance_clashes
+                    ),
+                    None,
+                ))
+            }
+            .await
+        }
+
+        "revcraft_list_bcf_pins" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &[])?;
+            let pins = list_studio_bcf_pins_inner(state).map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let count = pins.len();
+            Ok((json!({ "total_pins": count, "pins": pins }), format!("Listed {count} 3D BCF coordination pin(s)."), None))
+        })(),
+
+        "revcraft_get_collaboration" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &[])?;
+            let snap = build_collaboration_snapshot(state, unix_now_s(), Some(actor.to_string()))
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let active_count = snap.presence.len();
+            let lock_count = snap.workset_locks.len();
+            let payload = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
+            Ok((payload, format!("Collaboration snapshot: {active_count} active collaborator(s), {lock_count} workset lease(s)."), None))
+        })(),
+
+        "revcraft_get_analytics" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &[])?;
+            let summary = get_studio_analytics_inner(state).map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let text = format!(
+                "Analytics: 4D duration {}d ({} critical), 5D QTO {}, {} scan pts, {} coord clashes.",
+                summary.schedule_duration_days,
+                summary.critical_task_count,
+                summary.qto_total_cost_summary,
+                summary.scan_total_points,
+                summary.coordination_clash_count
+            );
+            let payload = serde_json::to_value(&summary).unwrap_or_else(|_| json!({}));
+            Ok((payload, text, None))
+        })(),
+
+        "revcraft_export_model" => {
+            async {
+                reject_unknown_keys(tool_name, &args_obj, &["format", "tolerance_m"])?;
+                let fmt =
+                    req_str(tool_name, &args_obj, "format", "Pass format as one of: ifc4, dxf, svg, schedule_csv, clash_csv, cobie, rvt.")?;
+                match fmt {
+                    "ifc4" => {
+                        let raw = {
+                            let w = state.writer.read().map_err(|_| {
+                                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string())
+                            })?;
+                            w.export_ifc4().map(|ifc| ifc.step_text).map_err(|e| {
+                                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("ifc4 export failed: {e}"))
+                            })?
+                        };
+                        let byte_len = raw.len();
+                        let (content, truncated) = truncate_utf8_chars(&raw, MAX_MCP_EXPORT_TEXT_CHARS);
+                        Ok((
+                            json!({ "format": "ifc4", "byte_len": byte_len, "truncated": truncated, "content": content }),
+                            format!("Exported IFC4 STEP ({byte_len} bytes, truncated={truncated})."),
+                            None,
+                        ))
+                    }
+                    "dxf" => {
+                        let raw = {
+                            let w = state.writer.read().map_err(|_| {
+                                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string())
+                            })?;
+                            w.export_plan_dxf(DEFAULT_VIEW_ID).map_err(|e| {
+                                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("dxf export failed: {e}"))
+                            })?
+                        };
+                        let byte_len = raw.len();
+                        let (content, truncated) = truncate_utf8_chars(&raw, MAX_MCP_EXPORT_TEXT_CHARS);
+                        Ok((
+                            json!({ "format": "dxf", "byte_len": byte_len, "truncated": truncated, "content": content }),
+                            format!("Exported DXF R12 ({byte_len} bytes, truncated={truncated})."),
+                            None,
+                        ))
+                    }
+                    "svg" => {
+                        let raw = {
+                            let w = state.writer.read().map_err(|_| {
+                                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string())
+                            })?;
+                            w.export_sheet_svg(DEFAULT_SHEET_ID).map_err(|e| {
+                                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("svg export failed: {e}"))
+                            })?
+                        };
+                        let byte_len = raw.len();
+                        let (content, truncated) = truncate_utf8_chars(&raw, MAX_MCP_EXPORT_TEXT_CHARS);
+                        Ok((
+                            json!({ "format": "svg", "byte_len": byte_len, "truncated": truncated, "content": content }),
+                            format!("Exported SVG 1.1 sheet ({byte_len} bytes, truncated={truncated})."),
+                            None,
+                        ))
+                    }
+                    "schedule_csv" => {
+                        let sched = get_studio_schedule_qto_inner(state).map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                        let raw = export_schedule_csv(&sched);
+                        let byte_len = raw.len();
+                        let (content, truncated) = truncate_utf8_chars(&raw, MAX_MCP_EXPORT_TEXT_CHARS);
+                        Ok((
+                            json!({ "format": "schedule_csv", "byte_len": byte_len, "truncated": truncated, "content": content }),
+                            format!("Exported 5D QTO Schedule CSV ({byte_len} bytes)."),
+                            None,
+                        ))
+                    }
+                    "clash_csv" => {
+                        let tol = opt_f64(tool_name, &args_obj, "tolerance_m")?.unwrap_or(0.0);
+                        if !tol.is_finite() || !(0.0..=1.0).contains(&tol) {
+                            return Err(McpToolError {
+                                code: "OUT_OF_RANGE",
+                                tool: tool_name.to_string(),
+                                field: Some("tolerance_m".to_string()),
+                                message: "tolerance_m must be finite within 0.0..=1.0".to_string(),
+                                suggestion: "Pass tolerance_m between 0.0 and 1.0 meters.".to_string(),
+                            });
+                        }
+                        let report = compute_clash_report_async(state, tol, None, None, false)
+                            .await
+                            .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                        let raw = export_clash_csv(&report);
+                        let byte_len = raw.len();
+                        let (content, truncated) = truncate_utf8_chars(&raw, MAX_MCP_EXPORT_TEXT_CHARS);
+                        Ok((
+                            json!({ "format": "clash_csv", "byte_len": byte_len, "truncated": truncated, "content": content }),
+                            format!("Exported Clash CSV ({byte_len} bytes)."),
+                            None,
+                        ))
+                    }
+                    "cobie" => {
+                        let raw_sheets = {
+                            let w = state.writer.read().map_err(|_| {
+                                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string())
+                            })?;
+                            let bundle = w.export_cobie_2_4();
+                            BTreeMap::from([
+                                ("Facility".to_string(), bundle.facility_csv),
+                                ("Floor".to_string(), bundle.floor_csv),
+                                ("Space".to_string(), bundle.space_csv),
+                                ("Zone".to_string(), bundle.zone_csv),
+                                ("Type".to_string(), bundle.type_csv),
+                                ("Component".to_string(), bundle.component_csv),
+                                ("System".to_string(), bundle.system_csv),
+                                ("Assembly".to_string(), bundle.assembly_csv),
+                                ("Attribute".to_string(), bundle.attribute_csv),
+                                ("Coordinate".to_string(), bundle.coordinate_csv),
+                            ])
+                        };
+                        let sheet_names: Vec<String> = raw_sheets.keys().cloned().collect();
+                        let total_bytes: usize = raw_sheets.values().map(String::len).sum();
+                        let mut remaining_chars = MAX_MCP_EXPORT_TEXT_CHARS;
+                        let mut truncated = false;
+                        let mut bounded_sheets = BTreeMap::new();
+                        for (name, csv) in raw_sheets {
+                            if remaining_chars == 0 {
+                                truncated = true;
+                                bounded_sheets.insert(name, String::new());
+                            } else {
+                                let (slice, was_trunc) = truncate_utf8_chars(&csv, remaining_chars);
+                                let used = slice.chars().count();
+                                remaining_chars = remaining_chars.saturating_sub(used);
+                                if was_trunc {
+                                    truncated = true;
+                                }
+                                bounded_sheets.insert(name, slice);
+                            }
+                        }
+                        Ok((
+                            json!({
+                                "format": "cobie",
+                                "sheet_count": sheet_names.len(),
+                                "sheet_names": sheet_names,
+                                "sheets": bounded_sheets,
+                                "byte_len": total_bytes,
+                                "truncated": truncated
+                            }),
+                            format!("Exported COBie 2.4 ({} sheets, {total_bytes} bytes, truncated={truncated}).", sheet_names.len()),
+                            None,
+                        ))
+                    }
+                    "rvt" => {
+                        let bytes = {
+                            let w = state.writer.read().map_err(|_| {
+                                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string())
+                            })?;
+                            w.to_bytes().map_err(|e| {
+                                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("rvt serialize failed: {e}"))
+                            })?
+                        };
+                        let sha256 = sha256_hex(&bytes);
+                        let byte_len = bytes.len();
+                        Ok((
+                            json!({ "format": "rvt", "byte_len": byte_len, "sha256": sha256 }),
+                            format!("Serialized native .rvt container ({byte_len} bytes, sha256={sha256})."),
+                            None,
+                        ))
+                    }
+                    other => Err(McpToolError {
+                        code: "INVALID_PARAM_VALUE",
+                        tool: tool_name.to_string(),
+                        field: Some("format".to_string()),
+                        message: format!("unsupported export format '{other}'"),
+                        suggestion: "Use one of: ifc4, dxf, svg, schedule_csv, clash_csv, cobie, rvt.".to_string(),
+                    }),
+                }
+            }
+            .await
+        }
+
+        "revcraft_create_bcf_pin" => (|| {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["title", "description", "pin_m", "camera_position_m", "element_ids", "kind", "priority"],
+            )?;
+            let title = req_str(tool_name, &args_obj, "title", "Provide a concise non-empty title (1..=160 chars).")?.to_string();
+            let pin_m: [f64; 3] = serde_json::from_value(args_obj.get("pin_m").cloned().ok_or_else(|| McpToolError {
+                code: "MISSING_REQUIRED",
+                tool: tool_name.to_string(),
+                field: Some("pin_m".to_string()),
+                message: "missing required field 'pin_m'".to_string(),
+                suggestion: "Provide pin_m as [x_m, y_m, z_m] in meters.".to_string(),
+            })?)
+            .map_err(|_| McpToolError {
+                code: "INVALID_TYPE",
+                tool: tool_name.to_string(),
+                field: Some("pin_m".to_string()),
+                message: "pin_m must be an array of 3 numbers [x, y, z]".to_string(),
+                suggestion: "Example: [4.0, 2.5, 2.75].".to_string(),
+            })?;
+            let camera_position_m: Option<[f64; 3]> = match args_obj.get("camera_position_m") {
+                Some(v) if !v.is_null() => Some(serde_json::from_value(v.clone()).map_err(|_| McpToolError {
+                    code: "INVALID_TYPE",
+                    tool: tool_name.to_string(),
+                    field: Some("camera_position_m".to_string()),
+                    message: "camera_position_m must be an array of 3 numbers [x, y, z]".to_string(),
+                    suggestion: "Pass 3 finite coordinates distinct from pin_m, or omit camera_position_m.".to_string(),
+                })?),
+                _ => None,
+            };
+            let description = opt_str(tool_name, &args_obj, "description")?.unwrap_or("").to_string();
+            let element_ids: Vec<String> = match args_obj.get("element_ids") {
+                Some(v) if !v.is_null() => serde_json::from_value(v.clone()).map_err(|_| McpToolError {
+                    code: "INVALID_TYPE",
+                    tool: tool_name.to_string(),
+                    field: Some("element_ids".to_string()),
+                    message: "element_ids must be an array of strings".to_string(),
+                    suggestion: "Example: [\"el-2001\", \"el-2010\"].".to_string(),
+                })?,
+                _ => Vec::new(),
+            };
+            let kind = parse_issue_kind(opt_str(tool_name, &args_obj, "kind")?)?;
+            let priority = parse_issue_priority(opt_str(tool_name, &args_obj, "priority")?)?;
+            let pin = create_studio_bcf_pin_inner(
+                state,
+                actor,
+                CreateStudioBcfPinRequest { title, description, kind, priority, element_ids, pin_m, camera_position_m },
+            )
+            .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let text = format!("Created BCF pin '{}' ({}).", pin.title, pin.id);
+            Ok((serde_json::to_value(&pin).unwrap_or_else(|_| json!({})), text, None))
+        })(),
+
+        "revcraft_sync_clashes_bcf" => {
+            async {
+                reject_unknown_keys(
+                    tool_name,
+                    &args_obj,
+                    &["tolerance_m", "discipline_a", "discipline_b", "include_hosted_openings", "max_create"],
+                )?;
+                let req: SyncClashesBcfRequest = serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid sync arguments: {e}"),
+                    suggestion: "Check tolerance_m (0.0..=1.0), max_create (1..=100), and discipline names.".to_string(),
+                })?;
+                let resp =
+                    sync_studio_clashes_to_bcf_inner(state, actor, req).await.map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                let text = format!(
+                    "Synced clashes to BCF: {} created, {} skipped (existing), {} total detected.",
+                    resp.created_count, resp.skipped_existing_count, resp.total_detected
+                );
+                Ok((serde_json::to_value(&resp).unwrap_or_else(|_| json!({})), text, None))
+            }
+            .await
+        }
+
+        "revcraft_create_element" => (|| {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["id", "category", "level_id", "type_id", "x_m", "y_m", "z_m", "length_x_m", "width_y_m", "height_z_m", "yaw_deg"],
+            )?;
+            let req: CreateElementRequest = serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                code: "INVALID_PARAM_VALUE",
+                tool: tool_name.to_string(),
+                field: None,
+                message: format!("invalid element creation payload: {e}"),
+                suggestion: "Provide category, x_m, y_m, z_m, length_x_m, width_y_m, height_z_m (and optional yaw_deg/type_id/level_id)."
+                    .to_string(),
+            })?;
+            let dto = create_studio_element_inner(state, actor, req).map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let id = dto.id;
+            let text = format!("Created {} #{} (mark={}, yaw_rad={:.3}).", dto.category, dto.id, dto.mark, dto.yaw_rad);
+            Ok((serde_json::to_value(&dto).unwrap_or_else(|_| json!({})), text, Some(id)))
+        })(),
+
+        "revcraft_update_element" => (|| {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "element_id",
+                    "x_m",
+                    "y_m",
+                    "z_m",
+                    "length_x_m",
+                    "width_y_m",
+                    "height_z_m",
+                    "yaw_deg",
+                    "type_id",
+                    "mark",
+                    "level_name",
+                    "comments",
+                    "unit_cost_override_usd",
+                    "apply_type_dims",
+                ],
+            )?;
+            let element_id = req_u32_pos(tool_name, &args_obj, "element_id", "Call revcraft_get_scene to find valid element_id values.")?;
+
+            let has_geom =
+                ["x_m", "y_m", "z_m", "length_x_m", "width_y_m", "height_z_m", "yaw_deg"].iter().any(|k| args_obj.contains_key(*k));
+            let has_meta = ["type_id", "mark", "level_name", "comments", "unit_cost_override_usd", "apply_type_dims"]
+                .iter()
+                .any(|k| args_obj.contains_key(*k));
+            if !has_geom && !has_meta {
+                return Err(McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: "revcraft_update_element requires at least one geometry or metadata field to update".to_string(),
+                    suggestion: "Pass x_m/y_m/z_m/length_x_m/width_y_m/height_z_m/yaw_deg and/or mark/comments/type_id/level_name."
+                        .to_string(),
+                });
+            }
+
+            // Strictly parse both geometry and metadata inputs upfront before any mutation.
+            let geom_req_opt = if has_geom {
+                Some(UpdateElementRequest {
+                    x_m: opt_f64(tool_name, &args_obj, "x_m")?,
+                    y_m: opt_f64(tool_name, &args_obj, "y_m")?,
+                    z_m: opt_f64(tool_name, &args_obj, "z_m")?,
+                    length_x_m: opt_f64(tool_name, &args_obj, "length_x_m")?,
+                    width_y_m: opt_f64(tool_name, &args_obj, "width_y_m")?,
+                    height_z_m: opt_f64(tool_name, &args_obj, "height_z_m")?,
+                    yaw_deg: opt_f64(tool_name, &args_obj, "yaw_deg")?,
+                })
+            } else {
+                None
+            };
+
+            let meta_req_opt = if has_meta {
+                let unit_cost_override_usd = if let Some(val) = args_obj.get("unit_cost_override_usd") {
+                    if val.is_null() {
+                        Some(None)
+                    } else if let Some(n) = val.as_f64() {
+                        Some(Some(n))
+                    } else {
+                        return Err(McpToolError {
+                            code: "INVALID_TYPE",
+                            tool: tool_name.to_string(),
+                            field: Some("unit_cost_override_usd".to_string()),
+                            message: "unit_cost_override_usd must be a number or null".to_string(),
+                            suggestion: "Pass a non-negative USD number or null to clear the override.".to_string(),
+                        });
+                    }
+                } else {
+                    None
+                };
+                let meta_req = UpdateElementMetaRequest {
+                    type_id: opt_u32_pos(tool_name, &args_obj, "type_id")?,
+                    mark: opt_str(tool_name, &args_obj, "mark")?.map(ToString::to_string),
+                    level_name: opt_str(tool_name, &args_obj, "level_name")?.map(ToString::to_string),
+                    comments: opt_str(tool_name, &args_obj, "comments")?.map(ToString::to_string),
+                    unit_cost_override_usd,
+                    apply_type_dims: opt_bool(tool_name, &args_obj, "apply_type_dims")?.unwrap_or(false),
+                };
+                // Pre-validate metadata before committing geometry so invalid metadata fails atomically.
+                prevalidate_studio_element_meta(state, actor, element_id, &meta_req)
+                    .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                Some(meta_req)
+            } else {
+                None
+            };
+
+            let geom_dto = if let Some(geom_req) = geom_req_opt {
+                Some(
+                    update_studio_element_inner(state, actor, element_id, geom_req)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?,
+                )
+            } else {
+                None
+            };
+
+            let meta_out = if let Some(meta_req) = meta_req_opt {
+                Some(
+                    update_studio_element_meta_inner(state, actor, element_id, meta_req)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?,
+                )
+            } else {
+                None
+            };
+
+            let payload = json!({
+                "element_id": element_id,
+                "geometry": geom_dto,
+                "metadata": meta_out,
+            });
+            Ok((payload, format!("Updated element #{element_id} (geometry={has_geom}, metadata={has_meta})."), Some(element_id)))
+        })(),
+
+        "revcraft_delete_element" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &["element_id"])?;
+            let element_id =
+                req_u32_pos(tool_name, &args_obj, "element_id", "Call revcraft_get_scene to locate the element_id to delete.")?;
+            let resp = delete_studio_element_inner(state, actor, element_id).map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let text = format!("Deleted element #{} (undo_depth={}, redo_depth={}).", resp.deleted_id, resp.undo_depth, resp.redo_depth);
+            Ok((serde_json::to_value(&resp).unwrap_or_else(|_| json!({})), text, Some(element_id)))
+        })(),
+
+        "revcraft_upsert_family" => (|| {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["family_id", "name", "category", "default_dims_m", "unit_cost_usd", "fire_rating", "parameters", "apply_to_instances"],
+            )?;
+            if let Some(fid_val) = args_obj.get("family_id") {
+                let fid = fid_val.as_u64().and_then(|v| u32::try_from(v).ok()).filter(|&v| v > 0).ok_or_else(|| McpToolError {
+                    code: "INVALID_TYPE",
+                    tool: tool_name.to_string(),
+                    field: Some("family_id".to_string()),
+                    message: "family_id must be a positive integer".to_string(),
+                    suggestion: "Call revcraft_list_families to inspect existing family_id values.".to_string(),
+                })?;
+                let default_dims_m: Option<[f64; 3]> = match args_obj.get("default_dims_m") {
+                    Some(v) if !v.is_null() => Some(serde_json::from_value(v.clone()).map_err(|_| McpToolError {
+                        code: "INVALID_TYPE",
+                        tool: tool_name.to_string(),
+                        field: Some("default_dims_m".to_string()),
+                        message: "default_dims_m must be [length_x_m, width_y_m, height_z_m]".to_string(),
+                        suggestion: "Provide 3 positive finite dimensions in meters.".to_string(),
+                    })?),
+                    _ => None,
+                };
+                let parameters: Option<BTreeMap<String, String>> = match args_obj.get("parameters") {
+                    Some(v) if !v.is_null() => Some(serde_json::from_value(v.clone()).map_err(|_| McpToolError {
+                        code: "INVALID_TYPE",
+                        tool: tool_name.to_string(),
+                        field: Some("parameters".to_string()),
+                        message: "parameters must be a string-to-string object".to_string(),
+                        suggestion: "Example: {\"Material\": \"Concrete\"}.".to_string(),
+                    })?),
+                    _ => None,
+                };
+                if let Some(cat_str) = opt_str(tool_name, &args_obj, "category")? {
+                    let existing_cat = state.catalog.read().ok().and_then(|c| c.families.get(&fid).map(|f| f.category.clone()));
+                    if let Some(existing) = existing_cat
+                        && !existing.eq_ignore_ascii_case(cat_str.trim())
+                    {
+                        return Err(McpToolError {
+                            code: "INVALID_PARAM_VALUE",
+                            tool: tool_name.to_string(),
+                            field: Some("category".to_string()),
+                            message: format!("cannot change category of existing family #{fid} from '{existing}' to '{cat_str}'"),
+                            suggestion: "Omit 'category' when updating an existing family, or create a new family type.".to_string(),
+                        });
+                    }
+                }
+                let req = UpdateFamilyTypeRequest {
+                    name: opt_str(tool_name, &args_obj, "name")?.map(ToString::to_string),
+                    default_dims_m,
+                    unit_cost_usd: opt_f64(tool_name, &args_obj, "unit_cost_usd")?,
+                    fire_rating: opt_str(tool_name, &args_obj, "fire_rating")?.map(ToString::to_string),
+                    parameters,
+                    apply_to_instances: opt_bool(tool_name, &args_obj, "apply_to_instances")?.unwrap_or(false),
+                };
+                let dto = update_studio_family_inner(state, actor, fid, req).map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                let text = format!("Updated family type #{} '{}' ({} instances).", dto.family.id, dto.family.name, dto.instance_count);
+                Ok((serde_json::to_value(&dto).unwrap_or_else(|_| json!({})), text, None))
+            } else {
+                let name = req_str(tool_name, &args_obj, "name", "Provide name, category, default_dims_m, and unit_cost_usd.")?.to_string();
+                let category =
+                    req_str(tool_name, &args_obj, "category", "Use one of: Wall, Floor, Roof, Door, Window, Column, Beam, Pipe, Duct.")?
+                        .to_string();
+                let default_dims_m: [f64; 3] =
+                    serde_json::from_value(args_obj.get("default_dims_m").cloned().ok_or_else(|| McpToolError {
+                        code: "MISSING_REQUIRED",
+                        tool: tool_name.to_string(),
+                        field: Some("default_dims_m".to_string()),
+                        message: "missing required field 'default_dims_m'".to_string(),
+                        suggestion: "Provide [length_x_m, width_y_m, height_z_m] in meters.".to_string(),
+                    })?)
+                    .map_err(|_| McpToolError {
+                        code: "INVALID_TYPE",
+                        tool: tool_name.to_string(),
+                        field: Some("default_dims_m".to_string()),
+                        message: "default_dims_m must be an array of 3 numbers".to_string(),
+                        suggestion: "Example: [4.0, 0.25, 3.0].".to_string(),
+                    })?;
+                let unit_cost_usd = req_f64(tool_name, &args_obj, "unit_cost_usd", "Provide a non-negative finite USD unit cost.")?;
+                let fire_rating = opt_str(tool_name, &args_obj, "fire_rating")?.unwrap_or("").to_string();
+                let parameters: BTreeMap<String, String> = match args_obj.get("parameters") {
+                    Some(v) if !v.is_null() => serde_json::from_value(v.clone()).map_err(|_| McpToolError {
+                        code: "INVALID_TYPE",
+                        tool: tool_name.to_string(),
+                        field: Some("parameters".to_string()),
+                        message: "parameters must be a string-to-string object".to_string(),
+                        suggestion: "Example: {\"STC\": \"54\"}.".to_string(),
+                    })?,
+                    _ => BTreeMap::new(),
+                };
+                let dto = create_studio_family_inner(
+                    state,
+                    actor,
+                    CreateFamilyTypeRequest { name, category, default_dims_m, unit_cost_usd, fire_rating, parameters },
+                )
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                let text = format!("Created family type #{} '{}' ({}).", dto.family.id, dto.family.name, dto.family.category);
+                Ok((serde_json::to_value(&dto).unwrap_or_else(|_| json!({})), text, None))
+            }
+        })(),
+
+        "revcraft_undo_redo" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &["action"])?;
+            let action = req_str(tool_name, &args_obj, "action", "Pass action as \"undo\" or \"redo\".")?;
+            let resp = match action {
+                "undo" => undo_studio_action_inner(state, actor),
+                "redo" => redo_studio_action_inner(state, actor),
+                other => {
+                    return Err(McpToolError {
+                        code: "INVALID_PARAM_VALUE",
+                        tool: tool_name.to_string(),
+                        field: Some("action".to_string()),
+                        message: format!("invalid action '{other}'"),
+                        suggestion: "Use \"undo\" or \"redo\".".to_string(),
+                    });
+                }
+            }
+            .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let text =
+                format!("Executed {} on element #{} (undo={}, redo={}).", resp.action, resp.element_id, resp.undo_depth, resp.redo_depth);
+            Ok((serde_json::to_value(&resp).unwrap_or_else(|_| json!({})), text, Some(resp.element_id)))
+        })(),
+
+        "revcraft_cloud_sync" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &[])?;
+            let resp = sync_studio_to_cloud_inner(state, actor).map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let text =
+                format!("Synced to Cloud Workshare rev {} (.rvt {} bytes, {} clashes).", resp.revision, resp.rvt_bytes, resp.clash_count);
+            Ok((serde_json::to_value(&resp).unwrap_or_else(|_| json!({})), text, None))
+        })(),
+
+        _ => Err(McpToolError {
+            code: "UNKNOWN_TOOL",
+            tool: tool_name.to_string(),
+            field: None,
+            message: format!("unhandled tool '{tool_name}'"),
+            suggestion: "Call tools/list to inspect supported tools.".to_string(),
+        }),
+    };
+
+    match outcome {
+        Ok((structured, summary, elem_id)) => {
+            if !spec.annotations.read_only_hint {
+                state.emit_studio_event("mcp_tool_called", actor, elem_id, Some(format!("{tool_name}: {summary}")));
+            }
+            mcp_tool_ok(structured, summary)
+        }
+        Err(err) => mcp_tool_err(err),
+    }
+}
+
+fn normalize_mcp_discipline(tool: &str, field: &str, raw: Option<&str>) -> Result<Option<&'static str>, McpToolError> {
+    let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    match val.to_ascii_lowercase().as_str() {
+        "architecture" | "arch" => Ok(Some("Architecture")),
+        "structure" | "struct" | "structural" => Ok(Some("Structure")),
+        "mep" => Ok(Some("MEP")),
+        "all" | "*" => Ok(None),
+        other => Err(McpToolError {
+            code: "INVALID_PARAM_VALUE",
+            tool: tool.to_string(),
+            field: Some(field.to_string()),
+            message: format!("unsupported discipline '{other}'"),
+            suggestion: "Use one of: Architecture, Structure, MEP (or omit for all disciplines).".to_string(),
+        }),
+    }
+}
+
+async fn read_mcp_resource(state: &StudioState, uri: &str) -> Result<Value, (i32, String)> {
+    let json_text = match uri {
+        "revcraft://studio/scene" => {
+            let scene = get_studio_scene_inner(state).map_err(|(_, m)| (-32603, m))?;
+            serde_json::to_string(&scene).map_err(|e| (-32603, e.to_string()))?
+        }
+        "revcraft://studio/clashes" => {
+            let report = compute_clash_report_async(state, 0.0, None, None, false).await.map_err(|(_, m)| (-32603, m))?;
+            serde_json::to_string(&report).map_err(|e| (-32603, e.to_string()))?
+        }
+        "revcraft://studio/schedule/qto" => {
+            let sched = get_studio_schedule_qto_inner(state).map_err(|(_, m)| (-32603, m))?;
+            serde_json::to_string(&sched).map_err(|e| (-32603, e.to_string()))?
+        }
+        "revcraft://studio/spec" => {
+            let spec = json!({
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "server": MCP_SERVER_NAME,
+                "version": env!("CARGO_PKG_VERSION"),
+                "tool_count": list_mcp_tools().len(),
+                "resource_count": list_mcp_resources().len(),
+                "categories": ["Wall", "Floor", "Roof", "Door", "Window", "Column", "Beam", "Pipe", "Duct"],
+                "bounds": {
+                    "max_coord_m": MAX_COORD_M,
+                    "min_dim_m": MIN_DIM_M,
+                    "max_dim_m": MAX_DIM_M,
+                    "max_yaw_deg": MAX_YAW_DEG,
+                }
+            });
+            serde_json::to_string(&spec).map_err(|e| (-32603, e.to_string()))?
+        }
+        other => {
+            return Err((-32602, format!("unknown resource URI '{other}' (call resources/list)")));
+        }
+    };
+    Ok(json!({
+        "contents": [{
+            "uri": uri,
+            "mimeType": "application/json",
+            "text": json_text
+        }]
+    }))
+}
+
+/// Core JSON-RPC 2.0 dispatcher shared by Streamable HTTP (`POST /api/studio/mcp`),
+/// stdio (`revcraft-studio-mcp serve-stdio`), and direct CLI (`revcraft-studio-mcp cli`).
+/// Returns `None` for JSON-RPC notifications (which must not emit a response body).
+pub async fn handle_mcp_jsonrpc(state: &StudioState, actor: &str, role: Role, read_only: bool, payload: Value) -> Option<Value> {
+    let Some(obj) = payload.as_object() else {
+        return Some(jsonrpc_error(Value::Null, -32600, "Invalid Request: expected JSON object", None));
+    };
+
+    let id_opt = obj.get("id").cloned();
+    if let Some(ref id_val) = id_opt
+        && !matches!(id_val, Value::Null | Value::String(_) | Value::Number(_))
+    {
+        return Some(jsonrpc_error(Value::Null, -32600, "Invalid Request: id must be a string, number, or null", None));
+    }
+    let jsonrpc = obj.get("jsonrpc").and_then(Value::as_str);
+    if jsonrpc != Some("2.0") {
+        let id = id_opt.unwrap_or(Value::Null);
+        return Some(jsonrpc_error(id, -32600, "Invalid Request: jsonrpc must be \"2.0\"", None));
+    }
+
+    let Some(method) = obj.get("method").and_then(Value::as_str) else {
+        let id = id_opt.unwrap_or(Value::Null);
+        return Some(jsonrpc_error(id, -32600, "Invalid Request: missing string method", None));
+    };
+
+    // JSON-RPC 2.0 notifications have no `id` member and receive no response payload.
+    let id = id_opt?;
+    let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
+
+    match method {
+        "initialize" => Some(jsonrpc_result(
+            id,
+            json!({
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {
+                    "tools": { "listChanged": false },
+                    "resources": { "subscribe": false, "listChanged": false }
+                },
+                "serverInfo": {
+                    "name": MCP_SERVER_NAME,
+                    "version": env!("CARGO_PKG_VERSION")
+                },
+                "instructions": "RevCraft Studio live BIM MCP server. Call revcraft_get_scene to inspect elements before editing. All mutations enforce discipline workset leases, atomic undo/redo, and live WebSocket broadcast."
+            }),
+        )),
+        "ping" => Some(jsonrpc_result(id, json!({}))),
+        "tools/list" => Some(jsonrpc_result(id, json!({ "tools": list_mcp_tools() }))),
+        "tools/call" => {
+            let Some(p_obj) = params.as_object() else {
+                return Some(jsonrpc_error(id, -32602, "Invalid params: expected object with name and arguments", None));
+            };
+            let Some(name) = p_obj.get("name").and_then(Value::as_str) else {
+                return Some(jsonrpc_error(id, -32602, "Invalid params: missing tool name", None));
+            };
+            let arguments = p_obj.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let res = execute_mcp_tool(state, actor, role, read_only, name, arguments).await;
+            Some(jsonrpc_result(id, res))
+        }
+        "resources/list" => Some(jsonrpc_result(id, json!({ "resources": list_mcp_resources() }))),
+        "resources/read" => {
+            let Some(uri) = params.get("uri").and_then(Value::as_str) else {
+                return Some(jsonrpc_error(id, -32602, "Invalid params: missing resource uri", None));
+            };
+            match read_mcp_resource(state, uri).await {
+                Ok(res) => Some(jsonrpc_result(id, res)),
+                Err((code, msg)) => Some(jsonrpc_error(id, code, msg, None)),
+            }
+        }
+        other => Some(jsonrpc_error(id, -32601, format!("Method not found: '{other}'"), None)),
+    }
+}
+
+/// Streamable HTTP MCP endpoint: `POST /api/studio/mcp` (`Viewer+`; individual tools enforce `Reviewer`/`Editor`).
+pub(crate) async fn handle_studio_mcp_http(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, (StatusCode, String)> {
+    let (principal, member_role) = require_studio_role_with_member_role(&state, &headers, Role::Viewer)?;
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            let err_body = jsonrpc_error(Value::Null, -32700, format!("Parse error: {e}"), None);
+            let mut res = (StatusCode::OK, axum::Json(err_body)).into_response();
+            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            res.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+            return Ok(res);
+        }
+    };
+
+    match handle_mcp_jsonrpc(&state, &principal.user, member_role, false, payload).await {
+        Some(resp) => {
+            let mut res = (StatusCode::OK, axum::Json(resp)).into_response();
+            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            res.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+            Ok(res)
+        }
+        None => {
+            let mut res = StatusCode::ACCEPTED.into_response();
+            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            res.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+            Ok(res)
+        }
+    }
+}

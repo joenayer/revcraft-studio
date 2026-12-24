@@ -2,10 +2,10 @@
 
 **Repository:** `joenayer/revcraft-studio` (Private & Proprietary)  
 **Crate:** `proprietary/revcraft-studio-ui`  
-**Status:** Phase 1 Completed & Verified (`cd0728b14`); Phase 2 Completed & Verified (`43acae912`); Phase 3 Completed & Verified (`8842979c8`); Phase 4 Completed & Verified (`506db8917`); Phase 5 Completed & Verified (`3c278fa7b`); Phase 6 Completed & Verified (`39ce74f67`); Phase 7 Completed & Verified (Native Rotated-Instance Yaw Ingestion into HTTP OBB/SAT Clash Sweep + GPU-Instanced Large-Model LOD Streaming)
+**Status:** Phase 1 Completed & Verified (`cd0728b14`); Phase 2 Completed & Verified (`43acae912`); Phase 3 Completed & Verified (`8842979c8`); Phase 4 Completed & Verified (`506db8917`); Phase 5 Completed & Verified (`3c278fa7b`); Phase 6 Completed & Verified (`39ce74f67`); Phase 7 Completed & Verified (`3bb359df5`); Phase 8 Completed & Verified (AI-Agent-Native MCP 2025-03-26 Streamable HTTP + Stdio/CLI Server & Live UI Activity Feed)
 
 ## 1. Architecture & Isolation
-- Lives strictly under `proprietary/revcraft-studio-ui/` (`0` diff and `0` untracked files on `crates/core`, `crates/rvt`, `crates/cowork`, root `Cargo.toml`; `0` Autodesk binary assets; `#![forbid(unsafe_code)]` in both `src/lib.rs` and `src/bin/revcraft_studio_ui.rs`).
+- Lives strictly under `proprietary/revcraft-studio-ui/` (`0` diff and `0` untracked files on `crates/core`, `crates/rvt`, `crates/cowork`, root `Cargo.toml`; `0` Autodesk binary assets; `#![forbid(unsafe_code)]` in `src/lib.rs`, `src/bin/revcraft_studio_ui.rs`, `src/bin/revcraft_studio_desktop.rs`, and `src/bin/revcraft_studio_mcp.rs`).
 - Single pure-Rust Axum server (`revcraft-studio-ui`) merging the interactive 3D Studio UI, `/api/studio/*` dual-engine endpoints, and the complete `revcraft-cloud-workshare` `/healthz` + `/v1/*` REST & WebSocket API on one process and port.
 - Zero external CDN dependencies (`0` `http://`/`https://` URLs), zero `innerHTML` usage, zero inline `<script>` tags or `onclick`/`onchange` handlers; client logic is served from embedded `GET /app.js` with strict CSP:
   `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'`.
@@ -53,6 +53,7 @@
 | `GET` | `/api/studio/analytics/summary` | `Viewer+` | Returns `StudioAnalyticsSummary` (Phases 14–15: 4D CPM, 5D QTO, Scan-to-BIM deviations, Fabrication Spools, Phased Renovation Delta, Coordination View clashes). |
 | `GET` | `/api/studio/cloud/status` | `Viewer+` | Returns `StudioCloudStatus` (central revision, workset count, open BCF issues, active presence, stored artifacts). |
 | `POST` | `/api/studio/cloud/sync` | `Editor+` | Borrows discipline worksets (`now`, 300s TTL; returns `409` on lock conflict), commits `sync_delta`, stores `.rvt` SHA-256 blob + `ModelArtifact`, computes Cloud `ClashMatrixReport`, and cleanly releases acquired workset leases on completion or error. |
+| `POST` | `/api/studio/mcp` | `Viewer+` | AI-Agent-Native MCP `2025-03-26` Streamable HTTP JSON-RPC 2.0 endpoint exposing 16 typed BIM tools (with per-tool `Viewer`/`Reviewer`/`Editor` RBAC, `additionalProperties: false` JSON Schemas, behavioral annotations, and structured `{code, field, message, suggestion}` error payloads) and 4 live JSON resources (`revcraft://studio/{scene,clashes,schedule/qto,spec}`), returning `202 Accepted` on notifications and broadcasting `mcp_tool_called` WS events. |
 | `*` | `/healthz`, `/v1/*` | Per Workshare | Full merged `revcraft-cloud-workshare` REST + WebSocket API. |
 
 ## 3. Exported Rust Types & Validation Bounds
@@ -70,3 +71,4 @@
   - `REVCRAFT_STUDIO_ADMIN` (optional, default `studio-admin`)
 - **CLI Flags (`revcraft-studio-ui`)**: `--help` / `-h`, `--print-dev-token` (local dev only; prints 12-hour HS256 JWT on stdout). `--secret*` / `--token*` flags are rejected with exit code `2`.
 - **Native Desktop Shell (`revcraft-studio-desktop`)**: Packaged loopback-only (`127.0.0.1`) native desktop launcher (`#![forbid(unsafe_code)]`) with CSPRNG ephemeral HS256 secret, bounded `--open-file <path.ifc|.rvt>` startup preload (`<= MAX_IMPORT_BYTES`), `--port`, `--data-dir`, `--admin`, `--title`, `--headless`, and optional `--features desktop-webview` (`tao` + `wry` embedded WebKit2GTK/WebView2/WKWebView window with exact-origin `sessionStorage` bootstrap and origin-pinned navigation handler).
+- **AI-Agent MCP Server & CLI (`revcraft-studio-mcp`)**: Standalone `#![forbid(unsafe_code)]` binary supporting `serve-stdio` (async newline-delimited JSON-RPC 2.0 over stdin/stdout with `MAX_STUDIO_BODY_BYTES` line framing and logs strictly on stderr), `cli tools`, and `cli call <tool_name> [--json <args>]` with `--data-dir`, symlink/FIFO-hardened `--open-file <path.ifc|.rvt>`, `--actor`, and `--read-only`. Secret/token/API-key/JWT/password CLI flags are rejected case-insensitively with exit code `2`.

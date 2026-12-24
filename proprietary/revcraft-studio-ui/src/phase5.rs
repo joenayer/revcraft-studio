@@ -691,11 +691,7 @@ pub(crate) fn export_schedule_pdf(resp: &StudioScheduleResponse) -> Vec<u8> {
     pdf
 }
 
-pub(crate) async fn list_studio_families(
-    State(state): State<StudioState>,
-    headers: HeaderMap,
-) -> Result<Json<Vec<StudioFamilyTypeDto>>, (StatusCode, String)> {
-    let _ = require_studio_role(&state, &headers, Role::Viewer)?;
+pub(crate) fn list_studio_families_inner(state: &StudioState) -> Result<Vec<StudioFamilyTypeDto>, (StatusCode, String)> {
     let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
     let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
 
@@ -712,15 +708,22 @@ pub(crate) async fn list_studio_families(
         .cloned()
         .map(|f| StudioFamilyTypeDto { instance_count: *counts.get(&f.id).unwrap_or(&0), family: f })
         .collect();
-    Ok(Json(out))
+    Ok(out)
 }
 
-pub(crate) async fn create_studio_family(
+pub(crate) async fn list_studio_families(
     State(state): State<StudioState>,
     headers: HeaderMap,
-    Json(req): Json<CreateFamilyTypeRequest>,
-) -> Result<(StatusCode, Json<StudioFamilyTypeDto>), (StatusCode, String)> {
-    let principal = require_studio_role(&state, &headers, Role::Editor)?;
+) -> Result<Json<Vec<StudioFamilyTypeDto>>, (StatusCode, String)> {
+    let _ = require_studio_role(&state, &headers, Role::Viewer)?;
+    Ok(Json(list_studio_families_inner(&state)?))
+}
+
+pub(crate) fn create_studio_family_inner(
+    state: &StudioState,
+    actor: &str,
+    req: CreateFamilyTypeRequest,
+) -> Result<StudioFamilyTypeDto, (StatusCode, String)> {
     let name = validate_clean_text("name", &req.name, MAX_FAMILY_NAME_LEN, false)?;
     let category = parse_category(&req.category)?;
     let default_dims_m = validate_dims(req.default_dims_m)?;
@@ -728,9 +731,9 @@ pub(crate) async fn create_studio_family(
     let fire_rating = validate_clean_text("fire_rating", &req.fire_rating, MAX_META_MARK_LEN, true)?;
     let parameters = validate_family_params(&req.parameters)?;
 
+    ensure_workset_not_locked_by_other(state, actor, workset_for_category(category))?;
     let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
     let mut cat = state.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
-    ensure_workset_not_locked_by_other(&state, &principal.user, workset_for_category(category))?;
 
     if cat.families.len() >= MAX_STUDIO_FAMILIES {
         return Err((StatusCode::CONFLICT, format!("family type catalog limit ({MAX_STUDIO_FAMILIES}) reached")));
@@ -754,8 +757,17 @@ pub(crate) async fn create_studio_family(
     drop(cat);
     drop(w);
 
-    state.emit_studio_event("family_updated", &principal.user, None, Some(format!("type-{new_id}")));
-    Ok((StatusCode::CREATED, Json(StudioFamilyTypeDto { family: fam, instance_count: 0 })))
+    state.emit_studio_event("family_updated", actor, None, Some(format!("type-{new_id}")));
+    Ok(StudioFamilyTypeDto { family: fam, instance_count: 0 })
+}
+
+pub(crate) async fn create_studio_family(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateFamilyTypeRequest>,
+) -> Result<(StatusCode, Json<StudioFamilyTypeDto>), (StatusCode, String)> {
+    let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    Ok((StatusCode::CREATED, Json(create_studio_family_inner(&state, &principal.user, req)?)))
 }
 
 pub(crate) async fn update_studio_family(
@@ -765,7 +777,15 @@ pub(crate) async fn update_studio_family(
     Json(req): Json<UpdateFamilyTypeRequest>,
 ) -> Result<Json<StudioFamilyTypeDto>, (StatusCode, String)> {
     let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    Ok(Json(update_studio_family_inner(&state, &principal.user, type_id, req)?))
+}
 
+pub(crate) fn update_studio_family_inner(
+    state: &StudioState,
+    actor: &str,
+    type_id: u32,
+    req: UpdateFamilyTypeRequest,
+) -> Result<StudioFamilyTypeDto, (StatusCode, String)> {
     // Pre-validate payload fields before taking write locks
     let new_name = match &req.name {
         Some(n) => Some(validate_clean_text("name", n, MAX_FAMILY_NAME_LEN, false)?),
@@ -788,6 +808,15 @@ pub(crate) async fn update_studio_family(
         None => None,
     };
 
+    // Check discipline workset lease outside write locks (synchronous SQLite).
+    let target_ws = {
+        let cat_ro = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+        let existing_fam =
+            cat_ro.families.get(&type_id).ok_or_else(|| (StatusCode::NOT_FOUND, format!("family type {type_id} not found")))?;
+        workset_for_category(parse_category(&existing_fam.category)?)
+    };
+    ensure_workset_not_locked_by_other(state, actor, target_ws)?;
+
     // Strict lock order: writer -> history -> catalog
     let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
     let mut h = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
@@ -795,7 +824,9 @@ pub(crate) async fn update_studio_family(
 
     let existing_fam = cat.families.get(&type_id).ok_or_else(|| (StatusCode::NOT_FOUND, format!("family type {type_id} not found")))?;
     let cat_id = parse_category(&existing_fam.category)?;
-    ensure_workset_not_locked_by_other(&state, &principal.user, workset_for_category(cat_id))?;
+    if workset_for_category(cat_id) != target_ws {
+        return Err((StatusCode::CONFLICT, "family category changed concurrently; retry request".to_string()));
+    }
     let candidate_dims = new_dims.unwrap_or(existing_fam.default_dims_m);
     if req.apply_to_instances {
         for el in &w.elements {
@@ -861,8 +892,8 @@ pub(crate) async fn update_studio_family(
     drop(h);
     drop(w);
 
-    state.emit_studio_event("family_updated", &principal.user, None, Some(format!("type-{type_id}")));
-    Ok(Json(StudioFamilyTypeDto { family: updated_fam, instance_count }))
+    state.emit_studio_event("family_updated", actor, None, Some(format!("type-{type_id}")));
+    Ok(StudioFamilyTypeDto { family: updated_fam, instance_count })
 }
 
 pub(crate) async fn update_studio_element_meta(
@@ -872,7 +903,74 @@ pub(crate) async fn update_studio_element_meta(
     Json(req): Json<UpdateElementMetaRequest>,
 ) -> Result<Json<StudioElementMetadata>, (StatusCode, String)> {
     let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    Ok(Json(update_studio_element_meta_inner(&state, &principal.user, id, req)?))
+}
 
+/// Pre-validates an element metadata update (text/cost bounds, family type existence & category match,
+/// workset lease, and `apply_type_dims` coordinate bounds) without mutating state so composite
+/// geometry+metadata operations can fail atomically before committing geometry.
+pub(crate) fn prevalidate_studio_element_meta(
+    state: &StudioState,
+    actor: &str,
+    id: u32,
+    req: &UpdateElementMetaRequest,
+) -> Result<(), (StatusCode, String)> {
+    if let Some(m) = &req.mark {
+        let _ = validate_clean_text("mark", m, MAX_META_MARK_LEN, false)?;
+    }
+    if let Some(l) = &req.level_name {
+        let _ = validate_clean_text("level_name", l, MAX_META_LEVEL_LEN, false)?;
+    }
+    if let Some(c) = &req.comments {
+        let _ = validate_clean_text("comments", c, MAX_META_COMMENTS_LEN, true)?;
+    }
+    if let Some(Some(cost)) = req.unit_cost_override_usd {
+        validate_unit_cost(cost)?;
+    }
+    let (el_cat, el_min_m) = {
+        let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+        let el = w
+            .elements
+            .iter()
+            .find(|e| e.id == id && e.placed && is_3d_model_category(e.category))
+            .ok_or_else(|| (StatusCode::NOT_FOUND, format!("element {id} not found")))?;
+        (el.category, [ft_to_m(el.bbox.min[0]), ft_to_m(el.bbox.min[1]), ft_to_m(el.bbox.min[2])])
+    };
+    ensure_workset_not_locked_by_other(state, actor, workset_for_category(el_cat))?;
+
+    let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+    let mut apply_dims: Option<[f64; 3]> = None;
+    if let Some(tid) = req.type_id {
+        let fam = cat.families.get(&tid).ok_or_else(|| (StatusCode::NOT_FOUND, format!("family type {tid} not found")))?;
+        if fam.category != canonical_category_name(el_cat) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("family type {tid} ({}) does not match element category {}", fam.category, canonical_category_name(el_cat)),
+            ));
+        }
+        if req.apply_type_dims {
+            apply_dims = Some(fam.default_dims_m);
+        }
+    } else if req.apply_type_dims {
+        let current_tid = cat.element_meta.get(&id).and_then(|m| m.type_id).unwrap_or_else(|| default_type_id_for_category(el_cat));
+        if let Some(fam) = cat.families.get(&current_tid) {
+            apply_dims = Some(fam.default_dims_m);
+        }
+    }
+    if let Some([dx, dy, dz]) = apply_dims {
+        validate_coord("max_x_m", el_min_m[0] + dx)?;
+        validate_coord("max_y_m", el_min_m[1] + dy)?;
+        validate_coord("max_z_m", el_min_m[2] + dz)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn update_studio_element_meta_inner(
+    state: &StudioState,
+    actor: &str,
+    id: u32,
+    req: UpdateElementMetaRequest,
+) -> Result<StudioElementMetadata, (StatusCode, String)> {
     let clean_mark = match &req.mark {
         Some(m) => Some(validate_clean_text("mark", m, MAX_META_MARK_LEN, false)?),
         None => None,
@@ -889,6 +987,18 @@ pub(crate) async fn update_studio_element_meta(
         validate_unit_cost(cost)?;
     }
 
+    // Perform synchronous SQLite workset-lease check outside write locks.
+    let target_ws = {
+        let w_ro = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+        let el = w_ro
+            .elements
+            .iter()
+            .find(|e| e.id == id && e.placed && is_3d_model_category(e.category))
+            .ok_or_else(|| (StatusCode::NOT_FOUND, format!("element {id} not found")))?;
+        workset_for_category(el.category)
+    };
+    ensure_workset_not_locked_by_other(state, actor, target_ws)?;
+
     // Strict lock order: writer -> history -> catalog
     let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
     let mut h = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
@@ -899,7 +1009,9 @@ pub(crate) async fn update_studio_element_meta(
         .iter_mut()
         .find(|e| e.id == id && e.placed && is_3d_model_category(e.category))
         .ok_or_else(|| (StatusCode::NOT_FOUND, format!("element {id} not found")))?;
-    ensure_workset_not_locked_by_other(&state, &principal.user, workset_for_category(el.category))?;
+    if workset_for_category(el.category) != target_ws {
+        return Err((StatusCode::CONFLICT, "element category changed concurrently; retry request".to_string()));
+    }
 
     let mut apply_dims: Option<[f64; 3]> = None;
     if let Some(tid) = req.type_id {
@@ -975,8 +1087,14 @@ pub(crate) async fn update_studio_element_meta(
     drop(h);
     drop(w);
 
-    state.emit_studio_event("element_updated", &principal.user, Some(id), Some("meta".to_string()));
-    Ok(Json(updated_meta))
+    state.emit_studio_event("element_updated", actor, Some(id), Some("meta".to_string()));
+    Ok(updated_meta)
+}
+
+pub(crate) fn get_studio_schedule_qto_inner(state: &StudioState) -> Result<StudioScheduleResponse, (StatusCode, String)> {
+    let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+    let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+    Ok(build_schedule_response(&w, &cat))
 }
 
 pub(crate) async fn get_studio_schedule_qto(
@@ -984,9 +1102,7 @@ pub(crate) async fn get_studio_schedule_qto(
     headers: HeaderMap,
 ) -> Result<Json<StudioScheduleResponse>, (StatusCode, String)> {
     let _ = require_studio_role(&state, &headers, Role::Viewer)?;
-    let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
-    let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
-    Ok(Json(build_schedule_response(&w, &cat)))
+    Ok(Json(get_studio_schedule_qto_inner(&state)?))
 }
 
 pub(crate) async fn export_studio_schedule_csv(

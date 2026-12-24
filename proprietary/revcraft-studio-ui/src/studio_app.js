@@ -1,4 +1,4 @@
-// RevCraft Studio — Zero-CDN Interactive 3D BIM & Cloud Workshare Client (Phase 7)
+// RevCraft Studio — Zero-CDN Interactive 3D BIM & Cloud Workshare Client (Phase 8)
 'use strict';
 
 const state = {
@@ -8,6 +8,8 @@ const state = {
   lodMode: 'auto',
   lodStats: { tier: 'high', instanced: 0, edges: 0, drawCalls: 0, streamedTotal: 0 },
   sceneStreamSeq: 0,
+  mcpTools: null,
+  mcpActivity: [],
   analytics: null,
   cloud: null,
   collab: null,
@@ -111,6 +113,9 @@ function saveAuthToken() {
   state.worksetConflictOverride = null;
   state.worksetConflictWorkset = null;
   state.highlightedClash = null;
+  state.mcpTools = null;
+  state.mcpActivity = [];
+  renderMcpTab();
   sessionStorage.setItem('revcraft_auth_mode', state.authMode);
   sessionStorage.setItem('revcraft_token', state.token);
   closeAuthModal();
@@ -331,6 +336,14 @@ async function connectStudioWs() {
         const msg = JSON.parse(ev.data);
         if (msg.event_type === 'presence_updated') {
           refreshCollaborationOnly();
+        } else if (msg.event_type === 'mcp_tool_called') {
+          state.mcpActivity.unshift({
+            actor: msg.actor || 'agent',
+            detail: msg.detail || 'tool_called',
+            timestamp_s: msg.timestamp_s || Math.floor(Date.now() / 1000),
+          });
+          if (state.mcpActivity.length > 50) state.mcpActivity.length = 50;
+          renderMcpTab();
         } else if (
           msg.event_type === 'element_created' ||
           msg.event_type === 'element_updated' ||
@@ -1363,7 +1376,7 @@ function switchTab(name) {
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-selected', active ? 'true' : 'false');
   }
-  for (const id of ['props', 'schedules', 'families', 'clashes', 'analytics', 'sheet', 'cloud']) {
+  for (const id of ['props', 'schedules', 'families', 'clashes', 'analytics', 'sheet', 'cloud', 'mcp']) {
     const panel = document.getElementById('tab-' + id);
     if (panel) panel.style.display = id === name ? 'block' : 'none';
   }
@@ -1371,6 +1384,144 @@ function switchTab(name) {
   if (name === 'schedules') renderSchedules();
   if (name === 'families') renderFamilies();
   if (name === 'clashes') renderClashes(true);
+  if (name === 'mcp') renderMcpTab();
+}
+
+async function probeMcpTools() {
+  try {
+    setStatus('Probing live MCP 2025-03-26 endpoint...');
+    const resp = await fetch('/api/studio/mcp', {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    });
+    if (resp.status === 401) {
+      openAuthModal();
+      setStatus('MCP probe unauthorized — enter Bearer JWT or API key');
+      return;
+    }
+    if (!resp.ok) {
+      throw new Error('HTTP ' + resp.status);
+    }
+    const data = await resp.json();
+    if (data && data.error) {
+      throw new Error((data.error.code || 'RPC') + ': ' + (data.error.message || 'unknown error'));
+    }
+    const tools = data && data.result && Array.isArray(data.result.tools) ? data.result.tools : [];
+    state.mcpTools = tools;
+    setStatus('MCP live: ' + tools.length + ' BIM tools ready');
+    renderMcpTab();
+  } catch (err) {
+    setStatus('MCP probe failed: ' + (err && err.message ? err.message : String(err)));
+  }
+}
+
+function renderMcpTab() {
+  const box = document.getElementById('tab-mcp');
+  if (!box || box.style.display === 'none') return;
+  box.textContent = '';
+
+  const hdr = document.createElement('div');
+  hdr.className = 'card';
+  const title = document.createElement('h4');
+  title.textContent = 'AI-Agent MCP Server (2025-03-26)';
+  hdr.appendChild(title);
+
+  const info = document.createElement('p');
+  info.className = 'muted';
+  info.textContent = 'Streamable HTTP: POST ' + window.location.origin + '/api/studio/mcp · Stdio/CLI: revcraft-studio-mcp serve-stdio';
+  hdr.appendChild(info);
+
+  const actions = document.createElement('div');
+  actions.className = 'row';
+  const btnProbe = document.createElement('button');
+  btnProbe.type = 'button';
+  btnProbe.textContent = 'Probe Live MCP Tools';
+  btnProbe.addEventListener('click', () => probeMcpTools());
+  actions.appendChild(btnProbe);
+
+  const btnCopy = document.createElement('button');
+  btnCopy.type = 'button';
+  btnCopy.textContent = 'Copy MCP Config';
+  const cfgSnippet = JSON.stringify({
+    mcpServers: {
+      'revcraft-studio': {
+        url: window.location.origin + '/api/studio/mcp',
+        headers: { Authorization: 'Bearer ${REVCRAFT_STUDIO_TOKEN}' },
+      },
+    },
+  }, null, 2);
+  btnCopy.addEventListener('click', () => {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(cfgSnippet).then(
+        () => setStatus('Copied MCP config snippet (uses REVCRAFT_STUDIO_TOKEN env placeholder)'),
+        () => setStatus('Clipboard write unavailable — select and copy the JSON snippet below'),
+      );
+    } else {
+      setStatus('Clipboard API unavailable in this context — select and copy the JSON snippet below');
+    }
+  });
+  actions.appendChild(btnCopy);
+  hdr.appendChild(actions);
+
+  const pre = document.createElement('pre');
+  pre.className = 'muted';
+  pre.style.whiteSpace = 'pre-wrap';
+  pre.style.fontSize = '11px';
+  pre.textContent = cfgSnippet;
+  hdr.appendChild(pre);
+  box.appendChild(hdr);
+
+  const toolsCard = document.createElement('div');
+  toolsCard.className = 'card';
+  const toolsTitle = document.createElement('h4');
+  const toolCount = Array.isArray(state.mcpTools) ? state.mcpTools.length : 16;
+  toolsTitle.textContent = 'Live BIM MCP Tools (' + toolCount + ')';
+  toolsCard.appendChild(toolsTitle);
+  if (Array.isArray(state.mcpTools) && state.mcpTools.length > 0) {
+    for (const t of state.mcpTools) {
+      const row = document.createElement('div');
+      row.className = 'kv';
+      const k = document.createElement('span');
+      k.textContent = t.name;
+      const v = document.createElement('span');
+      v.className = 'muted';
+      const ro = t.annotations && t.annotations.readOnlyHint ? 'RO' : (t.annotations && t.annotations.destructiveHint ? 'DEL' : 'EDIT');
+      v.textContent = ro;
+      row.appendChild(k);
+      row.appendChild(v);
+      toolsCard.appendChild(row);
+    }
+  } else {
+    const hint = document.createElement('p');
+    hint.className = 'muted';
+    hint.textContent = 'Click "Probe Live MCP Tools" to inspect schemas and behavioral annotations from /api/studio/mcp.';
+    toolsCard.appendChild(hint);
+  }
+  box.appendChild(toolsCard);
+
+  const logCard = document.createElement('div');
+  logCard.className = 'card';
+  const logTitle = document.createElement('h4');
+  logTitle.textContent = 'Live AI Agent Activity (' + state.mcpActivity.length + ')';
+  logCard.appendChild(logTitle);
+  if (state.mcpActivity.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.textContent = 'No AI agent mutations recorded in this session yet.';
+    logCard.appendChild(empty);
+  } else {
+    for (const entry of state.mcpActivity) {
+      const row = document.createElement('div');
+      row.className = 'muted';
+      row.style.fontSize = '11px';
+      row.style.marginBottom = '4px';
+      const ts = entry.timestamp_s ? new Date(entry.timestamp_s * 1000).toLocaleTimeString() : '';
+      row.textContent = (ts ? '[' + ts + '] ' : '') + '[' + entry.actor + '] ' + entry.detail;
+      logCard.appendChild(row);
+    }
+  }
+  box.appendChild(logCard);
 }
 
 function parseFiniteInput(id, label, min, max) {

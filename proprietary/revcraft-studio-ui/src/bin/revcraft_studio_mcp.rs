@@ -1,0 +1,482 @@
+#![forbid(unsafe_code)]
+//! AI-Agent-Native Stdio MCP Server & CLI (`revcraft-studio-mcp`) for RevCraft Studio.
+//!
+//! Modes:
+//! - `revcraft-studio-mcp serve-stdio [--data-dir <dir>] [--open-file <path.ifc|.rvt>] [--actor <name>] [--read-only]`
+//!   Runs an MCP `2025-03-26` JSON-RPC 2.0 server over stdin/stdout (logs strictly to stderr).
+//! - `revcraft-studio-mcp cli tools`
+//!   Lists all 16 typed BIM MCP tools with JSON Schema Draft 2020-12 input schemas.
+//! - `revcraft-studio-mcp cli call <tool_name> [--json <args>] [--data-dir <dir>] [--open-file <path>] [--actor <name>] [--read-only]`
+//!   Executes a single BIM MCP tool directly from the shell and prints structured JSON to stdout.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use revcraft_cloud_workshare::Role;
+use revcraft_cloud_workshare::auth::AuthConfig;
+use revcraft_cloud_workshare::blob_store::SnapshotBlobStore;
+use revcraft_cloud_workshare::sqlite_store::SqliteWorkshareStore;
+use revcraft_studio_ui::{
+    DEFAULT_STUDIO_PROJECT_ID, MAX_IMPORT_BYTES, MAX_STUDIO_BODY_BYTES, StudioState, handle_mcp_jsonrpc, list_mcp_tools,
+};
+use ring::rand::{SecureRandom, SystemRandom};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum McpCommand {
+    Help,
+    ServeStdio { data_dir: PathBuf, open_file: Option<PathBuf>, actor: String, read_only: bool },
+    CliTools,
+    CliCall { tool_name: String, args_json: String, data_dir: PathBuf, open_file: Option<PathBuf>, actor: String, read_only: bool },
+}
+
+fn validate_actor_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 || trimmed.chars().any(char::is_control) {
+        return Err("invalid --actor name (must be 1..=64 printable chars)".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn is_forbidden_secret_flag(arg: &str) -> bool {
+    let lower = arg.to_ascii_lowercase();
+    ["--secret", "--token", "--api-key", "--jwt", "--password"]
+        .iter()
+        .any(|prefix| lower == *prefix || lower.starts_with(&format!("{prefix}=")) || lower.starts_with(&format!("{prefix}-")))
+}
+
+fn parse_mcp_args(args: &[String]) -> Result<McpCommand, String> {
+    if args.iter().any(|a| is_forbidden_secret_flag(a)) {
+        return Err("secrets and tokens must never be passed via CLI flags (use REVCRAFT_JWT_SECRET env var)".to_string());
+    }
+    let Some(first) = args.first().map(String::as_str) else {
+        return Ok(McpCommand::Help);
+    };
+    if matches!(first, "--help" | "-h" | "help") {
+        return Ok(McpCommand::Help);
+    }
+
+    match first {
+        "serve-stdio" => {
+            let mut data_dir = PathBuf::from("./revcraft-studio-mcp-data");
+            let mut open_file = None;
+            let mut actor = "mcp-agent".to_string();
+            let mut read_only = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--help" | "-h" => return Ok(McpCommand::Help),
+                    "--read-only" => read_only = true,
+                    "--data-dir" => {
+                        i += 1;
+                        let raw = args.get(i).ok_or_else(|| "--data-dir requires a path".to_string())?;
+                        data_dir = PathBuf::from(raw);
+                    }
+                    "--open-file" => {
+                        i += 1;
+                        let raw = args.get(i).ok_or_else(|| "--open-file requires a .ifc or .rvt path".to_string())?;
+                        open_file = Some(PathBuf::from(raw));
+                    }
+                    "--actor" => {
+                        i += 1;
+                        let raw = args.get(i).ok_or_else(|| "--actor requires a username".to_string())?;
+                        actor = validate_actor_name(raw)?;
+                    }
+                    other => return Err(format!("unknown serve-stdio flag '{other}' (use --help)")),
+                }
+                i += 1;
+            }
+            Ok(McpCommand::ServeStdio { data_dir, open_file, actor, read_only })
+        }
+        "cli" => {
+            let Some(sub) = args.get(1).map(String::as_str) else {
+                return Err("cli requires a subcommand: 'tools' or 'call <tool_name>'".to_string());
+            };
+            match sub {
+                "tools" => Ok(McpCommand::CliTools),
+                "call" => {
+                    let tool_name =
+                        args.get(2).filter(|s| !s.starts_with('-')).ok_or_else(|| "cli call requires <tool_name>".to_string())?.clone();
+                    let mut args_json = "{}".to_string();
+                    let mut data_dir = PathBuf::from("./revcraft-studio-mcp-data");
+                    let mut open_file = None;
+                    let mut actor = "mcp-cli".to_string();
+                    let mut read_only = false;
+                    let mut i = 3;
+                    while i < args.len() {
+                        match args[i].as_str() {
+                            "--help" | "-h" => return Ok(McpCommand::Help),
+                            "--read-only" => read_only = true,
+                            "--json" => {
+                                i += 1;
+                                args_json = args.get(i).ok_or_else(|| "--json requires a JSON object string".to_string())?.clone();
+                            }
+                            "--data-dir" => {
+                                i += 1;
+                                let raw = args.get(i).ok_or_else(|| "--data-dir requires a path".to_string())?;
+                                data_dir = PathBuf::from(raw);
+                            }
+                            "--open-file" => {
+                                i += 1;
+                                let raw = args.get(i).ok_or_else(|| "--open-file requires a .ifc or .rvt path".to_string())?;
+                                open_file = Some(PathBuf::from(raw));
+                            }
+                            "--actor" => {
+                                i += 1;
+                                let raw = args.get(i).ok_or_else(|| "--actor requires a username".to_string())?;
+                                actor = validate_actor_name(raw)?;
+                            }
+                            other => return Err(format!("unknown cli call flag '{other}' (use --help)")),
+                        }
+                        i += 1;
+                    }
+                    Ok(McpCommand::CliCall { tool_name, args_json, data_dir, open_file, actor, read_only })
+                }
+                other => Err(format!("unknown cli subcommand '{other}' (expected 'tools' or 'call')")),
+            }
+        }
+        other => Err(format!("unknown command '{other}' (expected 'serve-stdio' or 'cli'; use --help)")),
+    }
+}
+
+fn generate_ephemeral_auth(env_secret: Option<String>) -> Result<AuthConfig, String> {
+    if let Some(raw) = env_secret {
+        return AuthConfig::new(raw.into_bytes()).map_err(|e| format!("invalid REVCRAFT_JWT_SECRET: {e}"));
+    }
+    let rng = SystemRandom::new();
+    let mut secret = [0u8; 32];
+    rng.fill(&mut secret).map_err(|_| "CSPRNG failure generating MCP JWT secret".to_string())?;
+    AuthConfig::new(secret.to_vec()).map_err(|e| format!("MCP auth init failed: {e}"))
+}
+
+fn detect_import_format(path: &Path) -> Result<&'static str, String> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "ifc" => Ok("ifc"),
+        "rvt" => Ok("rvt"),
+        other => Err(format!("unsupported --open-file extension '.{other}' (expected .ifc or .rvt)")),
+    }
+}
+
+fn open_regular_file_no_follow(path: &Path) -> Result<std::fs::File, String> {
+    let lmeta = std::fs::symlink_metadata(path).map_err(|e| format!("failed to stat {}: {e}", path.display()))?;
+    if lmeta.file_type().is_symlink() {
+        return Err(format!("--open-file must not be a symlink: {}", path.display()));
+    }
+    if !lmeta.is_file() {
+        return Err(format!("--open-file path is not a regular file: {}", path.display()));
+    }
+    if lmeta.len() > MAX_IMPORT_BYTES as u64 {
+        return Err(format!("--open-file exceeds {MAX_IMPORT_BYTES} byte limit ({} bytes)", lmeta.len()));
+    }
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(all(unix, target_os = "linux", any(target_arch = "x86_64", target_arch = "x86")))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NOFOLLOW (0o400000) | O_NONBLOCK (0o4000) on Linux x86/x86_64.
+        opts.custom_flags(0o400000 | 0o4000);
+    }
+    #[cfg(all(unix, target_os = "linux", target_arch = "aarch64"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NOFOLLOW (0o100000) | O_NONBLOCK (0o4000) on Linux aarch64.
+        opts.custom_flags(0o100000 | 0o4000);
+    }
+    #[cfg(all(unix, target_os = "macos"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NOFOLLOW (0x0100) | O_NONBLOCK (0x0004) on macOS.
+        opts.custom_flags(0x0100 | 0x0004);
+    }
+
+    let file = opts.open(path).map_err(|e| format!("failed to open {}: {e}", path.display()))?;
+    let fd_meta = file.metadata().map_err(|e| format!("failed to fstat {}: {e}", path.display()))?;
+    if !fd_meta.is_file() {
+        return Err(format!("--open-file descriptor is not a regular file: {}", path.display()));
+    }
+    if fd_meta.len() > MAX_IMPORT_BYTES as u64 {
+        return Err(format!("--open-file exceeds {MAX_IMPORT_BYTES} byte limit ({} bytes)", fd_meta.len()));
+    }
+    Ok(file)
+}
+
+fn preload_startup_file(state: &StudioState, path: &Path, actor: &str) -> Result<usize, String> {
+    let fmt = detect_import_format(path)?;
+    let file = open_regular_file_no_follow(path)?;
+    let cap = file.metadata().map(|m| (m.len() as usize).min(MAX_IMPORT_BYTES)).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(cap);
+    file.take((MAX_IMPORT_BYTES + 1) as u64).read_to_end(&mut bytes).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    if bytes.len() > MAX_IMPORT_BYTES {
+        return Err(format!("--open-file exceeds {MAX_IMPORT_BYTES} byte limit"));
+    }
+    let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("startup");
+    let res = state
+        .import_file_bytes(fmt, "replace", filename, actor, &bytes)
+        .map_err(|(_, msg)| format!("failed to import {}: {msg}", path.display()))?;
+    Ok(res.imported_count)
+}
+
+fn build_studio_state(data_dir: &Path, actor: &str, open_file: Option<&Path>) -> Result<StudioState, String> {
+    std::fs::create_dir_all(data_dir).map_err(|e| format!("failed to create data dir {}: {e}", data_dir.display()))?;
+    let db_path = data_dir.join("workshare.sqlite");
+    let blob_dir = data_dir.join("blobs");
+    let store = SqliteWorkshareStore::open(&db_path).map_err(|e| format!("sqlite open failed: {e}"))?;
+    let blobs = SnapshotBlobStore::open(&blob_dir).map_err(|e| format!("blob store open failed: {e}"))?;
+    let auth = generate_ephemeral_auth(std::env::var("REVCRAFT_JWT_SECRET").ok())?;
+    let state = StudioState::new_showcase(DEFAULT_STUDIO_PROJECT_ID, actor, store, auth, blobs)
+        .map_err(|e| format!("studio state init failed: {e}"))?;
+    if let Some(path) = open_file {
+        let count = preload_startup_file(&state, path, actor)?;
+        eprintln!("revcraft-studio-mcp: preloaded {} elements from {}", count, path.display());
+    }
+    Ok(state)
+}
+
+/// Reads one newline-delimited line up to `max_bytes` asynchronously from `reader`,
+/// returning `Ok(None)` on EOF or `Err` if a single line exceeds `max_bytes`.
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(reader: &mut R, max_bytes: usize) -> Result<Option<String>, String> {
+    let mut buf = Vec::new();
+    let mut total = 0usize;
+    loop {
+        let available = reader.fill_buf().await.map_err(|e| format!("stdin read failed: {e}"))?;
+        if available.is_empty() {
+            if total == 0 {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let chunk_len = pos + 1;
+            if total + chunk_len > max_bytes {
+                reader.consume(chunk_len);
+                return Err(format!("JSON-RPC line exceeds {max_bytes} byte cap"));
+            }
+            buf.extend_from_slice(&available[..chunk_len]);
+            reader.consume(chunk_len);
+            break;
+        } else {
+            let chunk_len = available.len();
+            if total + chunk_len > max_bytes {
+                reader.consume(chunk_len);
+                return Err(format!("JSON-RPC line exceeds {max_bytes} byte cap"));
+            }
+            buf.extend_from_slice(available);
+            total += chunk_len;
+            reader.consume(chunk_len);
+        }
+    }
+    let line = String::from_utf8(buf).map_err(|e| format!("invalid UTF-8 on stdin: {e}"))?;
+    Ok(Some(line))
+}
+
+async fn run_stdio_loop<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+    state: &StudioState,
+    actor: &str,
+    read_only: bool,
+    reader: &mut R,
+    writer: &mut W,
+) -> Result<(), String> {
+    while let Some(raw_line) = read_bounded_line(reader, MAX_STUDIO_BODY_BYTES).await? {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let payload: Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(e) => {
+                let err_resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("Parse error: {e}") }
+                });
+                let line = format!("{err_resp}\n");
+                writer.write_all(line.as_bytes()).await.map_err(|e| format!("stdout write failed: {e}"))?;
+                writer.flush().await.map_err(|e| format!("stdout flush failed: {e}"))?;
+                continue;
+            }
+        };
+        if let Some(resp) = handle_mcp_jsonrpc(state, actor, Role::Admin, read_only, payload).await {
+            let line = format!("{resp}\n");
+            writer.write_all(line.as_bytes()).await.map_err(|e| format!("stdout write failed: {e}"))?;
+            writer.flush().await.map_err(|e| format!("stdout flush failed: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn print_help() {
+    eprintln!(
+        "revcraft-studio-mcp — AI-Agent-Native MCP 2025-03-26 Server & CLI for RevCraft Studio\n\
+         \n\
+         USAGE:\n\
+           revcraft-studio-mcp serve-stdio [--data-dir <dir>] [--open-file <path.ifc|.rvt>] [--actor <name>] [--read-only]\n\
+           revcraft-studio-mcp cli tools\n\
+           revcraft-studio-mcp cli call <tool_name> [--json <args_json>] [--data-dir <dir>] [--open-file <path>] [--actor <name>] [--read-only]\n"
+    );
+}
+
+#[tokio::main]
+async fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cmd = match parse_mcp_args(&args) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(2);
+        }
+    };
+
+    match cmd {
+        McpCommand::Help => print_help(),
+        McpCommand::CliTools => {
+            let out = serde_json::to_string_pretty(&json!({ "tools": list_mcp_tools() })).unwrap_or_else(|_| "{}".to_string());
+            println!("{out}");
+        }
+        McpCommand::ServeStdio { data_dir, open_file, actor, read_only } => {
+            let state = match build_studio_state(&data_dir, &actor, open_file.as_deref()) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("fatal: {e}");
+                    std::process::exit(1);
+                }
+            };
+            let mut reader = BufReader::new(tokio::io::stdin());
+            let mut writer = tokio::io::stdout();
+            if let Err(e) = run_stdio_loop(&state, &actor, read_only, &mut reader, &mut writer).await {
+                eprintln!("fatal: {e}");
+                std::process::exit(1);
+            }
+        }
+        McpCommand::CliCall { tool_name, args_json, data_dir, open_file, actor, read_only } => {
+            let arguments: Value = match serde_json::from_str(&args_json) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("error: invalid --json payload: {e}");
+                    std::process::exit(2);
+                }
+            };
+            let state = match build_studio_state(&data_dir, &actor, open_file.as_deref()) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("fatal: {e}");
+                    std::process::exit(1);
+                }
+            };
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": tool_name, "arguments": arguments }
+            });
+            let Some(resp) = handle_mcp_jsonrpc(&state, &actor, Role::Admin, read_only, req).await else {
+                eprintln!("fatal: unexpected empty response");
+                std::process::exit(1);
+            };
+            let is_err = resp.pointer("/result/isError").and_then(Value::as_bool).unwrap_or(false) || resp.get("error").is_some();
+            println!("{}", serde_json::to_string_pretty(&resp).unwrap_or_else(|_| "{}".to_string()));
+            if is_err {
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_rejects_secret_and_token_flags_and_parses_subcommands() {
+        for flag in ["--token=abc", "--SECRET", "--Api-Key=123", "--JWT", "--password=pw"] {
+            let bad = vec!["serve-stdio".to_string(), flag.to_string()];
+            assert!(parse_mcp_args(&bad).is_err(), "expected {flag} to be rejected");
+        }
+
+        let tools_cmd = vec!["cli".to_string(), "tools".to_string()];
+        assert_eq!(parse_mcp_args(&tools_cmd).unwrap(), McpCommand::CliTools);
+
+        let stdio = vec!["serve-stdio".to_string(), "--read-only".to_string(), "--actor".to_string(), "bot-1".to_string()];
+        assert_eq!(
+            parse_mcp_args(&stdio).unwrap(),
+            McpCommand::ServeStdio {
+                data_dir: PathBuf::from("./revcraft-studio-mcp-data"),
+                open_file: None,
+                actor: "bot-1".to_string(),
+                read_only: true,
+            }
+        );
+
+        let cli = vec![
+            "cli".to_string(),
+            "call".to_string(),
+            "revcraft_get_scene".to_string(),
+            "--json".to_string(),
+            "{\"limit\":5}".to_string(),
+        ];
+        assert!(matches!(parse_mcp_args(&cli).unwrap(), McpCommand::CliCall { ref tool_name, .. } if tool_name == "revcraft_get_scene"));
+    }
+
+    #[tokio::test]
+    async fn stdio_jsonrpc_roundtrip_and_read_only_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = build_studio_state(dir.path(), "mcp-test", None).unwrap();
+
+        let input = concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
+            "{not-valid-json\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_create_element\",\"arguments\":{\"category\":\"Wall\",\"x_m\":0,\"y_m\":0,\"z_m\":0,\"length_x_m\":3,\"width_y_m\":0.2,\"height_z_m\":3}}}\n"
+        );
+        let mut reader = BufReader::new(input.as_bytes());
+        let mut out = Vec::new();
+        run_stdio_loop(&state, "mcp-test", true, &mut reader, &mut out).await.unwrap();
+
+        let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        // Notification produces no output line, so exactly 4 responses (init, -32700 parse err, tools/list, read-only err).
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(lines[1]["error"]["code"], -32700);
+        assert_eq!(lines[2]["result"]["tools"].as_array().unwrap().len(), 16);
+        assert_eq!(lines[3]["result"]["isError"], true);
+        assert_eq!(lines[3]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
+    }
+
+    #[tokio::test]
+    async fn stdio_rejects_oversized_line_and_cli_call_executes_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = build_studio_state(dir.path(), "mcp-cli", None).unwrap();
+
+        let oversized = format!("{}\n", "a".repeat(MAX_STUDIO_BODY_BYTES + 16));
+        let mut reader = BufReader::new(oversized.as_bytes());
+        let mut out = Vec::new();
+        let err = run_stdio_loop(&state, "mcp-cli", false, &mut reader, &mut out).await.unwrap_err();
+        assert!(err.contains("exceeds"));
+
+        // Direct CLI call flow through handle_mcp_jsonrpc
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "revcraft_get_scene", "arguments": { "limit": 5 } }
+        });
+        let resp = handle_mcp_jsonrpc(&state, "mcp-cli", Role::Admin, false, req).await.unwrap();
+        assert_eq!(resp["result"]["isError"], false);
+        assert!(resp["result"]["structuredContent"]["returned"].as_u64().unwrap() >= 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_file_rejects_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("model.ifc");
+        std::fs::write(&real, b"ISO-10303-21;\nEND-ISO-10303-21;\n").unwrap();
+        let link = dir.path().join("link.ifc");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let err = open_regular_file_no_follow(&link).unwrap_err();
+        assert!(err.contains("symlink"));
+    }
+}

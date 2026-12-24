@@ -671,13 +671,23 @@ pub(crate) async fn sync_studio_clashes_to_bcf(
     Json(req): Json<SyncClashesBcfRequest>,
 ) -> Result<(StatusCode, Json<SyncClashesBcfResponse>), (StatusCode, String)> {
     let principal = require_studio_role(&state, &headers, Role::Reviewer)?;
+    let resp = sync_studio_clashes_to_bcf_inner(&state, &principal.user, req).await?;
+    let status = if resp.created_count > 0 { StatusCode::CREATED } else { StatusCode::OK };
+    Ok((status, Json(resp)))
+}
+
+pub(crate) async fn sync_studio_clashes_to_bcf_inner(
+    state: &StudioState,
+    actor: &str,
+    req: SyncClashesBcfRequest,
+) -> Result<SyncClashesBcfResponse, (StatusCode, String)> {
     let tolerance_m = validate_tolerance(req.tolerance_m)?;
     let disc_a = normalize_discipline_filter(req.discipline_a.as_deref())?;
     let disc_b = normalize_discipline_filter(req.discipline_b.as_deref())?;
     let include_hosted = req.include_hosted_openings.unwrap_or(false);
     let max_create = validate_max_create(req.max_create)?;
 
-    let initial_report = compute_clash_report_async(&state, tolerance_m, disc_a, disc_b, include_hosted).await?;
+    let initial_report = compute_clash_report_async(state, tolerance_m, disc_a, disc_b, include_hosted).await?;
     let total_detected = initial_report.total_clashes;
     let mut created_issue_ids = Vec::new();
     let mut skipped_existing_count = 0usize;
@@ -726,22 +736,17 @@ pub(crate) async fn sync_studio_clashes_to_bcf(
             element_ids: vec![format!("el-{}", item.element_a_id), format!("el-{}", item.element_b_id)],
             viewpoint: Some(viewpoint),
         };
-        let issue =
-            state.workshare.store.create_issue(&state.project_id, &principal.user, input, unix_now_s()).map_err(map_workshare_error)?;
+        let issue = state.workshare.store.create_issue(&state.project_id, actor, input, unix_now_s()).map_err(map_workshare_error)?;
         created_issue_ids.push(issue.id);
     }
 
     let created_count = created_issue_ids.len();
     if created_count > 0 {
-        state.emit_studio_event("clashes_synced", &principal.user, None, Some(format!("created:{created_count}")));
+        state.emit_studio_event("clashes_synced", actor, None, Some(format!("created:{created_count}")));
     }
 
-    let updated_report = compute_clash_report_async(&state, tolerance_m, disc_a, disc_b, include_hosted).await?;
-    let status = if created_count > 0 { StatusCode::CREATED } else { StatusCode::OK };
-    Ok((
-        status,
-        Json(SyncClashesBcfResponse { total_detected, created_count, skipped_existing_count, created_issue_ids, report: updated_report }),
-    ))
+    let updated_report = compute_clash_report_async(state, tolerance_m, disc_a, disc_b, include_hosted).await?;
+    Ok(SyncClashesBcfResponse { total_detected, created_count, skipped_existing_count, created_issue_ids, report: updated_report })
 }
 
 pub(crate) fn export_clash_csv(report: &StudioClashReport) -> String {

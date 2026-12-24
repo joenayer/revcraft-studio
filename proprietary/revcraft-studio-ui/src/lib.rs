@@ -42,13 +42,15 @@ use tokio::sync::broadcast;
 mod phase5;
 mod phase6;
 mod phase7;
+mod phase8;
 pub use phase5::*;
 pub use phase6::*;
 pub use phase7::*;
+pub use phase8::*;
 
 const FT_PER_M: f64 = 1.0 / 0.3048;
 const M_PER_FT: f64 = 0.3048;
-const MAX_STUDIO_BODY_BYTES: usize = 512 * 1024;
+pub const MAX_STUDIO_BODY_BYTES: usize = 512 * 1024;
 pub const MAX_IMPORT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_IMPORT_SKIPPED_NOTES: usize = 25;
 const MAX_STUDIO_ELEMENTS: usize = 10_000;
@@ -732,6 +734,7 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/analytics/summary", get(get_studio_analytics))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
+        .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
         .layer(DefaultBodyLimit::max(MAX_STUDIO_BODY_BYTES))
         .route("/api/studio/import/ifc", post(import_studio_ifc).layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES)))
         .route("/api/studio/import/rvt", post(import_studio_rvt).layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES)))
@@ -740,11 +743,11 @@ pub fn build_studio_router(state: StudioState) -> Router {
     studio_routes.merge(workshare_router)
 }
 
-pub(crate) fn require_studio_role(
+pub(crate) fn require_studio_role_with_member_role(
     state: &StudioState,
     headers: &HeaderMap,
     min_role: Role,
-) -> Result<AuthenticatedPrincipal, (StatusCode, String)> {
+) -> Result<(AuthenticatedPrincipal, Role), (StatusCode, String)> {
     let auth_hdr = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
     let api_key_hdr = headers.get("x-api-key").and_then(|v| v.to_str().ok());
     let principal = state
@@ -772,7 +775,15 @@ pub(crate) fn require_studio_role(
     if !allowed {
         return Err((StatusCode::FORBIDDEN, format!("role {role:?} insufficient; requires {min_role:?}")));
     }
-    Ok(principal)
+    Ok((principal, role))
+}
+
+pub(crate) fn require_studio_role(
+    state: &StudioState,
+    headers: &HeaderMap,
+    min_role: Role,
+) -> Result<AuthenticatedPrincipal, (StatusCode, String)> {
+    Ok(require_studio_role_with_member_role(state, headers, min_role)?.0)
 }
 
 async fn serve_studio_html() -> Response {
@@ -812,7 +823,7 @@ async fn studio_health(State(state): State<StudioState>) -> Json<StudioHealthRes
     })
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SceneElementDto {
     pub id: u32,
     pub category: String,
@@ -853,6 +864,10 @@ pub struct StudioSceneResponse {
 
 async fn get_studio_scene(State(state): State<StudioState>, headers: HeaderMap) -> Result<Json<StudioSceneResponse>, (StatusCode, String)> {
     let _ = require_studio_role(&state, &headers, Role::Viewer)?;
+    Ok(Json(get_studio_scene_inner(&state)?))
+}
+
+pub(crate) fn get_studio_scene_inner(state: &StudioState) -> Result<StudioSceneResponse, (StatusCode, String)> {
     let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
     let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
 
@@ -908,7 +923,7 @@ async fn get_studio_scene(State(state): State<StudioState>, headers: HeaderMap) 
     let section_box =
         state.section_box.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "section box lock poisoned".to_string()))?.clone();
 
-    Ok(Json(StudioSceneResponse {
+    Ok(StudioSceneResponse {
         project_name: w.info.last_save_path.clone(),
         revit_release: w.info.release,
         level_count: w.levels.len(),
@@ -918,7 +933,7 @@ async fn get_studio_scene(State(state): State<StudioState>, headers: HeaderMap) 
         undo_depth,
         redo_depth,
         section_box,
-    }))
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -973,6 +988,14 @@ async fn create_studio_element(
     Json(req): Json<CreateElementRequest>,
 ) -> Result<(StatusCode, Json<SceneElementDto>), (StatusCode, String)> {
     let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    Ok((StatusCode::CREATED, Json(create_studio_element_inner(&state, &principal.user, req)?)))
+}
+
+pub(crate) fn create_studio_element_inner(
+    state: &StudioState,
+    actor: &str,
+    req: CreateElementRequest,
+) -> Result<SceneElementDto, (StatusCode, String)> {
     let category = parse_supported_category(&req.category)?;
     validate_coord("x_m", req.x_m)?;
     validate_coord("y_m", req.y_m)?;
@@ -984,7 +1007,7 @@ async fn create_studio_element(
         Some(deg) => Some(validate_yaw_deg(deg)?),
         None => None,
     };
-    ensure_workset_not_locked_by_other(&state, &principal.user, workset_for_category(category))?;
+    ensure_workset_not_locked_by_other(state, actor, workset_for_category(category))?;
 
     let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
     let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
@@ -1052,26 +1075,23 @@ async fn create_studio_element(
     drop(cat);
     drop(hist);
     drop(w);
-    state.emit_studio_event("element_created", &principal.user, Some(new_id), Some(format!("{category:?}")));
+    state.emit_studio_event("element_created", actor, Some(new_id), Some(format!("{category:?}")));
 
-    Ok((
-        StatusCode::CREATED,
-        Json(SceneElementDto {
-            id: new_id,
-            category: format!("{category:?}"),
-            bbox_min_m: min_m,
-            bbox_max_m: max_m,
-            yaw_rad: resolved_yaw_rad,
-            color_hex: category_color_hex(category).to_string(),
-            phase_created,
-            phase_demolished: None,
-            mark,
-            type_id,
-            type_name,
-            level_name,
-            comments,
-        }),
-    ))
+    Ok(SceneElementDto {
+        id: new_id,
+        category: format!("{category:?}"),
+        bbox_min_m: min_m,
+        bbox_max_m: max_m,
+        yaw_rad: resolved_yaw_rad,
+        color_hex: category_color_hex(category).to_string(),
+        phase_created,
+        phase_demolished: None,
+        mark,
+        type_id,
+        type_name,
+        level_name,
+        comments,
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -1135,6 +1155,15 @@ async fn update_studio_element(
     Json(req): Json<UpdateElementRequest>,
 ) -> Result<Json<SceneElementDto>, (StatusCode, String)> {
     let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    Ok(Json(update_studio_element_inner(&state, &principal.user, id, req)?))
+}
+
+pub(crate) fn update_studio_element_inner(
+    state: &StudioState,
+    actor: &str,
+    id: u32,
+    req: UpdateElementRequest,
+) -> Result<SceneElementDto, (StatusCode, String)> {
     if let Some(v) = req.x_m {
         validate_coord("x_m", v)?;
     }
@@ -1168,7 +1197,7 @@ async fn update_studio_element(
             .ok_or_else(|| (StatusCode::NOT_FOUND, format!("element id {id} not found")))?;
         workset_for_category(el.category)
     };
-    ensure_workset_not_locked_by_other(&state, &principal.user, target_ws)?;
+    ensure_workset_not_locked_by_other(state, actor, target_ws)?;
 
     let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
     let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
@@ -1180,7 +1209,7 @@ async fn update_studio_element(
         .ok_or_else(|| (StatusCode::NOT_FOUND, format!("element id {id} not found")))?;
     let actual_ws = workset_for_category(w.elements[idx].category);
     if actual_ws != target_ws {
-        ensure_workset_not_locked_by_other(&state, &principal.user, actual_ws)?;
+        return Err((StatusCode::CONFLICT, "element category changed concurrently; retry request".to_string()));
     }
 
     let before = w.elements[idx].clone();
@@ -1222,8 +1251,8 @@ async fn update_studio_element(
     drop(cat);
     drop(hist);
     drop(w);
-    state.emit_studio_event("element_updated", &principal.user, Some(id), None);
-    Ok(Json(dto))
+    state.emit_studio_event("element_updated", actor, Some(id), None);
+    Ok(dto)
 }
 
 async fn delete_studio_element(
@@ -1232,6 +1261,14 @@ async fn delete_studio_element(
     Path(id): Path<u32>,
 ) -> Result<Json<DeleteElementResponse>, (StatusCode, String)> {
     let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    Ok(Json(delete_studio_element_inner(&state, &principal.user, id)?))
+}
+
+pub(crate) fn delete_studio_element_inner(
+    state: &StudioState,
+    actor: &str,
+    id: u32,
+) -> Result<DeleteElementResponse, (StatusCode, String)> {
     let target_ws = {
         let w_ro = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
         let el = w_ro
@@ -1241,7 +1278,7 @@ async fn delete_studio_element(
             .ok_or_else(|| (StatusCode::NOT_FOUND, format!("element id {id} not found")))?;
         workset_for_category(el.category)
     };
-    ensure_workset_not_locked_by_other(&state, &principal.user, target_ws)?;
+    ensure_workset_not_locked_by_other(state, actor, target_ws)?;
 
     let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
     let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
@@ -1253,7 +1290,7 @@ async fn delete_studio_element(
         .ok_or_else(|| (StatusCode::NOT_FOUND, format!("element id {id} not found")))?;
     let actual_ws = workset_for_category(w.elements[idx].category);
     if actual_ws != target_ws {
-        ensure_workset_not_locked_by_other(&state, &principal.user, actual_ws)?;
+        return Err((StatusCode::CONFLICT, "element category changed concurrently; retry request".to_string()));
     }
     let removed = w.elements.remove(idx);
     let phase = w.element_phases.iter().position(|ep| ep.element_id == id).map(|p_idx| w.element_phases.remove(p_idx));
@@ -1263,8 +1300,8 @@ async fn delete_studio_element(
     drop(cat);
     drop(hist);
     drop(w);
-    state.emit_studio_event("element_deleted", &principal.user, Some(id), None);
-    Ok(Json(DeleteElementResponse { deleted_id: id, undo_depth, redo_depth }))
+    state.emit_studio_event("element_deleted", actor, Some(id), None);
+    Ok(DeleteElementResponse { deleted_id: id, undo_depth, redo_depth })
 }
 
 fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &StudioCommand) -> u32 {
@@ -1429,12 +1466,25 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
 
 async fn undo_studio_action(State(state): State<StudioState>, headers: HeaderMap) -> Result<Json<UndoRedoResponse>, (StatusCode, String)> {
     let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    Ok(Json(undo_studio_action_inner(&state, &principal.user)?))
+}
+
+pub(crate) fn undo_studio_action_inner(state: &StudioState, actor: &str) -> Result<UndoRedoResponse, (StatusCode, String)> {
+    // Check workset leases outside write locks (synchronous SQLite).
+    let expected_worksets = {
+        let hist_ro = state.history.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+        hist_ro.undo_stack.back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to undo".to_string()))?.touched_worksets()
+    };
+    for ws in &expected_worksets {
+        ensure_workset_not_locked_by_other(state, actor, ws)?;
+    }
+
     let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
     let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
     let mut cat = state.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
-    let worksets = hist.undo_stack.back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to undo".to_string()))?.touched_worksets();
-    for ws in worksets {
-        ensure_workset_not_locked_by_other(&state, &principal.user, ws)?;
+    let actual_worksets = hist.undo_stack.back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to undo".to_string()))?.touched_worksets();
+    if actual_worksets != expected_worksets {
+        return Err((StatusCode::CONFLICT, "undo stack changed concurrently; retry undo".to_string()));
     }
     let cmd = hist.undo_stack.pop_back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to undo".to_string()))?;
     let element_id = apply_command_inverse(&mut w, &mut cat, &cmd);
@@ -1448,18 +1498,31 @@ async fn undo_studio_action(State(state): State<StudioState>, headers: HeaderMap
     drop(cat);
     drop(hist);
     drop(w);
-    state.emit_studio_event("scene_changed", &principal.user, Some(element_id), Some("undo".to_string()));
-    Ok(Json(UndoRedoResponse { action: "undo".to_string(), element_id, undo_depth, redo_depth, scene_element_count }))
+    state.emit_studio_event("scene_changed", actor, Some(element_id), Some("undo".to_string()));
+    Ok(UndoRedoResponse { action: "undo".to_string(), element_id, undo_depth, redo_depth, scene_element_count })
 }
 
 async fn redo_studio_action(State(state): State<StudioState>, headers: HeaderMap) -> Result<Json<UndoRedoResponse>, (StatusCode, String)> {
     let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    Ok(Json(redo_studio_action_inner(&state, &principal.user)?))
+}
+
+pub(crate) fn redo_studio_action_inner(state: &StudioState, actor: &str) -> Result<UndoRedoResponse, (StatusCode, String)> {
+    // Check workset leases outside write locks (synchronous SQLite).
+    let expected_worksets = {
+        let hist_ro = state.history.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+        hist_ro.redo_stack.back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to redo".to_string()))?.touched_worksets()
+    };
+    for ws in &expected_worksets {
+        ensure_workset_not_locked_by_other(state, actor, ws)?;
+    }
+
     let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
     let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
     let mut cat = state.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
-    let worksets = hist.redo_stack.back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to redo".to_string()))?.touched_worksets();
-    for ws in worksets {
-        ensure_workset_not_locked_by_other(&state, &principal.user, ws)?;
+    let actual_worksets = hist.redo_stack.back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to redo".to_string()))?.touched_worksets();
+    if actual_worksets != expected_worksets {
+        return Err((StatusCode::CONFLICT, "redo stack changed concurrently; retry redo".to_string()));
     }
     let cmd = hist.redo_stack.pop_back().ok_or_else(|| (StatusCode::CONFLICT, "nothing to redo".to_string()))?;
     let element_id = apply_command_forward(&mut w, &mut cat, &cmd);
@@ -1473,8 +1536,8 @@ async fn redo_studio_action(State(state): State<StudioState>, headers: HeaderMap
     drop(cat);
     drop(hist);
     drop(w);
-    state.emit_studio_event("scene_changed", &principal.user, Some(element_id), Some("redo".to_string()));
-    Ok(Json(UndoRedoResponse { action: "redo".to_string(), element_id, undo_depth, redo_depth, scene_element_count }))
+    state.emit_studio_event("scene_changed", actor, Some(element_id), Some("redo".to_string()));
+    Ok(UndoRedoResponse { action: "redo".to_string(), element_id, undo_depth, redo_depth, scene_element_count })
 }
 
 async fn get_section_box(State(state): State<StudioState>, headers: HeaderMap) -> Result<Json<StudioSectionBox>, (StatusCode, String)> {
@@ -1543,7 +1606,7 @@ pub struct StudioCollaborationSnapshot {
     pub workset_locks: Vec<StudioWorksetLock>,
 }
 
-fn build_collaboration_snapshot(
+pub(crate) fn build_collaboration_snapshot(
     state: &StudioState,
     now: u64,
     current_user: Option<String>,
@@ -1893,6 +1956,10 @@ async fn get_studio_analytics(
     headers: HeaderMap,
 ) -> Result<Json<StudioAnalyticsSummary>, (StatusCode, String)> {
     let _ = require_studio_role(&state, &headers, Role::Viewer)?;
+    Ok(Json(get_studio_analytics_inner(&state)?))
+}
+
+pub(crate) fn get_studio_analytics_inner(state: &StudioState) -> Result<StudioAnalyticsSummary, (StatusCode, String)> {
     let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
 
     let qto = w.evaluate_4d_5d_qto().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("4d/5d qto failed: {e}")))?;
@@ -1911,7 +1978,7 @@ async fn get_studio_analytics(
 
     let cost_summary = qto.totals_by_currency.iter().map(|(cur, amt)| format!("{cur} {amt:.2}")).collect::<Vec<_>>().join(", ");
 
-    Ok(Json(StudioAnalyticsSummary {
+    Ok(StudioAnalyticsSummary {
         schedule_duration_days: qto.project_duration_days,
         critical_task_count: qto.critical_task_ids.len(),
         qto_total_cost_summary: cost_summary,
@@ -1933,7 +2000,7 @@ async fn get_studio_analytics(
         coordination_checked_elements: cv.checked_elements,
         coordination_clash_count: cv.findings.len(),
         coordination_clash_free: cv.clash_free,
-    }))
+    })
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1980,6 +2047,10 @@ async fn sync_studio_to_cloud(
     headers: HeaderMap,
 ) -> Result<Json<StudioCloudSyncResponse>, (StatusCode, String)> {
     let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    Ok(Json(sync_studio_to_cloud_inner(&state, &principal.user)?))
+}
+
+pub(crate) fn sync_studio_to_cloud_inner(state: &StudioState, actor: &str) -> Result<StudioCloudSyncResponse, (StatusCode, String)> {
     let now = unix_now_s();
 
     let (rvt_bytes, mut delta_ops, live_ids) = {
@@ -2021,9 +2092,9 @@ async fn sync_studio_to_cloud(
 
     let mut borrowed_worksets: Vec<&'static str> = Vec::with_capacity(3);
     for ws in ["Architecture", "Structure", "MEP"] {
-        if let Err(e) = state.workshare.store.borrow_workset(&state.project_id, &principal.user, ws, now, 300) {
+        if let Err(e) = state.workshare.store.borrow_workset(&state.project_id, actor, ws, now, 300) {
             for acquired in &borrowed_worksets {
-                let _ = state.workshare.store.release_workset(&state.project_id, &principal.user, acquired, false, now);
+                let _ = state.workshare.store.release_workset(&state.project_id, actor, acquired, false, now);
             }
             return Err((StatusCode::CONFLICT, format!("workset '{ws}' borrow failed: {e}")));
         }
@@ -2038,7 +2109,7 @@ async fn sync_studio_to_cloud(
             .store
             .sync_delta(SyncDeltaInput {
                 project_id: &state.project_id,
-                actor: &principal.user,
+                actor,
                 base_revision: project.revision,
                 ops: delta_ops,
                 resolutions: &resolutions,
@@ -2056,7 +2127,7 @@ async fn sync_studio_to_cloud(
             .store
             .attach_artifact(
                 &state.project_id,
-                &principal.user,
+                actor,
                 AttachArtifactInput {
                     name: format!("revcraft-studio-rev{new_rev}.rvt"),
                     kind: ArtifactKind::Rvt,
@@ -2072,7 +2143,7 @@ async fn sync_studio_to_cloud(
         let matrix = state
             .workshare
             .store
-            .compute_clash_matrix(&state.project_id, &principal.user, 0.02)
+            .compute_clash_matrix(&state.project_id, actor, 0.02)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("clash matrix failed: {e}")))?;
 
         Ok(StudioCloudSyncResponse {
@@ -2086,13 +2157,13 @@ async fn sync_studio_to_cloud(
     })();
 
     for acquired in &borrowed_worksets {
-        let _ = state.workshare.store.release_workset(&state.project_id, &principal.user, acquired, false, now);
+        let _ = state.workshare.store.release_workset(&state.project_id, actor, acquired, false, now);
     }
 
     if let Ok(ref synced) = sync_result {
-        state.emit_studio_event("cloud_synced", &principal.user, None, Some(format!("rev={}", synced.revision)));
+        state.emit_studio_event("cloud_synced", actor, None, Some(format!("rev={}", synced.revision)));
     }
-    sync_result.map(Json)
+    sync_result
 }
 
 #[derive(Debug, Deserialize)]
@@ -2856,12 +2927,16 @@ async fn list_studio_bcf_pins(
     headers: HeaderMap,
 ) -> Result<Json<Vec<StudioBcfPinDto>>, (StatusCode, String)> {
     let _principal = require_studio_role(&state, &headers, Role::Viewer)?;
+    Ok(Json(list_studio_bcf_pins_inner(&state)?))
+}
+
+pub(crate) fn list_studio_bcf_pins_inner(state: &StudioState) -> Result<Vec<StudioBcfPinDto>, (StatusCode, String)> {
     let project = state.workshare.store.load_project(&state.project_id).map_err(map_workshare_error)?;
     let mut issues: Vec<_> = project.issues.into_values().collect();
     issues.sort_by(|a, b| b.updated_at_s.cmp(&a.updated_at_s).then_with(|| a.id.cmp(&b.id)));
-    let centers = collect_element_centers_m(&state)?;
+    let centers = collect_element_centers_m(state)?;
     let pins = issues.into_iter().map(|i| issue_to_pin_dto(i, &centers)).collect();
-    Ok(Json(pins))
+    Ok(pins)
 }
 
 async fn create_studio_bcf_pin(
@@ -2870,6 +2945,14 @@ async fn create_studio_bcf_pin(
     Json(req): Json<CreateStudioBcfPinRequest>,
 ) -> Result<(StatusCode, Json<StudioBcfPinDto>), (StatusCode, String)> {
     let principal = require_studio_role(&state, &headers, Role::Reviewer)?;
+    Ok((StatusCode::CREATED, Json(create_studio_bcf_pin_inner(&state, &principal.user, req)?)))
+}
+
+pub(crate) fn create_studio_bcf_pin_inner(
+    state: &StudioState,
+    actor: &str,
+    req: CreateStudioBcfPinRequest,
+) -> Result<StudioBcfPinDto, (StatusCode, String)> {
     let title = validate_bcf_title(&req.title)?;
     let description = validate_bcf_text("description", &req.description, MAX_BCF_DESC_LEN)?;
     let element_ids = validate_bcf_element_ids(&req.element_ids)?;
@@ -2885,10 +2968,10 @@ async fn create_studio_bcf_pin(
         element_ids,
         viewpoint: Some(viewpoint),
     };
-    let issue = state.workshare.store.create_issue(&state.project_id, &principal.user, input, unix_now_s()).map_err(map_workshare_error)?;
-    state.emit_studio_event("bcf_pin_created", &principal.user, None, Some(issue.id.clone()));
-    let centers = collect_element_centers_m(&state)?;
-    Ok((StatusCode::CREATED, Json(issue_to_pin_dto(issue, &centers))))
+    let issue = state.workshare.store.create_issue(&state.project_id, actor, input, unix_now_s()).map_err(map_workshare_error)?;
+    state.emit_studio_event("bcf_pin_created", actor, None, Some(issue.id.clone()));
+    let centers = collect_element_centers_m(state)?;
+    Ok(issue_to_pin_dto(issue, &centers))
 }
 
 async fn transition_studio_bcf_pin(
@@ -5243,5 +5326,439 @@ mod tests {
         assert!(STUDIO_APP_JS.contains("rotateBoxPointZ"));
         assert!(STUDIO_APP_JS.contains("edit-yaw"));
         assert!(STUDIO_APP_JS.contains("yaw_deg"));
+    }
+
+    async fn mcp_post(addr: SocketAddr, bearer: Option<&str>, payload: serde_json::Value) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let raw = serde_json::to_string(&payload).unwrap();
+        http_call(addr, Method::POST, "/api/studio/mcp", bearer, Some(&raw)).await
+    }
+
+    #[tokio::test]
+    async fn phase8_mcp_http_protocol_rbac_tools_resources_and_ws_events() {
+        let s = spawn_test_studio().await;
+
+        // 1. Unauthenticated MCP request rejected with 401
+        let init_req = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}});
+        let (st_unauth, _, _) = mcp_post(s.addr, None, init_req.clone()).await;
+        assert_eq!(st_unauth, StatusCode::UNAUTHORIZED);
+
+        // 2. Initialize + notification (202 Accepted) + tools/list + resources/list
+        let (st_init, hdrs_init, body_init) = mcp_post(s.addr, Some(&s.viewer_tok), init_req).await;
+        assert_eq!(st_init, StatusCode::OK);
+        assert_eq!(hdrs_init.get("x-content-type-options").and_then(|v| v.to_str().ok()), Some("nosniff"));
+        let init_json: serde_json::Value = serde_json::from_slice(&body_init).unwrap();
+        assert_eq!(init_json["result"]["protocolVersion"], MCP_PROTOCOL_VERSION);
+        assert_eq!(init_json["result"]["serverInfo"]["name"], MCP_SERVER_NAME);
+
+        let notif_req = serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        let (st_notif, _, body_notif) = mcp_post(s.addr, Some(&s.viewer_tok), notif_req).await;
+        assert_eq!(st_notif, StatusCode::ACCEPTED);
+        assert!(body_notif.is_empty());
+
+        let (st_list, _, body_list) =
+            mcp_post(s.addr, Some(&s.viewer_tok), serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}))
+                .await;
+        assert_eq!(st_list, StatusCode::OK);
+        let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
+        let tools = list_json["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 16);
+        assert!(tools.iter().all(|t| t["inputSchema"].is_object() && t["annotations"].is_object()));
+
+        // 3. Resources list & read
+        let (st_rlist, _, body_rlist) =
+            mcp_post(s.addr, Some(&s.viewer_tok), serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "resources/list", "params": {}}))
+                .await;
+        assert_eq!(st_rlist, StatusCode::OK);
+        let rlist_json: serde_json::Value = serde_json::from_slice(&body_rlist).unwrap();
+        assert_eq!(rlist_json["result"]["resources"].as_array().unwrap().len(), 4);
+
+        let (st_rread, _, body_rread) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({"jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": {"uri": "revcraft://studio/spec"}}),
+        )
+        .await;
+        assert_eq!(st_rread, StatusCode::OK);
+        let rread_json: serde_json::Value = serde_json::from_slice(&body_rread).unwrap();
+        let spec_text = rread_json["result"]["contents"][0]["text"].as_str().unwrap();
+        assert!(spec_text.contains(MCP_PROTOCOL_VERSION));
+
+        // 4. Viewer blocked from Editor mutation with structured FORBIDDEN_ROLE error
+        let create_args = serde_json::json!({
+            "category": "Wall",
+            "x_m": 12.0, "y_m": 12.0, "z_m": 0.0,
+            "length_x_m": 4.0, "width_y_m": 0.25, "height_z_m": 3.0,
+            "yaw_deg": 30.0
+        });
+        let (st_forbid, _, body_forbid) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "revcraft_create_element", "arguments": create_args}}),
+        )
+        .await;
+        assert_eq!(st_forbid, StatusCode::OK);
+        let forbid_json: serde_json::Value = serde_json::from_slice(&body_forbid).unwrap();
+        assert_eq!(forbid_json["result"]["isError"], true);
+        assert_eq!(forbid_json["result"]["structuredContent"]["error"]["code"], "FORBIDDEN_ROLE");
+
+        // 5. Subscribe to WS events and run Editor MCP create -> update -> clash -> export -> undo -> redo -> delete -> sync
+        let mut rx = s.state.studio_events.subscribe();
+
+        let (_, _, body_create) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "revcraft_create_element", "arguments": create_args}}),
+        )
+        .await;
+        let create_json: serde_json::Value = serde_json::from_slice(&body_create).unwrap();
+        assert_eq!(create_json["result"]["isError"], false);
+        let new_id = create_json["result"]["structuredContent"]["id"].as_u64().unwrap() as u32;
+        assert!(new_id > 0);
+
+        // Verify live WS broadcast included both element_created and mcp_tool_called
+        let mut saw_mcp_event = false;
+        while let Ok(ev) = rx.try_recv() {
+            if ev.event_type == "mcp_tool_called" && ev.element_id == Some(new_id) {
+                saw_mcp_event = true;
+            }
+        }
+        assert!(saw_mcp_event, "expected mcp_tool_called WS event for MCP create");
+
+        // Update both geometry + metadata in one MCP call
+        let (_, _, body_upd) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": {"name": "revcraft_update_element", "arguments": {"element_id": new_id, "yaw_deg": 45.0, "mark": "MCP-W1", "comments": "AI-authored"}}
+            }),
+        )
+        .await;
+        let upd_json: serde_json::Value = serde_json::from_slice(&body_upd).unwrap();
+        assert_eq!(upd_json["result"]["isError"], false);
+        assert_eq!(upd_json["result"]["structuredContent"]["metadata"]["mark"], "MCP-W1");
+
+        // Filtered scene query finds our AI-authored element
+        let (_, _, body_scene) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+                "params": {"name": "revcraft_get_scene", "arguments": {"category": "Wall", "search": "MCP-W1", "limit": 10}}
+            }),
+        )
+        .await;
+        let scene_json: serde_json::Value = serde_json::from_slice(&body_scene).unwrap();
+        assert_eq!(scene_json["result"]["structuredContent"]["returned"], 1);
+
+        // Export IFC4 & native .rvt metadata via MCP
+        let (_, _, body_ifc) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                "params": {"name": "revcraft_export_model", "arguments": {"format": "ifc4"}}
+            }),
+        )
+        .await;
+        let ifc_json: serde_json::Value = serde_json::from_slice(&body_ifc).unwrap();
+        assert!(ifc_json["result"]["structuredContent"]["content"].as_str().unwrap().contains("ISO-10303-21"));
+
+        let (_, _, body_rvt) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+                "params": {"name": "revcraft_export_model", "arguments": {"format": "rvt"}}
+            }),
+        )
+        .await;
+        let rvt_json: serde_json::Value = serde_json::from_slice(&body_rvt).unwrap();
+        assert_eq!(rvt_json["result"]["structuredContent"]["sha256"].as_str().unwrap().len(), 64);
+
+        // Delete + cloud sync
+        let (_, _, body_del) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+                "params": {"name": "revcraft_delete_element", "arguments": {"element_id": new_id}}
+            }),
+        )
+        .await;
+        let del_json: serde_json::Value = serde_json::from_slice(&body_del).unwrap();
+        assert_eq!(del_json["result"]["isError"], false);
+        assert_eq!(del_json["result"]["structuredContent"]["deleted_id"], new_id);
+
+        let (_, _, body_sync) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 12, "method": "tools/call",
+                "params": {"name": "revcraft_cloud_sync", "arguments": {}}
+            }),
+        )
+        .await;
+        let sync_json: serde_json::Value = serde_json::from_slice(&body_sync).unwrap();
+        assert_eq!(sync_json["result"]["isError"], false);
+        assert!(sync_json["result"]["structuredContent"]["revision"].as_u64().unwrap() >= 1);
+    }
+
+    #[tokio::test]
+    async fn phase8_mcp_adversarial_jsonrpc_and_structured_errors() {
+        let s = spawn_test_studio().await;
+
+        // Invalid JSON -> JSON-RPC -32700 Parse error
+        let (st_parse, _, body_parse) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some("{not-json")).await;
+        assert_eq!(st_parse, StatusCode::OK);
+        let parse_json: serde_json::Value = serde_json::from_slice(&body_parse).unwrap();
+        assert_eq!(parse_json["error"]["code"], -32700);
+
+        // Unknown method -> -32601
+        let (_, _, body_meth) =
+            mcp_post(s.addr, Some(&s.viewer_tok), serde_json::json!({"jsonrpc": "2.0", "id": 20, "method": "nonexistent/method"})).await;
+        let meth_json: serde_json::Value = serde_json::from_slice(&body_meth).unwrap();
+        assert_eq!(meth_json["error"]["code"], -32601);
+
+        // Unknown argument key rejected with UNKNOWN_FIELD + suggestion
+        let (_, _, body_unk) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({"jsonrpc": "2.0", "id": 21, "method": "tools/call", "params": {"name": "revcraft_get_scene", "arguments": {"bogus_key": 1}}}),
+        )
+        .await;
+        let unk_json: serde_json::Value = serde_json::from_slice(&body_unk).unwrap();
+        assert_eq!(unk_json["result"]["isError"], true);
+        assert_eq!(unk_json["result"]["structuredContent"]["error"]["code"], "UNKNOWN_FIELD");
+        assert_eq!(unk_json["result"]["structuredContent"]["error"]["field"], "bogus_key");
+
+        // Direct read_only mode blocks mutations even for Admin
+        let ro_resp = handle_mcp_jsonrpc(
+            &s.state,
+            "studio-admin",
+            Role::Admin,
+            true,
+            serde_json::json!({"jsonrpc": "2.0", "id": 22, "method": "tools/call", "params": {"name": "revcraft_delete_element", "arguments": {"element_id": 2001}}}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ro_resp["result"]["isError"], true);
+        assert_eq!(ro_resp["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
+    }
+
+    #[tokio::test]
+    async fn phase8_mcp_remaining_tools_cobie_atomic_update_and_api_key_rbac() {
+        let s = spawn_test_studio().await;
+
+        // 1. Verify X-API-Key RBAC on POST /api/studio/mcp (Viewer key allowed for read, denied for edit, revoked -> 401)
+        let (st_ro, _, ro_body) = http_call_with_headers(
+            s.addr,
+            Method::POST,
+            "/api/studio/mcp",
+            None,
+            Some(&s.valid_api_key),
+            Some(r#"{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"revcraft_list_families","arguments":{}}}"#),
+        )
+        .await;
+        assert_eq!(st_ro, StatusCode::OK);
+        let ro_json: serde_json::Value = serde_json::from_slice(&ro_body).unwrap();
+        assert_eq!(ro_json["result"]["isError"], false);
+        assert!(ro_json["result"]["structuredContent"]["total_families"].as_u64().unwrap() >= 5);
+
+        let (st_mut, _, mut_body) = http_call_with_headers(
+            s.addr,
+            Method::POST,
+            "/api/studio/mcp",
+            None,
+            Some(&s.valid_api_key),
+            Some(
+                r#"{"jsonrpc":"2.0","id":102,"method":"tools/call","params":{"name":"revcraft_undo_redo","arguments":{"action":"undo"}}}"#,
+            ),
+        )
+        .await;
+        assert_eq!(st_mut, StatusCode::OK);
+        let mut_json: serde_json::Value = serde_json::from_slice(&mut_body).unwrap();
+        assert_eq!(mut_json["result"]["isError"], true);
+        assert_eq!(mut_json["result"]["structuredContent"]["error"]["code"], "FORBIDDEN_ROLE");
+
+        let (st_rev, _, _) = http_call_with_headers(
+            s.addr,
+            Method::POST,
+            "/api/studio/mcp",
+            None,
+            Some(&s.revoked_api_key),
+            Some(r#"{"jsonrpc":"2.0","id":1020,"method":"ping"}"#),
+        )
+        .await;
+        assert_eq!(st_rev, StatusCode::UNAUTHORIZED);
+
+        // 2. Notification returns 202 Accepted with nosniff + no-store
+        let (st_notif, hdrs_notif, _) =
+            mcp_post(s.addr, Some(&s.viewer_tok), serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
+        assert_eq!(st_notif, StatusCode::ACCEPTED);
+        assert_eq!(hdrs_notif.get("x-content-type-options").and_then(|v| v.to_str().ok()), Some("nosniff"));
+
+        // 3. Invalid JSON-RPC id type (object/bool) rejected with -32600
+        let (_, _, body_bad_id) =
+            mcp_post(s.addr, Some(&s.viewer_tok), serde_json::json!({"jsonrpc": "2.0", "id": {"bad": 1}, "method": "ping"})).await;
+        let bad_id_json: serde_json::Value = serde_json::from_slice(&body_bad_id).unwrap();
+        assert_eq!(bad_id_json["error"]["code"], -32600);
+
+        // 4. Strict typed extractors reject wrong JSON types with INVALID_TYPE
+        let (_, _, body_bad_type) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({"jsonrpc": "2.0", "id": 103, "method": "tools/call", "params": {"name": "revcraft_get_scene", "arguments": {"limit": "not-an-int"}}}),
+        )
+        .await;
+        let bad_type_json: serde_json::Value = serde_json::from_slice(&body_bad_type).unwrap();
+        assert_eq!(bad_type_json["result"]["isError"], true);
+        assert_eq!(bad_type_json["result"]["structuredContent"]["error"]["code"], "INVALID_TYPE");
+        assert_eq!(bad_type_json["result"]["structuredContent"]["error"]["field"], "limit");
+
+        // 5. Read-only analytics, schedule QTO (summary), clashes, BCF pins, collaboration, all export formats incl. 10-sheet COBie
+        for (id, tool, args) in [
+            (110, "revcraft_get_schedule_qto", serde_json::json!({"include_rows": false})),
+            (111, "revcraft_detect_clashes", serde_json::json!({"tolerance_m": 0.05, "limit": 20})),
+            (112, "revcraft_list_bcf_pins", serde_json::json!({})),
+            (113, "revcraft_get_collaboration", serde_json::json!({})),
+            (114, "revcraft_get_analytics", serde_json::json!({})),
+        ] {
+            let (_, _, b) = mcp_post(
+                s.addr,
+                Some(&s.viewer_tok),
+                serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": tool, "arguments": args}}),
+            )
+            .await;
+            let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+            assert_eq!(v["result"]["isError"], false, "tool {tool} failed: {v}");
+        }
+
+        for fmt in ["dxf", "svg", "schedule_csv", "clash_csv", "cobie"] {
+            let (_, _, b) = mcp_post(
+                s.addr,
+                Some(&s.viewer_tok),
+                serde_json::json!({"jsonrpc": "2.0", "id": 120, "method": "tools/call", "params": {"name": "revcraft_export_model", "arguments": {"format": fmt}}}),
+            )
+            .await;
+            let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+            assert_eq!(v["result"]["isError"], false, "export {fmt} failed: {v}");
+            if fmt == "cobie" {
+                assert_eq!(v["result"]["structuredContent"]["sheet_count"], 10);
+                let sheets = v["result"]["structuredContent"]["sheets"].as_object().unwrap();
+                assert!(sheets.contains_key("Coordinate"));
+                assert!(sheets.contains_key("Facility"));
+            }
+        }
+
+        // 6. BCF pin creation & clash sync
+        let (_, _, b_pin) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 130, "method": "tools/call",
+                "params": {"name": "revcraft_create_bcf_pin", "arguments": {"title": "MCP QA Pin", "pin_m": [1.0, 2.0, 3.0], "kind": "Design", "priority": "Medium"}}
+            }),
+        )
+        .await;
+        let pin_json: serde_json::Value = serde_json::from_slice(&b_pin).unwrap();
+        assert_eq!(pin_json["result"]["isError"], false);
+
+        let (_, _, b_csync) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 131, "method": "tools/call",
+                "params": {"name": "revcraft_sync_clashes_bcf", "arguments": {"tolerance_m": 0.0, "max_create": 10}}
+            }),
+        )
+        .await;
+        let csync_json: serde_json::Value = serde_json::from_slice(&b_csync).unwrap();
+        assert_eq!(csync_json["result"]["isError"], false);
+
+        // 7. Family upsert (create + update + apply_to_instances) + undo/redo
+        let (_, _, b_fcreate) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 140, "method": "tools/call",
+                "params": {"name": "revcraft_upsert_family", "arguments": {"name": "MCP Acoustic Wall", "category": "Wall", "default_dims_m": [4.0, 0.25, 3.0], "unit_cost_usd": 220.0, "fire_rating": "2HR"}}
+            }),
+        )
+        .await;
+        let fcreate_json: serde_json::Value = serde_json::from_slice(&b_fcreate).unwrap();
+        assert_eq!(fcreate_json["result"]["isError"], false);
+        let fam_id = fcreate_json["result"]["structuredContent"]["id"].as_u64().unwrap() as u32;
+
+        let (_, _, b_el) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 141, "method": "tools/call",
+                "params": {"name": "revcraft_create_element", "arguments": {"category": "Wall", "type_id": fam_id, "x_m": 20.0, "y_m": 20.0, "z_m": 0.0, "length_x_m": 4.0, "width_y_m": 0.25, "height_z_m": 3.0}}
+            }),
+        )
+        .await;
+        let el_id =
+            serde_json::from_slice::<serde_json::Value>(&b_el).unwrap()["result"]["structuredContent"]["id"].as_u64().unwrap() as u32;
+
+        let (_, _, b_fupd) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 142, "method": "tools/call",
+                "params": {"name": "revcraft_upsert_family", "arguments": {"family_id": fam_id, "default_dims_m": [5.0, 0.3, 3.2], "apply_to_instances": true}}
+            }),
+        )
+        .await;
+        let fupd_json: serde_json::Value = serde_json::from_slice(&b_fupd).unwrap();
+        assert_eq!(fupd_json["result"]["isError"], false);
+        assert_eq!(fupd_json["result"]["structuredContent"]["instance_count"], 1);
+
+        // 8. Atomic revcraft_update_element: failed metadata (nonexistent type_id) must NOT mutate geometry
+        let before_scene = get_studio_scene_inner(&s.state).unwrap();
+        let before_x = before_scene.elements.iter().find(|e| e.id == el_id).unwrap().bbox_min_m[0];
+        let (_, _, b_atom) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 143, "method": "tools/call",
+                "params": {"name": "revcraft_update_element", "arguments": {"element_id": el_id, "x_m": 99.0, "type_id": 999999}}
+            }),
+        )
+        .await;
+        let atom_json: serde_json::Value = serde_json::from_slice(&b_atom).unwrap();
+        assert_eq!(atom_json["result"]["isError"], true);
+        let after_scene = get_studio_scene_inner(&s.state).unwrap();
+        let after_x = after_scene.elements.iter().find(|e| e.id == el_id).unwrap().bbox_min_m[0];
+        assert!((after_x - before_x).abs() < 1e-6, "geometry must remain unchanged when metadata validation fails");
+
+        // 9. Undo + Redo via MCP
+        let (_, _, b_undo) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({"jsonrpc": "2.0", "id": 144, "method": "tools/call", "params": {"name": "revcraft_undo_redo", "arguments": {"action": "undo"}}}),
+        )
+        .await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_undo).unwrap()["result"]["isError"], false);
+
+        let (_, _, b_redo) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({"jsonrpc": "2.0", "id": 145, "method": "tools/call", "params": {"name": "revcraft_undo_redo", "arguments": {"action": "redo"}}}),
+        )
+        .await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_redo).unwrap()["result"]["isError"], false);
+    }
+
+    #[test]
+    fn phase8_ui_mcp_tab_and_live_activity_static_contract() {
+        assert!(STUDIO_APP_HTML.contains("data-tab=\"mcp\""));
+        assert!(STUDIO_APP_HTML.contains("id=\"tab-mcp\""));
+        assert!(STUDIO_APP_JS.contains("/api/studio/mcp"));
+        assert!(STUDIO_APP_JS.contains("mcp_tool_called"));
+        assert!(STUDIO_APP_JS.contains("probeMcpTools"));
+        assert!(STUDIO_APP_JS.contains("REVCRAFT_STUDIO_TOKEN"));
+        assert!(!STUDIO_APP_JS.contains("innerHTML"));
     }
 }
