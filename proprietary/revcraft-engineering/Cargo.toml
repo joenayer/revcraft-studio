@@ -1,0 +1,13 @@
+[package]
+name = "revcraft-engineering"
+version = "0.1.0"
+edition = "2024"
+license = "LicenseRef-Proprietary"
+description = "Clean-room pure-Rust engineering analysis solvers (3D FEA, SAF .xlsx, EC2/ACI 318, BS 8666 BBS, ISO 13790 BEM + NYCECC 2020 + BRE daylight, Todini-Pilati hydraulics, ASHRAE Ch.21 HVAC, Scan-to-BIM) unified with RevCraft Studio."
+
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+revcraft-rvt-writer = { path = "../revcraft-rvt-writer" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"

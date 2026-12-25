@@ -2927,6 +2927,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "revcraft-engineering"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "revcraft-rvt-writer",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "revcraft-rvt-writer"
 version = "0.1.0"
 dependencies = [
