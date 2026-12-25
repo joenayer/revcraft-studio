@@ -732,6 +732,7 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/export/svg", get(export_studio_svg))
         .route("/api/studio/export/cobie", get(export_studio_cobie))
         .route("/api/studio/analytics/summary", get(get_studio_analytics))
+        .route("/api/studio/engineering/summary", get(get_studio_engineering_summary))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -2001,6 +2002,139 @@ pub(crate) fn get_studio_analytics_inner(state: &StudioState) -> Result<StudioAn
         coordination_clash_count: cv.findings.len(),
         coordination_clash_free: cv.clash_free,
     })
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StudioEngineeringQuery {
+    pub design_code: Option<String>,
+    pub support_type: Option<String>,
+    pub structural_walls: Option<bool>,
+    pub default_wall_assembly: Option<String>,
+    pub saf_snap_tol_m: Option<f64>,
+    pub fea_beam_udl_kn_m: Option<f64>,
+    pub fea_slab_pressure_kpa: Option<f64>,
+    pub mep_supply_head_m: Option<f64>,
+    pub qto_cci: Option<f64>,
+    pub generate_saf_xlsx: Option<bool>,
+}
+
+fn truncate_err_val(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let mut out: String = trimmed.chars().take(32).collect();
+    if trimmed.chars().count() > 32 {
+        out.push_str("...");
+    }
+    out
+}
+
+pub(crate) fn build_engineering_suite_options(
+    q: &StudioEngineeringQuery,
+) -> Result<revcraft_engineering::EngineeringSuiteOptions, (StatusCode, String)> {
+    let mut opts = revcraft_engineering::EngineeringSuiteOptions {
+        generate_saf_xlsx: q.generate_saf_xlsx.unwrap_or(false),
+        ..revcraft_engineering::EngineeringSuiteOptions::default()
+    };
+
+    if let Some(raw) = q.design_code.as_deref() {
+        opts.design_code = match raw.trim().to_ascii_lowercase().as_str() {
+            "aci318" => revcraft_engineering::bim::structural_code::DesignCode::Aci318_19,
+            "ec2" => revcraft_engineering::bim::structural_code::DesignCode::Eurocode2,
+            "both" => revcraft_engineering::bim::structural_code::DesignCode::Both,
+            _ => {
+                let shown = truncate_err_val(raw);
+                return Err((StatusCode::BAD_REQUEST, format!("invalid design_code '{shown}'; expected aci318, ec2, or both")));
+            }
+        };
+    }
+
+    if let Some(raw) = q.support_type.as_deref() {
+        opts.saf_support_type = match raw.trim().to_ascii_lowercase().as_str() {
+            "rigid" => "Rigid".to_string(),
+            "pinned" | "hinged" => "Hinged".to_string(),
+            _ => {
+                let shown = truncate_err_val(raw);
+                return Err((StatusCode::BAD_REQUEST, format!("invalid support_type '{shown}'; expected rigid, pinned, or hinged")));
+            }
+        };
+    }
+
+    if let Some(sw) = q.structural_walls {
+        opts.structural_walls = sw;
+    }
+
+    if let Some(raw) = q.default_wall_assembly.as_deref() {
+        let trimmed = raw.trim();
+        let char_len = trimmed.chars().count();
+        if char_len == 0 || char_len > 64 || trimmed.chars().any(char::is_control) {
+            return Err((StatusCode::BAD_REQUEST, "default_wall_assembly must be 1..=64 printable characters".to_string()));
+        }
+        opts.default_wall_assembly = trimmed.to_string();
+    }
+
+    if let Some(v) = q.saf_snap_tol_m {
+        if !v.is_finite() || !(0.01..=2.0).contains(&v) {
+            return Err((StatusCode::BAD_REQUEST, "saf_snap_tol_m must be finite within [0.01, 2.0]".to_string()));
+        }
+        opts.saf_snap_tol_m = v;
+    }
+
+    if let Some(v) = q.fea_beam_udl_kn_m {
+        if !v.is_finite() || !(0.0..=500.0).contains(&v) {
+            return Err((StatusCode::BAD_REQUEST, "fea_beam_udl_kn_m must be finite within [0.0, 500.0]".to_string()));
+        }
+        opts.fea_beam_udl_kn_m = v;
+    }
+
+    if let Some(v) = q.fea_slab_pressure_kpa {
+        if !v.is_finite() || !(0.0..=200.0).contains(&v) {
+            return Err((StatusCode::BAD_REQUEST, "fea_slab_pressure_kpa must be finite within [0.0, 200.0]".to_string()));
+        }
+        opts.fea_slab_pressure_kpa = v;
+    }
+
+    if let Some(v) = q.mep_supply_head_m {
+        if !v.is_finite() || !(5.0..=200.0).contains(&v) {
+            return Err((StatusCode::BAD_REQUEST, "mep_supply_head_m must be finite within [5.0, 200.0]".to_string()));
+        }
+        opts.mep_supply_head_m = v;
+    }
+
+    if let Some(v) = q.qto_cci {
+        if !v.is_finite() || !(0.1..=10.0).contains(&v) {
+            return Err((StatusCode::BAD_REQUEST, "qto_cci must be finite within [0.1, 10.0]".to_string()));
+        }
+        opts.qto_cci = v;
+    }
+
+    Ok(opts)
+}
+
+async fn get_studio_engineering_summary(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    Query(query): Query<StudioEngineeringQuery>,
+) -> Result<Json<revcraft_engineering::StudioEngineeringSuiteReport>, (StatusCode, String)> {
+    let _ = require_studio_role(&state, &headers, Role::Viewer)?;
+    Ok(Json(get_studio_engineering_summary_async(&state, &query).await?))
+}
+
+/// Bridges the live `RvtWriter` under a short read lock (model size is bounded by
+/// `MAX_STUDIO_ELEMENTS`), drops the lock immediately, and executes the pure in-memory
+/// engineering suite (including optional `Vec<u8>` SAF `.xlsx` assembly with zero disk I/O)
+/// on a Tokio blocking worker thread so async workers and concurrent writers are never stalled.
+pub(crate) async fn get_studio_engineering_summary_async(
+    state: &StudioState,
+    query: &StudioEngineeringQuery,
+) -> Result<revcraft_engineering::StudioEngineeringSuiteReport, (StatusCode, String)> {
+    let opts = build_engineering_suite_options(query)?;
+    let (model, skipped_elements) = {
+        let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+        revcraft_engineering::rvt_writer_to_bim_model_with_options(&w, &opts)
+    };
+    tokio::task::spawn_blocking(move || revcraft_engineering::run_engineering_suite_on_model(&model, skipped_elements, &opts))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("engineering worker task failed: {e}")))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -5361,7 +5495,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 16);
+        assert_eq!(tools.len(), 17);
         assert!(tools.iter().all(|t| t["inputSchema"].is_object() && t["annotations"].is_object()));
 
         // 3. Resources list & read
@@ -5760,5 +5894,132 @@ mod tests {
         assert!(STUDIO_APP_JS.contains("probeMcpTools"));
         assert!(STUDIO_APP_JS.contains("REVCRAFT_STUDIO_TOKEN"));
         assert!(!STUDIO_APP_JS.contains("innerHTML"));
+    }
+
+    #[tokio::test]
+    async fn studio_engineering_summary_http_and_mcp_rbac_and_validation() {
+        let s = spawn_test_studio().await;
+
+        // 1. Unauthenticated HTTP & MCP requests -> 401
+        let (st_unauth, _, _) = http_call(s.addr, Method::GET, "/api/studio/engineering/summary", None, None).await;
+        assert_eq!(st_unauth, StatusCode::UNAUTHORIZED);
+        let (st_mcp_unauth, _, _) = mcp_post(
+            s.addr,
+            None,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 200,
+                "method": "tools/call",
+                "params": { "name": "revcraft_run_engineering_analysis", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(st_mcp_unauth, StatusCode::UNAUTHORIZED);
+
+        // 2. Truly empty default query with Viewer token -> 200 OK, generate_saf_xlsx defaults to false (0 bytes)
+        let (st_def, _, body_def) = http_call(s.addr, Method::GET, "/api/studio/engineering/summary", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_def, StatusCode::OK);
+        let rep_def: revcraft_engineering::StudioEngineeringSuiteReport = serde_json::from_slice(&body_def).unwrap();
+        assert!(rep_def.bridged_levels >= 1);
+        assert!(rep_def.bridged_walls >= 1);
+        assert_eq!(rep_def.saf_xlsx_bytes, 0);
+        assert!(rep_def.bem_eui_kwh_m2_yr.is_finite());
+        assert!(rep_def.qto_grand_total_usd.is_finite());
+
+        // 3. Explicit query overrides with Viewer token -> 200 OK with in-memory SAF XLSX > 0 bytes
+        let (st_ok, _, body_ok) = http_call(
+            s.addr,
+            Method::GET,
+            "/api/studio/engineering/summary?design_code=ec2&support_type=pinned&structural_walls=true&fea_slab_pressure_kpa=6.5&mep_supply_head_m=45&generate_saf_xlsx=true",
+            Some(&s.viewer_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st_ok, StatusCode::OK);
+        let rep: revcraft_engineering::StudioEngineeringSuiteReport = serde_json::from_slice(&body_ok).unwrap();
+        assert!(rep.bridged_levels >= 1);
+        assert!(rep.bridged_walls >= 1);
+        assert!(rep.saf_xlsx_bytes > 0);
+        assert!(rep.bem_eui_kwh_m2_yr.is_finite());
+        assert!(rep.qto_grand_total_usd.is_finite());
+
+        // 4. Full invalid HTTP query parameter matrix -> 400 BAD_REQUEST with non-empty message
+        for bad_qs in [
+            "design_code=unknown",
+            "support_type=floating",
+            "saf_snap_tol_m=9.0",
+            "fea_beam_udl_kn_m=999.0",
+            "fea_beam_udl_kn_m=NaN",
+            "fea_slab_pressure_kpa=-5.0",
+            "fea_slab_pressure_kpa=250.0",
+            "mep_supply_head_m=2.0",
+            "qto_cci=0.01",
+            "default_wall_assembly=%20%20",
+            "structural_walls=maybe",
+            "generate_saf_xlsx=yes",
+            "designCode=ec2",
+        ] {
+            let (st_bad, _, body_bad) =
+                http_call(s.addr, Method::GET, &format!("/api/studio/engineering/summary?{bad_qs}"), Some(&s.viewer_tok), None).await;
+            assert_eq!(st_bad, StatusCode::BAD_REQUEST, "expected 400 for query '{bad_qs}'");
+            assert!(!body_bad.is_empty(), "expected non-empty error body for query '{bad_qs}'");
+        }
+
+        // 5. MCP tool `revcraft_run_engineering_analysis` works for Viewer (read-only)
+        let (st_mcp, _, b_mcp) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 201,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_run_engineering_analysis",
+                    "arguments": {
+                        "design_code": "both",
+                        "support_type": "rigid",
+                        "structural_walls": true,
+                        "default_wall_assembly": "ShearWall_RC_250",
+                        "mep_supply_head_m": 40.0
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(st_mcp, StatusCode::OK);
+        let mcp_val: serde_json::Value = serde_json::from_slice(&b_mcp).unwrap();
+        assert_eq!(mcp_val["result"]["isError"], false);
+        assert!(mcp_val["result"]["structuredContent"]["bridged_walls"].as_u64().unwrap() >= 1);
+        assert_eq!(mcp_val["result"]["structuredContent"]["saf_xlsx_bytes"].as_u64().unwrap(), 0);
+
+        // 6. MCP negative tests: unknown key (`UNKNOWN_FIELD`), invalid enum (`INVALID_PARAM_VALUE`), and out-of-range numeric (`OUT_OF_RANGE`)
+        for (req_id, args, expected_code) in [
+            (202, serde_json::json!({ "unknown_param": 123 }), "UNKNOWN_FIELD"),
+            (203, serde_json::json!({ "design_code": "invalid_code" }), "INVALID_PARAM_VALUE"),
+            (204, serde_json::json!({ "mep_supply_head_m": 2.0 }), "OUT_OF_RANGE"),
+            (205, serde_json::json!({ "fea_slab_pressure_kpa": -5.0 }), "OUT_OF_RANGE"),
+        ] {
+            let (st_err, _, b_err) = mcp_post(
+                s.addr,
+                Some(&s.viewer_tok),
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "revcraft_run_engineering_analysis",
+                        "arguments": args
+                    }
+                }),
+            )
+            .await;
+            assert_eq!(st_err, StatusCode::OK);
+            let mcp_err: serde_json::Value = serde_json::from_slice(&b_err).unwrap();
+            assert_eq!(mcp_err["result"]["isError"], true);
+            let err_obj = &mcp_err["result"]["structuredContent"]["error"];
+            assert_eq!(err_obj["code"], expected_code);
+            assert!(err_obj["message"].as_str().is_some_and(|m| !m.is_empty()));
+            assert!(err_obj["suggestion"].as_str().is_some_and(|m| !m.is_empty()));
+        }
     }
 }

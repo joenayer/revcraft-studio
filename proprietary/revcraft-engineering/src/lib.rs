@@ -27,6 +27,6 @@ pub mod saf;
 pub mod saf_xlsx;
 
 pub use bridge::{
-    EngineeringSuiteOptions, StudioEngineeringSuiteReport, run_studio_engineering_suite, rvt_writer_to_bim_model,
-    rvt_writer_to_bim_model_with_options,
+    EngineeringSuiteOptions, StudioEngineeringSuiteReport, run_engineering_suite_on_model, run_studio_engineering_suite,
+    rvt_writer_to_bim_model, rvt_writer_to_bim_model_with_options,
 };

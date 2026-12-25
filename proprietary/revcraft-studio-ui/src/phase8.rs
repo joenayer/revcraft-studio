@@ -1,7 +1,7 @@
 //! Phase 8: AI-Agent-Native MCP Server (`2025-03-26`, Streamable HTTP + stdio)
 //! and Structured BIM Tool/Resource Surface for RevCraft Studio.
 //!
-//! Exposes 16 typed, schema-validated BIM tools and 4 live JSON resources over
+//! Exposes 17 typed, schema-validated BIM tools and 4 live JSON resources over
 //! JSON-RPC 2.0, sharing the exact same `writer -> history -> catalog` lock
 //! order, discipline workset-lease enforcement, RBAC hierarchy, and live
 //! WebSocket event broadcast as the interactive 3D Studio REST API.
@@ -20,13 +20,13 @@ use serde_json::{Value, json};
 
 use crate::{
     CreateElementRequest, CreateFamilyTypeRequest, CreateStudioBcfPinRequest, DEFAULT_SHEET_ID, DEFAULT_VIEW_ID, MAX_COORD_M, MAX_DIM_M,
-    MAX_YAW_DEG, MIN_DIM_M, StudioState, SyncClashesBcfRequest, UpdateElementMetaRequest, UpdateElementRequest, UpdateFamilyTypeRequest,
-    build_collaboration_snapshot, compute_clash_report_async, create_studio_bcf_pin_inner, create_studio_element_inner,
-    create_studio_family_inner, delete_studio_element_inner, export_clash_csv, export_schedule_csv, get_studio_analytics_inner,
-    get_studio_scene_inner, get_studio_schedule_qto_inner, list_studio_bcf_pins_inner, list_studio_families_inner,
-    prevalidate_studio_element_meta, redo_studio_action_inner, require_studio_role_with_member_role, sync_studio_clashes_to_bcf_inner,
-    sync_studio_to_cloud_inner, undo_studio_action_inner, unix_now_s, update_studio_element_inner, update_studio_element_meta_inner,
-    update_studio_family_inner,
+    MAX_YAW_DEG, MIN_DIM_M, StudioEngineeringQuery, StudioState, SyncClashesBcfRequest, UpdateElementMetaRequest, UpdateElementRequest,
+    UpdateFamilyTypeRequest, build_collaboration_snapshot, compute_clash_report_async, create_studio_bcf_pin_inner,
+    create_studio_element_inner, create_studio_family_inner, delete_studio_element_inner, export_clash_csv, export_schedule_csv,
+    get_studio_analytics_inner, get_studio_engineering_summary_async, get_studio_scene_inner, get_studio_schedule_qto_inner,
+    list_studio_bcf_pins_inner, list_studio_families_inner, prevalidate_studio_element_meta, redo_studio_action_inner,
+    require_studio_role_with_member_role, sync_studio_clashes_to_bcf_inner, sync_studio_to_cloud_inner, undo_studio_action_inner,
+    unix_now_s, update_studio_element_inner, update_studio_element_meta_inner, update_studio_family_inner,
 };
 
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
@@ -88,7 +88,7 @@ fn mut_annotations(destructive: bool, idempotent: bool) -> McpToolAnnotations {
     McpToolAnnotations { read_only_hint: false, destructive_hint: destructive, idempotent_hint: idempotent, open_world_hint: false }
 }
 
-/// Returns the complete catalog of 16 RevCraft Studio MCP tools with JSON Schema Draft 2020-12.
+/// Returns the complete catalog of 17 RevCraft Studio MCP tools with JSON Schema Draft 2020-12.
 pub fn list_mcp_tools() -> Vec<McpToolSpec> {
     vec![
         McpToolSpec {
@@ -352,6 +352,28 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {}
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_run_engineering_analysis",
+            description: "Bridges the live Studio RvtWriter model into revcraft-engineering and executes SAF v2.1.0, 3D FEA, EC2/ACI 318 structural checks, BS 8666 BBS, ISO 13790/NYCECC 2020 BEM, MEP hydraulic/duct sizing, and 5D QTO.",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "design_code": { "type": "string", "enum": ["aci318", "ec2", "both"], "default": "aci318" },
+                    "support_type": { "type": "string", "enum": ["rigid", "pinned", "hinged"], "default": "rigid" },
+                    "structural_walls": { "type": "boolean", "default": false },
+                    "default_wall_assembly": { "type": "string", "minLength": 1, "maxLength": 64, "default": "Ext_Brick_300" },
+                    "saf_snap_tol_m": { "type": "number", "minimum": 0.01, "maximum": 2.0, "default": 0.25 },
+                    "fea_beam_udl_kn_m": { "type": "number", "minimum": 0.0, "maximum": 500.0, "default": 12.0 },
+                    "fea_slab_pressure_kpa": { "type": "number", "minimum": 0.0, "maximum": 200.0, "default": 4.0 },
+                    "mep_supply_head_m": { "type": "number", "minimum": 5.0, "maximum": 200.0, "default": 35.0 },
+                    "qto_cci": { "type": "number", "minimum": 0.1, "maximum": 10.0, "default": 1.0 },
+                    "generate_saf_xlsx": { "type": "boolean", "default": false }
+                }
             }),
         },
     ]
@@ -667,7 +689,7 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             tool: tool_name.to_string(),
             field: Some("name".to_string()),
             message: format!("unknown MCP tool '{tool_name}'"),
-            suggestion: "Call tools/list to inspect all 16 supported revcraft_* tools.".to_string(),
+            suggestion: "Call tools/list to inspect all 17 supported revcraft_* tools.".to_string(),
         });
     };
 
@@ -1419,6 +1441,53 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 format!("Synced to Cloud Workshare rev {} (.rvt {} bytes, {} clashes).", resp.revision, resp.rvt_bytes, resp.clash_count);
             Ok((serde_json::to_value(&resp).unwrap_or_else(|_| json!({})), text, None))
         })(),
+
+        "revcraft_run_engineering_analysis" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "design_code",
+                    "support_type",
+                    "structural_walls",
+                    "default_wall_assembly",
+                    "saf_snap_tol_m",
+                    "fea_beam_udl_kn_m",
+                    "fea_slab_pressure_kpa",
+                    "mep_supply_head_m",
+                    "qto_cci",
+                    "generate_saf_xlsx",
+                ],
+            )?;
+            let query = StudioEngineeringQuery {
+                design_code: opt_str(tool_name, &args_obj, "design_code")?.map(str::to_string),
+                support_type: opt_str(tool_name, &args_obj, "support_type")?.map(str::to_string),
+                structural_walls: opt_bool(tool_name, &args_obj, "structural_walls")?,
+                default_wall_assembly: opt_str(tool_name, &args_obj, "default_wall_assembly")?.map(str::to_string),
+                saf_snap_tol_m: opt_f64(tool_name, &args_obj, "saf_snap_tol_m")?,
+                fea_beam_udl_kn_m: opt_f64(tool_name, &args_obj, "fea_beam_udl_kn_m")?,
+                fea_slab_pressure_kpa: opt_f64(tool_name, &args_obj, "fea_slab_pressure_kpa")?,
+                mep_supply_head_m: opt_f64(tool_name, &args_obj, "mep_supply_head_m")?,
+                qto_cci: opt_f64(tool_name, &args_obj, "qto_cci")?,
+                generate_saf_xlsx: opt_bool(tool_name, &args_obj, "generate_saf_xlsx")?,
+            };
+            let rep = get_studio_engineering_summary_async(state, &query).await.map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&rep).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize engineering report: {e}"))
+            })?;
+            let text = format!(
+                "Engineering suite complete for '{}': FEA solved={}, SAF nodes={}, EC2/ACI checked={} ({} pass), EUI={:.1} kWh/m2/yr, QTO=${:.2}.",
+                rep.project_name,
+                rep.fea_solved,
+                rep.saf_nodes,
+                rep.structural_code_checked_members,
+                rep.structural_code_passing,
+                rep.bem_eui_kwh_m2_yr,
+                rep.qto_grand_total_usd
+            );
+            Ok((structured, text, None))
+        })
+        .await,
 
         _ => Err(McpToolError {
             code: "UNKNOWN_TOOL",

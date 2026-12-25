@@ -1475,7 +1475,7 @@ function renderMcpTab() {
   const toolsCard = document.createElement('div');
   toolsCard.className = 'card';
   const toolsTitle = document.createElement('h4');
-  const toolCount = Array.isArray(state.mcpTools) ? state.mcpTools.length : 16;
+  const toolCount = Array.isArray(state.mcpTools) ? state.mcpTools.length : 17;
   toolsTitle.textContent = 'Live BIM MCP Tools (' + toolCount + ')';
   toolsCard.appendChild(toolsTitle);
   if (Array.isArray(state.mcpTools) && state.mcpTools.length > 0) {

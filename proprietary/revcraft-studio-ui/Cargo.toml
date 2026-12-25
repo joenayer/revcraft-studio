@@ -29,6 +29,7 @@ futures-util = "0.3"
 http = "1"
 http-body-util = "0.1"
 revcraft-cloud-workshare = { path = "../revcraft-cloud-workshare" }
+revcraft-engineering = { path = "../revcraft-engineering" }
 revcraft-rvt-writer = { path = "../revcraft-rvt-writer" }
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }

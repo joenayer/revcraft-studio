@@ -2961,6 +2961,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "revcraft-cloud-workshare",
+ "revcraft-engineering",
  "revcraft-rvt-writer",
  "ring",
  "serde",

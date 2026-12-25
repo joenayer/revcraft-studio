@@ -42,7 +42,8 @@ pub struct EngineeringSuiteOptions {
     pub mep_supply_head_m: f64,
     /// RSMeans / regional Cost Index multiplier for 5D QTO (clamped to `[0.1, 10.0]`).
     pub qto_cci: f64,
-    /// Whether to include the byte length of a generated SAF v2.1.0 OOXML `.xlsx` workbook.
+    /// Whether to include the byte length of a generated SAF v2.1.0 OOXML `.xlsx` workbook
+    /// (computed purely in-memory as a `Vec<u8>` with zero filesystem/disk I/O).
     pub generate_saf_xlsx: bool,
 }
 
@@ -392,9 +393,24 @@ pub fn rvt_writer_to_bim_model_with_options(writer: &RvtWriter, opts: &Engineeri
 }
 
 /// Executes the complete unified engineering analysis suite against a live `RvtWriter`.
+///
+/// Note: When `opts.generate_saf_xlsx` is `true`, the SAF v2.1.0 `.xlsx` workbook is
+/// assembled purely in memory (`Vec<u8>`) with zero filesystem/disk I/O.
 pub fn run_studio_engineering_suite(writer: &RvtWriter, opts: &EngineeringSuiteOptions) -> StudioEngineeringSuiteReport {
     let (model, skipped_elements) = rvt_writer_to_bim_model_with_options(writer, opts);
+    run_engineering_suite_on_model(&model, skipped_elements, opts)
+}
 
+/// Executes the complete unified engineering analysis suite against an already-bridged
+/// `BimModel` snapshot (allowing callers to drop `RvtWriter` read locks before running
+/// CPU-intensive FEA/BEM/MEP/QTO/XLSX computation on a blocking worker thread).
+///
+/// Pure in-memory computation: zero filesystem/disk I/O even when `opts.generate_saf_xlsx` is `true`.
+pub fn run_engineering_suite_on_model(
+    model: &BimModel,
+    skipped_elements: usize,
+    opts: &EngineeringSuiteOptions,
+) -> StudioEngineeringSuiteReport {
     let snap_tol = if opts.saf_snap_tol_m.is_finite() { opts.saf_snap_tol_m.clamp(0.01, 2.0) } else { 0.25 };
     let normalized_support =
         if opts.saf_support_type.trim().eq_ignore_ascii_case("pinned") || opts.saf_support_type.trim().eq_ignore_ascii_case("hinged") {
@@ -402,7 +418,7 @@ pub fn run_studio_engineering_suite(writer: &RvtWriter, opts: &EngineeringSuiteO
         } else {
             "Rigid"
         };
-    let saf = extract_saf_model(&model, snap_tol, normalized_support);
+    let saf = extract_saf_model(model, snap_tol, normalized_support);
     let saf_xlsx_bytes = if opts.generate_saf_xlsx { export_saf_xlsx(&saf).len() } else { 0 };
 
     let fea_opts = FeaLoadOptions {
@@ -415,14 +431,14 @@ pub fn run_studio_engineering_suite(writer: &RvtWriter, opts: &EngineeringSuiteO
         Err(e) => (false, None, None, Some(e.to_string())),
     };
 
-    let code_rep = check_model_structural_codes(&model, opts.design_code);
-    let bbs_rep = generate_bbs_for_model(&model, RoundingMode::default(), true);
-    let bem_rep = analyze_model_bem(&model, opts.envelope_preset);
+    let code_rep = check_model_structural_codes(model, opts.design_code);
+    let bbs_rep = generate_bbs_for_model(model, RoundingMode::default(), true);
+    let bem_rep = analyze_model_bem(model, opts.envelope_preset);
     let supply_head_m = if opts.mep_supply_head_m.is_finite() { opts.mep_supply_head_m.clamp(5.0, 200.0) } else { 35.0 };
-    let pipe_net = extract_pipe_network_from_model(&model, supply_head_m);
-    let duct_tree = extract_duct_tree_from_model(&model);
+    let pipe_net = extract_pipe_network_from_model(model, supply_head_m);
+    let duct_tree = extract_duct_tree_from_model(model);
     let cci = if opts.qto_cci.is_finite() { opts.qto_cci.clamp(0.1, 10.0) } else { 1.0 };
-    let qto_rep = compute_qto(&model, cci);
+    let qto_rep = compute_qto(model, cci);
 
     let bbs_total_bars: usize = bbs_rep.rows.iter().map(|r| r.total_no as usize).sum();
 
