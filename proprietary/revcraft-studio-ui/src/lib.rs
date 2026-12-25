@@ -43,6 +43,7 @@ mod phase10;
 mod phase11;
 mod phase12;
 mod phase13;
+mod phase14;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -265,6 +266,13 @@ pub(crate) enum StudioCommand {
         added_phases: Vec<ElementPhaseSpec>,
         added_meta: Vec<(u32, StudioElementMetadata)>,
     },
+    StairCreated {
+        record: phase5::StudioStairRecord,
+        added_elements: Vec<ElementSpec>,
+        added_symbol_names: Vec<revcraft_rvt_writer::SymbolNameSpec>,
+        added_phases: Vec<ElementPhaseSpec>,
+        added_meta: Vec<(u32, StudioElementMetadata)>,
+    },
 }
 
 impl StudioCommand {
@@ -309,6 +317,9 @@ impl StudioCommand {
                 out.insert("Architecture");
             }
             Self::CurtainWallCreated { .. } => {
+                out.insert("Architecture");
+            }
+            Self::StairCreated { .. } => {
                 out.insert("Architecture");
             }
         }
@@ -807,6 +818,8 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/walls/joins", post(phase12::analyze_studio_wall_joins))
         .route("/api/studio/curtain-walls", post(phase13::create_studio_curtain_wall))
         .route("/api/studio/schedules/curtain-walls", get(phase13::get_studio_curtain_wall_schedule))
+        .route("/api/studio/stairs", post(phase14::create_studio_stair))
+        .route("/api/studio/schedules/stairs", get(phase14::get_studio_stair_schedule))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -1619,6 +1632,19 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             cat.curtain_walls.remove(&record.id);
             record.mullion_ids.first().copied().unwrap_or(0)
         }
+        StudioCommand::StairCreated { record, added_elements, added_symbol_names, added_phases, added_meta } => {
+            let el_ids: BTreeSet<u32> = added_elements.iter().map(|e| e.id).collect();
+            let sym_ids: BTreeSet<u32> = added_symbol_names.iter().map(|s| s.symbol_id).collect();
+            let ph_ids: BTreeSet<u32> = added_phases.iter().map(|p| p.element_id).collect();
+            w.elements.retain(|e| !el_ids.contains(&e.id));
+            w.symbol_names.retain(|s| !sym_ids.contains(&s.symbol_id));
+            w.element_phases.retain(|p| !ph_ids.contains(&p.element_id));
+            for (el_id, _) in added_meta {
+                cat.element_meta.remove(el_id);
+            }
+            cat.stairs.remove(&record.id);
+            record.stair_element_id
+        }
     }
 }
 
@@ -1772,6 +1798,25 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             }
             cat.curtain_walls.insert(record.id, record.clone());
             record.mullion_ids.first().copied().unwrap_or(0)
+        }
+        StudioCommand::StairCreated { record, added_elements, added_symbol_names, added_phases, added_meta } => {
+            for e in added_elements {
+                w.elements.retain(|x| x.id != e.id);
+                w.elements.push(e.clone());
+            }
+            for s in added_symbol_names {
+                w.symbol_names.retain(|x| x.symbol_id != s.symbol_id);
+                w.symbol_names.push(s.clone());
+            }
+            for p in added_phases {
+                w.element_phases.retain(|x| x.element_id != p.element_id);
+                w.element_phases.push(*p);
+            }
+            for (el_id, meta) in added_meta {
+                cat.element_meta.insert(*el_id, meta.clone());
+            }
+            cat.stairs.insert(record.id, record.clone());
+            record.stair_element_id
         }
     }
 }
@@ -5806,7 +5851,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 27);
+        assert_eq!(tools.len(), 29);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_datums"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_level"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_place_hosted_opening"));
@@ -5815,6 +5860,8 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "revcraft_analyze_wall_joins"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_curtain_wall"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_curtain_wall_schedule"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_stair"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_list_stair_schedule"));
         assert!(tools.iter().all(|t| t["inputSchema"].is_object() && t["annotations"].is_object()));
 
         // 3. Resources list & read
@@ -7585,6 +7632,241 @@ mod tests {
         // 9. Workset lease conflict -> 409 Conflict
         s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", unix_now_s(), 300).unwrap();
         let (st_conf, _, _) = http_call(s.addr, Method::POST, "/api/studio/curtain-walls", Some(&s.admin_tok), Some(&cw_req)).await;
+        assert_eq!(st_conf, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn studio_phase14_multistory_stair_railing_and_ifc4_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 1. Viewer cannot create stair -> 403 Forbidden
+        let stair_req = serde_json::json!({
+            "origin_m": [20.0, 20.0],
+            "direction": "PosX",
+            "layout": "Switchback",
+            "story_count": 2,
+            "story_height_m": 3.5,
+            "run_width_m": 1.20,
+            "max_riser_m": 0.175,
+            "tread_depth_m": 0.280,
+            "landing_depth_m": 1.20,
+            "include_railings": true,
+            "railing_height_m": 1.07,
+            "name": "Core Egress Stair A"
+        })
+        .to_string();
+        let (st_vf, _, _) = http_call(s.addr, Method::POST, "/api/studio/stairs", Some(&s.viewer_tok), Some(&stair_req)).await;
+        assert_eq!(st_vf, StatusCode::FORBIDDEN);
+
+        // 2. Invalid layout, direction, story_count, bounds -> 400; unknown level_id -> 404
+        for bad_req in [
+            serde_json::json!({ "origin_m": [20.0, 20.0], "layout": "Spiral", "story_count": 1 }),
+            serde_json::json!({ "origin_m": [20.0, 20.0], "direction": "Diag", "story_count": 1 }),
+            serde_json::json!({ "origin_m": [20.0, 20.0], "story_count": 0 }),
+            serde_json::json!({ "origin_m": [20.0, 20.0], "story_count": 9 }),
+            serde_json::json!({ "origin_m": [20.0, 20.0], "run_width_m": 0.2 }),
+        ] {
+            let (st_bad, _, _) =
+                http_call(s.addr, Method::POST, "/api/studio/stairs", Some(&s.admin_tok), Some(&bad_req.to_string())).await;
+            assert_eq!(st_bad, StatusCode::BAD_REQUEST, "expected 400 for {bad_req}");
+        }
+        let missing_lvl = serde_json::json!({ "base_level_id": 999_999, "origin_m": [20.0, 20.0] }).to_string();
+        let (st_404, _, _) = http_call(s.addr, Method::POST, "/api/studio/stairs", Some(&s.admin_tok), Some(&missing_lvl)).await;
+        assert_eq!(st_404, StatusCode::NOT_FOUND);
+
+        // 3. Admin creates 2-story Switchback stair with railings -> 201 Created
+        // 2 stories * 2 runs = 4 runs; 2 mid-landings + 1 floor-transfer landing = 3 landings; 4 runs * 2 sides = 8 railings
+        let (st_cr, _, b_cr) = http_call(s.addr, Method::POST, "/api/studio/stairs", Some(&s.admin_tok), Some(&stair_req)).await;
+        assert_eq!(st_cr, StatusCode::CREATED, "create stair failed: {}", String::from_utf8_lossy(&b_cr));
+        let cr: serde_json::Value = serde_json::from_slice(&b_cr).unwrap();
+        assert_eq!(cr["stair"]["mark"], "ST-001");
+        assert_eq!(cr["stair"]["name"], "Core Egress Stair A");
+        assert_eq!(cr["stair"]["layout"], "Switchback");
+        assert_eq!(cr["stair"]["story_count"], 2);
+        assert!((cr["stair"]["total_rise_m"].as_f64().unwrap() - 7.0).abs() < 1e-3);
+        assert_eq!(cr["stair"]["total_risers"], 40);
+        assert!((cr["stair"]["actual_riser_m"].as_f64().unwrap() - 0.175).abs() < 1e-4);
+        assert_eq!(cr["stair"]["code_compliant"], true);
+        assert!(cr["stair"]["code_warnings"].as_array().unwrap().is_empty());
+        let run_ids = cr["run_ids"].as_array().unwrap();
+        let landing_ids = cr["landing_ids"].as_array().unwrap();
+        let railing_ids = cr["railing_ids"].as_array().unwrap();
+        assert_eq!(run_ids.len(), 4);
+        assert_eq!(landing_ids.len(), 3);
+        assert_eq!(railing_ids.len(), 8);
+        let init_rail_len = cr["stair"]["total_railing_length_m"].as_f64().unwrap();
+        assert!(init_rail_len > 20.0, "expected >20m total railing length, got {init_rail_len}");
+
+        // 4. Live stair schedule (Viewer+)
+        let (st_sc, _, b_sc) = http_call(s.addr, Method::GET, "/api/studio/schedules/stairs", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_sc, StatusCode::OK);
+        let sc: serde_json::Value = serde_json::from_slice(&b_sc).unwrap();
+        assert_eq!(sc["total_stairs"], 1);
+        assert_eq!(sc["total_runs"], 4);
+        assert_eq!(sc["total_landings"], 3);
+        assert_eq!(sc["total_railings"], 8);
+        assert_eq!(sc["compliant_stairs"], 1);
+
+        // 5. Native IFC4 export emits IFCSTAIR, 4x IFCSTAIRFLIGHT(.STRAIGHT.), 3x IFCSLAB(.LANDING.), 8x IFCRAILING(.GUARDRAIL.)
+        let (st_ifc, _, b_ifc) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ifc, StatusCode::OK);
+        let ifc_text = String::from_utf8_lossy(&b_ifc);
+        assert!(ifc_text.contains("=IFCSTAIR("), "expected IFCSTAIR in IFC4 export");
+        assert_eq!(ifc_text.matches("=IFCSTAIRFLIGHT(").count(), 4, "expected 4 IFCSTAIRFLIGHT in IFC4 export");
+        assert_eq!(ifc_text.matches(",.LANDING.);").count(), 3, "expected 3 IFCSLAB(.LANDING.) in IFC4 export");
+        assert!(ifc_text.matches("=IFCRAILING(").count() >= 8, "expected >= 8 IFCRAILING in IFC4 export");
+
+        // 6. Native .rvt export succeeds
+        let (st_rvt, _, b_rvt) = http_call(s.addr, Method::GET, "/api/studio/export/rvt", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_rvt, StatusCode::OK);
+        assert!(b_rvt.len() > 2048);
+
+        // 7. 1-step Undo removes all stair/run/landing/railing elements & schedule row; Redo restores them
+        let (st_u, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_u, StatusCode::OK);
+        let (_, _, b_sc_u) = http_call(s.addr, Method::GET, "/api/studio/schedules/stairs", Some(&s.viewer_tok), None).await;
+        let sc_u: serde_json::Value = serde_json::from_slice(&b_sc_u).unwrap();
+        assert_eq!(sc_u["total_stairs"], 0);
+        assert_eq!(sc_u["total_runs"], 0);
+        assert_eq!(sc_u["total_railings"], 0);
+        let (_, _, b_ifc_u) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        assert_eq!(String::from_utf8_lossy(&b_ifc_u).matches("=IFCSTAIRFLIGHT(").count(), 0);
+        assert_eq!(String::from_utf8_lossy(&b_ifc_u).matches(",.LANDING.);").count(), 0);
+
+        let (st_r, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_r, StatusCode::OK);
+        let (_, _, b_sc_r) = http_call(s.addr, Method::GET, "/api/studio/schedules/stairs", Some(&s.viewer_tok), None).await;
+        let sc_r: serde_json::Value = serde_json::from_slice(&b_sc_r).unwrap();
+        assert_eq!(sc_r["total_stairs"], 1);
+        assert_eq!(sc_r["total_runs"], 4);
+        assert_eq!(sc_r["total_landings"], 3);
+        assert_eq!(sc_r["total_railings"], 8);
+
+        // 7b. Partial deletion reconciliation: delete 1 railing -> total_railings drops from 8 to 7
+        let del_rail = railing_ids[0].as_u64().unwrap();
+        let (st_dr, _, _) = http_call(s.addr, Method::DELETE, &format!("/api/studio/elements/{del_rail}"), Some(&s.admin_tok), None).await;
+        assert_eq!(st_dr, StatusCode::OK);
+        let (_, _, b_sc_d) = http_call(s.addr, Method::GET, "/api/studio/schedules/stairs", Some(&s.viewer_tok), None).await;
+        let sc_d: serde_json::Value = serde_json::from_slice(&b_sc_d).unwrap();
+        assert_eq!(sc_d["total_railings"], 7);
+        assert!(sc_d["total_railing_length_m"].as_f64().unwrap() < init_rail_len - 1.0);
+
+        // 7c. Straight PosY stair with steep non-compliant riser (0.21m > IBC 0.178m) & narrow tread (0.24m < 0.279m)
+        let steep_req = serde_json::json!({
+            "origin_m": [35.0, 10.0],
+            "direction": "PosY",
+            "layout": "Straight",
+            "story_count": 1,
+            "story_height_m": 2.94,
+            "run_width_m": 0.90,
+            "max_riser_m": 0.21,
+            "tread_depth_m": 0.24,
+            "include_railings": false,
+            "name": "Mezzanine Service Stair"
+        })
+        .to_string();
+        let (st_st, _, b_st) = http_call(s.addr, Method::POST, "/api/studio/stairs", Some(&s.admin_tok), Some(&steep_req)).await;
+        assert_eq!(st_st, StatusCode::CREATED, "straight stair failed: {}", String::from_utf8_lossy(&b_st));
+        let st_val: serde_json::Value = serde_json::from_slice(&b_st).unwrap();
+        assert_eq!(st_val["stair"]["mark"], "ST-002");
+        assert_eq!(st_val["stair"]["code_compliant"], false);
+        assert!(st_val["stair"]["code_warnings"].as_array().unwrap().len() >= 2);
+        assert_eq!(st_val["run_ids"].as_array().unwrap().len(), 1);
+        assert_eq!(st_val["landing_ids"].as_array().unwrap().len(), 0);
+        assert_eq!(st_val["railing_ids"].as_array().unwrap().len(), 0);
+
+        // 7d. Guardrail height < IBC §1015.3 (1.0668m / 42in) flags warning, top_level_id conflict -> 400,
+        //     and origin_m near +/-MAX_COORD_M overflowing world bounds -> 400
+        let conflict_req = serde_json::json!({
+            "base_level_id": 1001,
+            "top_level_id": 1002,
+            "story_count": 2,
+            "origin_m": [20.0, 20.0]
+        })
+        .to_string();
+        let (st_top_conf, _, _) = http_call(s.addr, Method::POST, "/api/studio/stairs", Some(&s.admin_tok), Some(&conflict_req)).await;
+        assert_eq!(st_top_conf, StatusCode::BAD_REQUEST);
+
+        let overflow_req = serde_json::json!({
+            "origin_m": [9999.5, 0.0],
+            "direction": "PosX",
+            "layout": "Straight",
+            "story_count": 1
+        })
+        .to_string();
+        let (st_ovf, _, _) = http_call(s.addr, Method::POST, "/api/studio/stairs", Some(&s.admin_tok), Some(&overflow_req)).await;
+        assert_eq!(st_ovf, StatusCode::BAD_REQUEST);
+
+        // 8. MCP tools #28 & #29: revcraft_create_stair & revcraft_list_stair_schedule
+        let (st_ms, _, b_ms) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 801,
+                "method": "tools/call",
+                "params": { "name": "revcraft_list_stair_schedule", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(st_ms, StatusCode::OK);
+        let ms: serde_json::Value = serde_json::from_slice(&b_ms).unwrap();
+        assert_eq!(ms["result"]["isError"], false);
+        assert_eq!(ms["result"]["structuredContent"]["total_stairs"], 2);
+        assert_eq!(ms["result"]["structuredContent"]["compliant_stairs"], 1);
+
+        let ro_st = handle_mcp_jsonrpc(
+            &s.state,
+            "studio-admin",
+            Role::Admin,
+            true,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 802,
+                "method": "tools/call",
+                "params": { "name": "revcraft_create_stair", "arguments": { "origin_m": [45.0, 20.0] } }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ro_st["result"]["isError"], true);
+        assert_eq!(ro_st["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
+
+        let (st_mv, _, b_mv) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 803,
+                "method": "tools/call",
+                "params": { "name": "revcraft_create_stair", "arguments": { "origin_m": [45.0, 20.0] } }
+            }),
+        )
+        .await;
+        assert_eq!(st_mv, StatusCode::OK);
+        let mv: serde_json::Value = serde_json::from_slice(&b_mv).unwrap();
+        assert_eq!(mv["result"]["isError"], true);
+        assert_eq!(mv["result"]["structuredContent"]["error"]["code"], "FORBIDDEN_ROLE");
+
+        let (st_ma, _, b_ma) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 804,
+                "method": "tools/call",
+                "params": { "name": "revcraft_create_stair", "arguments": { "origin_m": [45.0, 20.0], "layout": "Straight", "story_count": 1 } }
+            }),
+        )
+        .await;
+        assert_eq!(st_ma, StatusCode::OK);
+        let ma: serde_json::Value = serde_json::from_slice(&b_ma).unwrap();
+        assert_eq!(ma["result"]["isError"], false, "admin MCP create stair failed: {ma}");
+        assert_eq!(ma["result"]["structuredContent"]["stair"]["mark"], "ST-003");
+
+        // 9. Workset lease conflict -> 409 Conflict
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", unix_now_s(), 300).unwrap();
+        let (st_conf, _, _) = http_call(s.addr, Method::POST, "/api/studio/stairs", Some(&s.admin_tok), Some(&stair_req)).await;
         assert_eq!(st_conf, StatusCode::CONFLICT);
     }
 }

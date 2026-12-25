@@ -777,6 +777,12 @@ impl RvtWriter {
                     format!("#{step_id}=IFCFOOTING('{guid}',$,'Footing {}',$,$,#{lp},#{pds},'{tag}',.PAD_FOOTING.);", el.id)
                 }
                 CategoryId::Stair => format!("#{step_id}=IFCSTAIR('{guid}',$,'Stair {}',$,$,#{lp},#{pds},'{tag}',.NOTDEFINED.);", el.id),
+                CategoryId::StairRun => {
+                    format!("#{step_id}=IFCSTAIRFLIGHT('{guid}',$,'StairRun {}',$,$,#{lp},#{pds},'{tag}',$,$,$,$,.STRAIGHT.);", el.id)
+                }
+                CategoryId::StairLanding => {
+                    format!("#{step_id}=IFCSLAB('{guid}',$,'StairLanding {}',$,$,#{lp},#{pds},'{tag}',.LANDING.);", el.id)
+                }
                 CategoryId::Railing => {
                     format!("#{step_id}=IFCRAILING('{guid}',$,'Railing {}',$,$,#{lp},#{pds},'{tag}',.GUARDRAIL.);", el.id)
                 }

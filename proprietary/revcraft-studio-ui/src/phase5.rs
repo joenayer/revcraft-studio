@@ -89,12 +89,41 @@ pub(crate) struct StudioCurtainWallRecord {
     pub(crate) panel_ids: Vec<u32>,
 }
 
+/// Persisted Phase 14 parametric multi-story stair & railing record in the Studio catalog.
+#[derive(Debug, Clone)]
+pub(crate) struct StudioStairRecord {
+    pub(crate) id: u32,
+    pub(crate) mark: String,
+    pub(crate) name: String,
+    pub(crate) level_id: u32,
+    pub(crate) level_name: String,
+    pub(crate) layout: String,
+    pub(crate) direction: String,
+    pub(crate) origin_m: [f64; 2],
+    pub(crate) story_count: usize,
+    pub(crate) story_height_m: f64,
+    pub(crate) total_rise_m: f64,
+    pub(crate) total_risers: usize,
+    pub(crate) actual_riser_m: f64,
+    pub(crate) tread_depth_m: f64,
+    pub(crate) run_width_m: f64,
+    pub(crate) landing_depth_m: f64,
+    pub(crate) railing_height_m: f64,
+    pub(crate) code_compliant: bool,
+    pub(crate) code_warnings: Vec<String>,
+    pub(crate) stair_element_id: u32,
+    pub(crate) run_ids: Vec<u32>,
+    pub(crate) landing_ids: Vec<u32>,
+    pub(crate) railing_ids: Vec<u32>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StudioCatalog {
     pub(crate) families: BTreeMap<u32, StudioFamilyType>,
     pub(crate) element_meta: BTreeMap<u32, StudioElementMetadata>,
     pub(crate) room_geometry: BTreeMap<u32, StudioRoomGeometry>,
     pub(crate) curtain_walls: BTreeMap<u32, StudioCurtainWallRecord>,
+    pub(crate) stairs: BTreeMap<u32, StudioStairRecord>,
     pub(crate) next_family_id: u32,
 }
 
@@ -195,6 +224,8 @@ pub(crate) fn canonical_category_name(cat: CategoryId) -> &'static str {
         CategoryId::Pipe => "Pipe",
         CategoryId::Duct => "Duct",
         CategoryId::Stair => "Stair",
+        CategoryId::StairRun => "StairRun",
+        CategoryId::StairLanding => "StairLanding",
         CategoryId::Railing => "Railing",
         CategoryId::StructuralFoundation => "Foundation",
         CategoryId::CurtainWallMullion => "CurtainWallMullion",
@@ -220,14 +251,20 @@ pub(crate) fn default_type_id_for_category(cat: CategoryId) -> u32 {
 
 pub(crate) fn cost_unit_for_category(cat: CategoryId) -> &'static str {
     match cat {
-        CategoryId::Wall | CategoryId::Floor | CategoryId::Roof | CategoryId::StructuralFoundation | CategoryId::CurtainPanel => "m2",
+        CategoryId::Wall
+        | CategoryId::Floor
+        | CategoryId::Roof
+        | CategoryId::StructuralFoundation
+        | CategoryId::CurtainPanel
+        | CategoryId::StairLanding => "m2",
         CategoryId::Column
         | CategoryId::StructuralColumn
         | CategoryId::Beam
         | CategoryId::Pipe
         | CategoryId::Duct
-        | CategoryId::CurtainWallMullion => "m",
-        CategoryId::Door | CategoryId::Window => "ea",
+        | CategoryId::CurtainWallMullion
+        | CategoryId::Railing => "m",
+        CategoryId::Door | CategoryId::Window | CategoryId::Stair | CategoryId::StairRun => "ea",
         _ => "m3",
     }
 }
@@ -276,6 +313,10 @@ pub(crate) fn default_mark_for_element(cat: CategoryId, id: u32) -> String {
         CategoryId::Duct => "DT",
         CategoryId::CurtainWallMullion => "CM",
         CategoryId::CurtainPanel => "CP",
+        CategoryId::Stair => "ST",
+        CategoryId::StairRun => "SR",
+        CategoryId::StairLanding => "SL",
+        CategoryId::Railing => "RL",
         _ => "EL",
     };
     format!("{prefix}-{id}")
@@ -287,6 +328,7 @@ pub(crate) fn seed_default_catalog(writer: &mut RvtWriter) -> StudioCatalog {
         element_meta: BTreeMap::new(),
         room_geometry: BTreeMap::new(),
         curtain_walls: BTreeMap::new(),
+        stairs: BTreeMap::new(),
         next_family_id: 700,
     };
     type SeedFamilyRow<'a> = (u32, &'a str, CategoryId, [f64; 3], f64, &'a str, &'a [(&'a str, &'a str)]);

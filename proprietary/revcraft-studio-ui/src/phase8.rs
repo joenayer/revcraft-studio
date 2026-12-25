@@ -549,6 +549,45 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 "properties": {}
             }),
         },
+        McpToolSpec {
+            name: "revcraft_create_stair",
+            description: "Atomically authors a multi-story parametric stair & railing assembly (Straight or Switchback, 1..=8 stories) with IBC 2021 §1011 / ADA §504 riser/tread/width/railing compliance checks, native IFC4 IFCSTAIR/IFCSTAIRFLIGHT/IFCSLAB(.LANDING.)/IFCRAILING export, Architecture workset lease enforcement, and 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["origin_m"],
+                "properties": {
+                    "base_level_id": { "type": "integer", "minimum": 1 },
+                    "top_level_id": { "type": "integer", "minimum": 1 },
+                    "origin_m": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "direction": { "type": "string", "enum": ["PosX", "NegX", "PosY", "NegY"], "default": "PosX" },
+                    "layout": { "type": "string", "enum": ["Straight", "Switchback"], "default": "Switchback" },
+                    "story_count": { "type": "integer", "minimum": 1, "maximum": 8, "default": 1 },
+                    "story_height_m": { "type": "number", "minimum": 1.5, "maximum": 12.0, "default": 3.6 },
+                    "run_width_m": { "type": "number", "minimum": 0.6, "maximum": 6.0, "default": 1.2 },
+                    "max_riser_m": { "type": "number", "minimum": 0.10, "maximum": 0.25, "default": 0.175 },
+                    "tread_depth_m": { "type": "number", "minimum": 0.20, "maximum": 0.50, "default": 0.28 },
+                    "landing_depth_m": { "type": "number", "minimum": 0.8, "maximum": 6.0 },
+                    "include_railings": { "type": "boolean", "default": true },
+                    "railing_height_m": { "type": "number", "minimum": 0.3, "maximum": 3.0, "default": 1.07 },
+                    "railing_thickness_m": { "type": "number", "minimum": 0.02, "maximum": 0.30, "default": 0.05 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 64 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_list_stair_schedule",
+            description: "Returns the live stair & railing schedule takeoff with active run, landing, and railing counts, total railing length (m), Blondel 2R+T ergonomics, and IBC 2021 §1011 / ADA §504 code-compliance flags (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
     ]
 }
 
@@ -2187,6 +2226,144 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 resp.total_mullion_length_m,
                 resp.total_panels,
                 resp.total_glazing_area_m2
+            );
+            Ok((structured, text, None))
+        })(),
+
+        "revcraft_create_stair" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "base_level_id",
+                    "top_level_id",
+                    "origin_m",
+                    "direction",
+                    "layout",
+                    "story_count",
+                    "story_height_m",
+                    "run_width_m",
+                    "max_riser_m",
+                    "tread_depth_m",
+                    "landing_depth_m",
+                    "include_railings",
+                    "railing_height_m",
+                    "railing_thickness_m",
+                    "name",
+                ],
+            )?;
+            let origin_arr = args_obj
+                .get("origin_m")
+                .and_then(Value::as_array)
+                .filter(|a| a.len() == 2)
+                .ok_or_else(|| McpToolError {
+                    code: "INVALID_TYPE",
+                    tool: tool_name.to_string(),
+                    field: Some("origin_m".to_string()),
+                    message: "argument 'origin_m' must be a 2-element [x_m, y_m] number array".to_string(),
+                    suggestion: "Pass 'origin_m' as [x_m, y_m], e.g. [4.0, 2.0].".to_string(),
+                })?;
+            let ox = origin_arr[0].as_f64().ok_or_else(|| McpToolError {
+                code: "INVALID_TYPE",
+                tool: tool_name.to_string(),
+                field: Some("origin_m".to_string()),
+                message: "'origin_m[0]' must be a finite number".to_string(),
+                suggestion: "Pass 'origin_m' as [x_m, y_m].".to_string(),
+            })?;
+            let oy = origin_arr[1].as_f64().ok_or_else(|| McpToolError {
+                code: "INVALID_TYPE",
+                tool: tool_name.to_string(),
+                field: Some("origin_m".to_string()),
+                message: "'origin_m[1]' must be a finite number".to_string(),
+                suggestion: "Pass 'origin_m' as [x_m, y_m].".to_string(),
+            })?;
+            let base_level_id = opt_u32_pos(tool_name, &args_obj, "base_level_id")?;
+            let top_level_id = opt_u32_pos(tool_name, &args_obj, "top_level_id")?;
+            let direction = opt_str(tool_name, &args_obj, "direction")?.map(ToString::to_string);
+            let layout = opt_str(tool_name, &args_obj, "layout")?.map(ToString::to_string);
+            let story_count = match opt_u64(tool_name, &args_obj, "story_count")? {
+                Some(raw) => Some(usize::try_from(raw).map_err(|_| McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: Some("story_count".to_string()),
+                    message: format!("story_count {raw} out of range"),
+                    suggestion: "Pass story_count between 1 and 8.".to_string(),
+                })?),
+                None => None,
+            };
+            let story_height_m = opt_f64(tool_name, &args_obj, "story_height_m")?;
+            let run_width_m = opt_f64(tool_name, &args_obj, "run_width_m")?;
+            let max_riser_m = opt_f64(tool_name, &args_obj, "max_riser_m")?;
+            let tread_depth_m = opt_f64(tool_name, &args_obj, "tread_depth_m")?;
+            let landing_depth_m = opt_f64(tool_name, &args_obj, "landing_depth_m")?;
+            let include_railings = opt_bool(tool_name, &args_obj, "include_railings")?;
+            let railing_height_m = opt_f64(tool_name, &args_obj, "railing_height_m")?;
+            let railing_thickness_m = opt_f64(tool_name, &args_obj, "railing_thickness_m")?;
+            let name = opt_str(tool_name, &args_obj, "name")?.map(ToString::to_string);
+
+            let req = crate::phase14::CreateStairRequest {
+                base_level_id,
+                top_level_id,
+                origin_m: [ox, oy],
+                direction,
+                layout,
+                story_count,
+                story_height_m,
+                run_width_m,
+                max_riser_m,
+                tread_depth_m,
+                landing_depth_m,
+                include_railings,
+                railing_height_m,
+                railing_thickness_m,
+                name,
+            };
+            let resp = crate::phase14::create_studio_stair_inner(state, actor, req)
+                .await
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize stair: {e}"))
+            })?;
+            let text = format!(
+                "Created stair {} ({}): {} stories, {} runs, {} landings, {} railings ({:.2} m), IBC/ADA compliant={}.",
+                resp.stair.mark,
+                resp.stair.name,
+                resp.stair.story_count,
+                resp.run_ids.len(),
+                resp.landing_ids.len(),
+                resp.railing_ids.len(),
+                resp.stair.total_railing_length_m,
+                resp.stair.code_compliant
+            );
+            state.emit_studio_event(
+                "mcp_tool_called",
+                actor,
+                Some(resp.stair_element_id),
+                Some(format!("{tool_name}: {text}")),
+            );
+            Ok((structured, text, Some(resp.stair_element_id)))
+        })
+        .await,
+
+        "revcraft_list_stair_schedule" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &[])?;
+            let resp = crate::phase14::get_studio_stair_schedule_inner(state)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize stair schedule: {e}"),
+                )
+            })?;
+            let text = format!(
+                "Stair schedule: {} stairs ({} IBC/ADA compliant), {} runs, {} landings, {} railings ({:.2} m).",
+                resp.total_stairs,
+                resp.compliant_stairs,
+                resp.total_runs,
+                resp.total_landings,
+                resp.total_railings,
+                resp.total_railing_length_m
             );
             Ok((structured, text, None))
         })(),
