@@ -468,6 +468,35 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_detect_rooms",
+            description: "Runs 2D planar closed-loop wall-boundary detection to extract Rooms/Spaces with exact area, perimeter, volume, and bounding wall IDs. Supports dry-run (apply=false, Viewer+) and atomic Room + RoomTag creation with 1-step Undo/Redo (apply=true, Editor+).",
+            min_role: Role::Viewer,
+            annotations: mut_annotations(false, true),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "level_id": { "type": "integer", "minimum": 1 },
+                    "snap_tol_m": { "type": "number", "minimum": 0.01, "maximum": 1.0, "default": 0.25 },
+                    "min_area_m2": { "type": "number", "minimum": 0.1, "maximum": 100.0, "default": 0.5 },
+                    "apply": { "type": "boolean", "default": false },
+                    "auto_tag": { "type": "boolean", "default": true },
+                    "name_prefix": { "type": "string", "minLength": 1, "maxLength": 32, "default": "Room" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_list_room_schedule",
+            description: "Returns the live BIM Room Schedule (room_id, mark, name, level, area_m2, perimeter_m, height_m, volume_m3, linked RoomTag label, and totals) (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
     ]
 }
 
@@ -1837,6 +1866,82 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             );
             state.emit_studio_event("mcp_tool_called", actor, Some(resp.element.id), Some(format!("{tool_name}: {text}")));
             Ok((structured, text, Some(resp.element.id)))
+        })
+        .await,
+
+        "revcraft_detect_rooms" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["level_id", "snap_tol_m", "min_area_m2", "apply", "auto_tag", "name_prefix"],
+            )?;
+            let apply = opt_bool(tool_name, &args_obj, "apply")?.unwrap_or(false);
+            if apply {
+                if read_only {
+                    return Err(McpToolError {
+                        code: "READ_ONLY_BLOCKED",
+                        tool: tool_name.to_string(),
+                        field: Some("apply".to_string()),
+                        message: "revcraft_detect_rooms with apply=true is blocked in --read-only mode".to_string(),
+                        suggestion: "Omit apply or pass apply=false for a read-only room boundary preview.".to_string(),
+                    });
+                }
+                if !role_satisfies(role, Role::Editor) {
+                    return Err(McpToolError {
+                        code: "FORBIDDEN",
+                        tool: tool_name.to_string(),
+                        field: Some("apply".to_string()),
+                        message: format!("role {role:?} cannot apply room creation (Editor+ required)"),
+                        suggestion: "Authenticate as Editor/Admin or pass apply=false for dry-run detection.".to_string(),
+                    });
+                }
+            }
+            let level_id = match opt_u64(tool_name, &args_obj, "level_id")? {
+                Some(raw) => Some(u32::try_from(raw).map_err(|_| McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: Some("level_id".to_string()),
+                    message: format!("level_id {raw} out of u32 range"),
+                    suggestion: "Call revcraft_list_datums to inspect valid level IDs.".to_string(),
+                })?),
+                None => None,
+            };
+            let snap_tol_m = opt_f64(tool_name, &args_obj, "snap_tol_m")?;
+            let min_area_m2 = opt_f64(tool_name, &args_obj, "min_area_m2")?;
+            let auto_tag = opt_bool(tool_name, &args_obj, "auto_tag")?.unwrap_or(true);
+            let name_prefix = opt_str(tool_name, &args_obj, "name_prefix")?.map(str::to_string);
+            let req = crate::phase11::DetectRoomsRequest { level_id, snap_tol_m, min_area_m2, apply, auto_tag, name_prefix };
+            let resp = crate::phase11::detect_studio_rooms_inner(state, actor, req)
+                .await
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize rooms: {e}"))
+            })?;
+            let text = format!(
+                "Detected {} rooms (total {:.2} m², {:.2} m³; applied={}, created={} rooms, {} tags).",
+                resp.detected_rooms.len(),
+                resp.total_area_m2,
+                resp.total_volume_m3,
+                resp.applied,
+                resp.created_room_ids.len(),
+                resp.created_tag_ids.len()
+            );
+            state.emit_studio_event("mcp_tool_called", actor, resp.created_room_ids.first().copied(), Some(format!("{tool_name}: {text}")));
+            Ok((structured, text, resp.created_room_ids.first().copied()))
+        })
+        .await,
+
+        "revcraft_list_room_schedule" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &[])?;
+            let resp = crate::phase11::get_studio_room_schedule_inner(state).map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize room schedule: {e}"))
+            })?;
+            let text = format!(
+                "Room Schedule: {} rooms, total {:.2} m², {:.2} m³.",
+                resp.total_rooms, resp.total_area_m2, resp.total_volume_m3
+            );
+            Ok((structured, text, None))
         })
         .await,
 

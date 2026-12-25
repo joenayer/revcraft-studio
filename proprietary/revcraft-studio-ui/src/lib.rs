@@ -40,6 +40,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 mod phase10;
+mod phase11;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -244,6 +245,13 @@ pub(crate) enum StudioCommand {
     GridCreated {
         grid: GridSpec,
     },
+    RoomsDetected {
+        added_elements: Vec<ElementSpec>,
+        added_phases: Vec<ElementPhaseSpec>,
+        added_meta: Vec<(u32, StudioElementMetadata)>,
+        added_room_geom: Vec<(u32, phase5::StudioRoomGeometry)>,
+        added_tags: Vec<revcraft_rvt_writer::AnnotationTagSpec>,
+    },
 }
 
 impl StudioCommand {
@@ -280,6 +288,9 @@ impl StudioCommand {
             }
             Self::GridCreated { .. } => {
                 out.insert("Structure");
+            }
+            Self::RoomsDetected { .. } => {
+                out.insert("Architecture");
             }
         }
         out
@@ -772,6 +783,8 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/levels/{id}", patch(phase10::update_studio_level))
         .route("/api/studio/grids", post(phase10::create_studio_grid))
         .route("/api/studio/openings", post(phase10::create_studio_hosted_opening))
+        .route("/api/studio/rooms/detect", post(phase11::detect_studio_rooms))
+        .route("/api/studio/schedules/rooms", get(phase11::get_studio_room_schedule))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -1530,6 +1543,21 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             w.grids.retain(|g| g.id != grid.id);
             grid.id
         }
+        StudioCommand::RoomsDetected { added_elements, added_phases, added_meta, added_room_geom, added_tags } => {
+            let el_ids: BTreeSet<u32> = added_elements.iter().map(|e| e.id).collect();
+            let ph_ids: BTreeSet<u32> = added_phases.iter().map(|p| p.element_id).collect();
+            let tag_ids: BTreeSet<u32> = added_tags.iter().map(|t| t.id).collect();
+            w.elements.retain(|e| !el_ids.contains(&e.id));
+            w.element_phases.retain(|p| !ph_ids.contains(&p.element_id));
+            w.annotation_tags.retain(|t| !tag_ids.contains(&t.id));
+            for (el_id, _) in added_meta {
+                cat.element_meta.remove(el_id);
+            }
+            for (el_id, _) in added_room_geom {
+                cat.room_geometry.remove(el_id);
+            }
+            added_elements.first().map_or(0, |e| e.id)
+        }
     }
 }
 
@@ -1635,6 +1663,27 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             w.grids.retain(|g| g.id != grid.id);
             w.grids.push(grid.clone());
             grid.id
+        }
+        StudioCommand::RoomsDetected { added_elements, added_phases, added_meta, added_room_geom, added_tags } => {
+            for e in added_elements {
+                w.elements.retain(|x| x.id != e.id);
+                w.elements.push(e.clone());
+            }
+            for p in added_phases {
+                w.element_phases.retain(|x| x.element_id != p.element_id);
+                w.element_phases.push(*p);
+            }
+            for (el_id, meta) in added_meta {
+                cat.element_meta.insert(*el_id, meta.clone());
+            }
+            for (el_id, geom) in added_room_geom {
+                cat.room_geometry.insert(*el_id, geom.clone());
+            }
+            for t in added_tags {
+                w.annotation_tags.retain(|x| x.id != t.id);
+                w.annotation_tags.push(t.clone());
+            }
+            added_elements.first().map_or(0, |e| e.id)
         }
     }
 }
@@ -5669,10 +5718,12 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 24);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_datums"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_level"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_place_hosted_opening"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_detect_rooms"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_list_room_schedule"));
         assert!(tools.iter().all(|t| t["inputSchema"].is_object() && t["annotations"].is_object()));
 
         // 3. Resources list & read
@@ -6744,5 +6795,180 @@ mod tests {
         .unwrap();
         assert_eq!(ro_open["result"]["isError"], true);
         assert_eq!(ro_open["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
+    }
+
+    #[tokio::test]
+    async fn studio_phase11_room_detection_auto_tagging_and_schedule_e2e() {
+        let s = spawn_test_studio().await;
+
+        // Add West (x=0) and East (x=10) perimeter walls to close the seeded 10m x 8m shell
+        // (seeded Wall 2004 at x=6.6 splits it into 2 closed rooms: 6.6m x 8m and 3.4m x 8m;
+        //  seeded partial Wall 2003 at x=4.1, y=0.2..4.5 is pruned as a degree-1 interior spur).
+        for wall_x in [-0.1_f64, 9.9_f64] {
+            let ext_wall = serde_json::json!({
+                "category": "Wall",
+                "x_m": wall_x,
+                "y_m": 0.0,
+                "z_m": 0.0,
+                "length_x_m": 0.2,
+                "width_y_m": 8.0,
+                "height_z_m": 3.4
+            })
+            .to_string();
+            let (st_pw, _, b_pw) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.admin_tok), Some(&ext_wall)).await;
+            assert_eq!(st_pw, StatusCode::CREATED, "perimeter wall failed: {}", String::from_utf8_lossy(&b_pw));
+        }
+
+        // 1. Dry-run room detection (Viewer+) -> 2 rooms detected, applied=false
+        let dry_req = serde_json::json!({ "level_id": 1001, "apply": false }).to_string();
+        let (st_dry, _, b_dry) = http_call(s.addr, Method::POST, "/api/studio/rooms/detect", Some(&s.viewer_tok), Some(&dry_req)).await;
+        assert_eq!(st_dry, StatusCode::OK, "dry-run room detect failed: {}", String::from_utf8_lossy(&b_dry));
+        let dry: serde_json::Value = serde_json::from_slice(&b_dry).unwrap();
+        assert_eq!(dry["applied"], false);
+        assert_eq!(dry["detected_rooms"].as_array().unwrap().len(), 2);
+        assert!(dry["total_area_m2"].as_f64().unwrap() > 70.0);
+
+        // 2. Viewer cannot apply rooms -> 403 Forbidden
+        let apply_req = serde_json::json!({ "level_id": 1001, "apply": true, "auto_tag": true, "name_prefix": "Office" }).to_string();
+        let (st_forb, _, _) = http_call(s.addr, Method::POST, "/api/studio/rooms/detect", Some(&s.viewer_tok), Some(&apply_req)).await;
+        assert_eq!(st_forb, StatusCode::FORBIDDEN);
+
+        // 3. Admin applies room detection + auto-tagging -> 201 Created, 2 rooms + 2 tags
+        let (st_app, _, b_app) = http_call(s.addr, Method::POST, "/api/studio/rooms/detect", Some(&s.admin_tok), Some(&apply_req)).await;
+        assert_eq!(st_app, StatusCode::CREATED, "apply room detect failed: {}", String::from_utf8_lossy(&b_app));
+        let app: serde_json::Value = serde_json::from_slice(&b_app).unwrap();
+        assert_eq!(app["applied"], true);
+        assert_eq!(app["created_room_ids"].as_array().unwrap().len(), 2);
+        assert_eq!(app["created_tag_ids"].as_array().unwrap().len(), 2);
+
+        // Idempotent second call creates 0 duplicate rooms
+        let (st_app2, _, b_app2) = http_call(s.addr, Method::POST, "/api/studio/rooms/detect", Some(&s.admin_tok), Some(&apply_req)).await;
+        assert_eq!(st_app2, StatusCode::CREATED);
+        let app2: serde_json::Value = serde_json::from_slice(&b_app2).unwrap();
+        assert_eq!(app2["created_room_ids"].as_array().unwrap().len(), 0);
+
+        // 4. GET /api/studio/schedules/rooms (Viewer+) -> 2 rooms with linked RoomTag labels
+        let (st_sch, _, b_sch) = http_call(s.addr, Method::GET, "/api/studio/schedules/rooms", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_sch, StatusCode::OK, "room schedule failed: {}", String::from_utf8_lossy(&b_sch));
+        let sch: serde_json::Value = serde_json::from_slice(&b_sch).unwrap();
+        assert_eq!(sch["total_rooms"], 2);
+        assert!(sch["total_area_m2"].as_f64().unwrap() > 70.0);
+        assert!(sch["total_volume_m3"].as_f64().unwrap() > 200.0);
+        assert!(sch["rooms"].as_array().unwrap().iter().all(|r| r["tag_label"].as_str().is_some_and(|t| t.contains("Office"))));
+
+        // 5. IFC4 export includes IFCSPACE linked via IFCRELAGGREGATES (WR31)
+        let (st_ifc, _, b_ifc) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ifc, StatusCode::OK);
+        let ifc_text = String::from_utf8_lossy(&b_ifc);
+        assert!(ifc_text.contains("IFCSPACE("), "IFC4 export should emit IFCSPACE for detected rooms");
+        assert!(ifc_text.contains("IFCRELAGGREGATES("), "IFC4 export should link IFCSPACE via IFCRELAGGREGATES (WR31)");
+
+        // 6. 1-step Undo removes both rooms & tags; Redo restores both
+        let (st_u, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_u, StatusCode::OK);
+        let (_, _, b_sch_u) = http_call(s.addr, Method::GET, "/api/studio/schedules/rooms", Some(&s.viewer_tok), None).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_sch_u).unwrap()["total_rooms"], 0);
+
+        let (st_r, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_r, StatusCode::OK);
+        let (_, _, b_sch_r) = http_call(s.addr, Method::GET, "/api/studio/schedules/rooms", Some(&s.viewer_tok), None).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_sch_r).unwrap()["total_rooms"], 2);
+
+        // 7. MCP tools: revcraft_detect_rooms (dry-run Viewer+, apply blocked on --read-only) & revcraft_list_room_schedule
+        let (st_ms, _, b_ms) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 501,
+                "method": "tools/call",
+                "params": { "name": "revcraft_list_room_schedule", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(st_ms, StatusCode::OK);
+        let ms: serde_json::Value = serde_json::from_slice(&b_ms).unwrap();
+        assert_eq!(ms["result"]["isError"], false);
+        assert_eq!(ms["result"]["structuredContent"]["total_rooms"], 2);
+
+        let ro_rm = handle_mcp_jsonrpc(
+            &s.state,
+            "studio-admin",
+            Role::Admin,
+            true,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 502,
+                "method": "tools/call",
+                "params": { "name": "revcraft_detect_rooms", "arguments": { "apply": true } }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ro_rm["result"]["isError"], true);
+        assert_eq!(ro_rm["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
+
+        // 8. Validation guards: out-of-range snap_tol_m, min_area_m2, empty name_prefix -> 400
+        for bad_body in [
+            serde_json::json!({ "snap_tol_m": 0.0 }).to_string(),
+            serde_json::json!({ "min_area_m2": -1.0 }).to_string(),
+            serde_json::json!({ "name_prefix": "   " }).to_string(),
+        ] {
+            let (st_bad, _, _) = http_call(s.addr, Method::POST, "/api/studio/rooms/detect", Some(&s.viewer_tok), Some(&bad_body)).await;
+            assert_eq!(st_bad, StatusCode::BAD_REQUEST, "expected 400 for {bad_body}");
+        }
+
+        // 9. L-shaped concave room on a new Level (z=10m): 6m x 6m minus 3m x 3m corner = 27.0 m² (AABB = 36.0 m²)
+        let lvl_req = serde_json::json!({ "name": "Level L-Shape", "elevation_m": 10.0 }).to_string();
+        let (st_lvl, _, b_lvl) = http_call(s.addr, Method::POST, "/api/studio/levels", Some(&s.admin_tok), Some(&lvl_req)).await;
+        assert_eq!(st_lvl, StatusCode::CREATED, "create level failed: {}", String::from_utf8_lossy(&b_lvl));
+        let lvl_id = serde_json::from_slice::<serde_json::Value>(&b_lvl).unwrap()["level"]["id"].as_u64().unwrap() as u32;
+
+        // 6 perimeter walls forming L-shape: (0,0)-(6,0)-(6,3)-(3,3)-(3,6)-(0,6)-(0,0) at z=10.0..13.0
+        let l_walls: [(f64, f64, f64, f64); 6] = [
+            (0.0, -0.1, 6.0, 0.2), // bottom: y=0, x=0..6
+            (5.9, 0.0, 0.2, 3.0),  // right-low: x=6, y=0..3
+            (3.0, 2.9, 3.0, 0.2),  // inner-horiz: y=3, x=3..6
+            (2.9, 3.0, 0.2, 3.0),  // inner-vert: x=3, y=3..6
+            (0.0, 5.9, 3.0, 0.2),  // top-left: y=6, x=0..3
+            (-0.1, 0.0, 0.2, 6.0), // left: x=0, y=0..6
+        ];
+        for (x, y, lx, ly) in l_walls {
+            let w_body = serde_json::json!({
+                "category": "Wall",
+                "level_id": lvl_id,
+                "x_m": x,
+                "y_m": y,
+                "z_m": 10.0,
+                "length_x_m": lx,
+                "width_y_m": ly,
+                "height_z_m": 3.0
+            })
+            .to_string();
+            let (st_w, _, b_w) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.admin_tok), Some(&w_body)).await;
+            assert_eq!(st_w, StatusCode::CREATED, "L-wall failed: {}", String::from_utf8_lossy(&b_w));
+        }
+
+        let l_apply = serde_json::json!({ "level_id": lvl_id, "apply": true, "auto_tag": true, "name_prefix": "Suite" }).to_string();
+        let (st_la, _, b_la) = http_call(s.addr, Method::POST, "/api/studio/rooms/detect", Some(&s.admin_tok), Some(&l_apply)).await;
+        assert_eq!(st_la, StatusCode::CREATED, "L-shape detect failed: {}", String::from_utf8_lossy(&b_la));
+        let la: serde_json::Value = serde_json::from_slice(&b_la).unwrap();
+        assert_eq!(la["detected_rooms"].as_array().unwrap().len(), 1);
+        let l_room_id = la["created_room_ids"][0].as_u64().unwrap();
+
+        // Schedule must report exact Shoelace polygon area (~27.0 m²), NOT AABB area (36.0 m²), and monotonic mark RM-103
+        let (st_sch2, _, b_sch2) = http_call(s.addr, Method::GET, "/api/studio/schedules/rooms", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_sch2, StatusCode::OK);
+        let sch2: serde_json::Value = serde_json::from_slice(&b_sch2).unwrap();
+        assert_eq!(sch2["total_rooms"], 3);
+        let l_row = sch2["rooms"].as_array().unwrap().iter().find(|r| r["room_id"] == l_room_id).unwrap();
+        let l_area = l_row["area_m2"].as_f64().unwrap();
+        assert!((l_area - 27.0).abs() < 0.25, "expected L-shape Shoelace area ~27.0 m², got {l_area}");
+        assert_eq!(l_row["mark"], "RM-103", "expected monotonic non-colliding mark RM-103");
+
+        // 10. Workset lease conflict: another editor borrows Architecture -> apply returns 409 Conflict
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", unix_now_s(), 300).unwrap();
+        let (st_conf, _, _) = http_call(s.addr, Method::POST, "/api/studio/rooms/detect", Some(&s.admin_tok), Some(&l_apply)).await;
+        assert_eq!(st_conf, StatusCode::CONFLICT);
     }
 }

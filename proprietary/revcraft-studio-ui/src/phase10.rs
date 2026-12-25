@@ -156,7 +156,7 @@ fn validate_level_elev(elev_m: f64) -> Result<f64, (StatusCode, String)> {
     Ok(elev_m)
 }
 
-fn element_belongs_to_level(w: &RvtWriter, e: &ElementSpec, cat: &StudioCatalog, level: &LevelSpec) -> bool {
+pub(crate) fn element_belongs_to_level(w: &RvtWriter, e: &ElementSpec, cat: &StudioCatalog, level: &LevelSpec) -> bool {
     if !e.placed || !is_3d_model_category(e.category) {
         return false;
     }

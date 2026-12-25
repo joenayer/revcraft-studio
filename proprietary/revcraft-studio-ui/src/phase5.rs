@@ -59,10 +59,19 @@ pub struct StudioElementMetadata {
     pub host_wall_id: Option<u32>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct StudioRoomGeometry {
+    pub(crate) area_m2: f64,
+    pub(crate) perimeter_m: f64,
+    pub(crate) height_m: f64,
+    pub(crate) polygon_m: Vec<[f64; 2]>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StudioCatalog {
     pub(crate) families: BTreeMap<u32, StudioFamilyType>,
     pub(crate) element_meta: BTreeMap<u32, StudioElementMetadata>,
+    pub(crate) room_geometry: BTreeMap<u32, StudioRoomGeometry>,
     pub(crate) next_family_id: u32,
 }
 
@@ -241,7 +250,8 @@ pub(crate) fn default_mark_for_element(cat: CategoryId, id: u32) -> String {
 }
 
 pub(crate) fn seed_default_catalog(writer: &mut RvtWriter) -> StudioCatalog {
-    let mut catalog = StudioCatalog { families: BTreeMap::new(), element_meta: BTreeMap::new(), next_family_id: 700 };
+    let mut catalog =
+        StudioCatalog { families: BTreeMap::new(), element_meta: BTreeMap::new(), room_geometry: BTreeMap::new(), next_family_id: 700 };
     type SeedFamilyRow<'a> = (u32, &'a str, CategoryId, [f64; 3], f64, &'a str, &'a [(&'a str, &'a str)]);
     let defaults: Vec<SeedFamilyRow<'_>> = vec![
         (
