@@ -44,6 +44,7 @@ mod phase11;
 mod phase12;
 mod phase13;
 mod phase14;
+mod phase15;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -273,6 +274,14 @@ pub(crate) enum StudioCommand {
         added_phases: Vec<ElementPhaseSpec>,
         added_meta: Vec<(u32, StudioElementMetadata)>,
     },
+    FramingBayCreated {
+        record: phase5::StudioFramingBayRecord,
+        added_elements: Vec<ElementSpec>,
+        added_symbol_names: Vec<revcraft_rvt_writer::SymbolNameSpec>,
+        added_level_refs: Vec<(u32, u32)>,
+        added_phases: Vec<ElementPhaseSpec>,
+        added_meta: Vec<(u32, StudioElementMetadata)>,
+    },
 }
 
 impl StudioCommand {
@@ -321,6 +330,12 @@ impl StudioCommand {
             }
             Self::StairCreated { .. } => {
                 out.insert("Architecture");
+            }
+            Self::FramingBayCreated { record, .. } => {
+                out.insert("Structure");
+                if !record.slab_ids.is_empty() {
+                    out.insert("Architecture");
+                }
             }
         }
         out
@@ -820,6 +835,8 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/schedules/curtain-walls", get(phase13::get_studio_curtain_wall_schedule))
         .route("/api/studio/stairs", post(phase14::create_studio_stair))
         .route("/api/studio/schedules/stairs", get(phase14::get_studio_stair_schedule))
+        .route("/api/studio/structural/framing-bays", post(phase15::create_studio_framing_bay))
+        .route("/api/studio/schedules/structural-framing", get(phase15::get_studio_framing_schedule))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -1645,6 +1662,21 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             cat.stairs.remove(&record.id);
             record.stair_element_id
         }
+        StudioCommand::FramingBayCreated { record, added_elements, added_symbol_names, added_level_refs, added_phases, added_meta } => {
+            let el_ids: BTreeSet<u32> = added_elements.iter().map(|e| e.id).collect();
+            let sym_ids: BTreeSet<u32> = added_symbol_names.iter().map(|s| s.symbol_id).collect();
+            let lref_set: BTreeSet<(u32, u32)> = added_level_refs.iter().copied().collect();
+            let ph_ids: BTreeSet<u32> = added_phases.iter().map(|p| p.element_id).collect();
+            w.elements.retain(|e| !el_ids.contains(&e.id));
+            w.symbol_names.retain(|s| !sym_ids.contains(&s.symbol_id));
+            w.required_level_refs.retain(|lr| !lref_set.contains(lr));
+            w.element_phases.retain(|p| !ph_ids.contains(&p.element_id));
+            for (el_id, _) in added_meta {
+                cat.element_meta.remove(el_id);
+            }
+            cat.framing_bays.remove(&record.id);
+            record.column_ids.first().copied().unwrap_or(0)
+        }
     }
 }
 
@@ -1817,6 +1849,25 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             }
             cat.stairs.insert(record.id, record.clone());
             record.stair_element_id
+        }
+        StudioCommand::FramingBayCreated { record, added_elements, added_symbol_names, added_level_refs, added_phases, added_meta } => {
+            let el_ids: BTreeSet<u32> = added_elements.iter().map(|e| e.id).collect();
+            let sym_ids: BTreeSet<u32> = added_symbol_names.iter().map(|s| s.symbol_id).collect();
+            let lref_set: BTreeSet<(u32, u32)> = added_level_refs.iter().copied().collect();
+            let ph_ids: BTreeSet<u32> = added_phases.iter().map(|p| p.element_id).collect();
+            w.elements.retain(|x| !el_ids.contains(&x.id));
+            w.elements.extend(added_elements.iter().cloned());
+            w.symbol_names.retain(|x| !sym_ids.contains(&x.symbol_id));
+            w.symbol_names.extend(added_symbol_names.iter().cloned());
+            w.required_level_refs.retain(|lr| !lref_set.contains(lr));
+            w.required_level_refs.extend(added_level_refs.iter().copied());
+            w.element_phases.retain(|x| !ph_ids.contains(&x.element_id));
+            w.element_phases.extend(added_phases.iter().copied());
+            for (el_id, meta) in added_meta {
+                cat.element_meta.insert(*el_id, meta.clone());
+            }
+            cat.framing_bays.insert(record.id, record.clone());
+            record.column_ids.first().copied().unwrap_or(0)
         }
     }
 }
@@ -5851,7 +5902,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 29);
+        assert_eq!(tools.len(), 31);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_datums"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_level"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_place_hosted_opening"));
@@ -5862,6 +5913,8 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_curtain_wall_schedule"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_stair"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_stair_schedule"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_framing_bay"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_list_structural_framing_schedule"));
         assert!(tools.iter().all(|t| t["inputSchema"].is_object() && t["annotations"].is_object()));
 
         // 3. Resources list & read
@@ -7868,5 +7921,320 @@ mod tests {
         s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", unix_now_s(), 300).unwrap();
         let (st_conf, _, _) = http_call(s.addr, Method::POST, "/api/studio/stairs", Some(&s.admin_tok), Some(&stair_req)).await;
         assert_eq!(st_conf, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn studio_phase15_structural_framing_bay_and_ifc4_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 1. Viewer cannot author structural framing bays -> 403 Forbidden
+        let bay_req = serde_json::json!({
+            "origin_m": [20.0, 20.0],
+            "bays_x": 2,
+            "bays_y": 2,
+            "bay_spacing_x_m": 6.0,
+            "bay_spacing_y_m": 6.0,
+            "story_count": 2,
+            "story_height_m": 3.6,
+            "column_width_m": 0.45,
+            "column_depth_m": 0.45,
+            "beam_width_m": 0.30,
+            "beam_depth_m": 0.55,
+            "slab_thickness_m": 0.22,
+            "include_slabs": true,
+            "include_foundations": true,
+            "name": "North Tower Frame"
+        })
+        .to_string();
+        let (st_vf, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/framing-bays", Some(&s.viewer_tok), Some(&bay_req)).await;
+        assert_eq!(st_vf, StatusCode::FORBIDDEN);
+
+        // 2. Invalid payloads rejected with 400/422/404
+        for bad in [
+            serde_json::json!({"origin_m": [0.0, 0.0], "bays_x": 0, "bays_y": 1, "bay_spacing_x_m": 6.0, "bay_spacing_y_m": 6.0}),
+            serde_json::json!({"origin_m": [0.0, 0.0], "bays_x": 1, "bays_y": 0, "bay_spacing_x_m": 6.0, "bay_spacing_y_m": 6.0}),
+            serde_json::json!({"origin_m": [0.0, 0.0], "bays_x": 13, "bays_y": 1, "bay_spacing_x_m": 6.0, "bay_spacing_y_m": 6.0}),
+            serde_json::json!({"origin_m": [0.0, 0.0], "bays_x": 1, "bays_y": 1, "bay_spacing_x_m": 1.0, "bay_spacing_y_m": 6.0}),
+            serde_json::json!({"origin_m": [0.0, 0.0], "bays_x": 1, "bays_y": 1, "bay_spacing_x_m": 6.0, "bay_spacing_y_m": 25.0}),
+            serde_json::json!({"origin_m": [0.0, 0.0], "bays_x": 1, "bays_y": 1, "bay_spacing_x_m": 6.0, "bay_spacing_y_m": 6.0, "story_count": 0}),
+            serde_json::json!({"origin_m": [0.0, 0.0], "bays_x": 1, "bays_y": 1, "bay_spacing_x_m": 6.0, "bay_spacing_y_m": 6.0, "story_count": 13}),
+            serde_json::json!({"origin_m": [0.0, 0.0], "bays_x": 1, "bays_y": 1, "bay_spacing_x_m": 2.0, "bay_spacing_y_m": 6.0, "column_width_m": 2.0}),
+            serde_json::json!({"origin_m": [9995.0, 0.0], "bays_x": 2, "bays_y": 1, "bay_spacing_x_m": 6.0, "bay_spacing_y_m": 6.0}),
+        ] {
+            let (st_bad, _, _) =
+                http_call(s.addr, Method::POST, "/api/studio/structural/framing-bays", Some(&s.admin_tok), Some(&bad.to_string())).await;
+            assert_eq!(st_bad, StatusCode::BAD_REQUEST, "expected 400 for {bad}");
+        }
+        let unknown_key = serde_json::json!({"origin_m": [0.0, 0.0], "bays_x": 1, "bays_y": 1, "bay_spacing_x_m": 6.0, "bay_spacing_y_m": 6.0, "unknown_key": 1}).to_string();
+        let (st_422, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/framing-bays", Some(&s.admin_tok), Some(&unknown_key)).await;
+        assert_eq!(st_422, StatusCode::UNPROCESSABLE_ENTITY);
+        let missing_lvl = serde_json::json!({
+            "base_level_id": 99999,
+            "origin_m": [20.0, 20.0],
+            "bays_x": 1,
+            "bays_y": 1,
+            "bay_spacing_x_m": 6.0,
+            "bay_spacing_y_m": 6.0
+        })
+        .to_string();
+        let (st_404, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/framing-bays", Some(&s.admin_tok), Some(&missing_lvl)).await;
+        assert_eq!(st_404, StatusCode::NOT_FOUND);
+
+        // Baseline IFC4 entity counts & level refs before creating SF-001
+        let base_lrefs = s.state.writer.read().unwrap().required_level_refs.len();
+        let (_, _, b_ifc0) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        let ifc0 = String::from_utf8(b_ifc0).unwrap();
+        let base_cols = ifc0.matches("=IFCCOLUMN(").count();
+        let base_beams = ifc0.matches("=IFCBEAM(").count();
+        let base_slabs = ifc0.matches("=IFCSLAB(").count();
+        let base_fdns = ifc0.matches("=IFCFOOTING(").count();
+
+        // 3. Create 2x2 bay, 2-story structural frame:
+        //    nodes = 3*3 = 9 -> 18 columns (9*2), 24 beams ((2*3 + 3*2)*2), 2 slabs, 9 pad foundations
+        let (st_cr, _, b_cr) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/framing-bays", Some(&s.admin_tok), Some(&bay_req)).await;
+        assert_eq!(st_cr, StatusCode::CREATED, "framing bay failed: {}", String::from_utf8_lossy(&b_cr));
+        let cr: serde_json::Value = serde_json::from_slice(&b_cr).unwrap();
+        assert_eq!(cr["framing_bay"]["mark"], "SF-001");
+        assert_eq!(cr["framing_bay"]["name"], "North Tower Frame");
+        assert_eq!(cr["framing_bay"]["serviceability_ok"], true);
+        let col_ids = cr["column_ids"].as_array().unwrap();
+        let beam_ids = cr["beam_ids"].as_array().unwrap();
+        let slab_ids = cr["slab_ids"].as_array().unwrap();
+        let fdn_ids = cr["foundation_ids"].as_array().unwrap();
+        assert_eq!(col_ids.len(), 18);
+        assert_eq!(beam_ids.len(), 24);
+        assert_eq!(slab_ids.len(), 2);
+        assert_eq!(fdn_ids.len(), 9);
+        // Exact non-overlapping concrete volume:
+        //   18*(0.45*0.45*3.38) + 24*(5.55*0.30*0.55) + 2*(12.45*12.45*0.22) + 9*(1.8*1.8*0.55) = 118.5372 m3
+        let orig_vol = cr["framing_bay"]["total_concrete_volume_m3"].as_f64().unwrap();
+        assert!((orig_vol - 118.5372).abs() < 0.02, "expected exact non-overlapping volume ~118.5372 m3, got {orig_vol}");
+
+        // 4. Live Structural Framing Schedule (Viewer+)
+        let (st_sc, _, b_sc) = http_call(s.addr, Method::GET, "/api/studio/schedules/structural-framing", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_sc, StatusCode::OK);
+        let sc: serde_json::Value = serde_json::from_slice(&b_sc).unwrap();
+        assert_eq!(sc["total_framing_bays"], 1);
+        assert_eq!(sc["total_columns"], 18);
+        assert_eq!(sc["total_beams"], 24);
+        assert_eq!(sc["total_slabs"], 2);
+        assert_eq!(sc["total_foundations"], 9);
+
+        // 5. Native IFC4 export includes exact deltas for IFCCOLUMN, IFCBEAM, IFCSLAB(.FLOOR.), and IFCFOOTING(.PAD_FOOTING.)
+        let (st_ifc, _, b_ifc) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ifc, StatusCode::OK);
+        let ifc_text = String::from_utf8(b_ifc).unwrap();
+        assert!(ifc_text.contains("FILE_SCHEMA(('IFC4'))"));
+        assert!(ifc_text.contains("IFCRELCONTAINEDINSPATIALSTRUCTURE("));
+        assert!(ifc_text.contains(".PAD_FOOTING."));
+        assert!(ifc_text.contains(".FLOOR."));
+        assert_eq!(ifc_text.matches("=IFCCOLUMN(").count(), base_cols + 18);
+        assert_eq!(ifc_text.matches("=IFCBEAM(").count(), base_beams + 24);
+        assert_eq!(ifc_text.matches("=IFCSLAB(").count(), base_slabs + 2);
+        assert_eq!(ifc_text.matches("=IFCFOOTING(").count(), base_fdns + 9);
+
+        // 6. 1-step Undo removes all 53 elements, level refs, & catalog entry; Redo restores all cleanly
+        let (st_u, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_u, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().required_level_refs.len(), base_lrefs);
+        let (_, _, b_sc_u) = http_call(s.addr, Method::GET, "/api/studio/schedules/structural-framing", Some(&s.viewer_tok), None).await;
+        let sc_u: serde_json::Value = serde_json::from_slice(&b_sc_u).unwrap();
+        assert_eq!(sc_u["total_framing_bays"], 0);
+        assert_eq!(sc_u["total_columns"], 0);
+        let (_, _, b_ifc_u) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        let ifc_u = String::from_utf8(b_ifc_u).unwrap();
+        assert_eq!(ifc_u.matches("=IFCCOLUMN(").count(), base_cols);
+        assert_eq!(ifc_u.matches("=IFCBEAM(").count(), base_beams);
+        assert_eq!(ifc_u.matches("=IFCFOOTING(").count(), base_fdns);
+
+        let (st_r, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_r, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().required_level_refs.len(), base_lrefs + 51);
+        let (_, _, b_sc_r) = http_call(s.addr, Method::GET, "/api/studio/schedules/structural-framing", Some(&s.viewer_tok), None).await;
+        let sc_r: serde_json::Value = serde_json::from_slice(&b_sc_r).unwrap();
+        assert_eq!(sc_r["total_framing_bays"], 1);
+        assert_eq!(sc_r["total_columns"], 18);
+        assert_eq!(sc_r["total_beams"], 24);
+        assert_eq!(sc_r["total_slabs"], 2);
+        assert_eq!(sc_r["total_foundations"], 9);
+        assert!((sc_r["total_concrete_volume_m3"].as_f64().unwrap() - orig_vol).abs() < 0.001);
+
+        // 7. Partial deletion reconciliation: delete 1 beam -> total_beams 24 -> 23 and volume drops by 5.55*0.30*0.55 = 0.91575 m3
+        let del_beam = beam_ids[0].as_u64().unwrap();
+        let (st_db, _, _) = http_call(s.addr, Method::DELETE, &format!("/api/studio/elements/{del_beam}"), Some(&s.admin_tok), None).await;
+        assert_eq!(st_db, StatusCode::OK);
+        let (_, _, b_sc_d) = http_call(s.addr, Method::GET, "/api/studio/schedules/structural-framing", Some(&s.viewer_tok), None).await;
+        let sc_d: serde_json::Value = serde_json::from_slice(&b_sc_d).unwrap();
+        assert_eq!(sc_d["total_beams"], 23);
+        let vol_after_del = sc_d["total_concrete_volume_m3"].as_f64().unwrap();
+        assert!((orig_vol - vol_after_del - 0.91575).abs() < 0.01, "expected beam delta ~0.9158 m3, got {}", orig_vol - vol_after_del);
+
+        // 8. Slender beam warning (12m span / 0.40m depth = 30.0 > 20.0) & slab-free frame
+        let slender_req = serde_json::json!({
+            "origin_m": [50.0, 20.0],
+            "bays_x": 1,
+            "bays_y": 1,
+            "bay_spacing_x_m": 12.0,
+            "bay_spacing_y_m": 6.0,
+            "beam_depth_m": 0.40,
+            "include_slabs": false,
+            "include_foundations": false,
+            "name": "Long-Span Canopy"
+        })
+        .to_string();
+        let (st_sl, _, b_sl) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/framing-bays", Some(&s.admin_tok), Some(&slender_req)).await;
+        assert_eq!(st_sl, StatusCode::CREATED);
+        let sl: serde_json::Value = serde_json::from_slice(&b_sl).unwrap();
+        assert_eq!(sl["framing_bay"]["mark"], "SF-002");
+        assert_eq!(sl["framing_bay"]["serviceability_ok"], false);
+        assert!(!sl["framing_bay"]["warnings"].as_array().unwrap().is_empty());
+        assert_eq!(sl["slab_ids"].as_array().unwrap().len(), 0);
+        assert_eq!(sl["foundation_ids"].as_array().unwrap().len(), 0);
+
+        // 9. MCP tools #30 & #31: revcraft_create_framing_bay & revcraft_list_structural_framing_schedule
+        let (st_ms, _, b_ms) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 901,
+                "method": "tools/call",
+                "params": { "name": "revcraft_list_structural_framing_schedule", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(st_ms, StatusCode::OK);
+        let ms: serde_json::Value = serde_json::from_slice(&b_ms).unwrap();
+        assert_eq!(ms["result"]["isError"], false);
+        assert_eq!(ms["result"]["structuredContent"]["total_framing_bays"], 2);
+
+        let ro_fb = handle_mcp_jsonrpc(
+            &s.state,
+            "studio-admin",
+            Role::Admin,
+            true,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 902,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_framing_bay",
+                    "arguments": { "origin_m": [80.0, 20.0], "bays_x": 1, "bays_y": 1, "bay_spacing_x_m": 6.0, "bay_spacing_y_m": 6.0 }
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ro_fb["result"]["isError"], true);
+        assert_eq!(ro_fb["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
+
+        // MCP Viewer RBAC rejection + story_count=0 + missing base_level_id
+        let (_, _, b_mv) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 904,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_framing_bay",
+                    "arguments": { "origin_m": [80.0, 20.0], "bays_x": 1, "bays_y": 1, "bay_spacing_x_m": 6.0, "bay_spacing_y_m": 6.0 }
+                }
+            }),
+        )
+        .await;
+        let mv: serde_json::Value = serde_json::from_slice(&b_mv).unwrap();
+        assert_eq!(mv["result"]["isError"], true);
+
+        let (_, _, b_m0) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 905,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_framing_bay",
+                    "arguments": { "origin_m": [80.0, 20.0], "bays_x": 1, "bays_y": 1, "bay_spacing_x_m": 6.0, "bay_spacing_y_m": 6.0, "story_count": 0 }
+                }
+            }),
+        )
+        .await;
+        let m0: serde_json::Value = serde_json::from_slice(&b_m0).unwrap();
+        assert_eq!(m0["result"]["isError"], true);
+
+        let (_, _, b_m404) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 906,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_framing_bay",
+                    "arguments": { "base_level_id": 99999, "origin_m": [80.0, 20.0], "bays_x": 1, "bays_y": 1, "bay_spacing_x_m": 6.0, "bay_spacing_y_m": 6.0 }
+                }
+            }),
+        )
+        .await;
+        let m404: serde_json::Value = serde_json::from_slice(&b_m404).unwrap();
+        assert_eq!(m404["result"]["isError"], true);
+
+        // L/d == 20.0 boundary (10.0m / 0.50m = 20.0 -> serviceability_ok=true)
+        let (st_ma, _, b_ma) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 903,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_framing_bay",
+                    "arguments": { "origin_m": [80.0, 20.0], "bays_x": 1, "bays_y": 1, "bay_spacing_x_m": 10.0, "bay_spacing_y_m": 6.0, "beam_depth_m": 0.50 }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(st_ma, StatusCode::OK);
+        let ma: serde_json::Value = serde_json::from_slice(&b_ma).unwrap();
+        assert_eq!(ma["result"]["isError"], false, "MCP create framing bay failed: {ma}");
+        assert_eq!(ma["result"]["structuredContent"]["framing_bay"]["mark"], "SF-003");
+        assert_eq!(ma["result"]["structuredContent"]["framing_bay"]["serviceability_ok"], true);
+
+        // 10. Workset lease conflict -> Structure lock blocks all bays (HTTP & MCP); Architecture lock blocks slabbed bays only
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", unix_now_s(), 300).unwrap();
+        let (st_arch_conf, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/framing-bays", Some(&s.admin_tok), Some(&bay_req)).await;
+        assert_eq!(st_arch_conf, StatusCode::CONFLICT);
+        // Slab-free frame does not touch Architecture, so it still succeeds!
+        let (st_noslab_ok, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/framing-bays", Some(&s.admin_tok), Some(&slender_req)).await;
+        assert_eq!(st_noslab_ok, StatusCode::CREATED);
+
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Structure", unix_now_s(), 300).unwrap();
+        let (st_str_conf, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/framing-bays", Some(&s.admin_tok), Some(&slender_req)).await;
+        assert_eq!(st_str_conf, StatusCode::CONFLICT);
+        let (_, _, b_mconf) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 907,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_framing_bay",
+                    "arguments": { "origin_m": [110.0, 20.0], "bays_x": 1, "bays_y": 1, "bay_spacing_x_m": 6.0, "bay_spacing_y_m": 6.0 }
+                }
+            }),
+        )
+        .await;
+        let mconf: serde_json::Value = serde_json::from_slice(&b_mconf).unwrap();
+        assert_eq!(mconf["result"]["isError"], true);
     }
 }

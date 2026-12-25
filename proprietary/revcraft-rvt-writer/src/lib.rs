@@ -658,7 +658,7 @@ pub struct RvtWriter {
     pub class_tag_overrides: Vec<(u32, u16)>,
     pub partition_assignments: Vec<(u32, u32)>,
     hosted_opening_hosts: Vec<(u32, u32)>,
-    required_level_refs: Vec<(u32, u32)>,
+    pub required_level_refs: Vec<(u32, u32)>,
     required_type_refs: Vec<(u32, u32)>,
     pub include_preview: bool,
     pub include_transmission_data: bool,

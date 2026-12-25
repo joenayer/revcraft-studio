@@ -117,6 +117,31 @@ pub(crate) struct StudioStairRecord {
     pub(crate) railing_ids: Vec<u32>,
 }
 
+/// Persisted Phase 15 multi-story structural framing bay record in the Studio catalog.
+#[derive(Debug, Clone)]
+pub(crate) struct StudioFramingBayRecord {
+    pub(crate) id: u32,
+    pub(crate) mark: String,
+    pub(crate) name: String,
+    pub(crate) level_id: u32,
+    pub(crate) level_name: String,
+    pub(crate) origin_m: [f64; 2],
+    pub(crate) bays_x: usize,
+    pub(crate) bays_y: usize,
+    pub(crate) bay_spacing_x_m: f64,
+    pub(crate) bay_spacing_y_m: f64,
+    pub(crate) story_count: usize,
+    pub(crate) story_height_m: f64,
+    pub(crate) max_span_m: f64,
+    pub(crate) span_to_depth_ratio: f64,
+    pub(crate) serviceability_ok: bool,
+    pub(crate) warnings: Vec<String>,
+    pub(crate) column_ids: Vec<u32>,
+    pub(crate) beam_ids: Vec<u32>,
+    pub(crate) slab_ids: Vec<u32>,
+    pub(crate) foundation_ids: Vec<u32>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StudioCatalog {
     pub(crate) families: BTreeMap<u32, StudioFamilyType>,
@@ -124,6 +149,7 @@ pub(crate) struct StudioCatalog {
     pub(crate) room_geometry: BTreeMap<u32, StudioRoomGeometry>,
     pub(crate) curtain_walls: BTreeMap<u32, StudioCurtainWallRecord>,
     pub(crate) stairs: BTreeMap<u32, StudioStairRecord>,
+    pub(crate) framing_bays: BTreeMap<u32, StudioFramingBayRecord>,
     pub(crate) next_family_id: u32,
 }
 
@@ -329,6 +355,7 @@ pub(crate) fn seed_default_catalog(writer: &mut RvtWriter) -> StudioCatalog {
         room_geometry: BTreeMap::new(),
         curtain_walls: BTreeMap::new(),
         stairs: BTreeMap::new(),
+        framing_bays: BTreeMap::new(),
         next_family_id: 700,
     };
     type SeedFamilyRow<'a> = (u32, &'a str, CategoryId, [f64; 3], f64, &'a str, &'a [(&'a str, &'a str)]);

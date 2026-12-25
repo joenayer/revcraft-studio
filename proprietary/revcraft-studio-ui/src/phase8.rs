@@ -588,6 +588,48 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 "properties": {}
             }),
         },
+        McpToolSpec {
+            name: "revcraft_create_framing_bay",
+            description: "Atomically authors a multi-story structural framing bay grid (Structural Columns, Framing Beams, Floor Slabs, and Pad Footings) with span-to-depth serviceability checks, native IFC4 IFCCOLUMN/IFCBEAM/IFCSLAB/IFCFOOTING export, Structure/Architecture workset lease enforcement, and 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["origin_m", "bays_x", "bays_y", "bay_spacing_x_m", "bay_spacing_y_m"],
+                "properties": {
+                    "base_level_id": { "type": "integer", "minimum": 1 },
+                    "origin_m": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "bays_x": { "type": "integer", "minimum": 1, "maximum": 12 },
+                    "bays_y": { "type": "integer", "minimum": 1, "maximum": 12 },
+                    "bay_spacing_x_m": { "type": "number", "minimum": 2.0, "maximum": 24.0 },
+                    "bay_spacing_y_m": { "type": "number", "minimum": 2.0, "maximum": 24.0 },
+                    "story_count": { "type": "integer", "minimum": 1, "maximum": 12, "default": 1 },
+                    "story_height_m": { "type": "number", "minimum": 2.4, "maximum": 12.0, "default": 3.6 },
+                    "column_width_m": { "type": "number", "minimum": 0.15, "maximum": 2.0, "default": 0.45 },
+                    "column_depth_m": { "type": "number", "minimum": 0.15, "maximum": 2.0, "default": 0.45 },
+                    "beam_width_m": { "type": "number", "minimum": 0.10, "maximum": 1.5, "default": 0.30 },
+                    "beam_depth_m": { "type": "number", "minimum": 0.15, "maximum": 2.0, "default": 0.55 },
+                    "slab_thickness_m": { "type": "number", "minimum": 0.08, "maximum": 1.0, "default": 0.22 },
+                    "include_slabs": { "type": "boolean", "default": true },
+                    "include_foundations": { "type": "boolean", "default": true },
+                    "footing_size_m": { "type": "number", "minimum": 0.6, "maximum": 6.0, "default": 1.80 },
+                    "footing_thickness_m": { "type": "number", "minimum": 0.2, "maximum": 2.0, "default": 0.55 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 64 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_list_structural_framing_schedule",
+            description: "Returns the live structural framing schedule takeoff with active column, beam, slab, and foundation counts, linear lengths (m), slab area (m2), concrete volume (m3), estimated mass (t), and L/d serviceability status (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
     ]
 }
 
@@ -2364,6 +2406,144 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 resp.total_landings,
                 resp.total_railings,
                 resp.total_railing_length_m
+            );
+            Ok((structured, text, None))
+        })(),
+
+        "revcraft_create_framing_bay" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "base_level_id",
+                    "origin_m",
+                    "bays_x",
+                    "bays_y",
+                    "bay_spacing_x_m",
+                    "bay_spacing_y_m",
+                    "story_count",
+                    "story_height_m",
+                    "column_width_m",
+                    "column_depth_m",
+                    "beam_width_m",
+                    "beam_depth_m",
+                    "slab_thickness_m",
+                    "include_slabs",
+                    "include_foundations",
+                    "footing_size_m",
+                    "footing_thickness_m",
+                    "name",
+                ],
+            )?;
+            let origin_arr = args_obj
+                .get("origin_m")
+                .and_then(Value::as_array)
+                .filter(|a| a.len() == 2)
+                .ok_or_else(|| McpToolError {
+                    code: "INVALID_TYPE",
+                    tool: tool_name.to_string(),
+                    field: Some("origin_m".to_string()),
+                    message: "argument 'origin_m' must be a 2-element [x_m, y_m] number array".to_string(),
+                    suggestion: "Pass 'origin_m' as [x_m, y_m], e.g. [20.0, 20.0].".to_string(),
+                })?;
+            let ox = origin_arr[0].as_f64().ok_or_else(|| McpToolError {
+                code: "INVALID_TYPE",
+                tool: tool_name.to_string(),
+                field: Some("origin_m".to_string()),
+                message: "'origin_m[0]' must be a finite number".to_string(),
+                suggestion: "Pass 'origin_m' as [x_m, y_m].".to_string(),
+            })?;
+            let oy = origin_arr[1].as_f64().ok_or_else(|| McpToolError {
+                code: "INVALID_TYPE",
+                tool: tool_name.to_string(),
+                field: Some("origin_m".to_string()),
+                message: "'origin_m[1]' must be a finite number".to_string(),
+                suggestion: "Pass 'origin_m' as [x_m, y_m].".to_string(),
+            })?;
+            let base_level_id = opt_u32_pos(tool_name, &args_obj, "base_level_id")?;
+            let bays_x = req_u32_pos(tool_name, &args_obj, "bays_x", "Pass bays_x between 1 and 12.")? as usize;
+            let bays_y = req_u32_pos(tool_name, &args_obj, "bays_y", "Pass bays_y between 1 and 12.")? as usize;
+            let bay_spacing_x_m = req_f64(tool_name, &args_obj, "bay_spacing_x_m", "Pass bay_spacing_x_m in [2.0, 24.0] m.")?;
+            let bay_spacing_y_m = req_f64(tool_name, &args_obj, "bay_spacing_y_m", "Pass bay_spacing_y_m in [2.0, 24.0] m.")?;
+            let story_count = opt_u32_pos(tool_name, &args_obj, "story_count")?.map(|v| v as usize);
+            let story_height_m = opt_f64(tool_name, &args_obj, "story_height_m")?;
+            let column_width_m = opt_f64(tool_name, &args_obj, "column_width_m")?;
+            let column_depth_m = opt_f64(tool_name, &args_obj, "column_depth_m")?;
+            let beam_width_m = opt_f64(tool_name, &args_obj, "beam_width_m")?;
+            let beam_depth_m = opt_f64(tool_name, &args_obj, "beam_depth_m")?;
+            let slab_thickness_m = opt_f64(tool_name, &args_obj, "slab_thickness_m")?;
+            let include_slabs = opt_bool(tool_name, &args_obj, "include_slabs")?;
+            let include_foundations = opt_bool(tool_name, &args_obj, "include_foundations")?;
+            let footing_size_m = opt_f64(tool_name, &args_obj, "footing_size_m")?;
+            let footing_thickness_m = opt_f64(tool_name, &args_obj, "footing_thickness_m")?;
+            let name = opt_str(tool_name, &args_obj, "name")?.map(ToString::to_string);
+
+            let req = crate::phase15::CreateFramingBayRequest {
+                base_level_id,
+                origin_m: [ox, oy],
+                bays_x,
+                bays_y,
+                bay_spacing_x_m,
+                bay_spacing_y_m,
+                story_count,
+                story_height_m,
+                column_width_m,
+                column_depth_m,
+                beam_width_m,
+                beam_depth_m,
+                slab_thickness_m,
+                include_slabs,
+                include_foundations,
+                footing_size_m,
+                footing_thickness_m,
+                name,
+            };
+            let resp = crate::phase15::create_studio_framing_bay_inner(state, actor, req)
+                .await
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize framing bay: {e}"))
+            })?;
+            let text = format!(
+                "Created framing bay {} ({}): {} cols, {} beams, {} slabs, {} footings ({:.2} m3 concrete).",
+                resp.framing_bay.mark,
+                resp.framing_bay.name,
+                resp.column_ids.len(),
+                resp.beam_ids.len(),
+                resp.slab_ids.len(),
+                resp.foundation_ids.len(),
+                resp.framing_bay.total_concrete_volume_m3
+            );
+            state.emit_studio_event(
+                "mcp_tool_called",
+                actor,
+                resp.column_ids.first().copied(),
+                Some(format!("{tool_name}: {text}")),
+            );
+            Ok((structured, text, resp.column_ids.first().copied()))
+        })
+        .await,
+
+        "revcraft_list_structural_framing_schedule" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &[])?;
+            let resp = crate::phase15::get_studio_framing_schedule_inner(state)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize structural framing schedule: {e}"),
+                )
+            })?;
+            let text = format!(
+                "Structural framing schedule: {} bays, {} cols, {} beams, {} slabs, {} footings ({:.2} m3 concrete / {:.2} t).",
+                resp.total_framing_bays,
+                resp.total_columns,
+                resp.total_beams,
+                resp.total_slabs,
+                resp.total_foundations,
+                resp.total_concrete_volume_m3,
+                resp.estimated_concrete_mass_t
             );
             Ok((structured, text, None))
         })(),
