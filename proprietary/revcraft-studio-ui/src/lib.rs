@@ -43,10 +43,13 @@ mod phase5;
 mod phase6;
 mod phase7;
 mod phase8;
+mod phase9;
+
 pub use phase5::*;
 pub use phase6::*;
 pub use phase7::*;
 pub use phase8::*;
+pub use phase9::{StudioConstraintSolveResponse, StudioSheetMeta};
 
 const FT_PER_M: f64 = 1.0 / 0.3048;
 const M_PER_FT: f64 = 0.3048;
@@ -733,6 +736,9 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/export/cobie", get(export_studio_cobie))
         .route("/api/studio/analytics/summary", get(get_studio_analytics))
         .route("/api/studio/engineering/summary", get(get_studio_engineering_summary))
+        .route("/api/studio/sheets/pdf", get(phase9::export_studio_sheet_pdf))
+        .route("/api/studio/sheets/hlr-svg", get(phase9::export_studio_hlr_svg))
+        .route("/api/studio/constraints/solve", post(phase9::solve_studio_constraints))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -5495,7 +5501,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 17);
+        assert_eq!(tools.len(), 19);
         assert!(tools.iter().all(|t| t["inputSchema"].is_object() && t["annotations"].is_object()));
 
         // 3. Resources list & read
@@ -6021,5 +6027,239 @@ mod tests {
             assert!(err_obj["message"].as_str().is_some_and(|m| !m.is_empty()));
             assert!(err_obj["suggestion"].as_str().is_some_and(|m| !m.is_empty()));
         }
+    }
+
+    #[tokio::test]
+    async fn studio_sheets_and_parametric_constraints_http_and_mcp_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 1. Unauthenticated requests rejected with 401
+        let (st_pdf_unauth, _, _) = http_call(s.addr, Method::GET, "/api/studio/sheets/pdf", None, None).await;
+        assert_eq!(st_pdf_unauth, StatusCode::UNAUTHORIZED);
+        let (st_svg_unauth, _, _) = http_call(s.addr, Method::GET, "/api/studio/sheets/hlr-svg", None, None).await;
+        assert_eq!(st_svg_unauth, StatusCode::UNAUTHORIZED);
+        let (st_con_unauth, _, _) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/constraints/solve",
+            None,
+            Some(r#"{"constraints":[{"kind":"pin","id":"p1","element_id":"el-2001"}]}"#),
+        )
+        .await;
+        assert_eq!(st_con_unauth, StatusCode::UNAUTHORIZED);
+
+        // 2. Vector PDF 1.7 architectural sheets (plan + HLR section) & ISO 128 HLR SVG
+        let (st_pdf, hdr_pdf, body_pdf) = http_call(s.addr, Method::GET, "/api/studio/sheets/pdf", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_pdf, StatusCode::OK);
+        assert!(hdr_pdf.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("application/pdf")));
+        assert!(body_pdf.starts_with(b"%PDF-1.7"));
+
+        let (st_pdf_hlr, _, body_pdf_hlr) = http_call(
+            s.addr,
+            Method::GET,
+            "/api/studio/sheets/pdf?view=section-aa&sheet_size=a1&show_hidden=true",
+            Some(&s.viewer_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st_pdf_hlr, StatusCode::OK);
+        assert!(body_pdf_hlr.starts_with(b"%PDF-1.7"));
+
+        let (st_svg, hdr_svg, body_svg) =
+            http_call(s.addr, Method::GET, "/api/studio/sheets/hlr-svg?view=north&show_hidden=true", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_svg, StatusCode::OK);
+        assert!(hdr_svg.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("image/svg+xml")));
+        assert!(String::from_utf8(body_svg).unwrap().trim_start().starts_with("<svg"));
+
+        // Invalid sheet query params rejected with 400
+        for bad_q in
+            ["/api/studio/sheets/pdf?view=bogus", "/api/studio/sheets/pdf?sheet_size=poster", "/api/studio/sheets/hlr-svg?unknownKey=1"]
+        {
+            let (st_bad, _, _) = http_call(s.addr, Method::GET, bad_q, Some(&s.viewer_tok), None).await;
+            assert_eq!(st_bad, StatusCode::BAD_REQUEST, "expected 400 for {bad_q}");
+        }
+
+        // 3. Parametric constraint solver HTTP: Viewer dry-run OK, Viewer apply 403, Editor apply OK + Undo
+        let solve_payload = serde_json::json!({
+            "constraints": [
+                { "kind": "pin", "id": "pin-col1", "element_id": "el-2008" },
+                {
+                    "kind": "offset",
+                    "id": "col-spacing",
+                    "reference_id": "el-2008",
+                    "target_id": "el-2009",
+                    "axis": "x",
+                    "reference_face": "center",
+                    "target_face": "center",
+                    "offset_m": 6.0
+                }
+            ],
+            "apply": false
+        });
+        let (st_dry, _, b_dry) =
+            http_call(s.addr, Method::POST, "/api/studio/constraints/solve", Some(&s.viewer_tok), Some(&solve_payload.to_string())).await;
+        assert_eq!(st_dry, StatusCode::OK);
+        let dry: StudioConstraintSolveResponse = serde_json::from_slice(&b_dry).unwrap();
+        assert!(!dry.applied);
+        assert!(dry.report.converged);
+        assert_eq!(dry.report.moved_elements.len(), 1);
+        assert_eq!(dry.report.moved_elements[0].element_id, "el-2009");
+
+        let mut apply_payload = solve_payload.clone();
+        apply_payload["apply"] = serde_json::json!(true);
+        let (st_forbid, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/constraints/solve", Some(&s.viewer_tok), Some(&apply_payload.to_string())).await;
+        assert_eq!(st_forbid, StatusCode::FORBIDDEN);
+
+        // Workset lease held by another user blocks apply with 409 Conflict
+        let now = unix_now_s();
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Structure", now, 300).unwrap();
+        let (st_locked, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/constraints/solve", Some(&s.admin_tok), Some(&apply_payload.to_string())).await;
+        assert_eq!(st_locked, StatusCode::CONFLICT);
+        s.state.workshare.store.release_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Structure", false, now).unwrap();
+
+        // Editor/Admin apply succeeds and can be undone in 1 step (verify real coordinate rollback)
+        let orig_2009_min_x = s.state.writer.read().unwrap().elements.iter().find(|e| e.id == 2009).unwrap().bbox.min[0];
+        let (st_apply, _, b_apply) =
+            http_call(s.addr, Method::POST, "/api/studio/constraints/solve", Some(&s.admin_tok), Some(&apply_payload.to_string())).await;
+        assert_eq!(st_apply, StatusCode::OK);
+        let applied: StudioConstraintSolveResponse = serde_json::from_slice(&b_apply).unwrap();
+        assert!(applied.applied);
+        assert_eq!(applied.applied_count, 1);
+        let moved_2009_min_x = s.state.writer.read().unwrap().elements.iter().find(|e| e.id == 2009).unwrap().bbox.min[0];
+        assert!((moved_2009_min_x - orig_2009_min_x).abs() > 1e-3, "expected el-2009 to move on apply");
+
+        let (st_undo, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_undo, StatusCode::OK);
+        let undone_2009_min_x = s.state.writer.read().unwrap().elements.iter().find(|e| e.id == 2009).unwrap().bbox.min[0];
+        assert!((undone_2009_min_x - orig_2009_min_x).abs() < 1e-6, "expected 1-step Undo to restore el-2009");
+
+        // Malformed / unknown-key constraint payload rejected with 422 (Axum Json) & empty constraints with 400
+        let (st_unk_con, _, _) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/constraints/solve",
+            Some(&s.viewer_tok),
+            Some(r#"{"constraints":[],"unknownField":true}"#),
+        )
+        .await;
+        assert_eq!(st_unk_con, StatusCode::UNPROCESSABLE_ENTITY);
+
+        let (st_empty_con, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/constraints/solve", Some(&s.viewer_tok), Some(r#"{"constraints":[]}"#)).await;
+        assert_eq!(st_empty_con, StatusCode::BAD_REQUEST);
+
+        // Conflicting constraints with apply=true fail closed with 422
+        let conflict_payload = serde_json::json!({
+            "constraints": [
+                { "kind": "pin", "id": "p1", "element_id": "el-2008" },
+                { "kind": "pin", "id": "p2", "element_id": "el-2009" },
+                { "kind": "locked_dimension", "id": "bad-d", "element_a": "el-2008", "element_b": "el-2009", "axis": "x", "distance_m": 2.0 }
+            ],
+            "apply": true
+        });
+        let (st_conf, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/constraints/solve", Some(&s.admin_tok), Some(&conflict_payload.to_string())).await;
+        assert_eq!(st_conf, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 4. MCP tools: revcraft_export_architectural_sheet & revcraft_solve_parametric_constraints
+        let (st_m1, _, b_m1) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 301,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_export_architectural_sheet",
+                    "arguments": { "format": "pdf", "view": "plan", "sheet_size": "a3" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(st_m1, StatusCode::OK);
+        let m1: serde_json::Value = serde_json::from_slice(&b_m1).unwrap();
+        assert_eq!(m1["result"]["isError"], false);
+        assert_eq!(m1["result"]["structuredContent"]["pdf_header_valid"], true);
+
+        // MCP SVG preview happy-path & constraint solver dry-run happy-path
+        let (st_m1_svg, _, b_m1_svg) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 3011,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_export_architectural_sheet",
+                    "arguments": { "format": "svg", "view": "north", "show_hidden": true, "include_svg_preview": true }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(st_m1_svg, StatusCode::OK);
+        let m1_svg: serde_json::Value = serde_json::from_slice(&b_m1_svg).unwrap();
+        assert_eq!(m1_svg["result"]["isError"], false);
+        assert_eq!(m1_svg["result"]["structuredContent"]["svg_root_valid"], true);
+
+        let (st_m1_con, _, b_m1_con) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 3012,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_solve_parametric_constraints",
+                    "arguments": solve_payload
+                }
+            }),
+        )
+        .await;
+        assert_eq!(st_m1_con, StatusCode::OK);
+        let m1_con: serde_json::Value = serde_json::from_slice(&b_m1_con).unwrap();
+        assert_eq!(m1_con["result"]["isError"], false);
+        assert_eq!(m1_con["result"]["structuredContent"]["report"]["converged"], true);
+
+        // MCP Viewer apply=true -> FORBIDDEN; --read-only apply=true -> READ_ONLY_BLOCKED
+        let (st_m2, _, b_m2) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 302,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_solve_parametric_constraints",
+                    "arguments": apply_payload
+                }
+            }),
+        )
+        .await;
+        assert_eq!(st_m2, StatusCode::OK);
+        let m2: serde_json::Value = serde_json::from_slice(&b_m2).unwrap();
+        assert_eq!(m2["result"]["isError"], true);
+        assert_eq!(m2["result"]["structuredContent"]["error"]["code"], "FORBIDDEN");
+
+        let ro_resp = handle_mcp_jsonrpc(
+            &s.state,
+            "studio-admin",
+            Role::Admin,
+            true,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 303,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_solve_parametric_constraints",
+                    "arguments": apply_payload
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ro_resp["result"]["isError"], true);
+        assert_eq!(ro_resp["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
     }
 }

@@ -376,6 +376,48 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_export_architectural_sheet",
+            description: "Renders a 2D architectural construction sheet in pure Rust as Vector PDF 1.7 (ARCH D / ANSI D / A1 / A3) or ISO 128 HLR SVG (floor plan, North/South/East/West elevation, or Section A-A).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "format": { "type": "string", "enum": ["svg", "pdf"], "default": "svg" },
+                    "view": { "type": "string", "enum": ["plan", "north", "south", "east", "west", "section-aa"], "default": "plan" },
+                    "sheet_size": { "type": "string", "enum": ["arch-d", "ansi-d", "a1", "a3"], "default": "arch-d" },
+                    "level": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "show_hidden": { "type": "boolean", "default": false },
+                    "include_svg_preview": { "type": "boolean", "default": false }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_solve_parametric_constraints",
+            description: "Runs the native 2D/3D Revit-style parametric geometric constraint solver (Pin, Align, Offset, LockedDimension, EqualityChain EQ, DimensionSize) over live Studio elements. Supports dry-run (apply=false, Viewer+) and atomic Undo/Redo apply (apply=true, Editor+).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["constraints"],
+                "properties": {
+                    "constraints": { "type": "array", "minItems": 1, "maxItems": 2000 },
+                    "options": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "max_iterations": { "type": "integer", "minimum": 1, "maximum": 500, "default": 100 },
+                            "tolerance_m": { "type": "number", "minimum": 0.000001, "maximum": 0.05, "default": 0.0001 },
+                            "damping": { "type": "number", "minimum": 0.1, "maximum": 1.0, "default": 0.85 }
+                        }
+                    },
+                    "apply": { "type": "boolean", "default": false }
+                }
+            }),
+        },
     ]
 }
 
@@ -452,6 +494,10 @@ fn map_http_err_to_mcp(tool: &str, status: StatusCode, msg: String) -> McpToolEr
         StatusCode::FORBIDDEN => {
             ("FORBIDDEN_ROLE", "Authenticate with a principal holding Reviewer or Editor role for this project.".to_string())
         }
+        StatusCode::UNPROCESSABLE_ENTITY => (
+            "CONSTRAINT_CONFLICT",
+            "Inspect report.conflicts, relax or unpin conflicting constraints, and re-run with apply=false before applying.".to_string(),
+        ),
         _ => ("INTERNAL_ERROR", "Retry the request or inspect server logs if the error persists.".to_string()),
     };
     McpToolError { code, tool: tool.to_string(), field: None, message: msg, suggestion }
@@ -1485,6 +1531,119 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 rep.bem_eui_kwh_m2_yr,
                 rep.qto_grand_total_usd
             );
+            Ok((structured, text, None))
+        })
+        .await,
+
+        "revcraft_export_architectural_sheet" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["format", "view", "sheet_size", "level", "show_hidden", "include_svg_preview"],
+            )?;
+            let fmt = opt_str(tool_name, &args_obj, "format")?.unwrap_or("svg").trim().to_ascii_lowercase();
+            let include_svg_preview = opt_bool(tool_name, &args_obj, "include_svg_preview")?.unwrap_or(false);
+            let query = crate::phase9::StudioSheetQuery {
+                view: opt_str(tool_name, &args_obj, "view")?.map(str::to_string),
+                sheet_size: opt_str(tool_name, &args_obj, "sheet_size")?.map(str::to_string),
+                level: opt_str(tool_name, &args_obj, "level")?.map(str::to_string),
+                show_hidden: opt_bool(tool_name, &args_obj, "show_hidden")?,
+            };
+            match fmt.as_str() {
+                "pdf" => {
+                    let (bytes, meta) = crate::phase9::render_studio_sheet_pdf_async(state, &query)
+                        .await
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let structured = json!({
+                        "meta": meta,
+                        "pdf_header_valid": bytes.starts_with(b"%PDF-1.7"),
+                    });
+                    let text = format!(
+                        "Rendered Vector PDF 1.7 architectural sheet ({}, view={}, {} bytes).",
+                        structured["meta"]["sheet_size"].as_str().unwrap_or("ARCH D"),
+                        structured["meta"]["view"].as_str().unwrap_or("plan"),
+                        bytes.len()
+                    );
+                    Ok((structured, text, None))
+                }
+                "svg" => {
+                    let (svg, meta) = crate::phase9::render_studio_hlr_svg_async(state, &query)
+                        .await
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let mut structured = json!({
+                        "meta": meta,
+                        "svg_root_valid": svg.trim_start().starts_with("<svg"),
+                    });
+                    if include_svg_preview {
+                        let preview: String = svg.chars().take(16_384).collect();
+                        structured["svg_preview"] = json!(preview);
+                        structured["svg_truncated"] = json!(svg.chars().count() > 16_384);
+                    }
+                    let text = format!(
+                        "Rendered ISO 128 HLR architectural SVG (view={}, {} bytes).",
+                        structured["meta"]["view"].as_str().unwrap_or("plan"),
+                        svg.len()
+                    );
+                    Ok((structured, text, None))
+                }
+                other => Err(McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: Some("format".to_string()),
+                    message: format!("unsupported sheet format '{other}'; expected 'svg' or 'pdf'"),
+                    suggestion: "Pass format='svg' or format='pdf'.".to_string(),
+                }),
+            }
+        })
+        .await,
+
+        "revcraft_solve_parametric_constraints" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["constraints", "options", "apply"])?;
+            let req: crate::phase9::StudioConstraintSolveRequest = serde_json::from_value(Value::Object(args_obj.clone()))
+                .map_err(|e| McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: Some("constraints".to_string()),
+                    message: format!("invalid parametric constraint payload: {e}"),
+                    suggestion: "Pass a valid constraints array (Pin/Align/Offset/LockedDimension/EqualityChain/DimensionSize).".to_string(),
+                })?;
+            if req.apply {
+                if read_only {
+                    return Err(McpToolError {
+                        code: "READ_ONLY_BLOCKED",
+                        tool: tool_name.to_string(),
+                        field: Some("apply".to_string()),
+                        message: "revcraft_solve_parametric_constraints with apply=true is disabled in --read-only mode".to_string(),
+                        suggestion: "Retry with apply=false for a dry-run preview, or restart without --read-only.".to_string(),
+                    });
+                }
+                if !role_satisfies(role, Role::Editor) {
+                    return Err(McpToolError {
+                        code: "FORBIDDEN",
+                        tool: tool_name.to_string(),
+                        field: Some("apply".to_string()),
+                        message: format!("role '{role:?}' cannot apply constraint mutations (requires Editor+)"),
+                        suggestion: "Authenticate as an Editor/Admin or call with apply=false for dry-run.".to_string(),
+                    });
+                }
+            }
+            let resp = crate::phase9::solve_studio_constraints_async(state, actor, req)
+                .await
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize constraint report: {e}"))
+            })?;
+            let text = format!(
+                "Parametric constraints solved (converged={}, iterations={}, moved={}, conflicts={}, applied={}).",
+                resp.report.converged,
+                resp.report.iterations,
+                resp.report.moved_elements.len(),
+                resp.report.conflicts.len(),
+                resp.applied
+            );
+            if resp.applied && resp.applied_count > 0 {
+                state.emit_studio_event("mcp_tool_called", actor, None, Some(format!("{tool_name}: {text}")));
+            }
             Ok((structured, text, None))
         })
         .await,

@@ -20,13 +20,22 @@
 
 pub mod bim;
 pub mod bridge;
+pub mod constraints;
 pub mod fea;
 pub mod geom;
 pub mod pointcloud;
 pub mod saf;
 pub mod saf_xlsx;
+pub mod sheet_pdf;
+pub mod sheet_svg;
 
 pub use bridge::{
     EngineeringSuiteOptions, StudioEngineeringSuiteReport, run_engineering_suite_on_model, run_studio_engineering_suite,
     rvt_writer_to_bim_model, rvt_writer_to_bim_model_with_options,
 };
+pub use constraints::{
+    ConstraintAxis, ConstraintConflict, ConstraintElement, ConstraintError, ConstraintFace, ConstraintSolveOptions, ConstraintSolveReport,
+    ElementConstraintDelta, ParametricConstraint, solve_parametric_constraints,
+};
+pub use sheet_pdf::{SheetSize, ViewPreset, export_hlr_section_pdf, export_sheet_pdf};
+pub use sheet_svg::{draw_floor_plan_svg, draw_hlr_section_svg};

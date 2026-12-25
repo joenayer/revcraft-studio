@@ -1,14 +1,15 @@
 # RevCraft Local BIM/IFC & Revit-Parity Skills
 
-Installed directly in the repository (34 skills total) because the global Gemini Skills Manager account is at the 100-skill cap.
+Installed directly in the repository (35 skills total) because the global Gemini Skills Manager account is at the 100-skill cap.
 All skills below are pure Markdown (zero executable scripts) and carry preserved MIT licenses under `licenses/`.
 
-## RevCraft Studio Proprietary Skills (4)
+## RevCraft Studio Proprietary Skills (5)
 
 - `rvt-cleanroom-writer` — Clean-room `.rvt`/`.rfa` binary authoring, CFB/OLE2 packaging, and round-trip verification
 - `openbim-interchange-qto` — OpenBIM IFC4/IFC4X3 interchange and 5D QTO workflows in RevCraft Studio
 - `cloud-workshare-wal-ws` — Cloud worksharing WAL, optimistic concurrency, and WebSocket sync (`revcraft-cloud-workshare`)
 - `studio-3d-ui` — RevCraft Studio 3D viewport, HTTP API, desktop webview, and MCP 2025-03-26 server (`revcraft-studio-ui`)
+- `parametric-constraint-solver` — Native 2D/3D Revit-style parametric geometric constraint solver (`Pin`, `Align`, `Offset`, `LockedDimension`, `EqualityChain` EQ, `DimensionSize`) with damped projection, conflict detection, and atomic Studio UI Undo/Redo integration
 
 ## RevCraft Workspace Overview Skill (1)
 
