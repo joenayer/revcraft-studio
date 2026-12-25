@@ -756,7 +756,15 @@ impl RvtWriter {
                 CategoryId::Ceiling => {
                     format!("#{step_id}=IFCCOVERING('{guid}',$,'Ceiling {}',$,$,#{lp},#{pds},'{tag}',.CEILING.);", el.id)
                 }
-                CategoryId::Roof => format!("#{step_id}=IFCROOF('{guid}',$,'Roof {}',$,$,#{lp},#{pds},'{tag}',.NOTDEFINED.);", el.id),
+                CategoryId::Roof => {
+                    let ptype = match self.roof_predefined_types.get(&el.id).map(String::as_str) {
+                        Some("FLAT_ROOF") => ".FLAT_ROOF.",
+                        Some("GABLE_ROOF") => ".GABLE_ROOF.",
+                        Some("HIP_ROOF") => ".HIP_ROOF.",
+                        _ => ".NOTDEFINED.",
+                    };
+                    format!("#{step_id}=IFCROOF('{guid}',$,'Roof {}',$,$,#{lp},#{pds},'{tag}',{ptype});", el.id)
+                }
                 CategoryId::Door => format!(
                     "#{step_id}=IFCDOOR('{guid}',$,'Door {}',$,$,#{lp},#{pds},'{tag}',{:.4},{:.4},.DOOR.,$,$);",
                     el.id,

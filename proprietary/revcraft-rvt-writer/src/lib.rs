@@ -659,7 +659,9 @@ pub struct RvtWriter {
     pub partition_assignments: Vec<(u32, u32)>,
     hosted_opening_hosts: Vec<(u32, u32)>,
     pub required_level_refs: Vec<(u32, u32)>,
-    required_type_refs: Vec<(u32, u32)>,
+    pub required_type_refs: Vec<(u32, u32)>,
+    /// Optional IFC4 `IfcRoofTypeEnum` override per roof element ID (`FLAT_ROOF`, `GABLE_ROOF`, `HIP_ROOF`).
+    pub roof_predefined_types: BTreeMap<u32, String>,
     pub include_preview: bool,
     pub include_transmission_data: bool,
 }
@@ -758,6 +760,7 @@ impl RvtWriter {
             hosted_opening_hosts: Vec::new(),
             required_level_refs: Vec::new(),
             required_type_refs: Vec::new(),
+            roof_predefined_types: BTreeMap::new(),
             include_preview: true,
             include_transmission_data: true,
         }
@@ -875,6 +878,7 @@ impl RvtWriter {
             hosted_opening_hosts: Vec::new(),
             required_level_refs: Vec::new(),
             required_type_refs: Vec::new(),
+            roof_predefined_types: BTreeMap::new(),
             include_preview: true,
             include_transmission_data: true,
         };

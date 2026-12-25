@@ -142,6 +142,35 @@ pub(crate) struct StudioFramingBayRecord {
     pub(crate) foundation_ids: Vec<u32>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct StudioRoofRecord {
+    pub(crate) id: u32,
+    pub(crate) mark: String,
+    pub(crate) name: String,
+    pub(crate) kind: String,
+    pub(crate) ifc_predefined_type: String,
+    pub(crate) geometry_representation: String,
+    pub(crate) ridge_axis: String,
+    pub(crate) level_id: u32,
+    pub(crate) level_name: String,
+    pub(crate) roof_element_id: u32,
+    pub(crate) origin_m: [f64; 2],
+    pub(crate) width_x_m: f64,
+    pub(crate) depth_y_m: f64,
+    pub(crate) eave_overhang_m: f64,
+    pub(crate) thickness_m: f64,
+    pub(crate) slope_deg: f64,
+    pub(crate) slope_ratio_in_12: f64,
+    pub(crate) ridge_height_m: f64,
+    pub(crate) ridge_length_m: f64,
+    pub(crate) eave_perimeter_m: f64,
+    pub(crate) plan_area_m2: f64,
+    pub(crate) sloped_surface_area_m2: f64,
+    pub(crate) roof_volume_m3: f64,
+    pub(crate) drainage_ok: bool,
+    pub(crate) warnings: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StudioCatalog {
     pub(crate) families: BTreeMap<u32, StudioFamilyType>,
@@ -150,6 +179,7 @@ pub(crate) struct StudioCatalog {
     pub(crate) curtain_walls: BTreeMap<u32, StudioCurtainWallRecord>,
     pub(crate) stairs: BTreeMap<u32, StudioStairRecord>,
     pub(crate) framing_bays: BTreeMap<u32, StudioFramingBayRecord>,
+    pub(crate) roofs: BTreeMap<u32, StudioRoofRecord>,
     pub(crate) next_family_id: u32,
 }
 
@@ -356,6 +386,7 @@ pub(crate) fn seed_default_catalog(writer: &mut RvtWriter) -> StudioCatalog {
         curtain_walls: BTreeMap::new(),
         stairs: BTreeMap::new(),
         framing_bays: BTreeMap::new(),
+        roofs: BTreeMap::new(),
         next_family_id: 700,
     };
     type SeedFamilyRow<'a> = (u32, &'a str, CategoryId, [f64; 3], f64, &'a str, &'a [(&'a str, &'a str)]);

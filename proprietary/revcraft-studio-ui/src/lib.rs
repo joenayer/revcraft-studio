@@ -45,6 +45,7 @@ mod phase12;
 mod phase13;
 mod phase14;
 mod phase15;
+mod phase16;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -282,6 +283,17 @@ pub(crate) enum StudioCommand {
         added_phases: Vec<ElementPhaseSpec>,
         added_meta: Vec<(u32, StudioElementMetadata)>,
     },
+    RoofCreated {
+        record: phase5::StudioRoofRecord,
+        added_elements: Vec<ElementSpec>,
+        added_sketch_lines: Vec<revcraft_rvt_writer::SketchLineSpec>,
+        added_class_tag_overrides: Vec<(u32, u16)>,
+        added_level_refs: Vec<(u32, u32)>,
+        added_type_refs: Vec<(u32, u32)>,
+        added_roof_predefined_type: (u32, String),
+        added_phases: Vec<ElementPhaseSpec>,
+        added_meta: Vec<(u32, StudioElementMetadata)>,
+    },
 }
 
 impl StudioCommand {
@@ -336,6 +348,9 @@ impl StudioCommand {
                 if !record.slab_ids.is_empty() {
                     out.insert("Architecture");
                 }
+            }
+            Self::RoofCreated { .. } => {
+                out.insert("Architecture");
             }
         }
         out
@@ -837,6 +852,8 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/schedules/stairs", get(phase14::get_studio_stair_schedule))
         .route("/api/studio/structural/framing-bays", post(phase15::create_studio_framing_bay))
         .route("/api/studio/schedules/structural-framing", get(phase15::get_studio_framing_schedule))
+        .route("/api/studio/roofs", post(phase16::create_studio_roof))
+        .route("/api/studio/schedules/roofs", get(phase16::get_studio_roof_schedule))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -1677,6 +1694,36 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             cat.framing_bays.remove(&record.id);
             record.column_ids.first().copied().unwrap_or(0)
         }
+        StudioCommand::RoofCreated {
+            record,
+            added_elements,
+            added_sketch_lines,
+            added_class_tag_overrides,
+            added_level_refs,
+            added_type_refs,
+            added_roof_predefined_type,
+            added_phases,
+            added_meta,
+        } => {
+            let el_ids: BTreeSet<u32> = added_elements.iter().map(|e| e.id).collect();
+            let sk_ids: BTreeSet<u32> = added_sketch_lines.iter().map(|s| s.id).collect();
+            let cto_set: BTreeSet<(u32, u16)> = added_class_tag_overrides.iter().copied().collect();
+            let lref_set: BTreeSet<(u32, u32)> = added_level_refs.iter().copied().collect();
+            let tref_set: BTreeSet<(u32, u32)> = added_type_refs.iter().copied().collect();
+            let ph_ids: BTreeSet<u32> = added_phases.iter().map(|p| p.element_id).collect();
+            w.elements.retain(|e| !el_ids.contains(&e.id));
+            w.sketch_lines.retain(|s| !sk_ids.contains(&s.id));
+            w.class_tag_overrides.retain(|c| !cto_set.contains(c));
+            w.required_level_refs.retain(|lr| !lref_set.contains(lr));
+            w.required_type_refs.retain(|tr| !tref_set.contains(tr));
+            w.roof_predefined_types.remove(&added_roof_predefined_type.0);
+            w.element_phases.retain(|p| !ph_ids.contains(&p.element_id));
+            for (el_id, _) in added_meta {
+                cat.element_meta.remove(el_id);
+            }
+            cat.roofs.remove(&record.id);
+            record.roof_element_id
+        }
     }
 }
 
@@ -1868,6 +1915,42 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             }
             cat.framing_bays.insert(record.id, record.clone());
             record.column_ids.first().copied().unwrap_or(0)
+        }
+        StudioCommand::RoofCreated {
+            record,
+            added_elements,
+            added_sketch_lines,
+            added_class_tag_overrides,
+            added_level_refs,
+            added_type_refs,
+            added_roof_predefined_type,
+            added_phases,
+            added_meta,
+        } => {
+            let el_ids: BTreeSet<u32> = added_elements.iter().map(|e| e.id).collect();
+            let sk_ids: BTreeSet<u32> = added_sketch_lines.iter().map(|s| s.id).collect();
+            let cto_set: BTreeSet<(u32, u16)> = added_class_tag_overrides.iter().copied().collect();
+            let lref_set: BTreeSet<(u32, u32)> = added_level_refs.iter().copied().collect();
+            let tref_set: BTreeSet<(u32, u32)> = added_type_refs.iter().copied().collect();
+            let ph_ids: BTreeSet<u32> = added_phases.iter().map(|p| p.element_id).collect();
+            w.elements.retain(|x| !el_ids.contains(&x.id));
+            w.elements.extend(added_elements.iter().cloned());
+            w.sketch_lines.retain(|x| !sk_ids.contains(&x.id));
+            w.sketch_lines.extend(added_sketch_lines.iter().cloned());
+            w.class_tag_overrides.retain(|c| !cto_set.contains(c));
+            w.class_tag_overrides.extend(added_class_tag_overrides.iter().copied());
+            w.required_level_refs.retain(|lr| !lref_set.contains(lr));
+            w.required_level_refs.extend(added_level_refs.iter().copied());
+            w.required_type_refs.retain(|tr| !tref_set.contains(tr));
+            w.required_type_refs.extend(added_type_refs.iter().copied());
+            w.roof_predefined_types.insert(added_roof_predefined_type.0, added_roof_predefined_type.1.clone());
+            w.element_phases.retain(|x| !ph_ids.contains(&x.element_id));
+            w.element_phases.extend(added_phases.iter().copied());
+            for (el_id, meta) in added_meta {
+                cat.element_meta.insert(*el_id, meta.clone());
+            }
+            cat.roofs.insert(record.id, record.clone());
+            record.roof_element_id
         }
     }
 }
@@ -5902,7 +5985,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 31);
+        assert_eq!(tools.len(), 33);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_datums"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_level"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_place_hosted_opening"));
@@ -5915,6 +5998,8 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_stair_schedule"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_framing_bay"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_structural_framing_schedule"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_roof"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_list_roof_schedule"));
         assert!(tools.iter().all(|t| t["inputSchema"].is_object() && t["annotations"].is_object()));
 
         // 3. Resources list & read
@@ -8230,6 +8315,256 @@ mod tests {
                 "params": {
                     "name": "revcraft_create_framing_bay",
                     "arguments": { "origin_m": [110.0, 20.0], "bays_x": 1, "bays_y": 1, "bay_spacing_x_m": 6.0, "bay_spacing_y_m": 6.0 }
+                }
+            }),
+        )
+        .await;
+        let mconf: serde_json::Value = serde_json::from_slice(&b_mconf).unwrap();
+        assert_eq!(mconf["result"]["isError"], true);
+    }
+
+    #[tokio::test]
+    async fn studio_phase16_parametric_roof_authoring_and_ifc4_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 1. Viewer cannot author roofs -> 403 Forbidden
+        let gable_req = serde_json::json!({
+            "origin_m": [0.0, 0.0],
+            "width_x_m": 12.0,
+            "depth_y_m": 8.0,
+            "kind": "gable",
+            "slope_deg": 30.0,
+            "ridge_axis": "x",
+            "eave_overhang_m": 0.6,
+            "thickness_m": 0.28,
+            "name": "Main Gable Roof"
+        })
+        .to_string();
+        let (st_vf, _, _) = http_call(s.addr, Method::POST, "/api/studio/roofs", Some(&s.viewer_tok), Some(&gable_req)).await;
+        assert_eq!(st_vf, StatusCode::FORBIDDEN);
+
+        // 2. Invalid payloads rejected with 400 / 422 / 404
+        for bad in [
+            serde_json::json!({"origin_m": [0.0, 0.0], "width_x_m": 0.5, "depth_y_m": 8.0, "kind": "gable"}),
+            serde_json::json!({"origin_m": [0.0, 0.0], "width_x_m": 12.0, "depth_y_m": 250.0, "kind": "gable"}),
+            serde_json::json!({"origin_m": [0.0, 0.0], "width_x_m": 12.0, "depth_y_m": 8.0, "kind": "flat", "slope_deg": 15.0}),
+            serde_json::json!({"origin_m": [0.0, 0.0], "width_x_m": 12.0, "depth_y_m": 8.0, "kind": "gable", "slope_deg": 2.0}),
+            serde_json::json!({"origin_m": [0.0, 0.0], "width_x_m": 12.0, "depth_y_m": 8.0, "kind": "hip", "slope_deg": 65.0}),
+            serde_json::json!({"origin_m": [0.0, 0.0], "width_x_m": 12.0, "depth_y_m": 8.0, "kind": "gable", "eave_overhang_m": 4.0}),
+            serde_json::json!({"origin_m": [0.0, 0.0], "width_x_m": 12.0, "depth_y_m": 8.0, "kind": "gable", "thickness_m": 0.05}),
+            serde_json::json!({"origin_m": [0.0, 0.0], "width_x_m": 12.0, "depth_y_m": 8.0, "kind": "gable", "base_offset_m": 60.0}),
+            serde_json::json!({"origin_m": [0.0, 0.0], "width_x_m": 12.0, "depth_y_m": 8.0, "kind": "gable", "name": "   "}),
+            serde_json::json!({"origin_m": [9995.0, 0.0], "width_x_m": 12.0, "depth_y_m": 8.0, "kind": "flat"}),
+        ] {
+            let (st_bad, _, _) = http_call(s.addr, Method::POST, "/api/studio/roofs", Some(&s.admin_tok), Some(&bad.to_string())).await;
+            assert_eq!(st_bad, StatusCode::BAD_REQUEST, "expected 400 for {bad}");
+        }
+        let unknown_key =
+            serde_json::json!({"origin_m": [0.0, 0.0], "width_x_m": 10.0, "depth_y_m": 8.0, "kind": "flat", "extra": 1}).to_string();
+        let (st_422, _, _) = http_call(s.addr, Method::POST, "/api/studio/roofs", Some(&s.admin_tok), Some(&unknown_key)).await;
+        assert_eq!(st_422, StatusCode::UNPROCESSABLE_ENTITY);
+
+        let missing_lvl =
+            serde_json::json!({"level_id": 99999, "origin_m": [0.0, 0.0], "width_x_m": 10.0, "depth_y_m": 8.0, "kind": "flat"}).to_string();
+        let (st_404, _, _) = http_call(s.addr, Method::POST, "/api/studio/roofs", Some(&s.admin_tok), Some(&missing_lvl)).await;
+        assert_eq!(st_404, StatusCode::NOT_FOUND);
+
+        // Baseline IFC4 roof count & writer refs
+        let base_lrefs = s.state.writer.read().unwrap().required_level_refs.len();
+        let (_, _, b_ifc0) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        let ifc0 = String::from_utf8(b_ifc0).unwrap();
+        let base_roofs = ifc0.matches("=IFCROOF(").count();
+
+        // 3. Create Gable Roof (eff_x = 13.2, eff_y = 9.2, slope = 30 deg):
+        //    plan_area = 121.44 m2, sloped_area = 121.44 / cos(30 deg) = 140.2268 m2, ridge_height = 4.6 * tan(30 deg) = 2.6558 m
+        let (st_g, _, b_g) = http_call(s.addr, Method::POST, "/api/studio/roofs", Some(&s.admin_tok), Some(&gable_req)).await;
+        assert_eq!(st_g, StatusCode::CREATED, "gable roof failed: {}", String::from_utf8_lossy(&b_g));
+        let g: serde_json::Value = serde_json::from_slice(&b_g).unwrap();
+        assert_eq!(g["roof"]["mark"], "RF-001");
+        assert_eq!(g["roof"]["kind"], "gable");
+        assert_eq!(g["roof"]["ifc_predefined_type"], "GABLE_ROOF");
+        assert_eq!(g["roof"]["drainage_ok"], true);
+        let g_plan = g["roof"]["plan_area_m2"].as_f64().unwrap();
+        let g_sloped = g["roof"]["sloped_surface_area_m2"].as_f64().unwrap();
+        let g_ridge_h = g["roof"]["ridge_height_m"].as_f64().unwrap();
+        assert!((g_plan - 121.44).abs() < 0.01, "expected plan_area 121.44, got {g_plan}");
+        assert!((g_sloped - (121.44 / 30.0_f64.to_radians().cos())).abs() < 0.02, "unexpected sloped area {g_sloped}");
+        assert!((g_ridge_h - (4.6 * 30.0_f64.to_radians().tan())).abs() < 0.01, "unexpected ridge height {g_ridge_h}");
+        assert!((g["roof"]["ridge_length_m"].as_f64().unwrap() - 13.2).abs() < 0.01);
+
+        // 4. Create Hip Roof (14x10m + 0.5m overhang -> 15x11m -> ridge_length = 4.0m)
+        let hip_req = serde_json::json!({
+            "origin_m": [25.0, 0.0],
+            "width_x_m": 14.0,
+            "depth_y_m": 10.0,
+            "kind": "hip",
+            "slope_deg": 25.0,
+            "eave_overhang_m": 0.5,
+            "name": "South Wing Hip"
+        })
+        .to_string();
+        let (st_h, _, b_h) = http_call(s.addr, Method::POST, "/api/studio/roofs", Some(&s.admin_tok), Some(&hip_req)).await;
+        assert_eq!(st_h, StatusCode::CREATED, "hip roof failed: {}", String::from_utf8_lossy(&b_h));
+        let h: serde_json::Value = serde_json::from_slice(&b_h).unwrap();
+        assert_eq!(h["roof"]["mark"], "RF-002");
+        assert_eq!(h["roof"]["ifc_predefined_type"], "HIP_ROOF");
+        assert_eq!(h["roof"]["geometry_representation"], "hip_envelope_proxy");
+        assert!((h["roof"]["ridge_length_m"].as_f64().unwrap() - 4.0).abs() < 0.01);
+
+        // 5. Create Flat Roof with sub-minimum drainage slope (1.19 deg < exact 1/4:12 = 1.1935 deg -> drainage_ok = false + warning)
+        let flat_req = serde_json::json!({
+            "origin_m": [50.0, 0.0],
+            "width_x_m": 10.0,
+            "depth_y_m": 10.0,
+            "kind": "flat",
+            "slope_deg": 1.19,
+            "eave_overhang_m": 0.0,
+            "name": "Mechanical Flat Roof"
+        })
+        .to_string();
+        let (st_f, _, b_f) = http_call(s.addr, Method::POST, "/api/studio/roofs", Some(&s.admin_tok), Some(&flat_req)).await;
+        assert_eq!(st_f, StatusCode::CREATED, "flat roof failed: {}", String::from_utf8_lossy(&b_f));
+        let f: serde_json::Value = serde_json::from_slice(&b_f).unwrap();
+        assert_eq!(f["roof"]["mark"], "RF-003");
+        assert_eq!(f["roof"]["ifc_predefined_type"], "FLAT_ROOF");
+        assert_eq!(f["roof"]["drainage_ok"], false);
+        assert!(!f["roof"]["warnings"].as_array().unwrap().is_empty());
+
+        // 6. Native IFC4 export includes exact +3 IFCROOF entities with .GABLE_ROOF., .HIP_ROOF., and .FLAT_ROOF.
+        let (st_ifc, _, b_ifc) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ifc, StatusCode::OK);
+        let ifc_text = String::from_utf8(b_ifc).unwrap();
+        assert!(ifc_text.contains("FILE_SCHEMA(('IFC4'))"));
+        assert_eq!(ifc_text.matches("=IFCROOF(").count(), base_roofs + 3);
+        assert!(ifc_text.contains(".GABLE_ROOF."));
+        assert!(ifc_text.contains(".HIP_ROOF."));
+        assert!(ifc_text.contains(".FLAT_ROOF."));
+
+        // 7. Live Roof Schedule (Viewer+)
+        let (st_sc, _, b_sc) = http_call(s.addr, Method::GET, "/api/studio/schedules/roofs", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_sc, StatusCode::OK);
+        let sc: serde_json::Value = serde_json::from_slice(&b_sc).unwrap();
+        assert_eq!(sc["total_roofs"], 3);
+        assert_eq!(sc["active_roofs"], 3);
+        assert_eq!(sc["drainage_compliant_count"], 2);
+
+        // 8. Undo removes RF-003 cleanly (elements, level refs, IFC4 count, live schedule); Redo restores RF-003
+        let (st_u, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_u, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().required_level_refs.len(), base_lrefs + 2);
+        let (_, _, b_sc_u) = http_call(s.addr, Method::GET, "/api/studio/schedules/roofs", Some(&s.viewer_tok), None).await;
+        let sc_u: serde_json::Value = serde_json::from_slice(&b_sc_u).unwrap();
+        assert_eq!(sc_u["active_roofs"], 2);
+        let (_, _, b_ifc_u) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        let ifc_u = String::from_utf8(b_ifc_u).unwrap();
+        assert_eq!(ifc_u.matches("=IFCROOF(").count(), base_roofs + 2);
+
+        let (st_r, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_r, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().required_level_refs.len(), base_lrefs + 3);
+        let (_, _, b_sc_r) = http_call(s.addr, Method::GET, "/api/studio/schedules/roofs", Some(&s.viewer_tok), None).await;
+        let sc_r: serde_json::Value = serde_json::from_slice(&b_sc_r).unwrap();
+        assert_eq!(sc_r["active_roofs"], 3);
+
+        // 9. Deletion reconciliation: delete RF-003 element -> active_roofs drops 3 -> 2
+        let del_id = f["roof_element_id"].as_u64().unwrap();
+        let (st_d, _, _) = http_call(s.addr, Method::DELETE, &format!("/api/studio/elements/{del_id}"), Some(&s.admin_tok), None).await;
+        assert_eq!(st_d, StatusCode::OK);
+        let (_, _, b_sc_d) = http_call(s.addr, Method::GET, "/api/studio/schedules/roofs", Some(&s.viewer_tok), None).await;
+        let sc_d: serde_json::Value = serde_json::from_slice(&b_sc_d).unwrap();
+        assert_eq!(sc_d["active_roofs"], 2);
+
+        // 10. MCP tools #32 & #33: revcraft_create_roof & revcraft_list_roof_schedule
+        let (st_ms, _, b_ms) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 921,
+                "method": "tools/call",
+                "params": { "name": "revcraft_list_roof_schedule", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(st_ms, StatusCode::OK);
+        let ms: serde_json::Value = serde_json::from_slice(&b_ms).unwrap();
+        assert_eq!(ms["result"]["isError"], false);
+        assert_eq!(ms["result"]["structuredContent"]["active_roofs"], 2);
+
+        let ro_r = handle_mcp_jsonrpc(
+            &s.state,
+            "studio-admin",
+            Role::Admin,
+            true,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 922,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_roof",
+                    "arguments": { "origin_m": [75.0, 0.0], "width_x_m": 8.0, "depth_y_m": 6.0, "kind": "gable" }
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ro_r["result"]["isError"], true);
+        assert_eq!(ro_r["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
+
+        let (_, _, b_mv) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 923,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_roof",
+                    "arguments": { "origin_m": [75.0, 0.0], "width_x_m": 8.0, "depth_y_m": 6.0, "kind": "gable" }
+                }
+            }),
+        )
+        .await;
+        let mv: serde_json::Value = serde_json::from_slice(&b_mv).unwrap();
+        assert_eq!(mv["result"]["isError"], true);
+
+        let (st_ma, _, b_ma) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 924,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_roof",
+                    "arguments": { "origin_m": [75.0, 0.0], "width_x_m": 8.0, "depth_y_m": 12.0, "kind": "gable", "ridge_axis": "y", "slope_deg": 25.0, "eave_overhang_m": 0.5 }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(st_ma, StatusCode::OK);
+        let ma: serde_json::Value = serde_json::from_slice(&b_ma).unwrap();
+        assert_eq!(ma["result"]["isError"], false, "MCP create roof failed: {ma}");
+        assert_eq!(ma["result"]["structuredContent"]["roof"]["mark"], "RF-004");
+        assert_eq!(ma["result"]["structuredContent"]["roof"]["ridge_axis"], "y");
+        assert_eq!(ma["result"]["structuredContent"]["roof"]["geometry_representation"], "extruded_profile");
+        assert!((ma["result"]["structuredContent"]["roof"]["ridge_length_m"].as_f64().unwrap() - 13.0).abs() < 0.01);
+        assert_eq!(ma["result"]["structuredContent"]["roof"]["drainage_ok"], true);
+
+        // 11. Workset lease conflict -> Architecture lock blocks roof authoring (HTTP 409 & MCP error)
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", unix_now_s(), 300).unwrap();
+        let (st_conf, _, _) = http_call(s.addr, Method::POST, "/api/studio/roofs", Some(&s.admin_tok), Some(&gable_req)).await;
+        assert_eq!(st_conf, StatusCode::CONFLICT);
+        let (_, _, b_mconf) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 925,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_roof",
+                    "arguments": { "origin_m": [95.0, 0.0], "width_x_m": 8.0, "depth_y_m": 6.0, "kind": "gable" }
                 }
             }),
         )

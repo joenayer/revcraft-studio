@@ -630,6 +630,41 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 "properties": {}
             }),
         },
+        McpToolSpec {
+            name: "revcraft_create_roof",
+            description: "Atomically authors a parametric Flat, Gable, or Hip roof with exact area/slope/eave/ridge QTO, IBC 2021 §1507 drainage compliance check, native IFC4 IFCROOF(.FLAT_ROOF.|.GABLE_ROOF.|.HIP_ROOF.) export, Architecture workset lease enforcement, and 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["origin_m", "width_x_m", "depth_y_m", "kind"],
+                "properties": {
+                    "level_id": { "type": "integer", "minimum": 1 },
+                    "origin_m": { "type": "array", "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 }, "minItems": 2, "maxItems": 2 },
+                    "width_x_m": { "type": "number", "minimum": 1.0, "maximum": 200.0 },
+                    "depth_y_m": { "type": "number", "minimum": 1.0, "maximum": 200.0 },
+                    "kind": { "type": "string", "enum": ["flat", "gable", "hip"] },
+                    "slope_deg": { "type": "number", "minimum": 0.0, "maximum": 60.0 },
+                    "ridge_axis": { "type": "string", "enum": ["x", "y"], "default": "x" },
+                    "eave_overhang_m": { "type": "number", "minimum": 0.0, "maximum": 3.0, "default": 0.60 },
+                    "thickness_m": { "type": "number", "minimum": 0.10, "maximum": 1.50, "default": 0.28 },
+                    "base_offset_m": { "type": "number", "minimum": -10.0, "maximum": 50.0, "default": 0.0 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 64 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_list_roof_schedule",
+            description: "Returns the live roof schedule takeoff with active roof counts, plan area (m2), true sloped surface area (m2), roof assembly volume (m3), eave perimeter (m), ridge length (m), slope (deg & in:12), and IBC 2021 §1507 drainage compliance (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
     ]
 }
 
@@ -2544,6 +2579,143 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 resp.total_foundations,
                 resp.total_concrete_volume_m3,
                 resp.estimated_concrete_mass_t
+            );
+            Ok((structured, text, None))
+        })(),
+
+        "revcraft_create_roof" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "level_id",
+                    "origin_m",
+                    "width_x_m",
+                    "depth_y_m",
+                    "kind",
+                    "slope_deg",
+                    "ridge_axis",
+                    "eave_overhang_m",
+                    "thickness_m",
+                    "base_offset_m",
+                    "name",
+                ],
+            )?;
+            let origin_arr = args_obj
+                .get("origin_m")
+                .and_then(Value::as_array)
+                .filter(|a| a.len() == 2)
+                .ok_or_else(|| McpToolError {
+                    code: "INVALID_TYPE",
+                    tool: tool_name.to_string(),
+                    field: Some("origin_m".to_string()),
+                    message: "argument 'origin_m' must be a 2-element [x_m, y_m] number array".to_string(),
+                    suggestion: "Pass 'origin_m' as [x_m, y_m], e.g. [0.0, 0.0].".to_string(),
+                })?;
+            let ox = origin_arr[0].as_f64().ok_or_else(|| McpToolError {
+                code: "INVALID_TYPE",
+                tool: tool_name.to_string(),
+                field: Some("origin_m".to_string()),
+                message: "'origin_m[0]' must be a finite number".to_string(),
+                suggestion: "Pass 'origin_m' as [x_m, y_m].".to_string(),
+            })?;
+            let oy = origin_arr[1].as_f64().ok_or_else(|| McpToolError {
+                code: "INVALID_TYPE",
+                tool: tool_name.to_string(),
+                field: Some("origin_m".to_string()),
+                message: "'origin_m[1]' must be a finite number".to_string(),
+                suggestion: "Pass 'origin_m' as [x_m, y_m].".to_string(),
+            })?;
+            let level_id = opt_u32_pos(tool_name, &args_obj, "level_id")?;
+            let width_x_m = req_f64(tool_name, &args_obj, "width_x_m", "Pass width_x_m in [1.0, 200.0] m.")?;
+            let depth_y_m = req_f64(tool_name, &args_obj, "depth_y_m", "Pass depth_y_m in [1.0, 200.0] m.")?;
+            let kind_str = req_str(tool_name, &args_obj, "kind", "Pass kind as 'flat', 'gable', or 'hip'.")?;
+            let kind = match kind_str {
+                "flat" => crate::phase16::RoofKind::Flat,
+                "gable" => crate::phase16::RoofKind::Gable,
+                "hip" => crate::phase16::RoofKind::Hip,
+                other => {
+                    return Err(McpToolError {
+                        code: "INVALID_PARAM_VALUE",
+                        tool: tool_name.to_string(),
+                        field: Some("kind".to_string()),
+                        message: format!("unknown roof kind '{other}'"),
+                        suggestion: "Pass kind as 'flat', 'gable', or 'hip'.".to_string(),
+                    });
+                }
+            };
+            let slope_deg = opt_f64(tool_name, &args_obj, "slope_deg")?;
+            let ridge_axis = match opt_str(tool_name, &args_obj, "ridge_axis")? {
+                None => None,
+                Some("x") => Some(crate::phase16::RidgeAxis::X),
+                Some("y") => Some(crate::phase16::RidgeAxis::Y),
+                Some(other) => {
+                    return Err(McpToolError {
+                        code: "INVALID_PARAM_VALUE",
+                        tool: tool_name.to_string(),
+                        field: Some("ridge_axis".to_string()),
+                        message: format!("unknown ridge_axis '{other}'"),
+                        suggestion: "Pass ridge_axis as 'x' or 'y'.".to_string(),
+                    });
+                }
+            };
+            let eave_overhang_m = opt_f64(tool_name, &args_obj, "eave_overhang_m")?;
+            let thickness_m = opt_f64(tool_name, &args_obj, "thickness_m")?;
+            let base_offset_m = opt_f64(tool_name, &args_obj, "base_offset_m")?;
+            let name = opt_str(tool_name, &args_obj, "name")?.map(ToString::to_string);
+
+            let req = crate::phase16::CreateRoofRequest {
+                level_id,
+                origin_m: [ox, oy],
+                width_x_m,
+                depth_y_m,
+                kind,
+                slope_deg,
+                ridge_axis,
+                eave_overhang_m,
+                thickness_m,
+                base_offset_m,
+                name,
+            };
+            let resp = crate::phase16::create_studio_roof_inner(state, actor, req)
+                .await
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize roof: {e}"))
+            })?;
+            let text = format!(
+                "Created roof {} ({}, {}, {:.1} deg): {:.2} m2 sloped area, {:.2} m3 volume.",
+                resp.roof.mark,
+                resp.roof.name,
+                resp.roof.ifc_predefined_type,
+                resp.roof.slope_deg,
+                resp.roof.sloped_surface_area_m2,
+                resp.roof.roof_volume_m3
+            );
+            state.emit_studio_event("mcp_tool_called", actor, Some(resp.roof_element_id), Some(format!("{tool_name}: {text}")));
+            Ok((structured, text, Some(resp.roof_element_id)))
+        })
+        .await,
+
+        "revcraft_list_roof_schedule" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &[])?;
+            let resp = crate::phase16::get_studio_roof_schedule_inner(state)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize roof schedule: {e}"),
+                )
+            })?;
+            let text = format!(
+                "Roof schedule: {}/{} active roofs, {:.2} m2 plan / {:.2} m2 sloped, {:.2} m3 volume ({} drainage-compliant).",
+                resp.active_roofs,
+                resp.total_roofs,
+                resp.total_plan_area_m2,
+                resp.total_sloped_surface_area_m2,
+                resp.total_roof_volume_m3,
+                resp.drainage_compliant_count
             );
             Ok((structured, text, None))
         })(),
