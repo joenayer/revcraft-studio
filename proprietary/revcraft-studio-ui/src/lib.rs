@@ -41,6 +41,7 @@ use tokio::sync::broadcast;
 
 mod phase10;
 mod phase11;
+mod phase12;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -252,6 +253,10 @@ pub(crate) enum StudioCommand {
         added_room_geom: Vec<(u32, phase5::StudioRoomGeometry)>,
         added_tags: Vec<revcraft_rvt_writer::AnnotationTagSpec>,
     },
+    WallJoinsTrimmed {
+        before: Vec<(u32, FeetBox)>,
+        after: Vec<(u32, FeetBox)>,
+    },
 }
 
 impl StudioCommand {
@@ -290,6 +295,9 @@ impl StudioCommand {
                 out.insert("Structure");
             }
             Self::RoomsDetected { .. } => {
+                out.insert("Architecture");
+            }
+            Self::WallJoinsTrimmed { .. } => {
                 out.insert("Architecture");
             }
         }
@@ -785,6 +793,7 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/openings", post(phase10::create_studio_hosted_opening))
         .route("/api/studio/rooms/detect", post(phase11::detect_studio_rooms))
         .route("/api/studio/schedules/rooms", get(phase11::get_studio_room_schedule))
+        .route("/api/studio/walls/joins", post(phase12::analyze_studio_wall_joins))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -1310,21 +1319,39 @@ pub(crate) fn update_studio_element_inner(
         {
             return Err((StatusCode::CONFLICT, format!("cannot rotate wall {id} while it has hosted openings")));
         }
+        let wall_yaw = before_yaw.unwrap_or(0.0);
+        let (cy, sy) = (wall_yaw.cos(), wall_yaw.sin());
+        let wcx = 0.5 * (new_min[0] + new_max[0]);
+        let wcy = 0.5 * (new_min[1] + new_max[1]);
+        let whx = 0.5 * (new_max[0] - new_min[0]);
+        let why = 0.5 * (new_max[1] - new_min[1]);
         for &h_idx in &all_hosted_indices {
             let h_el = &w.elements[h_idx];
             let h_ws = workset_for_category(h_el.category);
             if h_ws != target_ws {
                 ensure_workset_not_locked_by_other(state, actor, h_ws)?;
             }
+            let mut nmin = [0.0_f64; 3];
+            let mut nmax = [0.0_f64; 3];
             for axis in 0..3 {
                 let delta = [dx_m, dy_m, dz_m][axis];
-                let nmin = ft_to_m(h_el.bbox.min[axis]) + delta;
-                let nmax = ft_to_m(h_el.bbox.max[axis]) + delta;
-                validate_coord("hosted_min_m", nmin)?;
-                validate_coord("hosted_max_m", nmax)?;
-                if nmin < new_min[axis] - 1e-6 || nmax > new_max[axis] + 1e-6 {
-                    return Err((StatusCode::CONFLICT, format!("resizing wall {id} would leave hosted opening {} out of bounds", h_el.id)));
-                }
+                nmin[axis] = ft_to_m(h_el.bbox.min[axis]) + delta;
+                nmax[axis] = ft_to_m(h_el.bbox.max[axis]) + delta;
+                validate_coord("hosted_min_m", nmin[axis])?;
+                validate_coord("hosted_max_m", nmax[axis])?;
+            }
+            let hcx = 0.5 * (nmin[0] + nmax[0]);
+            let hcy = 0.5 * (nmin[1] + nmax[1]);
+            let hhx = 0.5 * (nmax[0] - nmin[0]);
+            let hhy = 0.5 * (nmax[1] - nmin[1]);
+            let local_x = (hcx - wcx) * cy + (hcy - wcy) * sy;
+            let local_y = -(hcx - wcx) * sy + (hcy - wcy) * cy;
+            if local_x.abs() + hhx > whx + 1e-6
+                || local_y.abs() + hhy > why + 1e-6
+                || nmin[2] < new_min[2] - 1e-6
+                || nmax[2] > new_max[2] + 1e-6
+            {
+                return Err((StatusCode::CONFLICT, format!("resizing wall {id} would leave hosted opening {} out of bounds", h_el.id)));
             }
         }
     }
@@ -1558,6 +1585,14 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             }
             added_elements.first().map_or(0, |e| e.id)
         }
+        StudioCommand::WallJoinsTrimmed { before, .. } => {
+            for (el_id, old_bbox) in before {
+                if let Some(el) = w.elements.iter_mut().find(|e| e.id == *el_id) {
+                    el.bbox = *old_bbox;
+                }
+            }
+            before.first().map_or(0, |(id, _)| *id)
+        }
     }
 }
 
@@ -1684,6 +1719,14 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
                 w.annotation_tags.push(t.clone());
             }
             added_elements.first().map_or(0, |e| e.id)
+        }
+        StudioCommand::WallJoinsTrimmed { after, .. } => {
+            for (el_id, new_bbox) in after {
+                if let Some(el) = w.elements.iter_mut().find(|e| e.id == *el_id) {
+                    el.bbox = *new_bbox;
+                }
+            }
+            after.first().map_or(0, |(id, _)| *id)
         }
     }
 }
@@ -5718,12 +5761,13 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 24);
+        assert_eq!(tools.len(), 25);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_datums"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_level"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_place_hosted_opening"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_detect_rooms"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_room_schedule"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_analyze_wall_joins"));
         assert!(tools.iter().all(|t| t["inputSchema"].is_object() && t["annotations"].is_object()));
 
         // 3. Resources list & read
@@ -6641,8 +6685,10 @@ mod tests {
             "height_m": 2.1
         })
         .to_string();
-        let (st_bro, _, _) = http_call(s.addr, Method::POST, "/api/studio/openings", Some(&s.admin_tok), Some(&bad_rot_open)).await;
-        assert_eq!(st_bro, StatusCode::BAD_REQUEST);
+        let (st_bro, _, b_bro) = http_call(s.addr, Method::POST, "/api/studio/openings", Some(&s.admin_tok), Some(&bad_rot_open)).await;
+        assert_eq!(st_bro, StatusCode::CREATED);
+        let bro_json: serde_json::Value = serde_json::from_slice(&b_bro).unwrap();
+        assert!((bro_json["element"]["yaw_rad"].as_f64().unwrap() - 30.0_f64.to_radians()).abs() < 1e-4);
 
         // Hosted opening custom mark & host_wall_id preserved across Undo -> Redo
         let marked_open = serde_json::json!({
@@ -6970,5 +7016,306 @@ mod tests {
         s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", unix_now_s(), 300).unwrap();
         let (st_conf, _, _) = http_call(s.addr, Method::POST, "/api/studio/rooms/detect", Some(&s.admin_tok), Some(&l_apply)).await;
         assert_eq!(st_conf, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn studio_phase12_oriented_openings_and_wall_joins_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 1. Oriented-wall hosted openings (45 deg rotated wall)
+        let rot_wall = serde_json::json!({
+            "category": "Wall",
+            "x_m": 2.0,
+            "y_m": 2.0,
+            "z_m": 0.0,
+            "length_x_m": 6.0,
+            "width_y_m": 0.2,
+            "height_z_m": 3.2,
+            "yaw_deg": 45.0
+        })
+        .to_string();
+        let (st_rw, _, b_rw) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.admin_tok), Some(&rot_wall)).await;
+        assert_eq!(st_rw, StatusCode::CREATED, "rot wall failed: {}", String::from_utf8_lossy(&b_rw));
+        let rw_id = serde_json::from_slice::<serde_json::Value>(&b_rw).unwrap()["id"].as_u64().unwrap() as u32;
+
+        // Place Door on 45-deg wall
+        let door_req = serde_json::json!({
+            "host_wall_id": rw_id,
+            "category": "Door",
+            "offset_along_wall_m": 1.0,
+            "width_m": 1.0,
+            "height_m": 2.1,
+            "mark": "D-ROT-1"
+        })
+        .to_string();
+        let (st_d, _, b_d) = http_call(s.addr, Method::POST, "/api/studio/openings", Some(&s.admin_tok), Some(&door_req)).await;
+        assert_eq!(st_d, StatusCode::CREATED, "oriented door failed: {}", String::from_utf8_lossy(&b_d));
+        let d_json: serde_json::Value = serde_json::from_slice(&b_d).unwrap();
+        let door_id = d_json["element"]["id"].as_u64().unwrap();
+        let door_yaw = d_json["element"]["yaw_rad"].as_f64().unwrap();
+        assert!((door_yaw - 45.0_f64.to_radians()).abs() < 1e-4, "expected 45 deg yaw, got {door_yaw}");
+
+        // Overlapping Window on rotated wall -> 409 Conflict
+        let overlap_win = serde_json::json!({
+            "host_wall_id": rw_id,
+            "category": "Window",
+            "offset_along_wall_m": 1.5,
+            "sill_height_m": 0.8,
+            "width_m": 1.2,
+            "height_m": 1.2
+        })
+        .to_string();
+        let (st_ov, _, _) = http_call(s.addr, Method::POST, "/api/studio/openings", Some(&s.admin_tok), Some(&overlap_win)).await;
+        assert_eq!(st_ov, StatusCode::CONFLICT);
+
+        // Non-overlapping Window on rotated wall -> 201 Created
+        let ok_win = serde_json::json!({
+            "host_wall_id": rw_id,
+            "category": "Window",
+            "offset_along_wall_m": 3.5,
+            "sill_height_m": 0.9,
+            "width_m": 1.5,
+            "height_m": 1.2
+        })
+        .to_string();
+        let (st_w, _, b_w) = http_call(s.addr, Method::POST, "/api/studio/openings", Some(&s.admin_tok), Some(&ok_win)).await;
+        assert_eq!(st_w, StatusCode::CREATED, "oriented window failed: {}", String::from_utf8_lossy(&b_w));
+
+        // Translate rotated wall by (+1.5, -0.5) -> hosted door translates identically (X & Y), yaw preserved
+        let door_x0 = d_json["element"]["bbox_min_m"][0].as_f64().unwrap();
+        let door_y0 = d_json["element"]["bbox_min_m"][1].as_f64().unwrap();
+        let move_wall = serde_json::json!({ "x_m": 3.5, "y_m": 1.5 }).to_string();
+        let (st_mv, _, b_mv) =
+            http_call(s.addr, Method::PATCH, &format!("/api/studio/elements/{rw_id}"), Some(&s.admin_tok), Some(&move_wall)).await;
+        assert_eq!(st_mv, StatusCode::OK, "move rot wall failed: {}", String::from_utf8_lossy(&b_mv));
+        let (_, _, b_sc) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let sc: serde_json::Value = serde_json::from_slice(&b_sc).unwrap();
+        let door_after = sc["elements"].as_array().unwrap().iter().find(|e| e["id"] == door_id).unwrap();
+        let door_x1 = door_after["bbox_min_m"][0].as_f64().unwrap();
+        let door_y1 = door_after["bbox_min_m"][1].as_f64().unwrap();
+        assert!((door_x1 - (door_x0 + 1.5)).abs() < 1e-3, "door X did not translate with rotated wall");
+        assert!((door_y1 - (door_y0 - 0.5)).abs() < 1e-3, "door Y did not translate with rotated wall");
+        assert!((door_after["yaw_rad"].as_f64().unwrap() - 45.0_f64.to_radians()).abs() < 1e-4);
+
+        // Shrinking rotated wall so hosted opening falls out of bounds -> 409 Conflict
+        let shrink_wall = serde_json::json!({ "length_x_m": 2.0 }).to_string();
+        let (st_sh, _, _) =
+            http_call(s.addr, Method::PATCH, &format!("/api/studio/elements/{rw_id}"), Some(&s.admin_tok), Some(&shrink_wall)).await;
+        assert_eq!(st_sh, StatusCode::CONFLICT);
+
+        // 2. Wall L/T-Join Miter Geometry on a dedicated level (z=20m)
+        let lvl_req = serde_json::json!({ "name": "Level Joins", "elevation_m": 20.0 }).to_string();
+        let (st_lvl, _, b_lvl) = http_call(s.addr, Method::POST, "/api/studio/levels", Some(&s.admin_tok), Some(&lvl_req)).await;
+        assert_eq!(st_lvl, StatusCode::CREATED);
+        let lvl_id = serde_json::from_slice::<serde_json::Value>(&b_lvl).unwrap()["level"]["id"].as_u64().unwrap() as u32;
+
+        // Wall A (South x=0..6, y=-0.1..0.1), Wall B (East x=5.9..6.1, y=0.15..5.0 -> L-join), Wall C (T-wall x=2.9..3.1, y=0.18..4.0 -> T-join)
+        let mut join_wall_ids: Vec<u64> = Vec::new();
+        for (x, y, lx, ly) in [(0.0, -0.1, 6.0, 0.2), (5.9, 0.15, 0.2, 4.85), (2.9, 0.18, 0.2, 3.82)] {
+            let wb = serde_json::json!({
+                "category": "Wall",
+                "level_id": lvl_id,
+                "x_m": x,
+                "y_m": y,
+                "z_m": 20.0,
+                "length_x_m": lx,
+                "width_y_m": ly,
+                "height_z_m": 3.0
+            })
+            .to_string();
+            let (st_cw, _, b_cw) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.admin_tok), Some(&wb)).await;
+            assert_eq!(st_cw, StatusCode::CREATED, "join wall failed: {}", String::from_utf8_lossy(&b_cw));
+            join_wall_ids.push(serde_json::from_slice::<serde_json::Value>(&b_cw).unwrap()["id"].as_u64().unwrap());
+        }
+        let wall_b_id = join_wall_ids[1];
+        let wall_c_id = join_wall_ids[2];
+
+        // Snapshot Wall B bbox_min_m[1] before trim (0.15m)
+        let (_, _, b_pre) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let pre_sc: serde_json::Value = serde_json::from_slice(&b_pre).unwrap();
+        let wb_y0_before =
+            pre_sc["elements"].as_array().unwrap().iter().find(|e| e["id"] == wall_b_id).unwrap()["bbox_min_m"][1].as_f64().unwrap();
+
+        // Dry-run join analysis (Viewer+) -> 1 LJoin + 1 TJoin + 0 XJoin
+        let dry_j = serde_json::json!({ "level_id": lvl_id, "join_tol_m": 0.30, "apply_trim": false }).to_string();
+        let (st_dj, _, b_dj) = http_call(s.addr, Method::POST, "/api/studio/walls/joins", Some(&s.viewer_tok), Some(&dry_j)).await;
+        assert_eq!(st_dj, StatusCode::OK, "dry-run joins failed: {}", String::from_utf8_lossy(&b_dj));
+        let dj: serde_json::Value = serde_json::from_slice(&b_dj).unwrap();
+        assert_eq!(dj["l_join_count"], 1);
+        assert_eq!(dj["t_join_count"], 1);
+        assert_eq!(dj["x_join_count"], 0);
+        assert_eq!(dj["applied_trim"], false);
+        let l_join = dj["joins"].as_array().unwrap().iter().find(|j| j["kind"] == "LJoin").unwrap();
+        assert!((l_join["miter_angle_deg"].as_f64().unwrap() - 90.0).abs() < 1.0);
+        assert_eq!(l_join["join_polygon_m"].as_array().unwrap().len(), 4);
+
+        // Viewer cannot apply_trim -> 403 Forbidden
+        let app_j = serde_json::json!({ "level_id": lvl_id, "join_tol_m": 0.30, "apply_trim": true }).to_string();
+        let (st_fj, _, _) = http_call(s.addr, Method::POST, "/api/studio/walls/joins", Some(&s.viewer_tok), Some(&app_j)).await;
+        assert_eq!(st_fj, StatusCode::FORBIDDEN);
+
+        // Invalid join_tol_m -> 400 Bad Request
+        let bad_j = serde_json::json!({ "level_id": lvl_id, "join_tol_m": 0.0 }).to_string();
+        let (st_bj, _, _) = http_call(s.addr, Method::POST, "/api/studio/walls/joins", Some(&s.viewer_tok), Some(&bad_j)).await;
+        assert_eq!(st_bj, StatusCode::BAD_REQUEST);
+
+        // Place a hosted Door on Wall C (T-wall) so apply_trim safely skips Wall C and records it in skipped_hosted_wall_ids
+        let hosted_c = serde_json::json!({
+            "host_wall_id": wall_c_id,
+            "category": "Door",
+            "offset_along_wall_m": 1.2,
+            "width_m": 0.9,
+            "height_m": 2.1
+        })
+        .to_string();
+        let (st_hc, _, _) = http_call(s.addr, Method::POST, "/api/studio/openings", Some(&s.admin_tok), Some(&hosted_c)).await;
+        assert_eq!(st_hc, StatusCode::CREATED);
+        let (_, _, b_c_pre) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let wc_y0_before = serde_json::from_slice::<serde_json::Value>(&b_c_pre).unwrap()["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == wall_c_id)
+            .unwrap()["bbox_min_m"][1]
+            .as_f64()
+            .unwrap();
+
+        // Admin applies trim -> 200 OK, trims Wall B cleanly, skips hosted Wall C, Undo restores exact bbox, Redo reapplies
+        let (st_aj, _, b_aj) = http_call(s.addr, Method::POST, "/api/studio/walls/joins", Some(&s.admin_tok), Some(&app_j)).await;
+        assert_eq!(st_aj, StatusCode::OK, "apply joins failed: {}", String::from_utf8_lossy(&b_aj));
+        let aj: serde_json::Value = serde_json::from_slice(&b_aj).unwrap();
+        assert_eq!(aj["applied_trim"], true);
+        let trimmed_ids: Vec<u64> = aj["trimmed_wall_ids"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).collect();
+        let skipped_ids: Vec<u64> = aj["skipped_hosted_wall_ids"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).collect();
+        assert!(trimmed_ids.contains(&wall_b_id), "expected Wall B to be trimmed: {trimmed_ids:?}");
+        assert!(skipped_ids.contains(&wall_c_id), "expected hosted Wall C in skipped_hosted_wall_ids: {skipped_ids:?}");
+        assert!(!trimmed_ids.contains(&wall_c_id));
+
+        let (_, _, b_post) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let post_sc: serde_json::Value = serde_json::from_slice(&b_post).unwrap();
+        let wb_y0_trimmed =
+            post_sc["elements"].as_array().unwrap().iter().find(|e| e["id"] == wall_b_id).unwrap()["bbox_min_m"][1].as_f64().unwrap();
+        let wc_y0_after =
+            post_sc["elements"].as_array().unwrap().iter().find(|e| e["id"] == wall_c_id).unwrap()["bbox_min_m"][1].as_f64().unwrap();
+        assert!((wb_y0_trimmed - wb_y0_before).abs() > 0.05, "Wall B should have trimmed toward corner");
+        assert!((wc_y0_after - wc_y0_before).abs() < 1e-4, "Hosted Wall C must remain unchanged");
+
+        let (st_uj, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_uj, StatusCode::OK);
+        let (_, _, b_undo) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let wb_y0_undo = serde_json::from_slice::<serde_json::Value>(&b_undo).unwrap()["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == wall_b_id)
+            .unwrap()["bbox_min_m"][1]
+            .as_f64()
+            .unwrap();
+        assert!((wb_y0_undo - wb_y0_before).abs() < 1e-4, "Undo must restore Wall B bbox exactly");
+
+        let (st_rj, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_rj, StatusCode::OK);
+        let (_, _, b_redo) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let wb_y0_redo = serde_json::from_slice::<serde_json::Value>(&b_redo).unwrap()["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == wall_b_id)
+            .unwrap()["bbox_min_m"][1]
+            .as_f64()
+            .unwrap();
+        assert!((wb_y0_redo - wb_y0_trimmed).abs() < 1e-4, "Redo must reapply Wall B trim exactly");
+
+        // 2b. Non-90 deg angled L-join (45 deg) + X-join crossing on dedicated Level Angled (z=30m)
+        let lvl2_req = serde_json::json!({ "name": "Level Angled", "elevation_m": 30.0 }).to_string();
+        let (st_l2, _, b_l2) = http_call(s.addr, Method::POST, "/api/studio/levels", Some(&s.admin_tok), Some(&lvl2_req)).await;
+        assert_eq!(st_l2, StatusCode::CREATED);
+        let lvl2_id = serde_json::from_slice::<serde_json::Value>(&b_l2).unwrap()["level"]["id"].as_u64().unwrap() as u32;
+
+        // Angled L-join: horizontal wall (0..4, y=0) + 45-deg wall starting at (4, 0) extending along (+cos45, +sin45)
+        let ang_walls = [
+            serde_json::json!({ "category": "Wall", "level_id": lvl2_id, "x_m": 0.0, "y_m": -0.1, "z_m": 30.0, "length_x_m": 4.0, "width_y_m": 0.2, "height_z_m": 3.0 }),
+            serde_json::json!({ "category": "Wall", "level_id": lvl2_id, "x_m": 3.4142, "y_m": 1.3142, "z_m": 30.0, "length_x_m": 4.0, "width_y_m": 0.2, "height_z_m": 3.0, "yaw_deg": 45.0 }),
+            // X-join crossing pair centered at (20, 20)
+            serde_json::json!({ "category": "Wall", "level_id": lvl2_id, "x_m": 18.0, "y_m": 19.9, "z_m": 30.0, "length_x_m": 4.0, "width_y_m": 0.2, "height_z_m": 3.0 }),
+            serde_json::json!({ "category": "Wall", "level_id": lvl2_id, "x_m": 19.9, "y_m": 18.0, "z_m": 30.0, "length_x_m": 0.2, "width_y_m": 4.0, "height_z_m": 3.0 }),
+        ];
+        for aw in &ang_walls {
+            let (st_aw, _, b_aw) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.admin_tok), Some(&aw.to_string())).await;
+            assert_eq!(st_aw, StatusCode::CREATED, "angled/x wall failed: {}", String::from_utf8_lossy(&b_aw));
+        }
+        let dry_l2 = serde_json::json!({ "level_id": lvl2_id, "join_tol_m": 0.30, "apply_trim": false }).to_string();
+        let (st_d2, _, b_d2) = http_call(s.addr, Method::POST, "/api/studio/walls/joins", Some(&s.viewer_tok), Some(&dry_l2)).await;
+        assert_eq!(st_d2, StatusCode::OK);
+        let d2: serde_json::Value = serde_json::from_slice(&b_d2).unwrap();
+        assert_eq!(d2["l_join_count"], 1, "expected 1 angled L-join: {d2}");
+        assert_eq!(d2["x_join_count"], 1, "expected 1 X-join: {d2}");
+        assert_eq!(d2["t_join_count"], 0);
+        let ang_l = d2["joins"].as_array().unwrap().iter().find(|j| j["kind"] == "LJoin").unwrap();
+        assert!((ang_l["miter_angle_deg"].as_f64().unwrap() - 45.0).abs() < 1.0);
+        let poly = ang_l["join_polygon_m"].as_array().unwrap();
+        assert_eq!(poly.len(), 4);
+        let mut area2 = 0.0_f64;
+        for i in 0..poly.len() {
+            let p0 = poly[i].as_array().unwrap();
+            let p1 = poly[(i + 1) % poly.len()].as_array().unwrap();
+            area2 += p0[0].as_f64().unwrap() * p1[1].as_f64().unwrap() - p1[0].as_f64().unwrap() * p0[1].as_f64().unwrap();
+        }
+        assert!(0.5 * area2.abs() > 0.01, "angled miter polygon area must be non-degenerate, got {}", 0.5 * area2.abs());
+
+        // 3. MCP tool #25: revcraft_analyze_wall_joins (dry-run Viewer+, Viewer apply_trim -> FORBIDDEN, --read-only -> READ_ONLY_BLOCKED)
+        let (st_mj, _, b_mj) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 601,
+                "method": "tools/call",
+                "params": { "name": "revcraft_analyze_wall_joins", "arguments": { "level_id": lvl_id } }
+            }),
+        )
+        .await;
+        assert_eq!(st_mj, StatusCode::OK);
+        let mj: serde_json::Value = serde_json::from_slice(&b_mj).unwrap();
+        assert_eq!(mj["result"]["isError"], false);
+        assert_eq!(mj["result"]["structuredContent"]["l_join_count"], 1);
+
+        let (st_mvf, _, b_mvf) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 603,
+                "method": "tools/call",
+                "params": { "name": "revcraft_analyze_wall_joins", "arguments": { "level_id": lvl_id, "apply_trim": true } }
+            }),
+        )
+        .await;
+        assert_eq!(st_mvf, StatusCode::OK);
+        let mvf: serde_json::Value = serde_json::from_slice(&b_mvf).unwrap();
+        assert_eq!(mvf["result"]["isError"], true);
+        assert_eq!(mvf["result"]["structuredContent"]["error"]["code"], "FORBIDDEN");
+
+        let ro_j = handle_mcp_jsonrpc(
+            &s.state,
+            "studio-admin",
+            Role::Admin,
+            true,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 602,
+                "method": "tools/call",
+                "params": { "name": "revcraft_analyze_wall_joins", "arguments": { "level_id": lvl_id, "apply_trim": true } }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ro_j["result"]["isError"], true);
+        assert_eq!(ro_j["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
+
+        // Workset lease conflict -> 409 Conflict
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", unix_now_s(), 300).unwrap();
+        let (st_cj, _, _) = http_call(s.addr, Method::POST, "/api/studio/walls/joins", Some(&s.admin_tok), Some(&app_j)).await;
+        assert_eq!(st_cj, StatusCode::CONFLICT);
     }
 }

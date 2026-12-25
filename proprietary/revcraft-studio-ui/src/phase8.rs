@@ -497,6 +497,21 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 "properties": {}
             }),
         },
+        McpToolSpec {
+            name: "revcraft_analyze_wall_joins",
+            description: "Analyzes 2D wall L/T/X-joins with exact miter-polygon geometry (outer/inner corners, miter angle, host-face butt point, trim delta). Supports dry-run (apply_trim=false, Viewer+) and atomic corner/butt trim with 1-step Undo/Redo (apply_trim=true, Editor+).",
+            min_role: Role::Viewer,
+            annotations: mut_annotations(false, true),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "level_id": { "type": "integer", "minimum": 1 },
+                    "join_tol_m": { "type": "number", "minimum": 0.01, "maximum": 1.0, "default": 0.30 },
+                    "apply_trim": { "type": "boolean", "default": false }
+                }
+            }),
+        },
     ]
 }
 
@@ -1942,6 +1957,67 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 resp.total_rooms, resp.total_area_m2, resp.total_volume_m3
             );
             Ok((structured, text, None))
+        })
+        .await,
+
+        "revcraft_analyze_wall_joins" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["level_id", "join_tol_m", "apply_trim"])?;
+            let apply_trim = opt_bool(tool_name, &args_obj, "apply_trim")?.unwrap_or(false);
+            if apply_trim {
+                if read_only {
+                    return Err(McpToolError {
+                        code: "READ_ONLY_BLOCKED",
+                        tool: tool_name.to_string(),
+                        field: Some("apply_trim".to_string()),
+                        message: "revcraft_analyze_wall_joins with apply_trim=true is blocked in --read-only mode".to_string(),
+                        suggestion: "Omit apply_trim or pass apply_trim=false for a read-only wall-join miter analysis.".to_string(),
+                    });
+                }
+                if !role_satisfies(role, Role::Editor) {
+                    return Err(McpToolError {
+                        code: "FORBIDDEN",
+                        tool: tool_name.to_string(),
+                        field: Some("apply_trim".to_string()),
+                        message: format!("role {role:?} cannot apply wall join trimming (Editor+ required)"),
+                        suggestion: "Authenticate as Editor/Admin or pass apply_trim=false for dry-run wall-join analysis.".to_string(),
+                    });
+                }
+            }
+            let level_id = match opt_u64(tool_name, &args_obj, "level_id")? {
+                Some(raw) => Some(u32::try_from(raw).map_err(|_| McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: Some("level_id".to_string()),
+                    message: format!("level_id {raw} out of u32 range"),
+                    suggestion: "Call revcraft_list_datums to inspect valid level IDs.".to_string(),
+                })?),
+                None => None,
+            };
+            let join_tol_m = opt_f64(tool_name, &args_obj, "join_tol_m")?;
+            let req = crate::phase12::AnalyzeWallJoinsRequest { level_id, join_tol_m, apply_trim };
+            let resp = crate::phase12::analyze_studio_wall_joins_inner(state, actor, req)
+                .await
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize wall joins: {e}"))
+            })?;
+            let text = format!(
+                "Analyzed {} wall joins ({} L-joins, {} T-joins, {} X-joins; applied_trim={}, trimmed={} walls, skipped_hosted={}).",
+                resp.joins.len(),
+                resp.l_join_count,
+                resp.t_join_count,
+                resp.x_join_count,
+                resp.applied_trim,
+                resp.trimmed_wall_ids.len(),
+                resp.skipped_hosted_wall_ids.len()
+            );
+            state.emit_studio_event(
+                "mcp_tool_called",
+                actor,
+                resp.trimmed_wall_ids.first().copied(),
+                Some(format!("{tool_name}: {text}")),
+            );
+            Ok((structured, text, resp.trimmed_wall_ids.first().copied()))
         })
         .await,
 

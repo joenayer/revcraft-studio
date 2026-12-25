@@ -572,15 +572,8 @@ pub(crate) fn create_studio_hosted_opening_inner(
         return Err((StatusCode::BAD_REQUEST, format!("host element {} is {:?}, expected Wall", req.host_wall_id, host_wall.category)));
     }
     let host_yaw = resolve_element_yaw_rad(&w, &cat, req.host_wall_id);
-    if host_yaw.abs() > 1e-6 {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            format!(
-                "host wall {} is rotated ({:.2} deg); hosted openings currently require an axis-aligned wall (yaw_deg == 0)",
-                req.host_wall_id,
-                host_yaw.to_degrees()
-            ),
-        ));
+    if !host_yaw.is_finite() {
+        return Err((StatusCode::BAD_REQUEST, format!("host wall {} has non-finite yaw", req.host_wall_id)));
     }
 
     let wall_min = [ft_to_m(host_wall.bbox.min[0]), ft_to_m(host_wall.bbox.min[1]), ft_to_m(host_wall.bbox.min[2])];
@@ -590,6 +583,7 @@ pub(crate) fn create_studio_hosted_opening_inner(
     let wz = wall_max[2] - wall_min[2];
     let major_x = wx >= wy;
     let wall_len = if major_x { wx } else { wy };
+    let wall_thick = if major_x { wy } else { wx };
 
     if req.offset_along_wall_m + req.width_m > wall_len + 1e-6 {
         return Err((
@@ -607,19 +601,20 @@ pub(crate) fn create_studio_hosted_opening_inner(
         ));
     }
 
-    let (open_min, open_max) = if major_x {
-        (
-            [wall_min[0] + req.offset_along_wall_m, wall_min[1], wall_min[2] + sill_height_m],
-            [wall_min[0] + req.offset_along_wall_m + req.width_m, wall_max[1], wall_min[2] + sill_height_m + req.height_m],
-        )
-    } else {
-        (
-            [wall_min[0], wall_min[1] + req.offset_along_wall_m, wall_min[2] + sill_height_m],
-            [wall_max[0], wall_min[1] + req.offset_along_wall_m + req.width_m, wall_min[2] + sill_height_m + req.height_m],
-        )
-    };
+    // Compute wall centerline origin & unit direction (exact for both axis-aligned and oriented walls).
+    let wall_cx = 0.5 * (wall_min[0] + wall_max[0]);
+    let wall_cy = 0.5 * (wall_min[1] + wall_max[1]);
+    let wall_ang = if major_x { host_yaw } else { host_yaw + std::f64::consts::FRAC_PI_2 };
+    let wall_dir = [wall_ang.cos(), wall_ang.sin()];
+    let wall_start = [wall_cx - 0.5 * wall_len * wall_dir[0], wall_cy - 0.5 * wall_len * wall_dir[1]];
 
-    // Check 2D elevation overlap against existing openings hosted on this wall.
+    let u_center = req.offset_along_wall_m + 0.5 * req.width_m;
+    let oc = [wall_start[0] + u_center * wall_dir[0], wall_start[1] + u_center * wall_dir[1]];
+    let (half_x, half_y) = if major_x { (0.5 * req.width_m, 0.5 * wall_thick) } else { (0.5 * wall_thick, 0.5 * req.width_m) };
+    let open_min = [oc[0] - half_x, oc[1] - half_y, wall_min[2] + sill_height_m];
+    let open_max = [oc[0] + half_x, oc[1] + half_y, wall_min[2] + sill_height_m + req.height_m];
+
+    // Check 2D elevation overlap against existing openings hosted on this wall (projected along wall_dir).
     let new_u0 = req.offset_along_wall_m;
     let new_u1 = req.offset_along_wall_m + req.width_m;
     let new_v0 = sill_height_m;
@@ -632,10 +627,16 @@ pub(crate) fn create_studio_hosted_opening_inner(
         if !is_hosted_here {
             continue;
         }
-        let ex_u0 = if major_x { ft_to_m(existing.bbox.min[0]) - wall_min[0] } else { ft_to_m(existing.bbox.min[1]) - wall_min[1] };
-        let ex_u1 = if major_x { ft_to_m(existing.bbox.max[0]) - wall_min[0] } else { ft_to_m(existing.bbox.max[1]) - wall_min[1] };
-        let ex_v0 = ft_to_m(existing.bbox.min[2]) - wall_min[2];
-        let ex_v1 = ft_to_m(existing.bbox.max[2]) - wall_min[2];
+        let ex_min = [ft_to_m(existing.bbox.min[0]), ft_to_m(existing.bbox.min[1]), ft_to_m(existing.bbox.min[2])];
+        let ex_max = [ft_to_m(existing.bbox.max[0]), ft_to_m(existing.bbox.max[1]), ft_to_m(existing.bbox.max[2])];
+        let ex_cx = 0.5 * (ex_min[0] + ex_max[0]);
+        let ex_cy = 0.5 * (ex_min[1] + ex_max[1]);
+        let ex_u_center = (ex_cx - wall_start[0]) * wall_dir[0] + (ex_cy - wall_start[1]) * wall_dir[1];
+        let ex_span = if major_x { ex_max[0] - ex_min[0] } else { ex_max[1] - ex_min[1] };
+        let ex_u0 = ex_u_center - 0.5 * ex_span;
+        let ex_u1 = ex_u_center + 0.5 * ex_span;
+        let ex_v0 = ex_min[2] - wall_min[2];
+        let ex_v1 = ex_max[2] - wall_min[2];
         let overlap_u = new_u1.min(ex_u1) - new_u0.max(ex_u0);
         let overlap_v = new_v1.min(ex_v1) - new_v0.max(ex_v0);
         if overlap_u > OPENING_OVERLAP_EPS_M && overlap_v > OPENING_OVERLAP_EPS_M {
@@ -685,7 +686,7 @@ pub(crate) fn create_studio_hosted_opening_inner(
         level_name,
         comments: format!("Hosted on Wall {}", req.host_wall_id),
         unit_cost_override_usd: None,
-        yaw_rad: None,
+        yaw_rad: if host_yaw.abs() > 1e-6 { Some(host_yaw) } else { None },
         host_wall_id: Some(req.host_wall_id),
     };
     cat.element_meta.insert(next_id, meta.clone());

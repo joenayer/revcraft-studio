@@ -441,7 +441,7 @@ mod tests {
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 24);
+        assert_eq!(tools.len(), 25);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_export_architectural_sheet"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_solve_parametric_constraints"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_datums"));
@@ -449,6 +449,7 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "revcraft_place_hosted_opening"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_detect_rooms"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_room_schedule"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_analyze_wall_joins"));
         assert_eq!(lines[3]["result"]["isError"], true);
         assert_eq!(lines[3]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
     }
