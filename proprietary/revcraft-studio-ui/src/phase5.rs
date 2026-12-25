@@ -55,6 +55,8 @@ pub struct StudioElementMetadata {
     pub unit_cost_override_usd: Option<f64>,
     #[serde(default)]
     pub yaw_rad: Option<f64>,
+    #[serde(default)]
+    pub host_wall_id: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -370,6 +372,7 @@ pub(crate) fn seed_default_catalog(writer: &mut RvtWriter) -> StudioCatalog {
                     comments: String::new(),
                     unit_cost_override_usd: None,
                     yaw_rad: None,
+                    host_wall_id: None,
                 },
             );
         }
@@ -1054,6 +1057,7 @@ pub(crate) fn update_studio_element_meta_inner(
         comments: String::new(),
         unit_cost_override_usd: None,
         yaw_rad: None,
+        host_wall_id: None,
     });
     if let Some(tid) = req.type_id {
         entry.type_id = Some(tid);

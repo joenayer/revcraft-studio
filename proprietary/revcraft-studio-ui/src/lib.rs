@@ -39,6 +39,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
+mod phase10;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -209,7 +210,7 @@ pub(crate) enum StudioCommand {
     Created {
         element: ElementSpec,
         phase: Option<ElementPhaseSpec>,
-        yaw_rad: Option<f64>,
+        meta: Option<StudioElementMetadata>,
     },
     Updated {
         before: ElementSpec,
@@ -230,6 +231,18 @@ pub(crate) enum StudioCommand {
         replaced_phases: Vec<ElementPhaseSpec>,
         added_elements: Vec<ElementSpec>,
         added_phases: Vec<ElementPhaseSpec>,
+    },
+    LevelCreated {
+        level: LevelSpec,
+    },
+    LevelUpdated {
+        before_level: LevelSpec,
+        after_level: LevelSpec,
+        element_changes: Vec<(ElementSpec, ElementSpec)>,
+        meta_level_name_changes: Vec<(u32, CategoryId, String, String)>,
+    },
+    GridCreated {
+        grid: GridSpec,
     },
 }
 
@@ -252,6 +265,21 @@ impl StudioCommand {
                 for e in replaced_elements.iter().chain(added_elements.iter()) {
                     out.insert(workset_for_category(e.category));
                 }
+            }
+            Self::LevelCreated { .. } => {
+                out.insert("Architecture");
+            }
+            Self::LevelUpdated { element_changes, meta_level_name_changes, .. } => {
+                out.insert("Architecture");
+                for (_, after) in element_changes {
+                    out.insert(workset_for_category(after.category));
+                }
+                for (_, el_cat, _, _) in meta_level_name_changes {
+                    out.insert(workset_for_category(*el_cat));
+                }
+            }
+            Self::GridCreated { .. } => {
+                out.insert("Structure");
             }
         }
         out
@@ -739,6 +767,11 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/sheets/pdf", get(phase9::export_studio_sheet_pdf))
         .route("/api/studio/sheets/hlr-svg", get(phase9::export_studio_hlr_svg))
         .route("/api/studio/constraints/solve", post(phase9::solve_studio_constraints))
+        .route("/api/studio/datums", get(phase10::list_studio_datums))
+        .route("/api/studio/levels", post(phase10::create_studio_level))
+        .route("/api/studio/levels/{id}", patch(phase10::update_studio_level))
+        .route("/api/studio/grids", post(phase10::create_studio_grid))
+        .route("/api/studio/openings", post(phase10::create_studio_hosted_opening))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -851,6 +884,8 @@ pub struct SceneElementDto {
     pub level_name: String,
     #[serde(default)]
     pub comments: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_wall_id: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -911,6 +946,7 @@ pub(crate) fn get_studio_scene_inner(state: &StudioState) -> Result<StudioSceneR
                 type_name,
                 level_name,
                 comments,
+                host_wall_id: cat.element_meta.get(&e.id).and_then(|m| m.host_wall_id),
             }
         })
         .collect();
@@ -1062,23 +1098,25 @@ pub(crate) fn create_studio_element_inner(
     let _ = w.assign_element_phase(new_id, DEFAULT_PHASE_ID, None);
     let assigned_phase = w.element_phases.iter().find(|ep| ep.element_id == new_id).cloned();
     let phase_created = w.phases.iter().find(|p| p.id == DEFAULT_PHASE_ID).map(|p| p.name.clone());
-    if req.type_id.is_some() || yaw_rad_opt.is_some() {
+    let created_meta = if req.type_id.is_some() || yaw_rad_opt.is_some() {
         let level_name = w.levels.iter().find(|l| l.id == level_id).map(|l| l.name.clone()).unwrap_or_else(|| "Level 1".to_string());
-        cat.element_meta.insert(
-            new_id,
-            StudioElementMetadata {
-                type_id: req.type_id,
-                mark: default_mark_for_element(category, new_id),
-                level_name,
-                comments: String::new(),
-                unit_cost_override_usd: None,
-                yaw_rad: yaw_rad_opt,
-            },
-        );
-    }
+        let m = StudioElementMetadata {
+            type_id: req.type_id,
+            mark: default_mark_for_element(category, new_id),
+            level_name,
+            comments: String::new(),
+            unit_cost_override_usd: None,
+            yaw_rad: yaw_rad_opt,
+            host_wall_id: None,
+        };
+        cat.element_meta.insert(new_id, m.clone());
+        Some(m)
+    } else {
+        None
+    };
     let (mark, type_id, type_name, level_name, comments) = resolve_element_display_meta(&cat, &spec);
     let resolved_yaw_rad = resolve_element_yaw_rad(&w, &cat, new_id);
-    hist.push_undo(StudioCommand::Created { element: spec, phase: assigned_phase, yaw_rad: yaw_rad_opt });
+    hist.push_undo(StudioCommand::Created { element: spec, phase: assigned_phase, meta: created_meta });
     drop(cat);
     drop(hist);
     drop(w);
@@ -1098,6 +1136,7 @@ pub(crate) fn create_studio_element_inner(
         type_name,
         level_name,
         comments,
+        host_wall_id: None,
     })
 }
 
@@ -1129,7 +1168,7 @@ pub struct UndoRedoResponse {
     pub scene_element_count: usize,
 }
 
-fn scene_element_dto_from_writer(w: &RvtWriter, cat: &StudioCatalog, e: &ElementSpec) -> SceneElementDto {
+pub(crate) fn scene_element_dto_from_writer(w: &RvtWriter, cat: &StudioCatalog, e: &ElementSpec) -> SceneElementDto {
     let phase_names: BTreeMap<u32, String> = w.phases.iter().map(|p| (p.id, p.name.clone())).collect();
     let (pc, pd) = w
         .element_phases
@@ -1152,6 +1191,7 @@ fn scene_element_dto_from_writer(w: &RvtWriter, cat: &StudioCatalog, e: &Element
         type_name,
         level_name,
         comments,
+        host_wall_id: cat.element_meta.get(&e.id).and_then(|m| m.host_wall_id),
     }
 }
 
@@ -1233,12 +1273,59 @@ pub(crate) fn update_studio_element_inner(
     validate_coord("max_y_m", new_max[1])?;
     validate_coord("max_z_m", new_max[2])?;
 
+    let dx_m = new_min[0] - cur_min[0];
+    let dy_m = new_min[1] - cur_min[1];
+    let dz_m = new_min[2] - cur_min[2];
+    let all_hosted_indices: Vec<usize> = if before.category == CategoryId::Wall {
+        w.elements
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                e.placed
+                    && matches!(e.category, CategoryId::Door | CategoryId::Window)
+                    && cat.element_meta.get(&e.id).and_then(|m| m.host_wall_id) == Some(id)
+            })
+            .map(|(i, _)| i)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let before_yaw = cat.element_meta.get(&id).and_then(|m| m.yaw_rad);
+    if !all_hosted_indices.is_empty() {
+        if let Some(new_yaw) = new_yaw_opt
+            && (new_yaw - before_yaw.unwrap_or(0.0)).abs() > 1e-6
+        {
+            return Err((StatusCode::CONFLICT, format!("cannot rotate wall {id} while it has hosted openings")));
+        }
+        for &h_idx in &all_hosted_indices {
+            let h_el = &w.elements[h_idx];
+            let h_ws = workset_for_category(h_el.category);
+            if h_ws != target_ws {
+                ensure_workset_not_locked_by_other(state, actor, h_ws)?;
+            }
+            for axis in 0..3 {
+                let delta = [dx_m, dy_m, dz_m][axis];
+                let nmin = ft_to_m(h_el.bbox.min[axis]) + delta;
+                let nmax = ft_to_m(h_el.bbox.max[axis]) + delta;
+                validate_coord("hosted_min_m", nmin)?;
+                validate_coord("hosted_max_m", nmax)?;
+                if nmin < new_min[axis] - 1e-6 || nmax > new_max[axis] + 1e-6 {
+                    return Err((StatusCode::CONFLICT, format!("resizing wall {id} would leave hosted opening {} out of bounds", h_el.id)));
+                }
+            }
+        }
+    }
+    let hosted_indices: Vec<usize> = if !all_hosted_indices.is_empty() && (dx_m.abs() > 1e-9 || dy_m.abs() > 1e-9 || dz_m.abs() > 1e-9) {
+        all_hosted_indices
+    } else {
+        Vec::new()
+    };
+
     w.elements[idx].bbox = FeetBox {
         min: [m_to_ft(new_min[0]), m_to_ft(new_min[1]), m_to_ft(new_min[2])],
         max: [m_to_ft(new_max[0]), m_to_ft(new_max[1]), m_to_ft(new_max[2])],
     };
     let after = w.elements[idx].clone();
-    let before_yaw = cat.element_meta.get(&id).and_then(|m| m.yaw_rad);
     let after_yaw = if let Some(new_yaw) = new_yaw_opt {
         let entry = cat.element_meta.entry(id).or_insert_with(|| StudioElementMetadata {
             type_id: None,
@@ -1247,6 +1334,7 @@ pub(crate) fn update_studio_element_inner(
             comments: String::new(),
             unit_cost_override_usd: None,
             yaw_rad: None,
+            host_wall_id: None,
         });
         entry.yaw_rad = Some(new_yaw);
         Some(new_yaw)
@@ -1254,7 +1342,23 @@ pub(crate) fn update_studio_element_inner(
         before_yaw
     };
     let dto = scene_element_dto_from_writer(&w, &cat, &after);
-    hist.push_undo(StudioCommand::Updated { before, after, before_yaw, after_yaw });
+    if hosted_indices.is_empty() {
+        hist.push_undo(StudioCommand::Updated { before, after, before_yaw, after_yaw });
+    } else {
+        let mut changes = Vec::with_capacity(1 + hosted_indices.len());
+        changes.push((before, after));
+        let d_ft = [m_to_ft(dx_m), m_to_ft(dy_m), m_to_ft(dz_m)];
+        for h_idx in hosted_indices {
+            let h_before = w.elements[h_idx].clone();
+            for (axis, delta_ft) in d_ft.iter().enumerate() {
+                w.elements[h_idx].bbox.min[axis] += *delta_ft;
+                w.elements[h_idx].bbox.max[axis] += *delta_ft;
+            }
+            let h_after = w.elements[h_idx].clone();
+            changes.push((h_before, h_after));
+        }
+        hist.push_undo(StudioCommand::BatchUpdated { changes });
+    }
     drop(cat);
     drop(hist);
     drop(w);
@@ -1299,6 +1403,20 @@ pub(crate) fn delete_studio_element_inner(
     if actual_ws != target_ws {
         return Err((StatusCode::CONFLICT, "element category changed concurrently; retry request".to_string()));
     }
+    if w.elements[idx].category == CategoryId::Wall {
+        let hosted_count = w
+            .elements
+            .iter()
+            .filter(|e| {
+                e.placed
+                    && matches!(e.category, CategoryId::Door | CategoryId::Window)
+                    && cat.element_meta.get(&e.id).and_then(|m| m.host_wall_id) == Some(id)
+            })
+            .count();
+        if hosted_count > 0 {
+            return Err((StatusCode::CONFLICT, format!("cannot delete wall {id}: remove its {hosted_count} hosted opening(s) first")));
+        }
+    }
     let removed = w.elements.remove(idx);
     let phase = w.element_phases.iter().position(|ep| ep.element_id == id).map(|p_idx| w.element_phases.remove(p_idx));
     let meta = cat.element_meta.remove(&id);
@@ -1338,6 +1456,7 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
                             comments: String::new(),
                             unit_cost_override_usd: None,
                             yaw_rad: Some(*y),
+                            host_wall_id: None,
                         },
                     );
                 }
@@ -1383,30 +1502,48 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             }
             added_elements.first().map_or(0, |e| e.id)
         }
+        StudioCommand::LevelCreated { level } => {
+            w.levels.retain(|l| l.id != level.id);
+            level.id
+        }
+        StudioCommand::LevelUpdated { before_level, element_changes, meta_level_name_changes, .. } => {
+            if let Some(existing) = w.levels.iter_mut().find(|l| l.id == before_level.id) {
+                *existing = before_level.clone();
+            } else {
+                w.levels.push(before_level.clone());
+            }
+            for (before, _) in element_changes {
+                if let Some(existing) = w.elements.iter_mut().find(|e| e.id == before.id) {
+                    *existing = before.clone();
+                } else {
+                    w.elements.push(before.clone());
+                }
+            }
+            for (el_id, _, old_name, _) in meta_level_name_changes {
+                if let Some(meta) = cat.element_meta.get_mut(el_id) {
+                    meta.level_name = old_name.clone();
+                }
+            }
+            before_level.id
+        }
+        StudioCommand::GridCreated { grid } => {
+            w.grids.retain(|g| g.id != grid.id);
+            grid.id
+        }
     }
 }
 
 fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &StudioCommand) -> u32 {
     match cmd {
-        StudioCommand::Created { element, phase, yaw_rad } => {
+        StudioCommand::Created { element, phase, meta } => {
             w.elements.retain(|e| e.id != element.id);
             w.elements.push(element.clone());
             if let Some(ep) = phase {
                 w.element_phases.retain(|x| x.element_id != ep.element_id);
                 w.element_phases.push(*ep);
             }
-            if let Some(y) = yaw_rad {
-                cat.element_meta
-                    .entry(element.id)
-                    .or_insert_with(|| StudioElementMetadata {
-                        type_id: None,
-                        mark: default_mark_for_element(element.category, element.id),
-                        level_name: "Level 1".to_string(),
-                        comments: String::new(),
-                        unit_cost_override_usd: None,
-                        yaw_rad: None,
-                    })
-                    .yaw_rad = Some(*y);
+            if let Some(m) = meta {
+                cat.element_meta.insert(element.id, m.clone());
             }
             element.id
         }
@@ -1429,6 +1566,7 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
                             comments: String::new(),
                             unit_cost_override_usd: None,
                             yaw_rad: Some(*y),
+                            host_wall_id: None,
                         },
                     );
                 }
@@ -1467,6 +1605,36 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
                 w.element_phases.push(*ep);
             }
             added_elements.first().map_or(0, |e| e.id)
+        }
+        StudioCommand::LevelCreated { level } => {
+            w.levels.retain(|l| l.id != level.id);
+            w.levels.push(level.clone());
+            level.id
+        }
+        StudioCommand::LevelUpdated { after_level, element_changes, meta_level_name_changes, .. } => {
+            if let Some(existing) = w.levels.iter_mut().find(|l| l.id == after_level.id) {
+                *existing = after_level.clone();
+            } else {
+                w.levels.push(after_level.clone());
+            }
+            for (_, after) in element_changes {
+                if let Some(existing) = w.elements.iter_mut().find(|e| e.id == after.id) {
+                    *existing = after.clone();
+                } else {
+                    w.elements.push(after.clone());
+                }
+            }
+            for (el_id, _, _, new_name) in meta_level_name_changes {
+                if let Some(meta) = cat.element_meta.get_mut(el_id) {
+                    meta.level_name = new_name.clone();
+                }
+            }
+            after_level.id
+        }
+        StudioCommand::GridCreated { grid } => {
+            w.grids.retain(|g| g.id != grid.id);
+            w.grids.push(grid.clone());
+            grid.id
         }
     }
 }
@@ -5501,7 +5669,10 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 19);
+        assert_eq!(tools.len(), 22);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_list_datums"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_level"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_place_hosted_opening"));
         assert!(tools.iter().all(|t| t["inputSchema"].is_object() && t["annotations"].is_object()));
 
         // 3. Resources list & read
@@ -6261,5 +6432,317 @@ mod tests {
         .unwrap();
         assert_eq!(ro_resp["result"]["isError"], true);
         assert_eq!(ro_resp["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
+    }
+
+    #[tokio::test]
+    async fn studio_datums_levels_grids_and_hosted_openings_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 1. GET /api/studio/datums (Viewer+) returns seeded levels, grids, and 4 grid-grid intersections
+        let (st_dat, _, b_dat) = http_call(s.addr, Method::GET, "/api/studio/datums", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_dat, StatusCode::OK, "datums GET failed: {}", String::from_utf8_lossy(&b_dat));
+        let dat: serde_json::Value = serde_json::from_slice(&b_dat).unwrap();
+        assert_eq!(dat["levels"].as_array().unwrap().len(), 2);
+        assert_eq!(dat["grids"].as_array().unwrap().len(), 4);
+        assert_eq!(dat["intersections"].as_array().unwrap().len(), 4);
+
+        // 2. POST /api/studio/levels (Viewer forbidden -> 403; Admin -> 201 + Undo/Redo)
+        let lvl_payload = serde_json::json!({ "name": "Level 3", "elevation_m": 7.2, "building_story": true }).to_string();
+        let (st_lv_forb, _, _) = http_call(s.addr, Method::POST, "/api/studio/levels", Some(&s.viewer_tok), Some(&lvl_payload)).await;
+        assert_eq!(st_lv_forb, StatusCode::FORBIDDEN);
+
+        let (st_lv_ok, _, b_lv_ok) = http_call(s.addr, Method::POST, "/api/studio/levels", Some(&s.admin_tok), Some(&lvl_payload)).await;
+        assert_eq!(st_lv_ok, StatusCode::CREATED, "create level failed: {}", String::from_utf8_lossy(&b_lv_ok));
+        let lv_created: serde_json::Value = serde_json::from_slice(&b_lv_ok).unwrap();
+        assert_eq!(lv_created["level"]["name"], "Level 3");
+
+        // Duplicate level name -> 409 Conflict
+        let (st_lv_dup, _, _) = http_call(s.addr, Method::POST, "/api/studio/levels", Some(&s.admin_tok), Some(&lvl_payload)).await;
+        assert_eq!(st_lv_dup, StatusCode::CONFLICT);
+
+        // 3. PATCH /api/studio/levels/1001 shifts Level 1 by +0.5m and propagates Z to hosted elements with 1-step Undo
+        let (st_sc0, _, b_sc0) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_sc0, StatusCode::OK);
+        let sc0: serde_json::Value = serde_json::from_slice(&b_sc0).unwrap();
+        let wall_before_z =
+            sc0["elements"].as_array().unwrap().iter().find(|e| e["id"] == 2001).unwrap()["bbox_min_m"][2].as_f64().unwrap();
+
+        let patch_lvl = serde_json::json!({ "elevation_m": 0.5, "propagate_elements": true }).to_string();
+        let (st_lv_patch, _, b_lv_patch) =
+            http_call(s.addr, Method::PATCH, "/api/studio/levels/1001", Some(&s.admin_tok), Some(&patch_lvl)).await;
+        assert_eq!(st_lv_patch, StatusCode::OK, "patch level failed: {}", String::from_utf8_lossy(&b_lv_patch));
+        let lv_patched: serde_json::Value = serde_json::from_slice(&b_lv_patch).unwrap();
+        assert!((lv_patched["delta_z_m"].as_f64().unwrap() - 0.5).abs() < 1e-6);
+        assert!(lv_patched["propagated_element_ids"].as_array().unwrap().iter().any(|v| v == 2001));
+
+        let (_, _, b_sc1) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let sc1: serde_json::Value = serde_json::from_slice(&b_sc1).unwrap();
+        let wall_after_z = sc1["elements"].as_array().unwrap().iter().find(|e| e["id"] == 2001).unwrap()["bbox_min_m"][2].as_f64().unwrap();
+        assert!((wall_after_z - (wall_before_z + 0.5)).abs() < 1e-3);
+
+        // Undo reverts both Level 1 elevation and wall 2001 Z in 1 step
+        let (st_undo1, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_undo1, StatusCode::OK);
+        let (_, _, b_sc2) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let sc2: serde_json::Value = serde_json::from_slice(&b_sc2).unwrap();
+        let wall_reverted_z =
+            sc2["elements"].as_array().unwrap().iter().find(|e| e["id"] == 2001).unwrap()["bbox_min_m"][2].as_f64().unwrap();
+        assert!((wall_reverted_z - wall_before_z).abs() < 1e-3);
+
+        // 4. POST /api/studio/grids creates Grid C at x=5.0m and computes new intersections (4 -> 6)
+        let grid_payload = serde_json::json!({
+            "label": "C",
+            "start_m": [5.0, -1.0],
+            "end_m": [5.0, 9.0]
+        })
+        .to_string();
+        let (st_gr_ok, _, b_gr_ok) = http_call(s.addr, Method::POST, "/api/studio/grids", Some(&s.admin_tok), Some(&grid_payload)).await;
+        assert_eq!(st_gr_ok, StatusCode::CREATED, "create grid failed: {}", String::from_utf8_lossy(&b_gr_ok));
+        let gr_created: serde_json::Value = serde_json::from_slice(&b_gr_ok).unwrap();
+        assert_eq!(gr_created["intersections"].as_array().unwrap().len(), 6);
+
+        // 5. POST /api/studio/openings places a Wall-hosted Window on Wall 2001, rejects out-of-bounds & overlap,
+        //    and propagates when Wall 2001 translates via PATCH /api/studio/elements/2001
+        let bad_open = serde_json::json!({
+            "host_wall_id": 2001,
+            "category": "Window",
+            "offset_along_wall_m": 9.5,
+            "sill_height_m": 0.9,
+            "width_m": 2.0,
+            "height_m": 1.2
+        })
+        .to_string();
+        let (st_bad_open, _, _) = http_call(s.addr, Method::POST, "/api/studio/openings", Some(&s.admin_tok), Some(&bad_open)).await;
+        assert_eq!(st_bad_open, StatusCode::BAD_REQUEST);
+
+        let good_open = serde_json::json!({
+            "host_wall_id": 2001,
+            "category": "Window",
+            "offset_along_wall_m": 2.0,
+            "sill_height_m": 0.9,
+            "width_m": 1.5,
+            "height_m": 1.2
+        })
+        .to_string();
+        let (st_open_ok, _, b_open_ok) =
+            http_call(s.addr, Method::POST, "/api/studio/openings", Some(&s.admin_tok), Some(&good_open)).await;
+        assert_eq!(st_open_ok, StatusCode::CREATED, "create opening failed: {}", String::from_utf8_lossy(&b_open_ok));
+        let open_created: serde_json::Value = serde_json::from_slice(&b_open_ok).unwrap();
+        let open_id = open_created["element"]["id"].as_u64().unwrap() as u32;
+        assert_eq!(open_created["host_wall_id"], 2001);
+        assert_eq!(open_created["element"]["host_wall_id"], 2001);
+        let open_x_before = open_created["element"]["bbox_min_m"][0].as_f64().unwrap();
+
+        // Overlapping opening on same wall -> 409 Conflict
+        let (st_open_dup, _, _) = http_call(s.addr, Method::POST, "/api/studio/openings", Some(&s.admin_tok), Some(&good_open)).await;
+        assert_eq!(st_open_dup, StatusCode::CONFLICT);
+
+        // Translate host Wall 2001 by +1.0m in X -> hosted Window moves by +1.0m too, and 1-step Undo reverts both
+        let wall_move = serde_json::json!({ "x_m": 1.0 }).to_string();
+        let (st_mv, _, _) = http_call(s.addr, Method::PATCH, "/api/studio/elements/2001", Some(&s.admin_tok), Some(&wall_move)).await;
+        assert_eq!(st_mv, StatusCode::OK);
+        let (_, _, b_sc3) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let sc3: serde_json::Value = serde_json::from_slice(&b_sc3).unwrap();
+        let open_x_after =
+            sc3["elements"].as_array().unwrap().iter().find(|e| e["id"] == open_id).unwrap()["bbox_min_m"][0].as_f64().unwrap();
+        assert!((open_x_after - (open_x_before + 1.0)).abs() < 1e-3);
+
+        let (st_undo2, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_undo2, StatusCode::OK);
+        let (_, _, b_sc4) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let sc4: serde_json::Value = serde_json::from_slice(&b_sc4).unwrap();
+        let open_x_reverted =
+            sc4["elements"].as_array().unwrap().iter().find(|e| e["id"] == open_id).unwrap()["bbox_min_m"][0].as_f64().unwrap();
+        assert!((open_x_reverted - open_x_before).abs() < 1e-3);
+
+        // 6. Wall rotation, out-of-bounds resize, and deletion with hosted opening -> 409 Conflict
+        let wall_rot = serde_json::json!({ "yaw_deg": 15.0 }).to_string();
+        let (st_wrot, _, _) = http_call(s.addr, Method::PATCH, "/api/studio/elements/2001", Some(&s.admin_tok), Some(&wall_rot)).await;
+        assert_eq!(st_wrot, StatusCode::CONFLICT);
+
+        let wall_shrink = serde_json::json!({ "length_x_m": 2.5 }).to_string();
+        let (st_wsh, _, _) = http_call(s.addr, Method::PATCH, "/api/studio/elements/2001", Some(&s.admin_tok), Some(&wall_shrink)).await;
+        assert_eq!(st_wsh, StatusCode::CONFLICT);
+
+        let (st_wdel, _, _) = http_call(s.addr, Method::DELETE, "/api/studio/elements/2001", Some(&s.admin_tok), None).await;
+        assert_eq!(st_wdel, StatusCode::CONFLICT);
+
+        // Rotated wall cannot host an opening yet -> 400 Bad Request
+        let rot_wall = serde_json::json!({
+            "category": "Wall",
+            "x_m": 0.0,
+            "y_m": 12.0,
+            "z_m": 0.0,
+            "length_x_m": 4.0,
+            "width_y_m": 0.25,
+            "height_z_m": 3.0,
+            "yaw_deg": 30.0
+        })
+        .to_string();
+        let (st_rw, _, b_rw) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.admin_tok), Some(&rot_wall)).await;
+        assert_eq!(st_rw, StatusCode::CREATED);
+        let rw_id = serde_json::from_slice::<serde_json::Value>(&b_rw).unwrap()["id"].as_u64().unwrap();
+        let bad_rot_open = serde_json::json!({
+            "host_wall_id": rw_id,
+            "category": "Door",
+            "offset_along_wall_m": 0.5,
+            "width_m": 0.9,
+            "height_m": 2.1
+        })
+        .to_string();
+        let (st_bro, _, _) = http_call(s.addr, Method::POST, "/api/studio/openings", Some(&s.admin_tok), Some(&bad_rot_open)).await;
+        assert_eq!(st_bro, StatusCode::BAD_REQUEST);
+
+        // Hosted opening custom mark & host_wall_id preserved across Undo -> Redo
+        let marked_open = serde_json::json!({
+            "host_wall_id": 2001,
+            "category": "Door",
+            "offset_along_wall_m": 5.0,
+            "width_m": 0.9,
+            "height_m": 2.1,
+            "mark": "D-CUSTOM-9"
+        })
+        .to_string();
+        let (st_mo, _, b_mo) = http_call(s.addr, Method::POST, "/api/studio/openings", Some(&s.admin_tok), Some(&marked_open)).await;
+        assert_eq!(st_mo, StatusCode::CREATED);
+        let mo_id = serde_json::from_slice::<serde_json::Value>(&b_mo).unwrap()["element"]["id"].as_u64().unwrap();
+        let (st_u_mo, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_u_mo, StatusCode::OK);
+        let (st_r_mo, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_r_mo, StatusCode::OK);
+        let (_, _, b_sc_mo) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+        let sc_mo: serde_json::Value = serde_json::from_slice(&b_sc_mo).unwrap();
+        let mo_el = sc_mo["elements"].as_array().unwrap().iter().find(|e| e["id"] == mo_id).unwrap();
+        assert_eq!(mo_el["mark"], "D-CUSTOM-9");
+        assert_eq!(mo_el["host_wall_id"], 2001);
+
+        // 7. MCP tools: revcraft_list_datums (Viewer+), revcraft_manage_level & revcraft_place_hosted_opening (Editor+, --read-only blocked)
+        let (st_md, _, b_md) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 401,
+                "method": "tools/call",
+                "params": { "name": "revcraft_list_datums", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(st_md, StatusCode::OK);
+        let md: serde_json::Value = serde_json::from_slice(&b_md).unwrap();
+        assert_eq!(md["result"]["isError"], false);
+        assert_eq!(md["result"]["structuredContent"]["levels"].as_array().unwrap().len(), 3);
+
+        // revcraft_manage_level action='create' rejects update-only key level_id
+        let (st_ml_bad, _, b_ml_bad) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 4011,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_manage_level",
+                    "arguments": { "action": "create", "name": "Bad", "elevation_m": 9.0, "level_id": 1001 }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(st_ml_bad, StatusCode::OK);
+        let ml_bad: serde_json::Value = serde_json::from_slice(&b_ml_bad).unwrap();
+        assert_eq!(ml_bad["result"]["isError"], true);
+        assert_eq!(ml_bad["result"]["structuredContent"]["error"]["code"], "UNKNOWN_FIELD");
+
+        // revcraft_manage_level action='create' happy path + revcraft_place_hosted_opening happy path
+        let (st_ml_ok, _, b_ml_ok) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 4012,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_manage_level",
+                    "arguments": { "action": "create", "name": "Penthouse", "elevation_m": 10.8 }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(st_ml_ok, StatusCode::OK);
+        let ml_ok: serde_json::Value = serde_json::from_slice(&b_ml_ok).unwrap();
+        assert_eq!(ml_ok["result"]["isError"], false);
+
+        let (st_mo_mcp, _, b_mo_mcp) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 4013,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_place_hosted_opening",
+                    "arguments": {
+                        "host_wall_id": 2001,
+                        "category": "Window",
+                        "offset_along_wall_m": 7.0,
+                        "sill_height_m": 1.0,
+                        "width_m": 1.0,
+                        "height_m": 1.0,
+                        "mark": "W-MCP-1"
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(st_mo_mcp, StatusCode::OK);
+        let mo_mcp: serde_json::Value = serde_json::from_slice(&b_mo_mcp).unwrap();
+        assert_eq!(mo_mcp["result"]["isError"], false);
+        assert_eq!(mo_mcp["result"]["structuredContent"]["element"]["mark"], "W-MCP-1");
+
+        let ro_lvl = handle_mcp_jsonrpc(
+            &s.state,
+            "studio-admin",
+            Role::Admin,
+            true,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 402,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_manage_level",
+                    "arguments": { "action": "create", "name": "Roof", "elevation_m": 10.8 }
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ro_lvl["result"]["isError"], true);
+        assert_eq!(ro_lvl["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
+
+        let ro_open = handle_mcp_jsonrpc(
+            &s.state,
+            "studio-admin",
+            Role::Admin,
+            true,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 403,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_place_hosted_opening",
+                    "arguments": {
+                        "host_wall_id": 2001,
+                        "category": "Window",
+                        "offset_along_wall_m": 8.5,
+                        "width_m": 0.5,
+                        "height_m": 0.5
+                    }
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ro_open["result"]["isError"], true);
+        assert_eq!(ro_open["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
     }
 }

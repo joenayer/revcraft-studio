@@ -309,6 +309,7 @@ pub(crate) async fn get_studio_scene_chunks(
                     type_name,
                     level_name,
                     comments,
+                    host_wall_id: cat.element_meta.get(&e.id).and_then(|m| m.host_wall_id),
                 })
             })
             .collect()

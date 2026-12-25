@@ -418,6 +418,56 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_list_datums",
+            description: "Lists all parametric Levels (with elevation_m and live hosted element counts), Structural Grids, and exact 2D Grid-Grid intersections (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_level",
+            description: "Creates a new parametric Level (action='create') or updates an existing Level's elevation/name (action='update') with atomic Z-propagation to hosted elements and 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "update"] },
+                    "level_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "elevation_m": { "type": "number", "minimum": -1000.0, "maximum": 10000.0 },
+                    "building_story": { "type": "boolean", "default": true },
+                    "propagate_elements": { "type": "boolean", "default": true }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_place_hosted_opening",
+            description: "Places a Wall-hosted Door or Window opening validated against host wall bounds and existing openings, with automatic wall-move propagation and 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["host_wall_id", "category", "offset_along_wall_m", "width_m", "height_m"],
+                "properties": {
+                    "host_wall_id": { "type": "integer", "minimum": 1 },
+                    "category": { "type": "string", "enum": ["Door", "Window"] },
+                    "offset_along_wall_m": { "type": "number", "minimum": 0.0 },
+                    "sill_height_m": { "type": "number", "minimum": 0.0 },
+                    "width_m": { "type": "number", "minimum": 0.2, "maximum": 20.0 },
+                    "height_m": { "type": "number", "minimum": 0.2, "maximum": 20.0 },
+                    "mark": { "type": "string", "minLength": 1, "maxLength": 32 }
+                }
+            }),
+        },
     ]
 }
 
@@ -1645,6 +1695,148 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 state.emit_studio_event("mcp_tool_called", actor, None, Some(format!("{tool_name}: {text}")));
             }
             Ok((structured, text, None))
+        })
+        .await,
+
+        "revcraft_list_datums" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &[])?;
+            let resp = crate::phase10::list_studio_datums_inner(state).map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize datums: {e}"))
+            })?;
+            let text = format!(
+                "Datums: {} levels, {} grids, {} grid intersections.",
+                resp.levels.len(),
+                resp.grids.len(),
+                resp.intersections.len()
+            );
+            Ok((structured, text, None))
+        })
+        .await,
+
+        "revcraft_manage_level" => (async {
+            let action = req_str(tool_name, &args_obj, "action", "Pass action='create' or action='update'.")?
+                .trim()
+                .to_ascii_lowercase();
+            let resp = match action.as_str() {
+                "create" => {
+                    reject_unknown_keys(tool_name, &args_obj, &["action", "name", "elevation_m", "building_story"])?;
+                    let name = req_str(tool_name, &args_obj, "name", "Pass a non-empty level name (1..=64 chars).")?.to_string();
+                    let elevation_m = req_f64(tool_name, &args_obj, "elevation_m", "Pass finite elevation_m in [-1000, 10000].")?;
+                    let building_story = opt_bool(tool_name, &args_obj, "building_story")?.unwrap_or(true);
+                    crate::phase10::create_studio_level_inner(
+                        state,
+                        actor,
+                        crate::phase10::CreateLevelRequest { name, elevation_m, building_story },
+                    )
+                    .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?
+                }
+                "update" => {
+                    reject_unknown_keys(
+                        tool_name,
+                        &args_obj,
+                        &["action", "level_id", "name", "elevation_m", "building_story", "propagate_elements"],
+                    )?;
+                    let level_id_raw = opt_u64(tool_name, &args_obj, "level_id")?.ok_or_else(|| McpToolError {
+                        code: "MISSING_REQUIRED_PARAM",
+                        tool: tool_name.to_string(),
+                        field: Some("level_id".to_string()),
+                        message: "level_id is required when action='update'".to_string(),
+                        suggestion: "Call revcraft_list_datums to inspect valid level IDs.".to_string(),
+                    })?;
+                    let level_id = u32::try_from(level_id_raw).map_err(|_| McpToolError {
+                        code: "INVALID_PARAM_VALUE",
+                        tool: tool_name.to_string(),
+                        field: Some("level_id".to_string()),
+                        message: format!("level_id {level_id_raw} out of u32 range"),
+                        suggestion: "Call revcraft_list_datums to inspect valid level IDs.".to_string(),
+                    })?;
+                    let name = opt_str(tool_name, &args_obj, "name")?.map(str::to_string);
+                    let elevation_m = opt_f64(tool_name, &args_obj, "elevation_m")?;
+                    let building_story = opt_bool(tool_name, &args_obj, "building_story")?;
+                    let propagate_elements = opt_bool(tool_name, &args_obj, "propagate_elements")?.unwrap_or(true);
+                    crate::phase10::update_studio_level_inner(
+                        state,
+                        actor,
+                        level_id,
+                        crate::phase10::UpdateLevelRequest { name, elevation_m, building_story, propagate_elements },
+                    )
+                    .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?
+                }
+                other => {
+                    return Err(McpToolError {
+                        code: "INVALID_PARAM_VALUE",
+                        tool: tool_name.to_string(),
+                        field: Some("action".to_string()),
+                        message: format!("unsupported action '{other}' (expected 'create' or 'update')"),
+                        suggestion: "Pass action='create' or action='update'.".to_string(),
+                    });
+                }
+            };
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize level response: {e}"))
+            })?;
+            let text = format!(
+                "Level {} ('{}') @ {:.3} m (delta_z={:.3} m, propagated={} elements).",
+                resp.level.id,
+                resp.level.name,
+                resp.level.elevation_m,
+                resp.delta_z_m,
+                resp.propagated_element_ids.len()
+            );
+            state.emit_studio_event("mcp_tool_called", actor, Some(resp.level.id), Some(format!("{tool_name}: {text}")));
+            Ok((structured, text, Some(resp.level.id)))
+        })
+        .await,
+
+        "revcraft_place_hosted_opening" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["host_wall_id", "category", "offset_along_wall_m", "sill_height_m", "width_m", "height_m", "mark"],
+            )?;
+            let host_wall_raw = opt_u64(tool_name, &args_obj, "host_wall_id")?.ok_or_else(|| McpToolError {
+                code: "MISSING_REQUIRED_PARAM",
+                tool: tool_name.to_string(),
+                field: Some("host_wall_id".to_string()),
+                message: "host_wall_id is required".to_string(),
+                suggestion: "Call revcraft_get_scene to inspect Wall element IDs.".to_string(),
+            })?;
+            let host_wall_id = u32::try_from(host_wall_raw).map_err(|_| McpToolError {
+                code: "INVALID_PARAM_VALUE",
+                tool: tool_name.to_string(),
+                field: Some("host_wall_id".to_string()),
+                message: format!("host_wall_id {host_wall_raw} out of u32 range"),
+                suggestion: "Call revcraft_get_scene to inspect Wall element IDs.".to_string(),
+            })?;
+            let category =
+                req_str(tool_name, &args_obj, "category", "Pass category='Door' or category='Window'.")?.to_string();
+            let offset_along_wall_m =
+                req_f64(tool_name, &args_obj, "offset_along_wall_m", "Pass finite offset_along_wall_m >= 0.0.")?;
+            let sill_height_m = opt_f64(tool_name, &args_obj, "sill_height_m")?;
+            let width_m = req_f64(tool_name, &args_obj, "width_m", "Pass finite width_m in [0.2, 20.0].")?;
+            let height_m = req_f64(tool_name, &args_obj, "height_m", "Pass finite height_m in [0.2, 20.0].")?;
+            let mark = opt_str(tool_name, &args_obj, "mark")?.map(str::to_string);
+            let req = crate::phase10::CreateHostedOpeningRequest {
+                host_wall_id,
+                category,
+                offset_along_wall_m,
+                sill_height_m,
+                width_m,
+                height_m,
+                mark,
+            };
+            let resp = crate::phase10::create_studio_hosted_opening_inner(state, actor, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize opening: {e}"))
+            })?;
+            let text = format!(
+                "Placed hosted {} {} on Wall {} at offset {:.2} m (sill {:.2} m).",
+                resp.element.category, resp.element.id, resp.host_wall_id, resp.offset_along_wall_m, resp.sill_height_m
+            );
+            state.emit_studio_event("mcp_tool_called", actor, Some(resp.element.id), Some(format!("{tool_name}: {text}")));
+            Ok((structured, text, Some(resp.element.id)))
         })
         .await,
 
