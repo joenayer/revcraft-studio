@@ -67,11 +67,34 @@ pub(crate) struct StudioRoomGeometry {
     pub(crate) polygon_m: Vec<[f64; 2]>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct StudioCurtainWallRecord {
+    pub(crate) id: u32,
+    pub(crate) mark: String,
+    pub(crate) name: String,
+    pub(crate) level_id: u32,
+    pub(crate) level_name: String,
+    pub(crate) start_m: [f64; 2],
+    pub(crate) end_m: [f64; 2],
+    pub(crate) base_offset_m: f64,
+    pub(crate) height_m: f64,
+    pub(crate) bay_count: usize,
+    pub(crate) transom_count: usize,
+    pub(crate) mullion_width_m: f64,
+    pub(crate) mullion_depth_m: f64,
+    pub(crate) panel_thickness_m: f64,
+    pub(crate) mullion_type_name: String,
+    pub(crate) panel_type_name: String,
+    pub(crate) mullion_ids: Vec<u32>,
+    pub(crate) panel_ids: Vec<u32>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StudioCatalog {
     pub(crate) families: BTreeMap<u32, StudioFamilyType>,
     pub(crate) element_meta: BTreeMap<u32, StudioElementMetadata>,
     pub(crate) room_geometry: BTreeMap<u32, StudioRoomGeometry>,
+    pub(crate) curtain_walls: BTreeMap<u32, StudioCurtainWallRecord>,
     pub(crate) next_family_id: u32,
 }
 
@@ -174,6 +197,8 @@ pub(crate) fn canonical_category_name(cat: CategoryId) -> &'static str {
         CategoryId::Stair => "Stair",
         CategoryId::Railing => "Railing",
         CategoryId::StructuralFoundation => "Foundation",
+        CategoryId::CurtainWallMullion => "CurtainWallMullion",
+        CategoryId::CurtainPanel => "CurtainPanel",
         _ => "Element",
     }
 }
@@ -195,8 +220,13 @@ pub(crate) fn default_type_id_for_category(cat: CategoryId) -> u32 {
 
 pub(crate) fn cost_unit_for_category(cat: CategoryId) -> &'static str {
     match cat {
-        CategoryId::Wall | CategoryId::Floor | CategoryId::Roof | CategoryId::StructuralFoundation => "m2",
-        CategoryId::Column | CategoryId::StructuralColumn | CategoryId::Beam | CategoryId::Pipe | CategoryId::Duct => "m",
+        CategoryId::Wall | CategoryId::Floor | CategoryId::Roof | CategoryId::StructuralFoundation | CategoryId::CurtainPanel => "m2",
+        CategoryId::Column
+        | CategoryId::StructuralColumn
+        | CategoryId::Beam
+        | CategoryId::Pipe
+        | CategoryId::Duct
+        | CategoryId::CurtainWallMullion => "m",
         CategoryId::Door | CategoryId::Window => "ea",
         _ => "m3",
     }
@@ -206,7 +236,7 @@ pub(crate) fn compute_element_quantity(cat: CategoryId, dx: f64, dy: f64, dz: f6
     let footprint_area = (dx * dy).max(0.0);
     let wall_face_area = (dx.max(dy) * dz).max(0.0);
     let area_m2 = match cat {
-        CategoryId::Wall | CategoryId::Door | CategoryId::Window => wall_face_area,
+        CategoryId::Wall | CategoryId::Door | CategoryId::Window | CategoryId::CurtainPanel => wall_face_area,
         _ => footprint_area,
     };
     let volume_m3 = (dx * dy * dz).max(0.0);
@@ -244,14 +274,21 @@ pub(crate) fn default_mark_for_element(cat: CategoryId, id: u32) -> String {
         CategoryId::Beam => "B",
         CategoryId::Pipe => "P",
         CategoryId::Duct => "DT",
+        CategoryId::CurtainWallMullion => "CM",
+        CategoryId::CurtainPanel => "CP",
         _ => "EL",
     };
     format!("{prefix}-{id}")
 }
 
 pub(crate) fn seed_default_catalog(writer: &mut RvtWriter) -> StudioCatalog {
-    let mut catalog =
-        StudioCatalog { families: BTreeMap::new(), element_meta: BTreeMap::new(), room_geometry: BTreeMap::new(), next_family_id: 700 };
+    let mut catalog = StudioCatalog {
+        families: BTreeMap::new(),
+        element_meta: BTreeMap::new(),
+        room_geometry: BTreeMap::new(),
+        curtain_walls: BTreeMap::new(),
+        next_family_id: 700,
+    };
     type SeedFamilyRow<'a> = (u32, &'a str, CategoryId, [f64; 3], f64, &'a str, &'a [(&'a str, &'a str)]);
     let defaults: Vec<SeedFamilyRow<'_>> = vec![
         (

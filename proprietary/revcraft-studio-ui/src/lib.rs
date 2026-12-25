@@ -42,6 +42,7 @@ use tokio::sync::broadcast;
 mod phase10;
 mod phase11;
 mod phase12;
+mod phase13;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -257,6 +258,13 @@ pub(crate) enum StudioCommand {
         before: Vec<(u32, FeetBox)>,
         after: Vec<(u32, FeetBox)>,
     },
+    CurtainWallCreated {
+        record: phase5::StudioCurtainWallRecord,
+        added_elements: Vec<ElementSpec>,
+        added_symbol_names: Vec<revcraft_rvt_writer::SymbolNameSpec>,
+        added_phases: Vec<ElementPhaseSpec>,
+        added_meta: Vec<(u32, StudioElementMetadata)>,
+    },
 }
 
 impl StudioCommand {
@@ -298,6 +306,9 @@ impl StudioCommand {
                 out.insert("Architecture");
             }
             Self::WallJoinsTrimmed { .. } => {
+                out.insert("Architecture");
+            }
+            Self::CurtainWallCreated { .. } => {
                 out.insert("Architecture");
             }
         }
@@ -794,6 +805,8 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/rooms/detect", post(phase11::detect_studio_rooms))
         .route("/api/studio/schedules/rooms", get(phase11::get_studio_room_schedule))
         .route("/api/studio/walls/joins", post(phase12::analyze_studio_wall_joins))
+        .route("/api/studio/curtain-walls", post(phase13::create_studio_curtain_wall))
+        .route("/api/studio/schedules/curtain-walls", get(phase13::get_studio_curtain_wall_schedule))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -1593,6 +1606,19 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             }
             before.first().map_or(0, |(id, _)| *id)
         }
+        StudioCommand::CurtainWallCreated { record, added_elements, added_symbol_names, added_phases, added_meta } => {
+            let el_ids: BTreeSet<u32> = added_elements.iter().map(|e| e.id).collect();
+            let sym_ids: BTreeSet<u32> = added_symbol_names.iter().map(|s| s.symbol_id).collect();
+            let ph_ids: BTreeSet<u32> = added_phases.iter().map(|p| p.element_id).collect();
+            w.elements.retain(|e| !el_ids.contains(&e.id));
+            w.symbol_names.retain(|s| !sym_ids.contains(&s.symbol_id));
+            w.element_phases.retain(|p| !ph_ids.contains(&p.element_id));
+            for (el_id, _) in added_meta {
+                cat.element_meta.remove(el_id);
+            }
+            cat.curtain_walls.remove(&record.id);
+            record.mullion_ids.first().copied().unwrap_or(0)
+        }
     }
 }
 
@@ -1727,6 +1753,25 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
                 }
             }
             after.first().map_or(0, |(id, _)| *id)
+        }
+        StudioCommand::CurtainWallCreated { record, added_elements, added_symbol_names, added_phases, added_meta } => {
+            for e in added_elements {
+                w.elements.retain(|x| x.id != e.id);
+                w.elements.push(e.clone());
+            }
+            for s in added_symbol_names {
+                w.symbol_names.retain(|x| x.symbol_id != s.symbol_id);
+                w.symbol_names.push(s.clone());
+            }
+            for p in added_phases {
+                w.element_phases.retain(|x| x.element_id != p.element_id);
+                w.element_phases.push(*p);
+            }
+            for (el_id, meta) in added_meta {
+                cat.element_meta.insert(*el_id, meta.clone());
+            }
+            cat.curtain_walls.insert(record.id, record.clone());
+            record.mullion_ids.first().copied().unwrap_or(0)
         }
     }
 }
@@ -5761,13 +5806,15 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 25);
+        assert_eq!(tools.len(), 27);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_datums"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_level"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_place_hosted_opening"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_detect_rooms"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_room_schedule"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_analyze_wall_joins"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_curtain_wall"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_list_curtain_wall_schedule"));
         assert!(tools.iter().all(|t| t["inputSchema"].is_object() && t["annotations"].is_object()));
 
         // 3. Resources list & read
@@ -7317,5 +7364,227 @@ mod tests {
         s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", unix_now_s(), 300).unwrap();
         let (st_cj, _, _) = http_call(s.addr, Method::POST, "/api/studio/walls/joins", Some(&s.admin_tok), Some(&app_j)).await;
         assert_eq!(st_cj, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn studio_phase13_curtain_wall_grid_schedule_and_ifc4_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 1. Viewer cannot create curtain wall -> 403 Forbidden
+        let cw_req = serde_json::json!({
+            "start_m": [0.0, 20.0],
+            "end_m": [6.0, 20.0],
+            "height_m": 3.6,
+            "base_offset_m": 0.0,
+            "bay_count": 3,
+            "transom_count": 1,
+            "mullion_width_m": 0.06,
+            "mullion_depth_m": 0.15,
+            "panel_thickness_m": 0.028,
+            "name": "South Lobby Facade"
+        })
+        .to_string();
+        let (st_vf, _, _) = http_call(s.addr, Method::POST, "/api/studio/curtain-walls", Some(&s.viewer_tok), Some(&cw_req)).await;
+        assert_eq!(st_vf, StatusCode::FORBIDDEN);
+
+        // 2. Invalid diagonal, zero-length, out-of-bounds, and unknown level_id
+        for bad_req in [
+            serde_json::json!({ "start_m": [0.0, 20.0], "end_m": [4.0, 24.0], "height_m": 3.6, "bay_count": 2, "transom_count": 1 }),
+            serde_json::json!({ "start_m": [2.0, 20.0], "end_m": [2.0, 20.0], "height_m": 3.6, "bay_count": 2 }),
+            serde_json::json!({ "start_m": [0.0, 20.0], "end_m": [6.0, 20.0], "height_m": 3.6, "bay_count": 0 }),
+            serde_json::json!({ "start_m": [0.0, 20.0], "end_m": [6.0, 20.0], "height_m": 0.1, "bay_count": 2 }),
+        ] {
+            let (st_bad, _, _) =
+                http_call(s.addr, Method::POST, "/api/studio/curtain-walls", Some(&s.admin_tok), Some(&bad_req.to_string())).await;
+            assert_eq!(st_bad, StatusCode::BAD_REQUEST, "expected 400 for {bad_req}");
+        }
+        let missing_lvl = serde_json::json!({
+            "level_id": 999_999,
+            "start_m": [0.0, 20.0],
+            "end_m": [6.0, 20.0],
+            "height_m": 3.6,
+            "bay_count": 2
+        })
+        .to_string();
+        let (st_404, _, _) = http_call(s.addr, Method::POST, "/api/studio/curtain-walls", Some(&s.admin_tok), Some(&missing_lvl)).await;
+        assert_eq!(st_404, StatusCode::NOT_FOUND);
+
+        // 3. Admin creates 3-bay x 1-transom X-axis curtain wall -> 201 Created
+        // Expected parts: 4 vertical mullions + 3*(1+2)=9 horizontal transoms = 13 mullions; 3*(1+1)=6 glazed panels
+        let (st_cw, _, b_cw) = http_call(s.addr, Method::POST, "/api/studio/curtain-walls", Some(&s.admin_tok), Some(&cw_req)).await;
+        assert_eq!(st_cw, StatusCode::CREATED, "create curtain wall failed: {}", String::from_utf8_lossy(&b_cw));
+        let cw: serde_json::Value = serde_json::from_slice(&b_cw).unwrap();
+        assert_eq!(cw["curtain_wall"]["mark"], "CW-001");
+        assert_eq!(cw["curtain_wall"]["name"], "South Lobby Facade");
+        assert_eq!(cw["vertical_mullion_count"], 4);
+        assert_eq!(cw["horizontal_transom_count"], 9);
+        let cw1_mullion_ids = cw["mullion_ids"].as_array().unwrap();
+        let cw1_panel_ids = cw["panel_ids"].as_array().unwrap();
+        assert_eq!(cw1_mullion_ids.len(), 13);
+        assert_eq!(cw1_panel_ids.len(), 6);
+        // 4 verticals * 3.6m = 14.4m + 9 transoms * (2.0 - 0.06)m = 17.46m -> 31.86m total mullion length
+        let cw1_mullion_len = cw["total_mullion_length_m"].as_f64().unwrap();
+        assert!((cw1_mullion_len - 31.86).abs() < 0.05, "expected ~31.86m mullion length, got {cw1_mullion_len}");
+        // 6 panels * (2.0 - 0.06)m * (1.8 - 0.06)m = 6 * 1.94 * 1.74 = 20.2536 m2
+        let cw1_glazing_area = cw["total_glazing_area_m2"].as_f64().unwrap();
+        assert!((cw1_glazing_area - 20.2536).abs() < 0.05, "expected ~20.2536 m2 glazing, got {cw1_glazing_area}");
+        assert!((cw["gross_wall_area_m2"].as_f64().unwrap() - 21.6).abs() < 1e-3);
+
+        // 4. Live curtain wall schedule takeoff (Viewer+)
+        let (st_sc, _, b_sc) = http_call(s.addr, Method::GET, "/api/studio/schedules/curtain-walls", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_sc, StatusCode::OK);
+        let sc: serde_json::Value = serde_json::from_slice(&b_sc).unwrap();
+        assert_eq!(sc["total_curtain_walls"], 1);
+        assert_eq!(sc["total_mullions"], 13);
+        assert_eq!(sc["total_panels"], 6);
+        assert!((sc["total_glazing_area_m2"].as_f64().unwrap() - 20.2536).abs() < 0.05);
+
+        // 5. Native IFC4 export emits exact 13 IFCMEMBER(.MULLION.) and 6 IFCPLATE(.CURTAIN_PANEL.)
+        let (st_ifc, _, b_ifc) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ifc, StatusCode::OK);
+        let ifc_text = String::from_utf8_lossy(&b_ifc);
+        assert_eq!(ifc_text.matches(",.MULLION.);").count(), 13, "expected 13 IFCMEMBER .MULLION. in IFC4 export");
+        assert_eq!(ifc_text.matches(",.CURTAIN_PANEL.);").count(), 6, "expected 6 IFCPLATE .CURTAIN_PANEL. in IFC4 export");
+
+        // 6. Native .rvt export succeeds with curtain wall mullions & panels
+        let (st_rvt, _, b_rvt) = http_call(s.addr, Method::GET, "/api/studio/export/rvt", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_rvt, StatusCode::OK);
+        assert!(b_rvt.len() > 2048);
+
+        // 7. 1-step Undo removes all mullions, panels, IFC4 entities, and schedule row; Redo restores them identically
+        let (st_u, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_u, StatusCode::OK);
+        let (_, _, b_sc_u) = http_call(s.addr, Method::GET, "/api/studio/schedules/curtain-walls", Some(&s.viewer_tok), None).await;
+        let sc_u: serde_json::Value = serde_json::from_slice(&b_sc_u).unwrap();
+        assert_eq!(sc_u["total_curtain_walls"], 0);
+        assert_eq!(sc_u["total_mullions"], 0);
+        assert_eq!(sc_u["total_panels"], 0);
+        let (_, _, b_ifc_u) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        assert_eq!(String::from_utf8_lossy(&b_ifc_u).matches(",.MULLION.);").count(), 0);
+        assert_eq!(String::from_utf8_lossy(&b_ifc_u).matches(",.CURTAIN_PANEL.);").count(), 0);
+
+        let (st_r, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_r, StatusCode::OK);
+        let (_, _, b_sc_r) = http_call(s.addr, Method::GET, "/api/studio/schedules/curtain-walls", Some(&s.viewer_tok), None).await;
+        let sc_r: serde_json::Value = serde_json::from_slice(&b_sc_r).unwrap();
+        assert_eq!(sc_r["total_curtain_walls"], 1);
+        assert_eq!(sc_r["total_mullions"], 13);
+        assert_eq!(sc_r["total_panels"], 6);
+
+        // 7b. Partial deletion reconciliation: delete 1 mullion & 1 panel and verify live schedule updates cleanly
+        let del_mid = cw1_mullion_ids[0].as_u64().unwrap();
+        let del_pid = cw1_panel_ids[0].as_u64().unwrap();
+        let (st_dm, _, _) = http_call(s.addr, Method::DELETE, &format!("/api/studio/elements/{del_mid}"), Some(&s.admin_tok), None).await;
+        assert_eq!(st_dm, StatusCode::OK);
+        let (st_dp, _, _) = http_call(s.addr, Method::DELETE, &format!("/api/studio/elements/{del_pid}"), Some(&s.admin_tok), None).await;
+        assert_eq!(st_dp, StatusCode::OK);
+        let (_, _, b_sc_del) = http_call(s.addr, Method::GET, "/api/studio/schedules/curtain-walls", Some(&s.viewer_tok), None).await;
+        let sc_del: serde_json::Value = serde_json::from_slice(&b_sc_del).unwrap();
+        assert_eq!(sc_del["total_mullions"], 12);
+        assert_eq!(sc_del["total_panels"], 5);
+        assert!(sc_del["total_mullion_length_m"].as_f64().unwrap() < cw1_mullion_len - 3.0);
+        assert!(sc_del["total_glazing_area_m2"].as_f64().unwrap() < cw1_glazing_area - 3.0);
+
+        // 7c. Y-axis oriented curtain wall (4m x 3.6m, 2 bays, 1 transom -> 3 verticals + 6 transoms = 9 mullions, 4 panels)
+        let y_req = serde_json::json!({
+            "start_m": [15.0, 0.0],
+            "end_m": [15.0, 4.0],
+            "height_m": 3.6,
+            "bay_count": 2,
+            "transom_count": 1,
+            "name": "East Atrium Curtain Wall"
+        })
+        .to_string();
+        let (st_yw, _, b_yw) = http_call(s.addr, Method::POST, "/api/studio/curtain-walls", Some(&s.admin_tok), Some(&y_req)).await;
+        assert_eq!(st_yw, StatusCode::CREATED, "Y-axis curtain wall failed: {}", String::from_utf8_lossy(&b_yw));
+        let yw: serde_json::Value = serde_json::from_slice(&b_yw).unwrap();
+        assert_eq!(yw["curtain_wall"]["mark"], "CW-002");
+        assert_eq!(yw["vertical_mullion_count"], 3);
+        assert_eq!(yw["horizontal_transom_count"], 6);
+        assert_eq!(yw["panel_count"], 4);
+        assert!((yw["gross_wall_area_m2"].as_f64().unwrap() - 14.4).abs() < 1e-3);
+        // 4 panels * 1.94 * 1.74 = 13.5024 m2
+        assert!((yw["total_glazing_area_m2"].as_f64().unwrap() - 13.5024).abs() < 0.05);
+
+        // 8. MCP tools #26 & #27: revcraft_create_curtain_wall & revcraft_list_curtain_wall_schedule
+        let (st_ms, _, b_ms) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 701,
+                "method": "tools/call",
+                "params": { "name": "revcraft_list_curtain_wall_schedule", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(st_ms, StatusCode::OK);
+        let ms: serde_json::Value = serde_json::from_slice(&b_ms).unwrap();
+        assert_eq!(ms["result"]["isError"], false);
+        assert_eq!(ms["result"]["structuredContent"]["total_curtain_walls"], 2);
+
+        let ro_cw = handle_mcp_jsonrpc(
+            &s.state,
+            "studio-admin",
+            Role::Admin,
+            true,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 702,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_curtain_wall",
+                    "arguments": { "start_m": [0.0, 26.0], "end_m": [4.0, 26.0], "height_m": 3.0, "bay_count": 2 }
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ro_cw["result"]["isError"], true);
+        assert_eq!(ro_cw["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
+
+        let (st_mv, _, b_mv) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 703,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_curtain_wall",
+                    "arguments": { "start_m": [0.0, 26.0], "end_m": [4.0, 26.0], "height_m": 3.0, "bay_count": 2 }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(st_mv, StatusCode::OK);
+        let mv: serde_json::Value = serde_json::from_slice(&b_mv).unwrap();
+        assert_eq!(mv["result"]["isError"], true);
+        assert_eq!(mv["result"]["structuredContent"]["error"]["code"], "FORBIDDEN_ROLE");
+
+        // Admin MCP create succeeds -> 3 curtain walls total (CW-003)
+        let (st_ma, _, b_ma) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 704,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_curtain_wall",
+                    "arguments": { "start_m": [0.0, 26.0], "end_m": [4.0, 26.0], "height_m": 3.0, "bay_count": 2, "transom_count": 1 }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(st_ma, StatusCode::OK);
+        let ma: serde_json::Value = serde_json::from_slice(&b_ma).unwrap();
+        assert_eq!(ma["result"]["isError"], false, "admin MCP create curtain wall failed: {ma}");
+        assert_eq!(ma["result"]["structuredContent"]["curtain_wall"]["mark"], "CW-003");
+
+        // 9. Workset lease conflict -> 409 Conflict
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", unix_now_s(), 300).unwrap();
+        let (st_conf, _, _) = http_call(s.addr, Method::POST, "/api/studio/curtain-walls", Some(&s.admin_tok), Some(&cw_req)).await;
+        assert_eq!(st_conf, StatusCode::CONFLICT);
     }
 }

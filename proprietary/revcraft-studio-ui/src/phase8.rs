@@ -512,6 +512,43 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_create_curtain_wall",
+            description: "Atomically creates a parametric curtain wall assembly (vertical mullions, horizontal transoms, and glazed curtain panels) along an axis-aligned line with native IFC4 IFCMEMBER/IFCPLATE export, Architecture workset lease enforcement, and 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["start_m", "end_m", "height_m", "bay_count"],
+                "properties": {
+                    "level_id": { "type": "integer", "minimum": 1 },
+                    "start_m": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "end_m": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "height_m": { "type": "number", "minimum": 0.5, "maximum": 200.0 },
+                    "base_offset_m": { "type": "number", "default": 0.0 },
+                    "bay_count": { "type": "integer", "minimum": 1, "maximum": 64 },
+                    "transom_count": { "type": "integer", "minimum": 0, "maximum": 32, "default": 1 },
+                    "mullion_width_m": { "type": "number", "minimum": 0.02, "maximum": 0.5, "default": 0.06 },
+                    "mullion_depth_m": { "type": "number", "minimum": 0.04, "maximum": 1.0, "default": 0.15 },
+                    "panel_thickness_m": { "type": "number", "minimum": 0.006, "maximum": 0.25, "default": 0.028 },
+                    "mullion_type_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "panel_type_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 64 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_list_curtain_wall_schedule",
+            description: "Returns the live curtain wall takeoff schedule with active mullion counts, panel counts, linear mullion length (m), glazing area (m2), and gross wall area (m2) (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
     ]
 }
 
@@ -2020,6 +2057,139 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             Ok((structured, text, resp.trimmed_wall_ids.first().copied()))
         })
         .await,
+
+        "revcraft_create_curtain_wall" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "level_id",
+                    "start_m",
+                    "end_m",
+                    "height_m",
+                    "base_offset_m",
+                    "bay_count",
+                    "transom_count",
+                    "mullion_width_m",
+                    "mullion_depth_m",
+                    "panel_thickness_m",
+                    "mullion_type_name",
+                    "panel_type_name",
+                    "name",
+                ],
+            )?;
+            let parse_pt2 = |key: &str| -> Result<[f64; 2], McpToolError> {
+                let arr = args_obj
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .filter(|a| a.len() == 2)
+                    .ok_or_else(|| McpToolError {
+                        code: "INVALID_TYPE",
+                        tool: tool_name.to_string(),
+                        field: Some(key.to_string()),
+                        message: format!("argument '{key}' must be a 2-element [x_m, y_m] number array"),
+                        suggestion: format!("Pass '{key}' as [x_m, y_m], e.g. [0.0, 10.0]."),
+                    })?;
+                let x = arr[0].as_f64().ok_or_else(|| McpToolError {
+                    code: "INVALID_TYPE",
+                    tool: tool_name.to_string(),
+                    field: Some(key.to_string()),
+                    message: format!("'{key}[0]' must be a finite number"),
+                    suggestion: format!("Pass '{key}' as [x_m, y_m]."),
+                })?;
+                let y = arr[1].as_f64().ok_or_else(|| McpToolError {
+                    code: "INVALID_TYPE",
+                    tool: tool_name.to_string(),
+                    field: Some(key.to_string()),
+                    message: format!("'{key}[1]' must be a finite number"),
+                    suggestion: format!("Pass '{key}' as [x_m, y_m]."),
+                })?;
+                Ok([x, y])
+            };
+            let level_id = opt_u32_pos(tool_name, &args_obj, "level_id")?;
+            let start_m = parse_pt2("start_m")?;
+            let end_m = parse_pt2("end_m")?;
+            let height_m = req_f64(tool_name, &args_obj, "height_m", "Pass height_m between 0.5 and 200.0 meters.")?;
+            let base_offset_m = opt_f64(tool_name, &args_obj, "base_offset_m")?;
+            let bay_count = req_u32_pos(tool_name, &args_obj, "bay_count", "Pass bay_count between 1 and 64.")? as usize;
+            let transom_count = match opt_u64(tool_name, &args_obj, "transom_count")? {
+                Some(raw) => Some(usize::try_from(raw).map_err(|_| McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: Some("transom_count".to_string()),
+                    message: format!("transom_count {raw} out of range"),
+                    suggestion: "Pass transom_count between 0 and 32.".to_string(),
+                })?),
+                None => None,
+            };
+            let mullion_width_m = opt_f64(tool_name, &args_obj, "mullion_width_m")?;
+            let mullion_depth_m = opt_f64(tool_name, &args_obj, "mullion_depth_m")?;
+            let panel_thickness_m = opt_f64(tool_name, &args_obj, "panel_thickness_m")?;
+            let mullion_type_name = opt_str(tool_name, &args_obj, "mullion_type_name")?.map(ToString::to_string);
+            let panel_type_name = opt_str(tool_name, &args_obj, "panel_type_name")?.map(ToString::to_string);
+            let name = opt_str(tool_name, &args_obj, "name")?.map(ToString::to_string);
+
+            let req = crate::phase13::CreateCurtainWallRequest {
+                level_id,
+                start_m,
+                end_m,
+                height_m,
+                base_offset_m,
+                bay_count,
+                transom_count,
+                mullion_width_m,
+                mullion_depth_m,
+                panel_thickness_m,
+                mullion_type_name,
+                panel_type_name,
+                name,
+            };
+            let resp = crate::phase13::create_studio_curtain_wall_inner(state, actor, req)
+                .await
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize curtain wall: {e}"))
+            })?;
+            let text = format!(
+                "Created curtain wall {} ({}): {} mullions ({:.2} m total), {} glazed panels ({:.2} m2 glazing).",
+                resp.curtain_wall.mark,
+                resp.curtain_wall.name,
+                resp.mullion_ids.len(),
+                resp.total_mullion_length_m,
+                resp.panel_count,
+                resp.total_glazing_area_m2
+            );
+            state.emit_studio_event(
+                "mcp_tool_called",
+                actor,
+                resp.mullion_ids.first().copied(),
+                Some(format!("{tool_name}: {text}")),
+            );
+            Ok((structured, text, resp.mullion_ids.first().copied()))
+        })
+        .await,
+
+        "revcraft_list_curtain_wall_schedule" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &[])?;
+            let resp = crate::phase13::get_studio_curtain_wall_schedule_inner(state)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize curtain wall schedule: {e}"),
+                )
+            })?;
+            let text = format!(
+                "Curtain wall schedule: {} curtain walls, {} mullions ({:.2} m), {} panels ({:.2} m2 glazing).",
+                resp.total_curtain_walls,
+                resp.total_mullions,
+                resp.total_mullion_length_m,
+                resp.total_panels,
+                resp.total_glazing_area_m2
+            );
+            Ok((structured, text, None))
+        })(),
 
         _ => Err(McpToolError {
             code: "UNKNOWN_TOOL",

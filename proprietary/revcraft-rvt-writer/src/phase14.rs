@@ -791,6 +791,12 @@ impl RvtWriter {
                     "#{step_id}=IFCCABLECARRIERSEGMENT('{guid}',$,'CableTray {}',$,$,#{lp},#{pds},'{tag}',.CABLETRAYSEGMENT.);",
                     el.id
                 ),
+                CategoryId::CurtainWallMullion => {
+                    format!("#{step_id}=IFCMEMBER('{guid}',$,'CurtainWallMullion {}',$,$,#{lp},#{pds},'{tag}',.MULLION.);", el.id)
+                }
+                CategoryId::CurtainPanel => {
+                    format!("#{step_id}=IFCPLATE('{guid}',$,'CurtainPanel {}',$,$,#{lp},#{pds},'{tag}',.CURTAIN_PANEL.);", el.id)
+                }
                 _ => format!("#{step_id}=IFCBUILDINGELEMENTPROXY('{guid}',$,'Element {}',$,$,#{lp},#{pds},'{tag}',.NOTDEFINED.);", el.id),
             };
             lines.push(line);
