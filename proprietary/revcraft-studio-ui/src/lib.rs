@@ -57,6 +57,7 @@ mod phase24;
 mod phase25;
 mod phase26;
 mod phase27;
+mod phase28;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -416,6 +417,23 @@ pub(crate) enum StudioCommand {
     RvtLinkCreated {
         spec: revcraft_rvt_writer::RvtLinkSpec,
     },
+    ViewFilterCreated {
+        spec: revcraft_rvt_writer::ViewFilterSpec,
+        attached_template_id: Option<u32>,
+    },
+    ColorFillSchemeCreated {
+        spec: revcraft_rvt_writer::ColorFillSchemeSpec,
+    },
+    ModelGroupCreated {
+        group_type: Option<revcraft_rvt_writer::ModelGroupTypeSpec>,
+        instances: Vec<revcraft_rvt_writer::ModelGroupInstanceSpec>,
+    },
+    FilledRegionCreated {
+        spec: revcraft_rvt_writer::FilledRegionSpec,
+    },
+    DetailLineCreated {
+        spec: revcraft_rvt_writer::DetailLineSpec,
+    },
 }
 
 impl StudioCommand {
@@ -495,7 +513,12 @@ impl StudioCommand {
             Self::CustomScheduleCreated { .. }
             | Self::ViewTemplateCreated { .. }
             | Self::CoordinatesUpdated { .. }
-            | Self::RvtLinkCreated { .. } => {
+            | Self::RvtLinkCreated { .. }
+            | Self::ViewFilterCreated { .. }
+            | Self::ColorFillSchemeCreated { .. }
+            | Self::ModelGroupCreated { .. }
+            | Self::FilledRegionCreated { .. }
+            | Self::DetailLineCreated { .. } => {
                 out.insert("Architecture");
             }
             Self::BulkParameterEdited { items } => {
@@ -1065,6 +1088,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/view-templates", get(phase27::get_studio_view_templates).post(phase27::create_studio_view_template))
         .route("/api/studio/coordinates", get(phase27::get_studio_coordinates).put(phase27::update_studio_coordinates))
         .route("/api/studio/links", get(phase27::get_studio_rvt_links).post(phase27::create_studio_rvt_link))
+        .route("/api/studio/view-filters", get(phase28::get_studio_view_filters).post(phase28::create_studio_view_filter))
+        .route("/api/studio/color-fill-schemes", get(phase28::get_studio_color_fill_schemes).post(phase28::create_studio_color_fill_scheme))
+        .route("/api/studio/model-groups", get(phase28::get_studio_model_groups).post(phase28::create_studio_model_group))
+        .route("/api/studio/detailing", get(phase28::get_studio_detailing).post(phase28::create_studio_detailing))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -2122,6 +2149,37 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             w.rvt_links.retain(|l| l.id != spec.id);
             spec.id
         }
+        StudioCommand::ViewFilterCreated { spec, attached_template_id } => {
+            w.view_filters.retain(|vf| vf.id != spec.id);
+            if let Some(tid) = attached_template_id
+                && let Some(vt) = w.view_templates.iter_mut().find(|v| v.id == *tid)
+            {
+                vt.filter_ids.retain(|fid| *fid != spec.id);
+            }
+            spec.id
+        }
+        StudioCommand::ColorFillSchemeCreated { spec } => {
+            w.color_fill_schemes.retain(|c| c.id != spec.id);
+            spec.id
+        }
+        StudioCommand::ModelGroupCreated { group_type, instances } => {
+            let inst_ids: BTreeSet<u32> = instances.iter().map(|i| i.id).collect();
+            w.model_group_instances.retain(|i| !inst_ids.contains(&i.id));
+            if let Some(gt) = group_type {
+                w.model_group_types.retain(|t| t.id != gt.id);
+                gt.id
+            } else {
+                instances.first().map_or(0, |i| i.id)
+            }
+        }
+        StudioCommand::FilledRegionCreated { spec } => {
+            w.filled_regions.retain(|fr| fr.id != spec.id);
+            spec.id
+        }
+        StudioCommand::DetailLineCreated { spec } => {
+            w.detail_lines.retain(|dl| dl.id != spec.id);
+            spec.id
+        }
     }
 }
 
@@ -2560,6 +2618,43 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
         StudioCommand::RvtLinkCreated { spec } => {
             w.rvt_links.retain(|l| l.id != spec.id);
             w.rvt_links.push(spec.clone());
+            spec.id
+        }
+        StudioCommand::ViewFilterCreated { spec, attached_template_id } => {
+            w.view_filters.retain(|vf| vf.id != spec.id);
+            w.view_filters.push(spec.clone());
+            if let Some(tid) = attached_template_id
+                && let Some(vt) = w.view_templates.iter_mut().find(|v| v.id == *tid)
+                && !vt.filter_ids.contains(&spec.id)
+            {
+                vt.filter_ids.push(spec.id);
+            }
+            spec.id
+        }
+        StudioCommand::ColorFillSchemeCreated { spec } => {
+            w.color_fill_schemes.retain(|c| c.id != spec.id);
+            w.color_fill_schemes.push(spec.clone());
+            spec.id
+        }
+        StudioCommand::ModelGroupCreated { group_type, instances } => {
+            if let Some(gt) = group_type {
+                w.model_group_types.retain(|t| t.id != gt.id);
+                w.model_group_types.push(gt.clone());
+            }
+            for inst in instances {
+                w.model_group_instances.retain(|i| i.id != inst.id);
+                w.model_group_instances.push(inst.clone());
+            }
+            group_type.as_ref().map(|g| g.id).or_else(|| instances.first().map(|i| i.id)).unwrap_or(0)
+        }
+        StudioCommand::FilledRegionCreated { spec } => {
+            w.filled_regions.retain(|fr| fr.id != spec.id);
+            w.filled_regions.push(spec.clone());
+            spec.id
+        }
+        StudioCommand::DetailLineCreated { spec } => {
+            w.detail_lines.retain(|dl| dl.id != spec.id);
+            w.detail_lines.push(spec.clone());
             spec.id
         }
     }
@@ -6595,7 +6690,11 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 68);
+        assert_eq!(tools.len(), 72);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_2d_detailing"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_custom_schedule"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_export_custom_schedule"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_view_template"));
@@ -12803,7 +12902,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 68);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 72);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -12984,5 +13083,440 @@ mod tests {
         assert_eq!(st_lk3, StatusCode::CONFLICT);
         let (st_lk4, _, _) = http_call(s.addr, Method::POST, "/api/studio/links", Some(&s.admin_tok), Some(&link_body)).await;
         assert_eq!(st_lk4, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn studio_phase28_view_filters_color_fills_model_groups_and_2d_detailing_e2e() {
+        let s = spawn_test_studio().await;
+        let (level1_id, view1_id, wall_id) = {
+            let w = s.state.writer.read().unwrap();
+            let lv = w.levels.first().map(|l| l.id).unwrap_or(201);
+            let vw = w.views.first().map(|v| v.id).unwrap_or(501);
+            let el = w.elements.iter().find(|e| e.placed && e.category == CategoryId::Wall).map(|e| e.id).unwrap();
+            (lv, vw, el)
+        };
+
+        // 1. RBAC: Viewer rejected with 403 on all 4 Phase 28 mutating endpoints
+        for (path, body) in [
+            (
+                "/api/studio/view-filters",
+                r#"{"name":"VF","categories":["Wall"],"rules":[{"field_name":"Mark","op":"Equals","value":"W-1"}]}"#,
+            ),
+            (
+                "/api/studio/color-fill-schemes",
+                r#"{"name":"Dept","category":"Room","parameter_name":"Department","swatches":[{"label":"Office","match_value":"Office","color_rgb":[100,150,200]}]}"#,
+            ),
+            ("/api/studio/model-groups", &format!(r#"{{"name":"Core","member_ids":[{wall_id}]}}"#)),
+            (
+                "/api/studio/detailing",
+                &format!(
+                    r#"{{"kind":"detail_line","view_id":{view1_id},"start_xy_m":[0.0,0.0],"end_xy_m":[2.0,0.0],"style":"ThinLines"}}"#
+                ),
+            ),
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, Some(&s.viewer_tok), Some(body)).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "expected 403 for Viewer on {path}");
+        }
+
+        // 2. View Template + Rule-Based View Filter with atomic template attachment + Undo/Redo
+        let vt_body = serde_json::json!({
+            "name": "Arch Plan Filter Host",
+            "scale": 100,
+            "detail_level": "Fine",
+            "visual_style": "HiddenLine"
+        })
+        .to_string();
+        let (st_vt, _, b_vt) = http_call(s.addr, Method::POST, "/api/studio/view-templates", Some(&s.admin_tok), Some(&vt_body)).await;
+        assert_eq!(st_vt, StatusCode::CREATED, "vt create: {}", String::from_utf8_lossy(&b_vt));
+        let vt_id = serde_json::from_slice::<serde_json::Value>(&b_vt).unwrap()["template"]["id"].as_u64().unwrap() as u32;
+
+        let vf_body = serde_json::json!({
+            "name": "Fire Rated Walls",
+            "categories": ["Wall"],
+            "rules": [{"field_name": "FireRating", "op": "Contains", "value": "2HR"}],
+            "match_all": true,
+            "overrides": {
+                "visible": true,
+                "halftone": false,
+                "transparency_pct": 15,
+                "projection_line_color": [220, 40, 40],
+                "projection_line_weight": 6,
+                "surface_fill_pattern": "Diagonal Crosshatch"
+            },
+            "attach_template_id": vt_id
+        })
+        .to_string();
+        let (st_vf, _, b_vf) = http_call(s.addr, Method::POST, "/api/studio/view-filters", Some(&s.admin_tok), Some(&vf_body)).await;
+        assert_eq!(st_vf, StatusCode::CREATED, "vf create: {}", String::from_utf8_lossy(&b_vf));
+        let vf_json: serde_json::Value = serde_json::from_slice(&b_vf).unwrap();
+        let vf_id = vf_json["id"].as_u64().unwrap() as u32;
+        assert_eq!(vf_json["attached_template_id"].as_u64(), Some(vt_id as u64));
+
+        let (st_vfg, _, b_vfg) = http_call(s.addr, Method::GET, "/api/studio/view-filters", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_vfg, StatusCode::OK, "vf list: {}", String::from_utf8_lossy(&b_vfg));
+        let vfg_json: serde_json::Value = serde_json::from_slice(&b_vfg).unwrap();
+        assert_eq!(vfg_json["count"].as_u64(), Some(1));
+        assert!(s.state.writer.read().unwrap().view_templates.iter().any(|vt| vt.id == vt_id && vt.filter_ids.contains(&vf_id)));
+
+        let (st_u1, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_u1, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().view_filters.len(), 0);
+        assert!(!s.state.writer.read().unwrap().view_templates.iter().any(|vt| vt.id == vt_id && vt.filter_ids.contains(&vf_id)));
+        let (st_r1, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_r1, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().view_filters.len(), 1);
+        assert!(s.state.writer.read().unwrap().view_templates.iter().any(|vt| vt.id == vt_id && vt.filter_ids.contains(&vf_id)));
+
+        // 3. Color Fill Schemes + Undo/Redo
+        let cf_body = serde_json::json!({
+            "name": "Room Department Fill",
+            "category": "Room",
+            "parameter_name": "Department",
+            "swatches": [
+                {"label": "Engineering", "match_value": "ENG", "color_rgb": [66, 133, 244]},
+                {"label": "Operations", "match_value": "OPS", "color_rgb": [52, 168, 83]}
+            ]
+        })
+        .to_string();
+        let (st_cf, _, b_cf) = http_call(s.addr, Method::POST, "/api/studio/color-fill-schemes", Some(&s.admin_tok), Some(&cf_body)).await;
+        assert_eq!(st_cf, StatusCode::CREATED, "cf create: {}", String::from_utf8_lossy(&b_cf));
+        let (st_cfg, _, b_cfg) = http_call(s.addr, Method::GET, "/api/studio/color-fill-schemes", Some(&s.viewer_tok), None).await;
+        let b_cfg_s = String::from_utf8_lossy(&b_cfg);
+        assert_eq!(st_cfg, StatusCode::OK, "cf list: {b_cfg_s}");
+        assert!(b_cfg_s.contains("#4285F4"), "expected hex RGB swatch: {b_cfg_s}");
+        let (st_u2, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_u2, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().color_fill_schemes.len(), 0);
+        let (st_r2, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_r2, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().color_fill_schemes.len(), 1);
+
+        // 4. Model Groups (type + placed instance + native IFC4 IFCGROUP/Pset_RevCraftModelGroup + Undo/Redo)
+        let mg_body = serde_json::json!({
+            "name": "Typical Core Wall Group",
+            "member_ids": [wall_id],
+            "instances": [
+                {"level_id": level1_id, "origin_m": [2.0, 3.0, 0.0], "yaw_deg": 90.0}
+            ]
+        })
+        .to_string();
+        let (st_mg, _, b_mg) = http_call(s.addr, Method::POST, "/api/studio/model-groups", Some(&s.admin_tok), Some(&mg_body)).await;
+        assert_eq!(st_mg, StatusCode::CREATED, "mg create: {}", String::from_utf8_lossy(&b_mg));
+        let mg_json: serde_json::Value = serde_json::from_slice(&b_mg).unwrap();
+        let group_type_id = mg_json["group_type_id"].as_u64().unwrap() as u32;
+        assert_eq!(mg_json["instance_ids"].as_array().unwrap().len(), 1);
+
+        // Place second instance on existing group_type_id
+        let mg_inst_body = serde_json::json!({
+            "group_type_id": group_type_id,
+            "instances": [
+                {"level_id": level1_id, "origin_m": [8.0, 3.0, 0.0], "yaw_deg": 0.0}
+            ]
+        })
+        .to_string();
+        let (st_mg2, _, b_mg2) = http_call(s.addr, Method::POST, "/api/studio/model-groups", Some(&s.admin_tok), Some(&mg_inst_body)).await;
+        assert_eq!(st_mg2, StatusCode::CREATED, "mg inst: {}", String::from_utf8_lossy(&b_mg2));
+        let (st_mgg, _, b_mgg) = http_call(s.addr, Method::GET, "/api/studio/model-groups", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_mgg, StatusCode::OK, "mg list: {}", String::from_utf8_lossy(&b_mgg));
+        let mgg_json: serde_json::Value = serde_json::from_slice(&b_mgg).unwrap();
+        assert_eq!(mgg_json["type_count"].as_u64(), Some(1));
+        assert_eq!(mgg_json["instance_count"].as_u64(), Some(2));
+
+        // Verify IFC4 export includes IFCGROUP(..., 'ModelGroup') + Pset_RevCraftModelGroup
+        // and passes the 3-stage IFC4 ADD2 TC1 normative validator.
+        let (st_ifc, _, b_ifc) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        let b_ifc_s = String::from_utf8_lossy(&b_ifc);
+        assert_eq!(st_ifc, StatusCode::OK);
+        assert!(b_ifc_s.contains("'ModelGroup'"), "expected IFCGROUP ModelGroup in IFC4 export");
+        assert!(b_ifc_s.contains("Pset_RevCraftModelGroup"), "expected Pset_RevCraftModelGroup in IFC4 export");
+        assert!(b_ifc_s.contains("IFCRELASSIGNSTOGROUP"), "expected IFCRELASSIGNSTOGROUP in IFC4 export");
+
+        let (st_val, _, b_val) = http_call(s.addr, Method::GET, "/api/studio/audit/ifc4-validation", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_val, StatusCode::OK, "ifc4-validation: {}", String::from_utf8_lossy(&b_val));
+        let val_json: serde_json::Value = serde_json::from_slice(&b_val).unwrap();
+        assert_eq!(val_json["valid"].as_bool(), Some(true), "expected valid IFC4 after ModelGroup: {val_json}");
+
+        // Duplicate ModelGroupTypeSpec.name must return 409 Conflict; ambiguous group_type_id+name returns 400
+        let (st_dup_mg, _, _) = http_call(s.addr, Method::POST, "/api/studio/model-groups", Some(&s.admin_tok), Some(&mg_body)).await;
+        assert_eq!(st_dup_mg, StatusCode::CONFLICT, "expected 409 on duplicate model group type name");
+        let ambig_mg = serde_json::json!({
+            "group_type_id": group_type_id,
+            "name": "Conflicting Name",
+            "member_ids": [wall_id],
+            "instances": [{"level_id": level1_id, "origin_m": [1.0, 1.0, 0.0], "yaw_deg": 0.0}]
+        })
+        .to_string();
+        let (st_ambig, _, _) = http_call(s.addr, Method::POST, "/api/studio/model-groups", Some(&s.admin_tok), Some(&ambig_mg)).await;
+        assert_eq!(st_ambig, StatusCode::BAD_REQUEST, "expected 400 on ambiguous group_type_id + name/member_ids");
+
+        let (st_u3, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_u3, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().model_group_instances.len(), 1);
+        let (st_r3, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_r3, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().model_group_instances.len(), 2);
+
+        // 5. 2D Detailing (Filled Region with void + Detail Line) + Undo/Redo
+        let fr_body = serde_json::json!({
+            "kind": "filled_region",
+            "view_id": view1_id,
+            "name": "Concrete Section Hatch",
+            "is_masking": false,
+            "pattern_kind": "Drafting",
+            "pattern_name": "ANSI31",
+            "foreground_color": [90, 90, 90],
+            "background_opaque": true,
+            "outer_loop_xy_m": [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]],
+            "void_loops_xy_m": [[[1.0, 1.0], [2.0, 1.0], [2.0, 2.0], [1.0, 2.0]]]
+        })
+        .to_string();
+        let (st_fr, _, b_fr) = http_call(s.addr, Method::POST, "/api/studio/detailing", Some(&s.admin_tok), Some(&fr_body)).await;
+        assert_eq!(st_fr, StatusCode::CREATED, "fr create: {}", String::from_utf8_lossy(&b_fr));
+        let fr_json: serde_json::Value = serde_json::from_slice(&b_fr).unwrap();
+        assert!((fr_json["net_area_m2"].as_f64().unwrap() - 11.0).abs() < 1e-6);
+
+        // FilledRegion Undo/Redo roundtrip + Masking Region (is_masking: true -> OST_MaskingRegion)
+        let (st_ufr, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_ufr, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().filled_regions.len(), 0);
+        let (st_rfr, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_rfr, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().filled_regions.len(), 1);
+
+        let mask_body = serde_json::json!({
+            "kind": "filled_region",
+            "view_id": view1_id,
+            "name": "Callout Mask",
+            "is_masking": true,
+            "pattern_kind": "Solid",
+            "pattern_name": "Solid fill",
+            "foreground_color": [255, 255, 255],
+            "background_opaque": true,
+            "outer_loop_xy_m": [[5.0, 0.0], [7.0, 0.0], [7.0, 2.0], [5.0, 2.0]]
+        })
+        .to_string();
+        let (st_mk, _, b_mk) = http_call(s.addr, Method::POST, "/api/studio/detailing", Some(&s.admin_tok), Some(&mask_body)).await;
+        assert_eq!(st_mk, StatusCode::CREATED, "masking create: {}", String::from_utf8_lossy(&b_mk));
+        assert!(s.state.writer.read().unwrap().filled_regions.iter().any(|fr| fr.is_masking && fr.name == "Callout Mask"));
+
+        let dl_body = serde_json::json!({
+            "kind": "detail_line",
+            "view_id": view1_id,
+            "start_xy_m": [0.0, 0.0],
+            "end_xy_m": [3.0, 4.0],
+            "style": "Centerline",
+            "line_weight": 4,
+            "color": [0, 120, 215]
+        })
+        .to_string();
+        let (st_dl, _, b_dl) = http_call(s.addr, Method::POST, "/api/studio/detailing", Some(&s.admin_tok), Some(&dl_body)).await;
+        assert_eq!(st_dl, StatusCode::CREATED, "dl create: {}", String::from_utf8_lossy(&b_dl));
+        let dl_json: serde_json::Value = serde_json::from_slice(&b_dl).unwrap();
+        assert!((dl_json["length_m"].as_f64().unwrap() - 5.0).abs() < 1e-6);
+
+        let (st_dg, _, b_dg) =
+            http_call(s.addr, Method::GET, &format!("/api/studio/detailing?view_id={view1_id}"), Some(&s.viewer_tok), None).await;
+        assert_eq!(st_dg, StatusCode::OK, "detailing list: {}", String::from_utf8_lossy(&b_dg));
+        let dg_json: serde_json::Value = serde_json::from_slice(&b_dg).unwrap();
+        assert_eq!(dg_json["filled_region_count"].as_u64(), Some(2));
+        assert_eq!(dg_json["detail_line_count"].as_u64(), Some(1));
+
+        let (st_u4, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_u4, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().detail_lines.len(), 0);
+        let (st_r4, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_r4, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().detail_lines.len(), 1);
+
+        // 6. MCP Tools #69-#72 (72 total) live happy-path + Viewer 403 rejection
+        for (tool_name, args) in [
+            (
+                "revcraft_manage_view_filters",
+                serde_json::json!({
+                    "action": "create",
+                    "name": "MCP Acoustic Filter",
+                    "categories": ["Wall"],
+                    "rules": [{"field_name": "STC", "op": "GreaterThan", "value": "50"}]
+                }),
+            ),
+            (
+                "revcraft_manage_color_fill_schemes",
+                serde_json::json!({
+                    "action": "create",
+                    "name": "MCP Zone Fill",
+                    "category": "Area",
+                    "parameter_name": "Occupancy",
+                    "swatches": [{"label": "Business", "match_value": "B", "color_rgb": [251, 188, 4]}]
+                }),
+            ),
+            (
+                "revcraft_manage_model_groups",
+                serde_json::json!({
+                    "action": "create",
+                    "name": "MCP Bath Pod",
+                    "member_ids": [wall_id],
+                    "instances": [{"level_id": level1_id, "origin_m": [12.0, 4.0, 0.0], "yaw_deg": 180.0}]
+                }),
+            ),
+            (
+                "revcraft_manage_model_groups",
+                serde_json::json!({
+                    "action": "list"
+                }),
+            ),
+            (
+                "revcraft_create_2d_detailing",
+                serde_json::json!({
+                    "kind": "filled_region",
+                    "view_id": view1_id,
+                    "name": "MCP Slab Hatch",
+                    "outer_loop_xy_m": [[0.0, 5.0], [2.0, 5.0], [2.0, 7.0], [0.0, 7.0]]
+                }),
+            ),
+            (
+                "revcraft_create_2d_detailing",
+                serde_json::json!({
+                    "kind": "detail_line",
+                    "view_id": view1_id,
+                    "start_xy_m": [1.0, 1.0],
+                    "end_xy_m": [1.0, 3.0],
+                    "style": "WideLines"
+                }),
+            ),
+        ] {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 28,
+                "method": "tools/call",
+                "params": { "name": tool_name, "arguments": args }
+            })
+            .to_string();
+            let (st_m, _, b_m) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.admin_tok), Some(&rpc)).await;
+            let b_m_s = String::from_utf8_lossy(&b_m);
+            assert_eq!(st_m, StatusCode::OK, "mcp {tool_name}: {b_m_s}");
+            let v: serde_json::Value = serde_json::from_slice(&b_m).unwrap();
+            assert!(v.get("error").is_none(), "mcp {tool_name} error: {b_m_s}");
+            assert_eq!(v["result"]["isError"].as_bool(), Some(false), "mcp {tool_name} isError: {b_m_s}");
+        }
+
+        // Viewer must be ALLOWED to call action="list" on all 3 revcraft_manage_* tools
+        for tool_name in ["revcraft_manage_view_filters", "revcraft_manage_color_fill_schemes", "revcraft_manage_model_groups"] {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 280,
+                "method": "tools/call",
+                "params": { "name": tool_name, "arguments": { "action": "list" } }
+            })
+            .to_string();
+            let (st_vl, _, b_vl) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            let b_vl_s = String::from_utf8_lossy(&b_vl);
+            assert_eq!(st_vl, StatusCode::OK, "viewer list {tool_name}: {b_vl_s}");
+            let v: serde_json::Value = serde_json::from_slice(&b_vl).unwrap();
+            assert_eq!(v["result"]["isError"].as_bool(), Some(false), "expected Viewer list allowed on {tool_name}: {b_vl_s}");
+        }
+
+        for (tool_name, args) in [
+            (
+                "revcraft_manage_view_filters",
+                serde_json::json!({ "action": "create", "name": "No", "categories": ["Wall"], "rules": [{"field_name": "Mark", "op": "Equals", "value": "A"}] }),
+            ),
+            (
+                "revcraft_manage_color_fill_schemes",
+                serde_json::json!({ "action": "create", "name": "No", "category": "Room", "parameter_name": "Dept", "swatches": [{"label": "A", "match_value": "A", "color_rgb": [1,2,3]}] }),
+            ),
+            ("revcraft_manage_model_groups", serde_json::json!({ "action": "create", "name": "No", "member_ids": [wall_id] })),
+            (
+                "revcraft_create_2d_detailing",
+                serde_json::json!({ "kind": "detail_line", "view_id": view1_id, "start_xy_m": [0.0,0.0], "end_xy_m": [1.0,0.0], "style": "ThinLines" }),
+            ),
+        ] {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 29,
+                "method": "tools/call",
+                "params": { "name": tool_name, "arguments": args }
+            })
+            .to_string();
+            let (st_mv, _, b_mv) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st_mv, StatusCode::OK);
+            let b_mv_s = String::from_utf8_lossy(&b_mv);
+            let v: serde_json::Value = serde_json::from_slice(&b_mv).unwrap();
+            assert!(
+                v["result"]["isError"].as_bool().unwrap_or(false) || v.get("error").is_some(),
+                "expected Viewer rejection on {tool_name}: {b_mv_s}"
+            );
+        }
+
+        // 7. Negative 400 validation + Architecture workset lock 409
+        for (path, bad_body) in [
+            ("/api/studio/view-filters", serde_json::json!({"name": "No Rules", "categories": ["Wall"], "rules": []})),
+            (
+                "/api/studio/view-filters",
+                serde_json::json!({"name": "Bad Tpl", "categories": ["Wall"], "rules": [{"field_name": "Mark", "op": "Equals", "value": "A"}], "attach_template_id": 999999}),
+            ),
+            (
+                "/api/studio/color-fill-schemes",
+                serde_json::json!({"name": "Bad Cat", "category": "Wall", "parameter_name": "Dept", "swatches": [{"label": "A", "match_value": "A", "color_rgb": [1,2,3]}]}),
+            ),
+            (
+                "/api/studio/color-fill-schemes",
+                serde_json::json!({"name": "Dup Swatch", "category": "Room", "parameter_name": "Dept", "swatches": [{"label": "A", "match_value": "X", "color_rgb": [1,2,3]}, {"label": "B", "match_value": "X", "color_rgb": [4,5,6]}]}),
+            ),
+            ("/api/studio/model-groups", serde_json::json!({"name": "Bad Member", "member_ids": [999999]})),
+            (
+                "/api/studio/model-groups",
+                serde_json::json!({"name": "Bad Level", "member_ids": [wall_id], "instances": [{"level_id": 999999, "origin_m": [0.0,0.0,0.0], "yaw_deg": 0.0}]}),
+            ),
+            (
+                "/api/studio/detailing",
+                serde_json::json!({"kind": "detail_line", "view_id": 999999, "start_xy_m": [0.0,0.0], "end_xy_m": [1.0,0.0], "style": "ThinLines"}),
+            ),
+            (
+                "/api/studio/detailing",
+                serde_json::json!({"kind": "detail_line", "view_id": view1_id, "start_xy_m": [1.0,1.0], "end_xy_m": [1.0,1.0], "style": "ThinLines"}),
+            ),
+            (
+                "/api/studio/detailing",
+                serde_json::json!({"kind": "filled_region", "view_id": view1_id, "name": "Too Few Pts", "outer_loop_xy_m": [[0.0, 0.0], [1.0, 0.0]]}),
+            ),
+            (
+                "/api/studio/detailing",
+                serde_json::json!({"kind": "filled_region", "view_id": view1_id, "name": "Bowtie Self Intersect", "outer_loop_xy_m": [[0.0, 0.0], [2.0, 2.0], [2.0, 0.0], [0.0, 2.0]]}),
+            ),
+            (
+                "/api/studio/detailing",
+                serde_json::json!({"kind": "filled_region", "view_id": view1_id, "name": "Void Outside", "outer_loop_xy_m": [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]], "void_loops_xy_m": [[[5.0, 5.0], [6.0, 5.0], [6.0, 6.0], [5.0, 6.0]]]}),
+            ),
+            (
+                "/api/studio/detailing",
+                serde_json::json!({"kind": "filled_region", "view_id": view1_id, "name": "Out Of Bounds", "outer_loop_xy_m": [[0.0, 0.0], [50000.0, 0.0], [50000.0, 2.0], [0.0, 2.0]]}),
+            ),
+        ] {
+            let (st_bad, _, _) = http_call(s.addr, Method::POST, path, Some(&s.admin_tok), Some(&bad_body.to_string())).await;
+            assert_eq!(st_bad, StatusCode::BAD_REQUEST, "expected 400 on {path} with {bad_body}");
+        }
+
+        // Unknown fields on Phase 28 DTOs must be rejected by deny_unknown_fields (422)
+        let unknown_vf = serde_json::json!({
+            "name": "Extra",
+            "categories": ["Wall"],
+            "rules": [{"field_name": "Mark", "op": "Equals", "value": "A"}],
+            "unexpected_key": 123
+        })
+        .to_string();
+        let (st_unk, _, _) = http_call(s.addr, Method::POST, "/api/studio/view-filters", Some(&s.admin_tok), Some(&unknown_vf)).await;
+        assert_eq!(st_unk, StatusCode::UNPROCESSABLE_ENTITY, "expected 422 on unknown DTO field");
+
+        let now_ws = unix_now_s();
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", now_ws, 300).unwrap();
+        for (path, body) in [
+            ("/api/studio/view-filters", vf_body),
+            ("/api/studio/color-fill-schemes", cf_body),
+            ("/api/studio/model-groups", mg_body),
+            ("/api/studio/detailing", dl_body),
+        ] {
+            let (st_lk, _, _) = http_call(s.addr, Method::POST, path, Some(&s.admin_tok), Some(&body)).await;
+            assert_eq!(st_lk, StatusCode::CONFLICT, "expected 409 lock conflict on {path}");
+        }
     }
 }

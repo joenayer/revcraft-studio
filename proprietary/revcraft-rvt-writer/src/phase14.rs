@@ -1347,6 +1347,51 @@ impl RvtWriter {
             property_set_count += 1;
         }
 
+        // Emit Phase 13 / Studio Phase 28 Reusable Model Groups as IFCGROUP + IFCRELASSIGNSTOGROUP + Pset_RevCraftModelGroup
+        for gt in &self.model_group_types {
+            let gid = alloc();
+            let inst_count = self.model_group_instances.iter().filter(|gi| gi.group_type_id == gt.id).count();
+            lines.push(format!(
+                "#{gid}=IFCGROUP('{}',$,'{}','Reusable Model Group','ModelGroup');",
+                deterministic_ifc_guid(doc_guid, "MODEL_GROUP", gt.id),
+                escape_step_str(&gt.name)
+            ));
+            let mut seen_handles = BTreeSet::new();
+            let mut member_handles = Vec::new();
+            for mid in &gt.member_ids {
+                if let Some(&h) = elem_id_to_step.get(mid)
+                    && seen_handles.insert(h)
+                {
+                    member_handles.push(format!("#{h}"));
+                }
+            }
+            if !member_handles.is_empty() {
+                let rel_g = alloc();
+                lines.push(format!(
+                    "#{rel_g}=IFCRELASSIGNSTOGROUP('{}',$,'ModelGroupMembers',$,({}),$,#{gid});",
+                    deterministic_ifc_guid(doc_guid, "REL_MODEL_GROUP", gt.id),
+                    member_handles.join(",")
+                ));
+            }
+            let p_name = alloc();
+            lines.push(format!("#{p_name}=IFCPROPERTYSINGLEVALUE('GroupName',$,IFCLABEL('{}'),$);", escape_step_str(&gt.name)));
+            let p_mc = alloc();
+            lines.push(format!("#{p_mc}=IFCPROPERTYSINGLEVALUE('MemberCount',$,IFCINTEGER({}),$);", gt.member_ids.len()));
+            let p_ic = alloc();
+            lines.push(format!("#{p_ic}=IFCPROPERTYSINGLEVALUE('InstanceCount',$,IFCINTEGER({inst_count}),$);"));
+            let pset = alloc();
+            lines.push(format!(
+                "#{pset}=IFCPROPERTYSET('{}',$,'Pset_RevCraftModelGroup',$,(#{p_name},#{p_mc},#{p_ic}));",
+                deterministic_ifc_guid(doc_guid, "PSET_MGRP", gt.id)
+            ));
+            let rel_p = alloc();
+            lines.push(format!(
+                "#{rel_p}=IFCRELDEFINESBYPROPERTIES('{}',$,$,$,(#{gid}),#{pset});",
+                deterministic_ifc_guid(doc_guid, "REL_PSET_MGRP", gt.id)
+            ));
+            property_set_count += 1;
+        }
+
         // Emit native IFC4 ADD2 TC1 Qto_*BaseQuantities (IFCELEMENTQUANTITY + IFCQUANTITY*)
         // per ifc-syntax-quantities (unit `$` inheriting IFCUNITASSIGNMENT, WR22 >= 0.0,
         // unique quantity names, attached strictly to element occurrences via IFCRELDEFINESBYPROPERTIES).

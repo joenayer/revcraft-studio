@@ -5,7 +5,7 @@
 //! - `revcraft-studio-mcp serve-stdio [--data-dir <dir>] [--open-file <path.ifc|.rvt>] [--actor <name>] [--read-only]`
 //!   Runs an MCP `2025-03-26` JSON-RPC 2.0 server over stdin/stdout (logs strictly to stderr).
 //! - `revcraft-studio-mcp cli tools`
-//!   Lists all 68 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
+//!   Lists all 72 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
 //! - `revcraft-studio-mcp cli call <tool_name> [--json <args>] [--data-dir <dir>] [--open-file <path>] [--actor <name>] [--read-only]`
 //!   Executes a single BIM MCP tool directly from the shell and prints structured JSON to stdout.
 
@@ -430,19 +430,26 @@ mod tests {
             "{not-valid-json\n",
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_create_element\",\"arguments\":{\"category\":\"Wall\",\"x_m\":0,\"y_m\":0,\"z_m\":0,\"length_x_m\":3,\"width_y_m\":0.2,\"height_z_m\":3}}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_create_custom_schedule\",\"arguments\":{\"name\":\"RO Check\",\"category\":\"Wall\",\"fields\":[{\"key\":\"ElementId\"}]}}}\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_create_custom_schedule\",\"arguments\":{\"name\":\"RO Check\",\"category\":\"Wall\",\"fields\":[{\"key\":\"ElementId\"}]}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_view_filters\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_view_filters\",\"arguments\":{\"action\":\"create\",\"name\":\"Blocked\",\"categories\":[\"Wall\"],\"rules\":[{\"field_name\":\"Mark\",\"op\":\"Equals\",\"value\":\"A\"}]}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_create_2d_detailing\",\"arguments\":{\"kind\":\"detail_line\",\"view_id\":6001,\"start_xy_m\":[0,0],\"end_xy_m\":[1,0]}}}\n"
         );
         let mut reader = BufReader::new(input.as_bytes());
         let mut out = Vec::new();
         run_stdio_loop(&state, "mcp-test", true, &mut reader, &mut out).await.unwrap();
 
         let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        // Notification produces no output line, so exactly 5 responses (init, -32700 parse err, tools/list, 2x read-only err).
-        assert_eq!(lines.len(), 5);
+        // Notification produces no output line, so 8 responses (init, -32700 parse err, tools/list, 2x read-only err, Phase 28 list OK, 2x Phase 28 read-only err).
+        assert_eq!(lines.len(), 8);
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 68);
+        assert_eq!(tools.len(), 72);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_2d_detailing"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_custom_schedule"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_export_custom_schedule"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_view_template"));
@@ -495,6 +502,11 @@ mod tests {
         assert_eq!(lines[3]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
         assert_eq!(lines[4]["result"]["isError"], true);
         assert_eq!(lines[4]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
+        assert_eq!(lines[5]["result"]["isError"], false);
+        assert_eq!(lines[6]["result"]["isError"], true);
+        assert_eq!(lines[6]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
+        assert_eq!(lines[7]["result"]["isError"], true);
+        assert_eq!(lines[7]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
     }
 
     #[tokio::test]

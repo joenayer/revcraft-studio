@@ -1468,6 +1468,145 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_view_filters",
+            description: "Lists or creates rule-based Revit View Filters (categories, parameter predicates, graphic overrides, and optional atomic attachment to a View Template) with 1-step Undo/Redo (list: Viewer+; create: Editor+, Architecture workset).",
+            min_role: Role::Viewer,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create"] },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "categories": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 64 },
+                    "rules": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["field_name", "op"],
+                            "properties": {
+                                "field_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                                "op": { "type": "string", "enum": ["Equals", "NotEquals", "Contains", "GreaterThan", "LessThan"] },
+                                "value": { "type": "string", "maxLength": 256 }
+                            }
+                        }
+                    },
+                    "match_all": { "type": "boolean" },
+                    "overrides": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "visible": { "type": "boolean" },
+                            "halftone": { "type": "boolean" },
+                            "transparency_pct": { "type": "integer", "minimum": 0, "maximum": 100 },
+                            "projection_line_color": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 255 }, "minItems": 3, "maxItems": 3 },
+                            "projection_line_weight": { "type": "integer", "minimum": 1, "maximum": 16 },
+                            "cut_line_color": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 255 }, "minItems": 3, "maxItems": 3 },
+                            "cut_line_weight": { "type": "integer", "minimum": 1, "maximum": 16 },
+                            "surface_fill_pattern": { "type": "string", "minLength": 1, "maxLength": 128 },
+                            "cut_fill_pattern": { "type": "string", "minLength": 1, "maxLength": 128 }
+                        }
+                    },
+                    "attach_template_id": { "type": "integer", "minimum": 1 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_color_fill_schemes",
+            description: "Lists or creates Room/Area/MepSpace Color Fill Schemes mapping parameter values to RGB color swatches with 1-step Undo/Redo (list: Viewer+; create: Editor+, Architecture workset).",
+            min_role: Role::Viewer,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create"] },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "category": { "type": "string", "enum": ["Room", "Area", "MepSpace"] },
+                    "parameter_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "swatches": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 512,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["label", "match_value", "color_rgb"],
+                            "properties": {
+                                "label": { "type": "string", "minLength": 1, "maxLength": 128 },
+                                "match_value": { "type": "string", "minLength": 1, "maxLength": 128 },
+                                "color_rgb": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 255 }, "minItems": 3, "maxItems": 3 }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_model_groups",
+            description: "Lists or creates Reusable Model Group types and placed instances (exported natively as IFC4 IFCGROUP + IFCRELASSIGNSTOGROUP + Pset_RevCraftModelGroup) with 1-step Undo/Redo (list: Viewer+; create: Editor+, Architecture workset; pass either name+member_ids for a new type OR group_type_id+instances for an existing type, not both).",
+            min_role: Role::Viewer,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create"] },
+                    "group_type_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "member_ids": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1, "maxItems": 4096 },
+                    "instances": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["level_id"],
+                            "properties": {
+                                "level_id": { "type": "integer", "minimum": 1 },
+                                "origin_m": { "type": "array", "items": { "type": "number", "minimum": -MAX_COORD_M, "maximum": MAX_COORD_M }, "minItems": 3, "maxItems": 3 },
+                                "yaw_deg": { "type": "number", "minimum": -MAX_YAW_DEG, "maximum": MAX_YAW_DEG }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_create_2d_detailing",
+            description: "Creates view-specific 2D Detailing elements (Filled/Masking Regions with outer/void loops or Detail Lines with style/weight/color) with 1-step Undo/Redo (Editor+, Architecture workset).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "view_id"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["filled_region", "detail_line"] },
+                    "view_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "is_masking": { "type": "boolean" },
+                    "pattern_kind": { "type": "string", "enum": ["Drafting", "Model", "Solid"] },
+                    "pattern_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "foreground_color": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 255 }, "minItems": 3, "maxItems": 3 },
+                    "background_opaque": { "type": "boolean" },
+                    "outer_loop_xy_m": { "type": "array", "items": { "type": "array", "items": { "type": "number", "minimum": -MAX_COORD_M, "maximum": MAX_COORD_M }, "minItems": 2, "maxItems": 2 }, "minItems": 3, "maxItems": 4096 },
+                    "void_loops_xy_m": { "type": "array", "maxItems": 64, "items": { "type": "array", "items": { "type": "array", "items": { "type": "number", "minimum": -MAX_COORD_M, "maximum": MAX_COORD_M }, "minItems": 2, "maxItems": 2 }, "minItems": 3, "maxItems": 4096 } },
+                    "start_xy_m": { "type": "array", "items": { "type": "number", "minimum": -MAX_COORD_M, "maximum": MAX_COORD_M }, "minItems": 2, "maxItems": 2 },
+                    "end_xy_m": { "type": "array", "items": { "type": "number", "minimum": -MAX_COORD_M, "maximum": MAX_COORD_M }, "minItems": 2, "maxItems": 2 },
+                    "style": { "type": "string", "enum": ["ThinLines", "MediumLines", "WideLines", "HiddenLines", "Centerline", "Demolished"] },
+                    "line_weight": { "type": "integer", "minimum": 1, "maximum": 16 },
+                    "color": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 255 }, "minItems": 3, "maxItems": 3 }
+                }
+            }),
+        },
     ]
 }
 
@@ -1785,7 +1924,7 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             tool: tool_name.to_string(),
             field: Some("name".to_string()),
             message: format!("unknown MCP tool '{tool_name}'"),
-            suggestion: "Call tools/list to inspect all 17 supported revcraft_* tools.".to_string(),
+            suggestion: format!("Call tools/list to inspect all {} supported revcraft_* tools.", tools.len()),
         });
     };
 
@@ -1799,7 +1938,11 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         });
     }
 
-    if read_only && !spec.annotations.read_only_hint {
+    let is_phase28_list_action =
+        matches!(tool_name, "revcraft_manage_view_filters" | "revcraft_manage_color_fill_schemes" | "revcraft_manage_model_groups")
+            && args.as_object().and_then(|o| o.get("action")).and_then(Value::as_str).map(str::trim) == Some("list");
+
+    if read_only && !spec.annotations.read_only_hint && !is_phase28_list_action {
         return mcp_tool_err(McpToolError {
             code: "READ_ONLY_BLOCKED",
             tool: tool_name.to_string(),
@@ -4700,6 +4843,211 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             Ok((structured, text, pbp_id))
         })(),
 
+        "revcraft_manage_view_filters" => (|| {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["action", "name", "categories", "rules", "match_all", "overrides", "attach_template_id"],
+            )?;
+            let action = args_obj.get("action").and_then(Value::as_str).unwrap_or("").trim();
+            match action {
+                "list" => {
+                    let resp = crate::phase28::get_studio_view_filters_inner(state)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize view filters: {e}"))
+                    })?;
+                    let text = format!("Listed {} view filter(s).", resp.count);
+                    Ok((structured, text, None))
+                }
+                "create" => {
+                    if !role_satisfies(role, Role::Editor) {
+                        return Err(map_http_err_to_mcp(
+                            tool_name,
+                            StatusCode::FORBIDDEN,
+                            "Editor role required to create view filters".to_string(),
+                        ));
+                    }
+                    let mut payload = args_obj.clone();
+                    payload.remove("action");
+                    let req: crate::phase28::CreateViewFilterRequest =
+                        serde_json::from_value(Value::Object(payload)).map_err(|e| McpToolError {
+                            code: "INVALID_PARAM_VALUE",
+                            tool: tool_name.to_string(),
+                            field: None,
+                            message: format!("invalid view filter arguments: {e}"),
+                            suggestion: "Pass action='create', name, categories, rules (optional match_all, overrides, attach_template_id)."
+                                .to_string(),
+                        })?;
+                    let resp = crate::phase28::create_studio_view_filter_inner(state, actor, &req)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let id = resp.id;
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize view filter: {e}"))
+                    })?;
+                    let text = format!("Created view filter '{}' (id={id}).", resp.name);
+                    Ok((structured, text, Some(id)))
+                }
+                other => Err(McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: Some("action".to_string()),
+                    message: format!("unsupported action '{other}'"),
+                    suggestion: "Pass action='list' or action='create'.".to_string(),
+                }),
+            }
+        })(),
+
+        "revcraft_manage_color_fill_schemes" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &["action", "name", "category", "parameter_name", "swatches"])?;
+            let action = args_obj.get("action").and_then(Value::as_str).unwrap_or("").trim();
+            match action {
+                "list" => {
+                    let resp = crate::phase28::get_studio_color_fill_schemes_inner(state)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(
+                            tool_name,
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("failed to serialize color fill schemes: {e}"),
+                        )
+                    })?;
+                    let text = format!("Listed {} color fill scheme(s).", resp.count);
+                    Ok((structured, text, None))
+                }
+                "create" => {
+                    if !role_satisfies(role, Role::Editor) {
+                        return Err(map_http_err_to_mcp(
+                            tool_name,
+                            StatusCode::FORBIDDEN,
+                            "Editor role required to create color fill schemes".to_string(),
+                        ));
+                    }
+                    let mut payload = args_obj.clone();
+                    payload.remove("action");
+                    let req: crate::phase28::CreateColorFillSchemeRequest =
+                        serde_json::from_value(Value::Object(payload)).map_err(|e| McpToolError {
+                            code: "INVALID_PARAM_VALUE",
+                            tool: tool_name.to_string(),
+                            field: None,
+                            message: format!("invalid color fill scheme arguments: {e}"),
+                            suggestion: "Pass action='create', name, category (Room|Area|MepSpace), parameter_name, and swatches."
+                                .to_string(),
+                        })?;
+                    let resp = crate::phase28::create_studio_color_fill_scheme_inner(state, actor, &req)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let id = resp.id;
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(
+                            tool_name,
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("failed to serialize color fill scheme: {e}"),
+                        )
+                    })?;
+                    let text = format!("Created color fill scheme '{}' (id={id}).", resp.name);
+                    Ok((structured, text, Some(id)))
+                }
+                other => Err(McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: Some("action".to_string()),
+                    message: format!("unsupported action '{other}'"),
+                    suggestion: "Pass action='list' or action='create'.".to_string(),
+                }),
+            }
+        })(),
+
+        "revcraft_manage_model_groups" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &["action", "group_type_id", "name", "member_ids", "instances"])?;
+            let action = args_obj.get("action").and_then(Value::as_str).unwrap_or("").trim();
+            match action {
+                "list" => {
+                    let resp = crate::phase28::get_studio_model_groups_inner(state)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize model groups: {e}"))
+                    })?;
+                    let text = format!("Listed {} model group type(s) and {} instance(s).", resp.type_count, resp.instance_count);
+                    Ok((structured, text, None))
+                }
+                "create" => {
+                    if !role_satisfies(role, Role::Editor) {
+                        return Err(map_http_err_to_mcp(
+                            tool_name,
+                            StatusCode::FORBIDDEN,
+                            "Editor role required to create model groups".to_string(),
+                        ));
+                    }
+                    let mut payload = args_obj.clone();
+                    payload.remove("action");
+                    let req: crate::phase28::CreateModelGroupRequest =
+                        serde_json::from_value(Value::Object(payload)).map_err(|e| McpToolError {
+                            code: "INVALID_PARAM_VALUE",
+                            tool: tool_name.to_string(),
+                            field: None,
+                            message: format!("invalid model group arguments: {e}"),
+                            suggestion: "Pass action='create' with either (name + member_ids) or (group_type_id + instances).".to_string(),
+                        })?;
+                    let resp = crate::phase28::create_studio_model_group_inner(state, actor, &req)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let id = resp.group_type_id;
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize model group: {e}"))
+                    })?;
+                    let text = format!("Model group type id={id} updated ({} instance(s) placed).", resp.instance_ids.len());
+                    Ok((structured, text, Some(id)))
+                }
+                other => Err(McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: Some("action".to_string()),
+                    message: format!("unsupported action '{other}'"),
+                    suggestion: "Pass action='list' or action='create'.".to_string(),
+                }),
+            }
+        })(),
+
+        "revcraft_create_2d_detailing" => (|| {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "kind",
+                    "view_id",
+                    "name",
+                    "is_masking",
+                    "pattern_kind",
+                    "pattern_name",
+                    "foreground_color",
+                    "background_opaque",
+                    "outer_loop_xy_m",
+                    "void_loops_xy_m",
+                    "start_xy_m",
+                    "end_xy_m",
+                    "style",
+                    "line_weight",
+                    "color",
+                ],
+            )?;
+            let req: crate::phase28::CreateDetailingRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid 2D detailing arguments: {e}"),
+                    suggestion: "Pass kind='filled_region' (view_id, name, outer_loop_xy_m) or kind='detail_line' (view_id, start_xy_m, end_xy_m)."
+                        .to_string(),
+                })?;
+            let resp = crate::phase28::create_studio_detailing_inner(state, actor, &req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let id = resp.id;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize 2D detailing: {e}"))
+            })?;
+            let text = format!("Created 2D detailing {} (id={id}) in view {}.", resp.kind, resp.view_id);
+            Ok((structured, text, Some(id)))
+        })(),
+
         _ => Err(McpToolError {
             code: "UNKNOWN_TOOL",
             tool: tool_name.to_string(),
@@ -4711,7 +5059,7 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
 
     match outcome {
         Ok((structured, summary, elem_id)) => {
-            if !spec.annotations.read_only_hint {
+            if !spec.annotations.read_only_hint && !is_phase28_list_action {
                 state.emit_studio_event("mcp_tool_called", actor, elem_id, Some(format!("{tool_name}: {summary}")));
             }
             mcp_tool_ok(structured, summary)

@@ -44,7 +44,7 @@ fn check_clean_label(field: &str, raw: &str, max_len: usize) -> Result<String, (
     Ok(trimmed.to_string())
 }
 
-fn next_phase27_id(w: &RvtWriter) -> Result<u32, (StatusCode, String)> {
+pub(crate) fn next_phase27_id(w: &RvtWriter) -> Result<u32, (StatusCode, String)> {
     let mut max_id = 5000u32;
     for e in &w.elements {
         max_id = max_id.max(e.id);
@@ -120,6 +120,9 @@ fn next_phase27_id(w: &RvtWriter) -> Result<u32, (StatusCode, String)> {
     }
     for x in &w.revision_clouds {
         max_id = max_id.max(x.id);
+        if let Some(tag_id) = x.tag_id {
+            max_id = max_id.max(tag_id);
+        }
     }
     for x in &w.cost_rates {
         max_id = max_id.max(x.id);
@@ -191,6 +194,36 @@ fn next_phase27_id(w: &RvtWriter) -> Result<u32, (StatusCode, String)> {
         max_id = max_id.max(x.id);
     }
     for x in &w.coordination_views {
+        max_id = max_id.max(x.id);
+    }
+    for x in &w.color_fill_schemes {
+        max_id = max_id.max(x.id);
+    }
+    for x in &w.model_group_types {
+        max_id = max_id.max(x.id);
+    }
+    for x in &w.model_group_instances {
+        max_id = max_id.max(x.id);
+    }
+    for x in &w.detail_components {
+        max_id = max_id.max(x.id);
+    }
+    for x in &w.mep_systems {
+        max_id = max_id.max(x.id);
+    }
+    for x in &w.mep_system_types {
+        max_id = max_id.max(x.id);
+    }
+    for x in &w.family_constraints {
+        max_id = max_id.max(x.id);
+    }
+    for x in &w.types {
+        max_id = max_id.max(x.id);
+    }
+    for x in &w.sketch_lines {
+        max_id = max_id.max(x.id);
+    }
+    for x in &w.electrical_circuit_loads {
         max_id = max_id.max(x.id);
     }
     max_id.checked_add(1).ok_or_else(|| (StatusCode::CONFLICT, "element ID space exhausted".to_string()))
