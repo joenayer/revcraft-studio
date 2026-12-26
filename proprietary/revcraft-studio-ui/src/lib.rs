@@ -47,6 +47,7 @@ mod phase14;
 mod phase15;
 mod phase16;
 mod phase17;
+mod phase18;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -304,6 +305,15 @@ pub(crate) enum StudioCommand {
         added_phases: Vec<ElementPhaseSpec>,
         added_meta: Vec<(u32, StudioElementMetadata)>,
     },
+    SheetCreated {
+        record: phase5::StudioSheetRecord,
+        added_elements: Vec<ElementSpec>,
+        added_symbols: Vec<revcraft_rvt_writer::SymbolNameSpec>,
+        added_views: Vec<revcraft_rvt_writer::ViewSpec>,
+        added_sheets: Vec<revcraft_rvt_writer::SheetSpec>,
+        added_phases: Vec<ElementPhaseSpec>,
+        added_meta: Vec<(u32, StudioElementMetadata)>,
+    },
 }
 
 impl StudioCommand {
@@ -364,6 +374,15 @@ impl StudioCommand {
             }
             Self::MepRunCreated { .. } => {
                 out.insert("MEP");
+            }
+            Self::SheetCreated { record, .. } => {
+                let ws: &'static str = match record.workset.as_str() {
+                    "Architecture" => "Architecture",
+                    "Structure" => "Structure",
+                    "MEP" => "MEP",
+                    _ => "Shared",
+                };
+                out.insert(ws);
             }
         }
         out
@@ -869,6 +888,9 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/schedules/roofs", get(phase16::get_studio_roof_schedule))
         .route("/api/studio/mep/runs", post(phase17::create_studio_mep_run))
         .route("/api/studio/schedules/mep", get(phase17::get_studio_mep_schedule))
+        .route("/api/studio/sheets", post(phase18::create_studio_sheet))
+        .route("/api/studio/sheets/{id}/svg", get(phase18::get_studio_sheet_svg))
+        .route("/api/studio/schedules/sheets", get(phase18::get_studio_sheet_schedule))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -1756,6 +1778,23 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             cat.mep_runs.remove(&record.id);
             record.segments.first().map(|(id, _)| *id).unwrap_or(0)
         }
+        StudioCommand::SheetCreated { record, added_elements, added_symbols, added_views, added_sheets, added_phases, added_meta } => {
+            let el_ids: BTreeSet<u32> = added_elements.iter().map(|e| e.id).collect();
+            let sym_ids: BTreeSet<u32> = added_symbols.iter().map(|s| s.symbol_id).collect();
+            let view_ids: BTreeSet<u32> = added_views.iter().map(|v| v.id).collect();
+            let sheet_ids: BTreeSet<u32> = added_sheets.iter().map(|s| s.id).collect();
+            let ph_ids: BTreeSet<u32> = added_phases.iter().map(|p| p.element_id).collect();
+            w.elements.retain(|e| !el_ids.contains(&e.id));
+            w.symbol_names.retain(|s| !sym_ids.contains(&s.symbol_id));
+            w.views.retain(|v| !view_ids.contains(&v.id));
+            w.sheets.retain(|s| !sheet_ids.contains(&s.id));
+            w.element_phases.retain(|p| !ph_ids.contains(&p.element_id));
+            for (el_id, _) in added_meta {
+                cat.element_meta.remove(el_id);
+            }
+            cat.sheets.remove(&record.id);
+            record.sheet_element_id
+        }
     }
 }
 
@@ -2005,6 +2044,28 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             }
             cat.mep_runs.insert(record.id, record.clone());
             record.segments.first().map(|(id, _)| *id).unwrap_or(0)
+        }
+        StudioCommand::SheetCreated { record, added_elements, added_symbols, added_views, added_sheets, added_phases, added_meta } => {
+            let el_ids: BTreeSet<u32> = added_elements.iter().map(|e| e.id).collect();
+            let sym_ids: BTreeSet<u32> = added_symbols.iter().map(|s| s.symbol_id).collect();
+            let view_ids: BTreeSet<u32> = added_views.iter().map(|v| v.id).collect();
+            let sheet_ids: BTreeSet<u32> = added_sheets.iter().map(|s| s.id).collect();
+            let ph_ids: BTreeSet<u32> = added_phases.iter().map(|p| p.element_id).collect();
+            w.elements.retain(|x| !el_ids.contains(&x.id));
+            w.elements.extend(added_elements.iter().cloned());
+            w.symbol_names.retain(|s| !sym_ids.contains(&s.symbol_id));
+            w.symbol_names.extend(added_symbols.iter().cloned());
+            w.views.retain(|v| !view_ids.contains(&v.id));
+            w.views.extend(added_views.iter().cloned());
+            w.sheets.retain(|s| !sheet_ids.contains(&s.id));
+            w.sheets.extend(added_sheets.iter().cloned());
+            w.element_phases.retain(|x| !ph_ids.contains(&x.element_id));
+            w.element_phases.extend(added_phases.iter().copied());
+            for (el_id, meta) in added_meta {
+                cat.element_meta.insert(*el_id, meta.clone());
+            }
+            cat.sheets.insert(record.id, record.clone());
+            record.sheet_element_id
         }
     }
 }
@@ -6039,7 +6100,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 35);
+        assert_eq!(tools.len(), 37);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_datums"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_level"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_place_hosted_opening"));
@@ -6056,6 +6117,8 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_roof_schedule"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_mep_run"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_mep_schedule"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_sheet"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_list_sheet_schedule"));
         assert!(tools.iter().all(|t| t["inputSchema"].is_object() && t["annotations"].is_object()));
 
         // 3. Resources list & read
@@ -8926,5 +8989,311 @@ mod tests {
         .await;
         let mconf: serde_json::Value = serde_json::from_slice(&b_mconf).unwrap();
         assert_eq!(mconf["result"]["isError"], true);
+    }
+
+    #[tokio::test]
+    async fn studio_phase18_sheet_viewports_and_titleblock_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 1. Viewer cannot author sheets -> 403 Forbidden
+        let sheet_req = serde_json::json!({
+            "sheet_number": "A-101",
+            "sheet_name": "Level 1 Floor Plan & Building Section",
+            "paper_size": "arch_d",
+            "discipline": "architectural",
+            "revision": "Rev 1",
+            "viewports": [
+                { "view_name": "Level 1 Floor Plan", "kind": "floor_plan", "scale": 100 },
+                { "view_name": "Longitudinal Section A-A", "kind": "section", "scale": 50 },
+                { "view_name": "South Elevation", "kind": "elevation", "scale": 100 },
+                { "view_name": "3D Isometric Overview", "kind": "three_d", "scale": 100 }
+            ]
+        })
+        .to_string();
+        let (st_vf, _, _) = http_call(s.addr, Method::POST, "/api/studio/sheets", Some(&s.viewer_tok), Some(&sheet_req)).await;
+        assert_eq!(st_vf, StatusCode::FORBIDDEN);
+
+        // 2. Invalid payloads -> 400 / 422 / 404 / 409
+        for bad in [
+            serde_json::json!({"sheet_number": "   ", "sheet_name": "Blank Num", "viewports": [{"view_name": "V1", "kind": "section"}]}),
+            serde_json::json!({"sheet_number": "A-001", "sheet_name": "No Viewports", "viewports": []}),
+            serde_json::json!({"sheet_number": "A-002", "sheet_name": "Zero Scale", "viewports": [{"view_name": "V1", "kind": "section", "scale": 0}]}),
+            serde_json::json!({"sheet_number": "A-003", "sheet_name": "Preset + Custom Width", "paper_size": "arch_d", "width_mm": 800.0, "viewports": [{"view_name": "V1", "kind": "section"}]}),
+            serde_json::json!({"sheet_number": "A-004", "sheet_name": "Custom Missing Dims", "paper_size": "custom", "viewports": [{"view_name": "V1", "kind": "section"}]}),
+            serde_json::json!({"sheet_number": "A-005", "sheet_name": "Out of Drawable Area", "paper_size": "iso_a3", "viewports": [{"view_name": "V1", "kind": "section", "box_mm": [20.0, 20.0, 390.0, 200.0]}]}),
+            serde_json::json!({"sheet_number": "A-006", "sheet_name": "Dup Detail", "viewports": [{"view_name": "V1", "kind": "section", "detail_number": "1"}, {"view_name": "V2", "kind": "elevation", "detail_number": "1"}]}),
+        ] {
+            let (st_bad, _, _) = http_call(s.addr, Method::POST, "/api/studio/sheets", Some(&s.admin_tok), Some(&bad.to_string())).await;
+            assert_eq!(st_bad, StatusCode::BAD_REQUEST, "expected 400 for {bad}");
+        }
+
+        let unknown_key = serde_json::json!({
+            "sheet_number": "A-007",
+            "sheet_name": "Extra Key",
+            "viewports": [{"view_name": "V1", "kind": "section"}],
+            "extra": 1
+        })
+        .to_string();
+        let (st_422, _, _) = http_call(s.addr, Method::POST, "/api/studio/sheets", Some(&s.admin_tok), Some(&unknown_key)).await;
+        assert_eq!(st_422, StatusCode::UNPROCESSABLE_ENTITY);
+
+        let missing_lvl = serde_json::json!({
+            "sheet_number": "A-008",
+            "sheet_name": "Missing Level",
+            "viewports": [{"view_name": "Plan", "kind": "floor_plan", "level_id": 99999}]
+        })
+        .to_string();
+        let (st_404, _, _) = http_call(s.addr, Method::POST, "/api/studio/sheets", Some(&s.admin_tok), Some(&missing_lvl)).await;
+        assert_eq!(st_404, StatusCode::NOT_FOUND);
+
+        let overlap_vps = serde_json::json!({
+            "sheet_number": "A-009",
+            "sheet_name": "Overlapping Viewports",
+            "paper_size": "iso_a1",
+            "viewports": [
+                {"view_name": "V1", "kind": "section", "box_mm": [20.0, 20.0, 200.0, 150.0]},
+                {"view_name": "V2", "kind": "elevation", "box_mm": [150.0, 100.0, 200.0, 150.0]}
+            ]
+        })
+        .to_string();
+        let (st_ov, _, _) = http_call(s.addr, Method::POST, "/api/studio/sheets", Some(&s.admin_tok), Some(&overlap_vps)).await;
+        assert_eq!(st_ov, StatusCode::CONFLICT);
+
+        // Baseline writer counts
+        let base_views = s.state.writer.read().unwrap().views.len();
+        let base_sheets = s.state.writer.read().unwrap().sheets.len();
+        let base_syms = s.state.writer.read().unwrap().symbol_names.len();
+
+        // 3. Create 4-viewport auto-tiled ARCH D sheet A-101
+        let (st_c1, _, b_c1) = http_call(s.addr, Method::POST, "/api/studio/sheets", Some(&s.admin_tok), Some(&sheet_req)).await;
+        assert_eq!(st_c1, StatusCode::CREATED, "sheet create failed: {}", String::from_utf8_lossy(&b_c1));
+        let c1: serde_json::Value = serde_json::from_slice(&b_c1).unwrap();
+        assert_eq!(c1["sheet"]["sheet_number"], "A-101");
+        assert_eq!(c1["sheet"]["paper_size"], "arch_d");
+        assert_eq!(c1["sheet"]["viewport_count"], 4);
+        assert_eq!(c1["sheet"]["active_viewports"], 4);
+        assert_eq!(c1["sheet"]["active"], true);
+        assert!((c1["sheet"]["width_mm"].as_f64().unwrap() - 914.4).abs() < 0.05);
+        assert!((c1["sheet"]["height_mm"].as_f64().unwrap() - 609.6).abs() < 0.05);
+        assert!(c1["sheet"]["sheet_coverage_pct"].as_f64().unwrap() > 40.0);
+        let sh1_id = c1["sheet"]["id"].as_u64().unwrap();
+        assert_eq!(s.state.writer.read().unwrap().views.len(), base_views + 4);
+        assert_eq!(s.state.writer.read().unwrap().sheets.len(), base_sheets + 1);
+        assert_eq!(s.state.writer.read().unwrap().symbol_names.len(), base_syms + 5);
+
+        // Duplicate sheet_number -> 409 Conflict
+        let (st_dup, _, _) = http_call(s.addr, Method::POST, "/api/studio/sheets", Some(&s.admin_tok), Some(&sheet_req)).await;
+        assert_eq!(st_dup, StatusCode::CONFLICT);
+
+        // 4. Render live ISO 128 multi-viewport SVG 1.1 for A-101 (Viewer+)
+        let (st_svg, _, b_svg) =
+            http_call(s.addr, Method::GET, &format!("/api/studio/sheets/{sh1_id}/svg"), Some(&s.viewer_tok), None).await;
+        assert_eq!(st_svg, StatusCode::OK);
+        let svg_text = String::from_utf8(b_svg).unwrap();
+        assert!(svg_text.starts_with("<svg ") && svg_text.contains("</svg>"));
+        assert!(svg_text.contains("A-101"));
+        assert!(svg_text.contains("Level 1 Floor Plan"));
+        assert!(svg_text.contains("Longitudinal Section A-A"));
+        assert!(svg_text.contains("Rev 1"));
+        // Missing sheet SVG -> 404
+        let (st_svg404, _, _) = http_call(s.addr, Method::GET, "/api/studio/sheets/99999/svg", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_svg404, StatusCode::NOT_FOUND);
+
+        // 5. Create custom-sized 1-viewport Structural sheet S-101 with XML-special chars in name
+        let s101_req = serde_json::json!({
+            "sheet_number": "S-101",
+            "sheet_name": "Framing & Foundation <Plan>",
+            "paper_size": "custom",
+            "width_mm": 600.0,
+            "height_mm": 420.0,
+            "discipline": "structural",
+            "revision": "Rev 0",
+            "viewports": [
+                { "view_name": "Foundation Plan", "kind": "floor_plan", "scale": 50, "box_mm": [20.0, 20.0, 440.0, 360.0] }
+            ]
+        })
+        .to_string();
+        let (st_c2, _, b_c2) = http_call(s.addr, Method::POST, "/api/studio/sheets", Some(&s.admin_tok), Some(&s101_req)).await;
+        assert_eq!(st_c2, StatusCode::CREATED, "S-101 failed: {}", String::from_utf8_lossy(&b_c2));
+        let c2: serde_json::Value = serde_json::from_slice(&b_c2).unwrap();
+        let sh2_id = c2["sheet"]["id"].as_u64().unwrap();
+        let (st_svg2, _, b_svg2) =
+            http_call(s.addr, Method::GET, &format!("/api/studio/sheets/{sh2_id}/svg"), Some(&s.viewer_tok), None).await;
+        assert_eq!(st_svg2, StatusCode::OK);
+        let svg2 = String::from_utf8(b_svg2).unwrap();
+        assert!(svg2.contains("Framing &amp; Foundation &lt;Plan&gt;"));
+
+        // 6. Live Drawing Register / Sheet Schedule (Viewer+)
+        let (st_sc, _, b_sc) = http_call(s.addr, Method::GET, "/api/studio/schedules/sheets", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_sc, StatusCode::OK);
+        let sc: serde_json::Value = serde_json::from_slice(&b_sc).unwrap();
+        assert_eq!(sc["total_sheets"], 2);
+        assert_eq!(sc["active_sheets"], 2);
+        assert_eq!(sc["active_viewports"], 5);
+
+        // 7. Undo removes S-101 cleanly (views, sheets, symbol_names, schedule); Redo restores S-101
+        let (st_u, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_u, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().views.len(), base_views + 4);
+        assert_eq!(s.state.writer.read().unwrap().sheets.len(), base_sheets + 1);
+        assert_eq!(s.state.writer.read().unwrap().symbol_names.len(), base_syms + 5);
+        let (_, _, b_sc_u) = http_call(s.addr, Method::GET, "/api/studio/schedules/sheets", Some(&s.viewer_tok), None).await;
+        let sc_u: serde_json::Value = serde_json::from_slice(&b_sc_u).unwrap();
+        assert_eq!(sc_u["active_sheets"], 1);
+        assert_eq!(sc_u["active_viewports"], 4);
+
+        let (st_r, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_r, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().views.len(), base_views + 5);
+        assert_eq!(s.state.writer.read().unwrap().sheets.len(), base_sheets + 2);
+        assert_eq!(s.state.writer.read().unwrap().symbol_names.len(), base_syms + 7);
+
+        // 8. Non-3D viewport isolation + live schedule reconciliation:
+        //    DELETE /api/studio/elements/{vp_id} rejects non-3D Viewport with 404, and removing
+        //    1 viewport element reconciles active_viewports 5 -> 4 in the Drawing Register.
+        let del_vp_id = c1["viewport_ids"][0].as_u64().unwrap() as u32;
+        let (st_del, _, _) =
+            http_call(s.addr, Method::DELETE, &format!("/api/studio/elements/{del_vp_id}"), Some(&s.admin_tok), None).await;
+        assert_eq!(st_del, StatusCode::NOT_FOUND);
+        s.state.writer.write().unwrap().elements.retain(|e| e.id != del_vp_id);
+        let (_, _, b_sc_d) = http_call(s.addr, Method::GET, "/api/studio/schedules/sheets", Some(&s.viewer_tok), None).await;
+        let sc_d: serde_json::Value = serde_json::from_slice(&b_sc_d).unwrap();
+        assert_eq!(sc_d["active_sheets"], 2);
+        assert_eq!(sc_d["active_viewports"], 4);
+
+        // 9. MCP tools #36 & #37: revcraft_create_sheet & revcraft_list_sheet_schedule
+        let (st_ms, _, b_ms) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 941,
+                "method": "tools/call",
+                "params": { "name": "revcraft_list_sheet_schedule", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(st_ms, StatusCode::OK);
+        let ms: serde_json::Value = serde_json::from_slice(&b_ms).unwrap();
+        assert_eq!(ms["result"]["isError"], false);
+        assert_eq!(ms["result"]["structuredContent"]["active_viewports"], 4);
+
+        let ro_m = handle_mcp_jsonrpc(
+            &s.state,
+            "studio-admin",
+            Role::Admin,
+            true,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 942,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_sheet",
+                    "arguments": {
+                        "sheet_number": "M-101",
+                        "sheet_name": "HVAC Plan",
+                        "discipline": "mechanical",
+                        "viewports": [{"view_name": "HVAC L1", "kind": "floor_plan", "scale": 100}]
+                    }
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ro_m["result"]["isError"], true);
+        assert_eq!(ro_m["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
+
+        let (st_ma, _, b_ma) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 943,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_sheet",
+                    "arguments": {
+                        "sheet_number": "M-101",
+                        "sheet_name": "HVAC Mechanical Plan",
+                        "paper_size": "iso_a1",
+                        "discipline": "mechanical",
+                        "viewports": [{"view_name": "HVAC Level 1", "kind": "floor_plan", "scale": 100}]
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(st_ma, StatusCode::OK);
+        let ma: serde_json::Value = serde_json::from_slice(&b_ma).unwrap();
+        assert_eq!(ma["result"]["isError"], false, "MCP create sheet failed: {ma}");
+        assert_eq!(ma["result"]["structuredContent"]["sheet"]["sheet_number"], "M-101");
+
+        // 10. Workset lease conflict: MEP lock blocks mechanical sheet authoring (409 & MCP error)
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "MEP", unix_now_s(), 300).unwrap();
+        let mep_sh = serde_json::json!({
+            "sheet_number": "M-102",
+            "sheet_name": "Blocked Sheet",
+            "discipline": "mechanical",
+            "viewports": [{"view_name": "HVAC L2", "kind": "section"}]
+        })
+        .to_string();
+        let (st_conf, _, _) = http_call(s.addr, Method::POST, "/api/studio/sheets", Some(&s.admin_tok), Some(&mep_sh)).await;
+        assert_eq!(st_conf, StatusCode::CONFLICT);
+        let (_, _, b_mconf) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 944,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_sheet",
+                    "arguments": {
+                        "sheet_number": "M-102",
+                        "sheet_name": "Blocked Sheet",
+                        "discipline": "mechanical",
+                        "viewports": [{"view_name": "HVAC L2", "kind": "section"}]
+                    }
+                }
+            }),
+        )
+        .await;
+        let mconf: serde_json::Value = serde_json::from_slice(&b_mconf).unwrap();
+        assert_eq!(mconf["result"]["isError"], true);
+
+        // 11. Fractional custom sheet auto-tiling edge clamp (500.01x400.01 mm) + 2D Drafting canvas
+        let frac_sh = serde_json::json!({
+            "sheet_number": "D-101",
+            "sheet_name": "Typical Wall Details",
+            "paper_size": "custom",
+            "width_mm": 500.01,
+            "height_mm": 400.01,
+            "discipline": "architectural",
+            "viewports": [
+                {"view_name": "Detail 1", "kind": "drafting", "scale": 10},
+                {"view_name": "Detail 2", "kind": "drafting", "scale": 10},
+                {"view_name": "Detail 3", "kind": "drafting", "scale": 10},
+                {"view_name": "Detail 4", "kind": "drafting", "scale": 10}
+            ]
+        })
+        .to_string();
+        let (st_f, _, b_f) = http_call(s.addr, Method::POST, "/api/studio/sheets", Some(&s.admin_tok), Some(&frac_sh)).await;
+        assert_eq!(st_f, StatusCode::CREATED, "fractional custom sheet failed: {}", String::from_utf8_lossy(&b_f));
+        let cf: serde_json::Value = serde_json::from_slice(&b_f).unwrap();
+        let max_x = 500.01 - 15.0 - 110.0;
+        let max_y = 400.01 - 15.0;
+        for vp in cf["sheet"]["viewports"].as_array().unwrap() {
+            let b = vp["box_mm"].as_array().unwrap();
+            let x1 = b[0].as_f64().unwrap() + b[2].as_f64().unwrap();
+            let y1 = b[1].as_f64().unwrap() + b[3].as_f64().unwrap();
+            assert!(x1 <= max_x + 1e-6, "auto-tiled viewport right edge {x1} exceeded {max_x}");
+            assert!(y1 <= max_y + 1e-6, "auto-tiled viewport bottom edge {y1} exceeded {max_y}");
+        }
+        let d_id = cf["sheet"]["id"].as_u64().unwrap();
+        let (st_dsvg, _, b_dsvg) =
+            http_call(s.addr, Method::GET, &format!("/api/studio/sheets/{d_id}/svg"), Some(&s.viewer_tok), None).await;
+        assert_eq!(st_dsvg, StatusCode::OK);
+        let dsvg = String::from_utf8(b_dsvg).unwrap();
+        assert!(dsvg.contains("2D DRAFTING CANVAS"));
     }
 }

@@ -709,6 +709,64 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 "properties": {}
             }),
         },
+        McpToolSpec {
+            name: "revcraft_create_sheet",
+            description: "Atomically authors a construction drawing sheet (SheetSpec) with 1..=8 backing ViewSpec viewports (floor_plan/reflected_ceiling_plan/section/elevation/three_d/drafting), ISO/ANSI paper presets (iso_a1/iso_a3/arch_d/arch_e/ansi_d/custom), non-overlapping titleblock layout validation, live ISO 128 SVG export (/api/studio/sheets/{id}/svg), discipline workset lease enforcement, and 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["sheet_number", "sheet_name", "viewports"],
+                "properties": {
+                    "sheet_number": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "sheet_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "paper_size": { "type": "string", "enum": ["iso_a1", "iso_a3", "arch_d", "arch_e", "ansi_d", "custom"] },
+                    "width_mm": { "type": "number", "description": "Custom sheet width in mm (200..=2000; only valid when paper_size is 'custom').", "minimum": 200.0, "maximum": 2000.0 },
+                    "height_mm": { "type": "number", "description": "Custom sheet height in mm (200..=2000; only valid when paper_size is 'custom').", "minimum": 200.0, "maximum": 2000.0 },
+                    "title_block_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "discipline": { "type": "string", "enum": ["architectural", "structural", "mechanical", "electrical", "plumbing", "coordination"] },
+                    "revision": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "drawn_by": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "viewports": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 8,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["view_name", "kind"],
+                            "properties": {
+                                "view_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "kind": { "type": "string", "enum": ["floor_plan", "reflected_ceiling_plan", "section", "elevation", "three_d", "drafting"] },
+                                "scale": { "type": "integer", "minimum": 1, "maximum": 5000 },
+                                "level_id": { "type": "integer", "minimum": 1 },
+                                "detail_number": { "type": "string", "minLength": 1, "maxLength": 32 },
+                                "title_on_sheet": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "box_mm": {
+                                    "type": "array",
+                                    "description": "Optional explicit viewport box [x_min_mm, y_min_mm, width_mm, height_mm] inside drawable area (auto-tiled if omitted).",
+                                    "minItems": 4,
+                                    "maxItems": 4,
+                                    "items": { "type": "number" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_list_sheet_schedule",
+            description: "Returns the live Drawing Register / Sheet Index schedule reconciled against active sheets and viewports (paper size, discipline, revision, active viewport count, and sheet coverage %) (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
     ]
 }
 
@@ -2891,6 +2949,70 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 resp.total_cable_tray_length_m,
                 resp.total_surface_area_m2,
                 resp.sizing_compliant_count
+            );
+            Ok((structured, text, None))
+        })(),
+
+        "revcraft_create_sheet" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "sheet_number",
+                    "sheet_name",
+                    "paper_size",
+                    "width_mm",
+                    "height_mm",
+                    "title_block_name",
+                    "discipline",
+                    "revision",
+                    "drawn_by",
+                    "viewports",
+                ],
+            )?;
+            let req: crate::phase18::CreateSheetRequest = serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| {
+                McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid sheet arguments: {e}"),
+                    suggestion: "Pass sheet_number, sheet_name, and 1..=8 viewports matching the tool schema.".to_string(),
+                }
+            })?;
+            let resp = crate::phase18::create_studio_sheet_inner(state, actor, req)
+                .await
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize sheet: {e}"))
+            })?;
+            let text = format!(
+                "Created sheet {} ({}, {}, {} viewports, {:.1}% coverage).",
+                resp.sheet.sheet_number,
+                resp.sheet.sheet_name,
+                resp.sheet.paper_size,
+                resp.sheet.viewport_count,
+                resp.sheet.sheet_coverage_pct
+            );
+            let el_id = Some(resp.sheet.sheet_element_id);
+            state.emit_studio_event("mcp_tool_called", actor, el_id, Some(format!("{tool_name}: {text}")));
+            Ok((structured, text, el_id))
+        })
+        .await,
+
+        "revcraft_list_sheet_schedule" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &[])?;
+            let resp = crate::phase18::get_studio_sheet_schedule_inner(state)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize sheet schedule: {e}"),
+                )
+            })?;
+            let text = format!(
+                "Sheet register: {}/{} active sheets ({} active viewports).",
+                resp.active_sheets, resp.total_sheets, resp.active_viewports
             );
             Ok((structured, text, None))
         })(),

@@ -190,6 +190,36 @@ pub(crate) struct StudioMepRunRecord {
     pub(crate) warnings: Vec<String>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct StudioViewportRecord {
+    pub(crate) viewport_id: u32,
+    pub(crate) view_id: u32,
+    pub(crate) detail_number: String,
+    pub(crate) view_name: String,
+    pub(crate) title_on_sheet: String,
+    pub(crate) kind: String,
+    pub(crate) scale: u32,
+    pub(crate) level_id: Option<u32>,
+    pub(crate) box_mm: [f64; 4],
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StudioSheetRecord {
+    pub(crate) id: u32,
+    pub(crate) sheet_element_id: u32,
+    pub(crate) sheet_number: String,
+    pub(crate) sheet_name: String,
+    pub(crate) paper_size: String,
+    pub(crate) width_mm: f64,
+    pub(crate) height_mm: f64,
+    pub(crate) title_block_name: String,
+    pub(crate) discipline: String,
+    pub(crate) workset: String,
+    pub(crate) revision: String,
+    pub(crate) drawn_by: String,
+    pub(crate) viewports: Vec<StudioViewportRecord>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StudioCatalog {
     pub(crate) families: BTreeMap<u32, StudioFamilyType>,
@@ -200,6 +230,7 @@ pub(crate) struct StudioCatalog {
     pub(crate) framing_bays: BTreeMap<u32, StudioFramingBayRecord>,
     pub(crate) roofs: BTreeMap<u32, StudioRoofRecord>,
     pub(crate) mep_runs: BTreeMap<u32, StudioMepRunRecord>,
+    pub(crate) sheets: BTreeMap<u32, StudioSheetRecord>,
     pub(crate) next_family_id: u32,
 }
 
@@ -408,6 +439,7 @@ pub(crate) fn seed_default_catalog(writer: &mut RvtWriter) -> StudioCatalog {
         framing_bays: BTreeMap::new(),
         roofs: BTreeMap::new(),
         mep_runs: BTreeMap::new(),
+        sheets: BTreeMap::new(),
         next_family_id: 700,
     };
     type SeedFamilyRow<'a> = (u32, &'a str, CategoryId, [f64; 3], f64, &'a str, &'a [(&'a str, &'a str)]);
