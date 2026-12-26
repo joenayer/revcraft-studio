@@ -2005,6 +2005,124 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_analyze_point_cloud",
+            description: "Run deterministic voxel-downsampled SplitMix64 RANSAC + 3x3 Jacobi PCA plane extraction, USIBD LOA 10-50 deviation audit, and candidate RevCraft-Pipe DSL generation on ASCII XYZ/PTS or Base64 LAS 1.2-1.4 point clouds (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "format": { "type": "string", "enum": ["ascii_xyz", "las_base64"] },
+                    "ascii_xyz": { "type": "string" },
+                    "las_base64": { "type": "string" },
+                    "seed": { "type": "integer", "minimum": 0 },
+                    "voxel_size_m": { "type": "number", "exclusiveMinimum": 0.001, "maximum": 5.0 },
+                    "dist_threshold_m": { "type": "number", "exclusiveMinimum": 0.0005, "maximum": 1.0 },
+                    "iterations": { "type": "integer", "minimum": 1, "maximum": 2000 },
+                    "min_inliers": { "type": "integer", "minimum": 3, "maximum": 100000 },
+                    "max_planes": { "type": "integer", "minimum": 1, "maximum": 64 },
+                    "tolerance_mm": { "type": "number", "exclusiveMinimum": 0.1, "maximum": 500.0 },
+                    "include_markdown": { "type": "boolean", "default": false }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_analyze_room_acoustics",
+            description: "Compute 6-band octave (125 Hz-4 kHz) Sabine and Eyring-Norris RT60 with ISO 9613-1 air absorption (20 C, 50% RH), Schroeder frequency, single-band IEC 60268-16 MTF/STI estimate, and ANSI S12.60 / ISO 3382 compliance on live Studio rooms or custom enclosures (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: {
+                let surface_item = json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "area_m2"],
+                    "properties": {
+                        "name": { "type": "string", "minLength": 1 },
+                        "area_m2": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1000000.0 },
+                        "material": { "type": "string", "enum": ["concrete", "gypsum", "glass", "acoustic_tile", "carpet", "wood", "acoustic_panel"] },
+                        "alpha_bands": {
+                            "type": "array",
+                            "minItems": 6,
+                            "maxItems": 6,
+                            "items": { "type": "number", "minimum": 0.0, "maximum": 0.99 }
+                        }
+                    }
+                });
+                let room_item = json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "volume_m3", "surfaces"],
+                    "properties": {
+                        "name": { "type": "string", "minLength": 1 },
+                        "volume_m3": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1000000.0 },
+                        "surfaces": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 64,
+                            "items": surface_item
+                        }
+                    }
+                });
+                json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "mode": { "type": "string", "enum": ["model", "custom"] },
+                        "use_type": { "type": "string", "enum": ["classroom", "conference", "open_office", "auditorium", "studio"], "default": "classroom" },
+                        "background_noise_dba": { "type": "number", "minimum": 15.0, "maximum": 90.0 },
+                        "speech_level_dba": { "type": "number", "minimum": 40.0, "maximum": 100.0 },
+                        "ceiling_material": { "type": "string", "enum": ["concrete", "gypsum", "glass", "acoustic_tile", "carpet", "wood", "acoustic_panel"] },
+                        "wall_material": { "type": "string", "enum": ["concrete", "gypsum", "glass", "acoustic_tile", "carpet", "wood", "acoustic_panel"] },
+                        "floor_material": { "type": "string", "enum": ["concrete", "gypsum", "glass", "acoustic_tile", "carpet", "wood", "acoustic_panel"] },
+                        "allow_baseline_fallback": { "type": "boolean", "default": false },
+                        "rooms": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 128,
+                            "items": room_item
+                        },
+                        "include_markdown": { "type": "boolean", "default": false }
+                    }
+                })
+            },
+        },
+        McpToolSpec {
+            name: "revcraft_generate_rebar_bbs",
+            description: "Generate a BS 8666:2020 Bar Bending Schedule (BBS) with Table 2 mandrel radii, Table 3 shape codes, 25 mm cut-length rounding, steel mass takeoff, and optional CSV/Markdown export from live Studio concrete elements (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "rounding_mode": { "type": "string", "enum": ["ceil25", "nearest25"], "default": "ceil25" },
+                    "strict_bs8666": { "type": "boolean", "default": true },
+                    "element_ids": { "type": "array", "minItems": 1, "maxItems": 2000, "items": { "type": "integer", "minimum": 1 } },
+                    "include_csv": { "type": "boolean", "default": false },
+                    "include_markdown": { "type": "boolean", "default": false }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_export_saf_xlsx",
+            description: "Extract a SAF v2.1.0 Structural Analytical Format model from live Studio structural elements and export an 8-sheet SCIA/RFEM/ETABS-compatible .xlsx workbook (Base64) with node snapping and element isolation (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "saf_snap_tol_m": { "type": "number", "minimum": 0.01, "maximum": 2.0 },
+                    "saf_support_type": { "type": "string", "enum": ["Rigid", "Pinned", "Hinged"], "default": "Rigid" },
+                    "element_ids": { "type": "array", "minItems": 1, "maxItems": 2000, "items": { "type": "integer", "minimum": 1 } },
+                    "include_surface_members": { "type": "boolean", "default": true },
+                    "include_xlsx_base64": { "type": "boolean", "default": true },
+                    "include_markdown": { "type": "boolean", "default": false }
+                }
+            }),
+        },
     ]
 }
 
@@ -6259,6 +6377,171 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             })?;
             Ok((structured, format!("ISO 13790 BEM & daylight analysis complete: site EUI {eui:.1} kWh/m2/yr."), None))
         })(),
+
+        "revcraft_analyze_point_cloud" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "format",
+                    "ascii_xyz",
+                    "las_base64",
+                    "seed",
+                    "voxel_size_m",
+                    "dist_threshold_m",
+                    "iterations",
+                    "min_inliers",
+                    "max_planes",
+                    "tolerance_mm",
+                    "include_markdown",
+                ],
+            )?;
+            let req: crate::phase33::PointCloudAnalyzeRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid point cloud arguments: {e}"),
+                    suggestion: "Pass ascii_xyz or las_base64 with optional RANSAC parameters.".to_string(),
+                })?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase33::analyze_studio_pointcloud_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "point cloud task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let planes = resp.report.planes.len();
+            let loa = resp.report.usibd_loa.clone();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize point cloud report: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Point cloud Scan-to-BIM complete: {planes} planes extracted ({loa})."), None))
+        })
+        .await,
+
+        "revcraft_analyze_room_acoustics" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "mode",
+                    "use_type",
+                    "background_noise_dba",
+                    "speech_level_dba",
+                    "ceiling_material",
+                    "wall_material",
+                    "floor_material",
+                    "allow_baseline_fallback",
+                    "rooms",
+                    "include_markdown",
+                ],
+            )?;
+            let req: crate::phase33::RoomAcousticsRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid room acoustics arguments: {e}"),
+                    suggestion: "Pass optional use_type, mode ('model'|'custom'), and custom rooms array.".to_string(),
+                })?;
+            let st_owned = state.clone();
+            let resp = tokio::task::spawn_blocking(move || crate::phase33::analyze_studio_room_acoustics_inner(&st_owned, req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "room acoustics task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let n_rooms = resp.rooms.len();
+            let ok_rooms = resp.compliant_count;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize room acoustics report: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Room acoustics RT60/STI complete: {ok_rooms}/{n_rooms} rooms compliant."), None))
+        })
+        .await,
+
+        "revcraft_generate_rebar_bbs" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["rounding_mode", "strict_bs8666", "element_ids", "include_csv", "include_markdown"],
+            )?;
+            let req: crate::phase33::RebarBbsRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid rebar BBS arguments: {e}"),
+                    suggestion: "Pass optional rounding_mode ('ceil25'|'nearest25'), strict_bs8666, element_ids, include_csv.".to_string(),
+                })?;
+            let st_owned = state.clone();
+            let resp = tokio::task::spawn_blocking(move || crate::phase33::generate_studio_rebar_bbs_inner(&st_owned, req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "rebar BBS task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let rows = resp.row_count;
+            let kg = resp.total_mass_kg;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize rebar BBS report: {e}"),
+                )
+            })?;
+            Ok((structured, format!("BS 8666:2020 rebar BBS complete: {rows} rows, {kg:.1} kg total steel."), None))
+        })
+        .await,
+
+        "revcraft_export_saf_xlsx" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "saf_snap_tol_m",
+                    "saf_support_type",
+                    "element_ids",
+                    "include_surface_members",
+                    "include_xlsx_base64",
+                    "include_markdown",
+                ],
+            )?;
+            let req: crate::phase33::SafExportRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid SAF export arguments: {e}"),
+                    suggestion: "Pass optional saf_snap_tol_m, saf_support_type, element_ids, include_xlsx_base64.".to_string(),
+                })?;
+            let st_owned = state.clone();
+            let resp = tokio::task::spawn_blocking(move || crate::phase33::export_studio_saf_xlsx_inner(&st_owned, req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "SAF export task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let nodes = resp.node_count;
+            let bytes = resp.xlsx_byte_len;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize SAF export report: {e}"),
+                )
+            })?;
+            Ok((structured, format!("SAF v2.1.0 8-sheet XLSX export complete: {nodes} nodes, {bytes} bytes."), None))
+        })
+        .await,
 
         _ => Err(McpToolError {
             code: "UNKNOWN_TOOL",

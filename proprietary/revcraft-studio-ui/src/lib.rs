@@ -62,6 +62,7 @@ mod phase29;
 mod phase30;
 mod phase31;
 mod phase32;
+mod phase33;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -1219,6 +1220,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/schedule/evm", post(phase32::post_studio_4d_evm_schedule))
         .route("/api/studio/structural/fea", post(phase32::post_studio_structural_fea))
         .route("/api/studio/energy/bem", post(phase32::post_studio_bem_daylight))
+        .route("/api/studio/pointcloud/analyze", post(phase33::post_studio_pointcloud_analyze))
+        .route("/api/studio/acoustics/rt60", post(phase33::post_studio_room_acoustics))
+        .route("/api/studio/structural/bbs", post(phase33::post_studio_rebar_bbs))
+        .route("/api/studio/structural/saf-export", post(phase33::post_studio_saf_export))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -7002,7 +7007,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 88);
+        assert_eq!(tools.len(), 92);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13214,7 +13219,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 88);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 92);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14484,7 +14489,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 88, "expected 88 MCP tools after Phase 32");
+        assert_eq!(tools_arr.len(), 92, "expected 92 MCP tools after Phase 33");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14825,7 +14830,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 88);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 92);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15265,7 +15270,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 88);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 92);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -15435,6 +15440,440 @@ mod tests {
             let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/energy/bem", Some(&s.viewer_tok), Some(payload)).await;
             assert_eq!(st, StatusCode::BAD_REQUEST, "BEM payload {payload} got {st}: {}", String::from_utf8_lossy(&body));
             assert!(!body.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn phase33_pointcloud_acoustics_bbs_saf_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 1. Point Cloud Scan-to-BIM RANSAC & USIBD LOA Audit (synthetic 10x10 floor + vertical wall ASCII XYZ)
+        let mut xyz = String::new();
+        for ix in 0..10 {
+            for iy in 0..10 {
+                let x = f64::from(ix) * 0.5;
+                let y = f64::from(iy) * 0.5;
+                xyz.push_str(&format!("{x:.3} {y:.3} 0.000\n"));
+            }
+        }
+        for ix in 0..10 {
+            for iz in 1..7 {
+                let x = f64::from(ix) * 0.5;
+                let z = f64::from(iz) * 0.5;
+                xyz.push_str(&format!("{x:.3} 0.000 {z:.3}\n"));
+            }
+        }
+        let pc_body = serde_json::json!({
+            "ascii_xyz": xyz,
+            "voxel_size_m": 0.1,
+            "dist_threshold_m": 0.02,
+            "min_inliers": 20,
+            "max_planes": 4,
+            "tolerance_mm": 15.0,
+            "include_markdown": true
+        })
+        .to_string();
+        let (st_pc, _, b_pc) = http_call(s.addr, Method::POST, "/api/studio/pointcloud/analyze", Some(&s.viewer_tok), Some(&pc_body)).await;
+        assert_eq!(st_pc, StatusCode::OK, "pointcloud analyze failed: {}", String::from_utf8_lossy(&b_pc));
+        let pc_j: serde_json::Value = serde_json::from_slice(&b_pc).unwrap();
+        assert_eq!(pc_j["format"], "ascii_xyz");
+        assert!(pc_j["report"]["raw_point_count"].as_u64().unwrap() >= 160);
+        assert!(!pc_j["report"]["planes"].as_array().unwrap().is_empty());
+        assert!(pc_j["report"]["usibd_loa"].as_str().unwrap().contains("LOA"));
+        assert!(pc_j["markdown"].as_str().unwrap().contains("Scan-to-BIM"));
+
+        // 1b. Minimal valid ASPRS LAS 1.2 binary buffer via las_base64 (happy path)
+        let mut las = vec![0u8; 227 + 20 * 20];
+        las[0..4].copy_from_slice(b"LASF");
+        las[24] = 1; // version major
+        las[25] = 2; // version minor
+        las[94..96].copy_from_slice(&227u16.to_le_bytes()); // header size
+        las[96..100].copy_from_slice(&227u32.to_le_bytes()); // offset to point data
+        las[104] = 0; // point data record format 0
+        las[105..107].copy_from_slice(&20u16.to_le_bytes()); // point record length
+        las[107..111].copy_from_slice(&20u32.to_le_bytes()); // legacy number of point records
+        las[131..139].copy_from_slice(&0.001f64.to_le_bytes()); // x scale
+        las[139..147].copy_from_slice(&0.001f64.to_le_bytes()); // y scale
+        las[147..155].copy_from_slice(&0.001f64.to_le_bytes()); // z scale
+        for i in 0..20i32 {
+            let off = 227 + (i as usize) * 20;
+            let xi = (i % 5) * 500;
+            let yi = (i / 5) * 500;
+            las[off..off + 4].copy_from_slice(&xi.to_le_bytes());
+            las[off + 4..off + 8].copy_from_slice(&yi.to_le_bytes());
+            las[off + 8..off + 12].copy_from_slice(&0i32.to_le_bytes());
+        }
+        let las_b64 = {
+            const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut out = String::new();
+            for c in las.chunks(3) {
+                let n = (u32::from(c[0]) << 16)
+                    | (if c.len() > 1 { u32::from(c[1]) << 8 } else { 0 })
+                    | (if c.len() > 2 { u32::from(c[2]) } else { 0 });
+                out.push(TBL[((n >> 18) & 0x3F) as usize] as char);
+                out.push(TBL[((n >> 12) & 0x3F) as usize] as char);
+                out.push(if c.len() > 1 { TBL[((n >> 6) & 0x3F) as usize] as char } else { '=' });
+                out.push(if c.len() > 2 { TBL[(n & 0x3F) as usize] as char } else { '=' });
+            }
+            out
+        };
+        let (st_las, _, b_las) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/pointcloud/analyze",
+            Some(&s.viewer_tok),
+            Some(&serde_json::json!({ "las_base64": las_b64, "min_inliers": 5 }).to_string()),
+        )
+        .await;
+        assert_eq!(st_las, StatusCode::OK, "LAS 1.2 happy path failed: {}", String::from_utf8_lossy(&b_las));
+        let las_j: serde_json::Value = serde_json::from_slice(&b_las).unwrap();
+        assert_eq!(las_j["format"], "las_base64");
+        assert_eq!(las_j["report"]["raw_point_count"], 20);
+
+        // 2. Room Acoustics RT60 (Sabine & Eyring-Norris) + IEC 60268-16 STI
+        let ac_body = serde_json::json!({
+            "mode": "custom",
+            "use_type": "classroom",
+            "background_noise_dba": 35.0,
+            "speech_level_dba": 65.0,
+            "rooms": [{
+                "name": "Lecture Room 101",
+                "volume_m3": 240.0,
+                "surfaces": [
+                    { "name": "Acoustic Ceiling", "area_m2": 80.0, "material": "acoustic_tile" },
+                    { "name": "Carpet Floor", "area_m2": 80.0, "material": "carpet" },
+                    { "name": "Gypsum Walls", "area_m2": 90.0, "material": "gypsum" },
+                    { "name": "Window Glazing", "area_m2": 18.0, "material": "glass" }
+                ]
+            }],
+            "include_markdown": true
+        })
+        .to_string();
+        let (st_ac, _, b_ac) = http_call(s.addr, Method::POST, "/api/studio/acoustics/rt60", Some(&s.viewer_tok), Some(&ac_body)).await;
+        assert_eq!(st_ac, StatusCode::OK, "acoustics rt60 failed: {}", String::from_utf8_lossy(&b_ac));
+        let ac_j: serde_json::Value = serde_json::from_slice(&b_ac).unwrap();
+        assert_eq!(ac_j["mode"], "custom");
+        assert_eq!(ac_j["rooms"].as_array().unwrap().len(), 1);
+        let r0 = &ac_j["rooms"][0];
+        let rt60_mid = r0["rt60_mid_s"].as_f64().unwrap();
+        assert!(rt60_mid > 0.1 && rt60_mid < 2.0, "unexpected rt60_mid_s={rt60_mid}");
+        let sti = r0["sti"].as_f64().unwrap();
+        assert!(sti > 0.45 && sti <= 1.0, "unexpected sti={sti}");
+        assert_eq!(r0["bands"].as_array().unwrap().len(), 6);
+        assert!(ac_j["markdown"].as_str().unwrap().contains("Lecture Room 101"));
+
+        // Model-derived Room Acoustics mode: default allow_baseline_fallback=false vs true
+        let (st_ac_m, _, b_ac_m) =
+            http_call(s.addr, Method::POST, "/api/studio/acoustics/rt60", Some(&s.viewer_tok), Some(r#"{"use_type":"open_office"}"#)).await;
+        assert_eq!(st_ac_m, StatusCode::OK, "acoustics model mode failed: {}", String::from_utf8_lossy(&b_ac_m));
+        let ac_m_j: serde_json::Value = serde_json::from_slice(&b_ac_m).unwrap();
+        assert_eq!(ac_m_j["mode"], "model");
+        assert!(ac_m_j["markdown"].is_null());
+        if ac_m_j["rooms"].as_array().unwrap().is_empty() {
+            assert!(!ac_m_j["warnings"].as_array().unwrap().is_empty(), "empty model rooms must emit warning");
+            let (st_ac_fb, _, b_ac_fb) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/acoustics/rt60",
+                Some(&s.viewer_tok),
+                Some(r#"{"use_type":"open_office","allow_baseline_fallback":true}"#),
+            )
+            .await;
+            assert_eq!(st_ac_fb, StatusCode::OK);
+            let ac_fb_j: serde_json::Value = serde_json::from_slice(&b_ac_fb).unwrap();
+            assert_eq!(ac_fb_j["rooms"].as_array().unwrap().len(), 1);
+            assert_eq!(ac_fb_j["rooms"][0]["is_synthetic"], true);
+            assert!(!ac_fb_j["warnings"].as_array().unwrap().is_empty());
+        } else {
+            assert_eq!(ac_m_j["rooms"][0]["is_synthetic"], false);
+        }
+
+        // 2b. Custom alpha_bands + Sabine vs Eyring-Norris formula selection + ANSI S12.60 fail case + STI monotonicity + Markdown escaping
+        let ac_phys_body = serde_json::json!({
+            "mode": "custom",
+            "use_type": "classroom",
+            "background_noise_dba": 35.0,
+            "speech_level_dba": 65.0,
+            "rooms": [
+                {
+                    "name": "Reverb | Hall\nB",
+                    "volume_m3": 200.0,
+                    "surfaces": [
+                        { "name": "Bare Concrete", "area_m2": 220.0, "alpha_bands": [0.05, 0.05, 0.05, 0.05, 0.05, 0.05] }
+                    ]
+                },
+                {
+                    "name": "Treated Studio",
+                    "volume_m3": 200.0,
+                    "surfaces": [
+                        { "name": "Absorptive Shell", "area_m2": 220.0, "alpha_bands": [0.50, 0.50, 0.50, 0.50, 0.50, 0.50] }
+                    ]
+                }
+            ],
+            "include_markdown": true
+        })
+        .to_string();
+        let (st_phys, _, b_phys) =
+            http_call(s.addr, Method::POST, "/api/studio/acoustics/rt60", Some(&s.viewer_tok), Some(&ac_phys_body)).await;
+        assert_eq!(st_phys, StatusCode::OK, "acoustics physics test failed: {}", String::from_utf8_lossy(&b_phys));
+        let phys_j: serde_json::Value = serde_json::from_slice(&b_phys).unwrap();
+        let r_reverb = &phys_j["rooms"][0];
+        let r_treated = &phys_j["rooms"][1];
+        assert_eq!(r_reverb["bands"][2]["formula_used"], "Sabine");
+        assert_eq!(r_treated["bands"][2]["formula_used"], "Eyring-Norris");
+        assert_eq!(r_reverb["compliant"], false, "bare concrete classroom must fail ANSI/ASA S12.60");
+        assert!(r_reverb["recommendation"].as_str().unwrap().contains("Excessive reverberation"));
+        assert!(
+            r_treated["sti"].as_f64().unwrap() > r_reverb["sti"].as_f64().unwrap(),
+            "treated room must have strictly higher STI than reverberant concrete room"
+        );
+        // Verify Sabine 500 Hz & 1000 Hz RT60 match 0.161 * V / (S*alpha + 4m*V) within 1e-4
+        let expected_sabine_500 = 0.161 * 200.0 / (220.0 * 0.05);
+        let expected_sabine_1000 = 0.161 * 200.0 / (220.0 * 0.05 + 0.003 * 200.0);
+        assert!((r_reverb["bands"][2]["sabine_rt60_s"].as_f64().unwrap() - expected_sabine_500).abs() < 1e-4);
+        assert!((r_reverb["bands"][3]["sabine_rt60_s"].as_f64().unwrap() - expected_sabine_1000).abs() < 1e-4);
+        assert!(phys_j["markdown"].as_str().unwrap().contains(r"Reverb \| Hall B"));
+
+        // 3. BS 8666:2020 Bar Bending Schedule (BBS) & Steel Mass Takeoff
+        let (st_bbs, _, b_bbs) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/structural/bbs",
+            Some(&s.viewer_tok),
+            Some(r#"{"rounding_mode":"ceil25","strict_bs8666":true,"include_csv":true,"include_markdown":true}"#),
+        )
+        .await;
+        assert_eq!(st_bbs, StatusCode::OK, "BBS failed: {}", String::from_utf8_lossy(&b_bbs));
+        let bbs_j: serde_json::Value = serde_json::from_slice(&b_bbs).unwrap();
+        assert_eq!(bbs_j["rounding_mode"], "ceil25");
+        assert_eq!(bbs_j["strict_bs8666"], true);
+        assert!(bbs_j["row_count"].as_u64().unwrap() >= 2);
+        assert!(bbs_j["total_mass_kg"].as_f64().unwrap() > 10.0);
+        assert!(bbs_j["csv"].as_str().unwrap().contains("BarMark"));
+        assert!(bbs_j["markdown"].as_str().unwrap().contains("BS 8666:2020"));
+
+        // 3b. Positive element_ids subset filtering on BBS
+        let first_el_id = {
+            let (st_m, _, b_m) = http_call(s.addr, Method::GET, "/api/studio/scene", Some(&s.viewer_tok), None).await;
+            assert_eq!(st_m, StatusCode::OK);
+            let mj: serde_json::Value = serde_json::from_slice(&b_m).unwrap();
+            mj["elements"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| {
+                    let s = format!("{} {}", e["kind"].as_str().unwrap_or(""), e["category"].as_str().unwrap_or("")).to_ascii_lowercase();
+                    s.contains("column") || s.contains("beam") || s.contains("foundation") || s.contains("footing")
+                })
+                .expect("test studio scene must contain at least one column/beam/foundation")["id"]
+                .as_u64()
+                .unwrap() as u32
+        };
+        let (st_bbs_sub, _, b_bbs_sub) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/structural/bbs",
+            Some(&s.viewer_tok),
+            Some(&serde_json::json!({ "element_ids": [first_el_id] }).to_string()),
+        )
+        .await;
+        assert_eq!(st_bbs_sub, StatusCode::OK, "BBS subset filter failed: {}", String::from_utf8_lossy(&b_bbs_sub));
+        let bbs_sub_j: serde_json::Value = serde_json::from_slice(&b_bbs_sub).unwrap();
+        assert!(bbs_sub_j["row_count"].as_u64().unwrap() > 0, "BBS subset must include rows for selected structural element");
+        assert!(bbs_sub_j["row_count"].as_u64().unwrap() < bbs_j["row_count"].as_u64().unwrap());
+        assert!(bbs_sub_j["total_mass_kg"].as_f64().unwrap() < bbs_j["total_mass_kg"].as_f64().unwrap());
+
+        // 4. SAF v2.1.0 8-Sheet Structural Analytical .xlsx Export
+        let (st_saf, _, b_saf) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/structural/saf-export",
+            Some(&s.viewer_tok),
+            Some(r#"{"saf_snap_tol_m":0.25,"saf_support_type":"Rigid","include_surface_members":true,"include_xlsx_base64":true,"include_markdown":true}"#),
+        )
+        .await;
+        assert_eq!(st_saf, StatusCode::OK, "SAF export failed: {}", String::from_utf8_lossy(&b_saf));
+        let saf_j: serde_json::Value = serde_json::from_slice(&b_saf).unwrap();
+        assert_eq!(saf_j["sheet_count"], 8);
+        assert!(saf_j["node_count"].as_u64().unwrap() >= 2);
+        assert!(saf_j["xlsx_byte_len"].as_u64().unwrap() > 500);
+        let b64 = saf_j["xlsx_base64"].as_str().unwrap();
+        assert!(b64.starts_with("UEsDB"), "XLSX base64 must start with ZIP magic PK\\x03\\x04 (UEsDB), got: {}", &b64[..b64.len().min(12)]);
+        assert!(saf_j["markdown"].as_str().unwrap().contains("SAF"));
+
+        // 4b. SAF HTTP include_surface_members: false + positive element_ids subset filter
+        let (st_saf_ns, _, b_saf_ns) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/structural/saf-export",
+            Some(&s.viewer_tok),
+            Some(
+                &serde_json::json!({
+                    "include_surface_members": false,
+                    "include_xlsx_base64": false,
+                    "element_ids": [first_el_id]
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(st_saf_ns, StatusCode::OK, "SAF subset/no-surface failed: {}", String::from_utf8_lossy(&b_saf_ns));
+        let saf_ns_j: serde_json::Value = serde_json::from_slice(&b_saf_ns).unwrap();
+        assert_eq!(saf_ns_j["surface_member_count"], 0);
+        assert!(saf_ns_j["xlsx_base64"].is_null());
+
+        // 5a. MCP tools/list exposes all 4 Phase 33 tools (#89-#92) with strict nested acoustics schema
+        let list_rpc = serde_json::json!({ "jsonrpc": "2.0", "id": 899, "method": "tools/list", "params": {} }).to_string();
+        let (st_tl, _, b_tl) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
+        assert_eq!(st_tl, StatusCode::OK);
+        let tl_j: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
+        let tools_arr = tl_j["result"]["tools"].as_array().unwrap();
+        for name in
+            ["revcraft_analyze_point_cloud", "revcraft_analyze_room_acoustics", "revcraft_generate_rebar_bbs", "revcraft_export_saf_xlsx"]
+        {
+            let found = tools_arr.iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("missing MCP tool {name}"));
+            if name == "revcraft_analyze_room_acoustics" {
+                let rooms_items = &found["inputSchema"]["properties"]["rooms"]["items"];
+                assert_eq!(rooms_items["additionalProperties"], false);
+                assert_eq!(rooms_items["properties"]["surfaces"]["items"]["additionalProperties"], false);
+            }
+        }
+
+        // 5. MCP tools #89-#92 end-to-end via JSON-RPC tools/call (Viewer+)
+        for (idx, (tool, args)) in [
+            ("revcraft_analyze_point_cloud", serde_json::json!({ "ascii_xyz": xyz, "min_inliers": 20 })),
+            ("revcraft_analyze_room_acoustics", serde_json::json!({ "use_type": "conference" })),
+            ("revcraft_generate_rebar_bbs", serde_json::json!({ "rounding_mode": "nearest25", "include_csv": false })),
+            ("revcraft_export_saf_xlsx", serde_json::json!({ "include_xlsx_base64": false, "include_surface_members": false })),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 900 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK, "MCP {tool} HTTP status {st}: {}", String::from_utf8_lossy(&body));
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], false, "MCP {tool} returned error: {j}");
+        }
+
+        // 6. Auth (401/403) + strict deny_unknown_fields (422) + MCP UNKNOWN_FIELD
+        for route in [
+            "/api/studio/pointcloud/analyze",
+            "/api/studio/acoustics/rt60",
+            "/api/studio/structural/bbs",
+            "/api/studio/structural/saf-export",
+        ] {
+            let (st401, _, _) = http_call(s.addr, Method::POST, route, None, Some("{}")).await;
+            assert_eq!(st401, StatusCode::UNAUTHORIZED, "{route} must require auth");
+            let (st403_out, _, _) = http_call(s.addr, Method::POST, route, Some(&s.outsider_tok), Some("{}")).await;
+            assert_eq!(st403_out, StatusCode::FORBIDDEN, "{route} must reject outsider");
+            let (st403_sc, _, _) = http_call(s.addr, Method::POST, route, Some(&s.wrong_scope_tok), Some("{}")).await;
+            assert_eq!(st403_sc, StatusCode::FORBIDDEN, "{route} must reject wrong scope");
+            let (st422, _, _) = http_call(s.addr, Method::POST, route, Some(&s.viewer_tok), Some(r#"{"bogus_field":1}"#)).await;
+            assert_eq!(st422, StatusCode::UNPROCESSABLE_ENTITY, "{route} must reject unknown fields");
+        }
+        for (idx, tool) in
+            ["revcraft_analyze_point_cloud", "revcraft_analyze_room_acoustics", "revcraft_generate_rebar_bbs", "revcraft_export_saf_xlsx"]
+                .into_iter()
+                .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 950 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": { "bogus_field": true } }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], true);
+            assert_eq!(j["result"]["structuredContent"]["error"]["code"], "UNKNOWN_FIELD");
+        }
+        // Negative MCP invalid-params tests across all 4 Phase 33 tools
+        for (idx, (tool, bad_args)) in [
+            ("revcraft_analyze_point_cloud", serde_json::json!({})),
+            ("revcraft_analyze_room_acoustics", serde_json::json!({ "mode": "bogus" })),
+            ("revcraft_generate_rebar_bbs", serde_json::json!({ "rounding_mode": "bogus" })),
+            ("revcraft_export_saf_xlsx", serde_json::json!({ "saf_support_type": "Floating" })),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 970 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": bad_args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], true, "MCP {tool} invalid params must return isError: true");
+        }
+
+        // 7. Negative validation tests across all 4 endpoints
+        for payload in [
+            r#"{}"#,
+            r#"{"ascii_xyz":"0 0 0\n","las_base64":"TEFTRg=="}"#,
+            r#"{"ascii_xyz":"0 0 0\n","format":"las_base64"}"#,
+            r#"{"las_base64":"!!!not-base64!!!"}"#,
+            r#"{"las_base64":"Tk9UX0xBU19NQUdJQw=="}"#,
+            r#"{"las_base64":"QUFB="}"#,
+            r#"{"ascii_xyz":"0 0 0\n","voxel_size_m":0.0}"#,
+            r#"{"ascii_xyz":"0 0 0\n","max_planes":0}"#,
+        ] {
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/pointcloud/analyze", Some(&s.viewer_tok), Some(payload)).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "pointcloud payload {payload} got {st}: {}", String::from_utf8_lossy(&body));
+        }
+        for payload in [
+            r#"{"mode":"bogus"}"#,
+            r#"{"mode":"custom"}"#,
+            r#"{"mode":"model","rooms":[{"name":"R","volume_m3":100,"surfaces":[{"name":"S","area_m2":50,"material":"gypsum"}]}]}"#,
+            r#"{"use_type":"spaceship"}"#,
+            r#"{"background_noise_dba":5.0}"#,
+            r#"{"rooms":[{"name":"","volume_m3":100,"surfaces":[{"name":"S","area_m2":50,"material":"gypsum"}]}]}"#,
+            r#"{"rooms":[{"name":"R","volume_m3":100,"surfaces":[{"name":"S","area_m2":50,"material":"gypsum","alpha_bands":[0.1,0.1,0.1,0.1,0.1,0.1]}]}]}"#,
+            r#"{"rooms":[{"name":"R","volume_m3":100,"surfaces":[{"name":"S","area_m2":50,"alpha_bands":[0.1,0.1,1.2,0.1,0.1,0.1]}]}]}"#,
+        ] {
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/acoustics/rt60", Some(&s.viewer_tok), Some(payload)).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "acoustics payload {payload} got {st}: {}", String::from_utf8_lossy(&body));
+        }
+        // Nested unknown field in acoustics -> 422
+        let (st_ac_422, _, _) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/acoustics/rt60",
+            Some(&s.viewer_tok),
+            Some(r#"{"rooms":[{"name":"R","volume_m3":100,"surfaces":[{"name":"S","area_m2":50,"material":"gypsum","extra":1}]}]}"#),
+        )
+        .await;
+        assert_eq!(st_ac_422, StatusCode::UNPROCESSABLE_ENTITY);
+
+        for (payload, expected) in [
+            (r#"{"rounding_mode":"bogus"}"#, StatusCode::BAD_REQUEST),
+            (r#"{"element_ids":[]}"#, StatusCode::BAD_REQUEST),
+            (r#"{"element_ids":[999999]}"#, StatusCode::NOT_FOUND),
+        ] {
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/structural/bbs", Some(&s.viewer_tok), Some(payload)).await;
+            assert_eq!(st, expected, "BBS payload {payload} got {st}: {}", String::from_utf8_lossy(&body));
+        }
+        for (payload, expected) in [
+            (r#"{"saf_snap_tol_m":0.0}"#, StatusCode::BAD_REQUEST),
+            (r#"{"saf_support_type":"Floating"}"#, StatusCode::BAD_REQUEST),
+            (r#"{"element_ids":[]}"#, StatusCode::BAD_REQUEST),
+            (r#"{"element_ids":[999999]}"#, StatusCode::NOT_FOUND),
+        ] {
+            let (st, _, body) =
+                http_call(s.addr, Method::POST, "/api/studio/structural/saf-export", Some(&s.viewer_tok), Some(payload)).await;
+            assert_eq!(st, expected, "SAF payload {payload} got {st}: {}", String::from_utf8_lossy(&body));
         }
     }
 }
