@@ -1156,6 +1156,101 @@ impl RvtWriter {
             property_set_count += 1;
         }
 
+        // Emit Phase 10 / Studio Phase 24 Design Options as IFCGROUP + deduplicated IFCRELASSIGNSTOGROUP
+        // (preserving IFC4 WR31 single spatial containment) + Pset_RevCraftDesignOption
+        for opt in &self.design_options {
+            let set_name = self.design_option_sets.iter().find(|s| s.id == opt.set_id).map_or("DesignOptionSet", |s| s.name.as_str());
+            let gid = alloc();
+            lines.push(format!(
+                "#{gid}=IFCGROUP('{}',$,'{}','{}','DesignOption');",
+                deterministic_ifc_guid(doc_guid, "DOPT", opt.id),
+                escape_step_str(&opt.name),
+                escape_step_str(set_name)
+            ));
+            let mut seen_opt_ids = std::collections::BTreeSet::new();
+            let mem_refs: Vec<String> = self
+                .element_design_options
+                .iter()
+                .filter(|a| a.design_option_id == opt.id && seen_opt_ids.insert(a.element_id))
+                .filter_map(|a| elem_id_to_step.get(&a.element_id).map(|s| format!("#{s}")))
+                .collect();
+            if !mem_refs.is_empty() {
+                let rel_g = alloc();
+                lines.push(format!(
+                    "#{rel_g}=IFCRELASSIGNSTOGROUP('{}',$,'DesignOptionMembers',$,({}),$,#{gid});",
+                    deterministic_ifc_guid(doc_guid, "REL_DOPT", opt.id),
+                    mem_refs.join(",")
+                ));
+            }
+            let p_set = alloc();
+            lines.push(format!("#{p_set}=IFCPROPERTYSINGLEVALUE('SetName',$,IFCLABEL('{}'),$);", escape_step_str(set_name)));
+            let p_name = alloc();
+            lines.push(format!("#{p_name}=IFCPROPERTYSINGLEVALUE('OptionName',$,IFCLABEL('{}'),$);", escape_step_str(&opt.name)));
+            let p_prim = alloc();
+            lines.push(format!(
+                "#{p_prim}=IFCPROPERTYSINGLEVALUE('IsPrimary',$,IFCBOOLEAN({}),$);",
+                if opt.is_primary { ".T." } else { ".F." }
+            ));
+            let pset = alloc();
+            lines.push(format!(
+                "#{pset}=IFCPROPERTYSET('{}',$,'Pset_RevCraftDesignOption',$,(#{p_set},#{p_name},#{p_prim}));",
+                deterministic_ifc_guid(doc_guid, "PSET_DOPT", opt.id)
+            ));
+            let rel_p = alloc();
+            lines.push(format!(
+                "#{rel_p}=IFCRELDEFINESBYPROPERTIES('{}',$,$,$,(#{gid}),#{pset});",
+                deterministic_ifc_guid(doc_guid, "REL_PSET_DOPT", opt.id)
+            ));
+            property_set_count += 1;
+        }
+
+        // Emit Phase 11 / Studio Phase 24 Project Revisions as IFCGROUP + Pset_RevCraftRevision
+        for rev in &self.revisions {
+            let gid = alloc();
+            lines.push(format!(
+                "#{gid}=IFCGROUP('{}',$,'{}','{}','ProjectRevision');",
+                deterministic_ifc_guid(doc_guid, "REV", rev.id),
+                escape_step_str(&rev.revision_number),
+                escape_step_str(&rev.description)
+            ));
+            let p_seq = alloc();
+            lines.push(format!("#{p_seq}=IFCPROPERTYSINGLEVALUE('SequenceNumber',$,IFCINTEGER({}),$);", rev.sequence_number));
+            let p_num = alloc();
+            lines.push(format!(
+                "#{p_num}=IFCPROPERTYSINGLEVALUE('RevisionNumber',$,IFCLABEL('{}'),$);",
+                escape_step_str(&rev.revision_number)
+            ));
+            let p_date = alloc();
+            lines.push(format!("#{p_date}=IFCPROPERTYSINGLEVALUE('RevisionDate',$,IFCLABEL('{}'),$);", escape_step_str(&rev.date)));
+            let p_desc = alloc();
+            lines.push(format!("#{p_desc}=IFCPROPERTYSINGLEVALUE('Description',$,IFCLABEL('{}'),$);", escape_step_str(&rev.description)));
+            let p_iss = alloc();
+            lines.push(format!("#{p_iss}=IFCPROPERTYSINGLEVALUE('Issued',$,IFCBOOLEAN({}),$);", if rev.issued { ".T." } else { ".F." }));
+            let p_nt = alloc();
+            lines.push(format!(
+                "#{p_nt}=IFCPROPERTYSINGLEVALUE('NumberType',$,IFCLABEL('{}'),$);",
+                escape_step_str(&format!("{:?}", rev.number_type))
+            ));
+            let p_to = alloc();
+            lines.push(format!("#{p_to}=IFCPROPERTYSINGLEVALUE('IssuedTo',$,IFCLABEL('{}'),$);", escape_step_str(&rev.issued_to)));
+            let p_by = alloc();
+            lines.push(format!("#{p_by}=IFCPROPERTYSINGLEVALUE('IssuedBy',$,IFCLABEL('{}'),$);", escape_step_str(&rev.issued_by)));
+            let cloud_cnt = self.revision_clouds.iter().filter(|c| c.revision_id == rev.id).count();
+            let p_cc = alloc();
+            lines.push(format!("#{p_cc}=IFCPROPERTYSINGLEVALUE('CloudCount',$,IFCINTEGER({cloud_cnt}),$);"));
+            let pset = alloc();
+            lines.push(format!(
+                "#{pset}=IFCPROPERTYSET('{}',$,'Pset_RevCraftRevision',$,(#{p_seq},#{p_num},#{p_date},#{p_desc},#{p_iss},#{p_nt},#{p_to},#{p_by},#{p_cc}));",
+                deterministic_ifc_guid(doc_guid, "PSET_REV", rev.id)
+            ));
+            let rel_p = alloc();
+            lines.push(format!(
+                "#{rel_p}=IFCRELDEFINESBYPROPERTIES('{}',$,$,$,(#{gid}),#{pset});",
+                deterministic_ifc_guid(doc_guid, "REL_PSET_REV", rev.id)
+            ));
+            property_set_count += 1;
+        }
+
         // Emit native IFC4 4D Construction Schedule (IFCWORKSCHEDULE, IFCTASK, IFCRELSEQUENCE, IFCRELASSIGNSTOPROCESS)
         if !self.schedule_tasks_4d.is_empty() {
             let ws_step = alloc();

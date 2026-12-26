@@ -441,7 +441,11 @@ mod tests {
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 52);
+        assert_eq!(tools.len(), 56);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_design_option"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_revision"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_audit_model_health"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_bulk_edit_parameters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_register_point_cloud"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_fabrication_spool"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_fabrication_cut_lists"));

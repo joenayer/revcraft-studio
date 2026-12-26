@@ -317,6 +317,21 @@ pub(crate) struct StudioCoordinationViewRecord {
     pub(crate) id: u32,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct StudioDesignOptionSetRecord {
+    pub(crate) id: u32,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StudioDesignOptionRecord {
+    pub(crate) id: u32,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StudioRevisionRecord {
+    pub(crate) id: u32,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StudioCatalog {
     pub(crate) families: BTreeMap<u32, StudioFamilyType>,
@@ -338,6 +353,9 @@ pub(crate) struct StudioCatalog {
     pub(crate) point_clouds: BTreeMap<u32, StudioPointCloudRecord>,
     pub(crate) fabrication_spools: BTreeMap<u32, StudioFabricationSpoolRecord>,
     pub(crate) coordination_views: BTreeMap<u32, StudioCoordinationViewRecord>,
+    pub(crate) design_option_sets: BTreeMap<u32, StudioDesignOptionSetRecord>,
+    pub(crate) design_options: BTreeMap<u32, StudioDesignOptionRecord>,
+    pub(crate) revisions: BTreeMap<u32, StudioRevisionRecord>,
     pub(crate) next_family_id: u32,
 }
 
@@ -557,6 +575,9 @@ pub(crate) fn seed_default_catalog(writer: &mut RvtWriter) -> StudioCatalog {
         point_clouds: BTreeMap::new(),
         fabrication_spools: BTreeMap::new(),
         coordination_views: BTreeMap::new(),
+        design_option_sets: BTreeMap::new(),
+        design_options: BTreeMap::new(),
+        revisions: BTreeMap::new(),
         next_family_id: 700,
     };
     type SeedFamilyRow<'a> = (u32, &'a str, CategoryId, [f64; 3], f64, &'a str, &'a [(&'a str, &'a str)]);

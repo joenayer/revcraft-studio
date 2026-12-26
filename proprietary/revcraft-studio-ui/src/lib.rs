@@ -53,6 +53,7 @@ mod phase20;
 mod phase21;
 mod phase22;
 mod phase23;
+mod phase24;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -363,6 +364,21 @@ pub(crate) enum StudioCommand {
         record: phase5::StudioCoordinationViewRecord,
         spec: revcraft_rvt_writer::CoordinationViewSpec,
     },
+    DesignOptionCreated {
+        set_record: Option<phase5::StudioDesignOptionSetRecord>,
+        set_spec: Option<revcraft_rvt_writer::DesignOptionSetSpec>,
+        option_record: phase5::StudioDesignOptionRecord,
+        option_spec: revcraft_rvt_writer::DesignOptionSpec,
+        assignments: Vec<revcraft_rvt_writer::ElementDesignOptionSpec>,
+    },
+    RevisionCreated {
+        record: phase5::StudioRevisionRecord,
+        spec: revcraft_rvt_writer::RevisionSpec,
+        clouds: Vec<revcraft_rvt_writer::RevisionCloudSpec>,
+    },
+    BulkParameterEdited {
+        items: Vec<phase24::BulkParamUndoItem>,
+    },
 }
 
 impl StudioCommand {
@@ -424,8 +440,16 @@ impl StudioCommand {
             Self::MepRunCreated { .. } | Self::EnergySpaceCreated { .. } | Self::HvacZoneCreated { .. } => {
                 out.insert("MEP");
             }
-            Self::PointCloudCreated { .. } | Self::CoordinationViewCreated { .. } => {
+            Self::PointCloudCreated { .. }
+            | Self::CoordinationViewCreated { .. }
+            | Self::DesignOptionCreated { .. }
+            | Self::RevisionCreated { .. } => {
                 out.insert("Architecture");
+            }
+            Self::BulkParameterEdited { items } => {
+                for item in items {
+                    out.insert(item.workset);
+                }
             }
             Self::FabricationSpoolCreated { spec, .. } => {
                 out.insert(phase23::workset_for_fabrication_discipline(spec.discipline));
@@ -973,6 +997,11 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/schedules/fabrication", get(phase23::get_studio_fabrication_schedule))
         .route("/api/studio/schedules/renovation-delta", get(phase23::get_studio_renovation_delta))
         .route("/api/studio/coordination/views", get(phase23::get_studio_coordination_views).post(phase23::create_studio_coordination_view))
+        .route("/api/studio/design-options", get(phase24::get_studio_design_options).post(phase24::create_studio_design_option))
+        .route("/api/studio/revisions", post(phase24::create_studio_revision))
+        .route("/api/studio/schedules/revisions", get(phase24::get_studio_revision_schedule))
+        .route("/api/studio/audit/model-health", get(phase24::get_studio_model_health_audit))
+        .route("/api/studio/parameters/bulk-edit", post(phase24::bulk_edit_studio_parameters))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -1943,6 +1972,45 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             cat.coordination_views.remove(&record.id);
             spec.id
         }
+        StudioCommand::DesignOptionCreated { set_record, set_spec, option_record, option_spec, assignments } => {
+            for a in assignments {
+                w.element_design_options.retain(|x| !(x.element_id == a.element_id && x.design_option_id == a.design_option_id));
+            }
+            w.design_options.retain(|o| o.id != option_spec.id);
+            cat.design_options.remove(&option_record.id);
+            if let Some(s) = set_spec {
+                w.design_option_sets.retain(|x| x.id != s.id);
+            }
+            if let Some(sr) = set_record {
+                cat.design_option_sets.remove(&sr.id);
+            }
+            option_spec.id
+        }
+        StudioCommand::RevisionCreated { record, spec, clouds } => {
+            let cids: std::collections::BTreeSet<u32> = clouds.iter().map(|c| c.id).collect();
+            w.revision_clouds.retain(|c| !cids.contains(&c.id));
+            w.revisions.retain(|r| r.id != spec.id);
+            cat.revisions.remove(&record.id);
+            spec.id
+        }
+        StudioCommand::BulkParameterEdited { items } => {
+            for item in items.iter().rev() {
+                if let Some(ref prev) = item.previous {
+                    if let Some(slot) = w
+                        .parameters
+                        .iter_mut()
+                        .find(|p| p.element_id == item.element_id && p.name.eq_ignore_ascii_case(&item.parameter_name))
+                    {
+                        *slot = prev.clone();
+                    } else {
+                        w.add_parameter(prev.clone());
+                    }
+                } else {
+                    w.parameters.retain(|p| !(p.element_id == item.element_id && p.name.eq_ignore_ascii_case(&item.parameter_name)));
+                }
+            }
+            items.first().map_or(0, |i| i.element_id)
+        }
     }
 }
 
@@ -2285,6 +2353,45 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             w.coordination_views.push(spec.clone());
             cat.coordination_views.insert(record.id, record.clone());
             spec.id
+        }
+        StudioCommand::DesignOptionCreated { set_record, set_spec, option_record, option_spec, assignments } => {
+            if let Some(s) = set_spec {
+                w.design_option_sets.retain(|x| x.id != s.id);
+                w.design_option_sets.push(s.clone());
+            }
+            if let Some(sr) = set_record {
+                cat.design_option_sets.insert(sr.id, sr.clone());
+            }
+            w.design_options.retain(|o| o.id != option_spec.id);
+            w.design_options.push(option_spec.clone());
+            cat.design_options.insert(option_record.id, option_record.clone());
+            for a in assignments {
+                w.element_design_options.retain(|x| !(x.element_id == a.element_id && x.design_option_id == a.design_option_id));
+                w.element_design_options.push(*a);
+            }
+            option_spec.id
+        }
+        StudioCommand::RevisionCreated { record, spec, clouds } => {
+            w.revisions.retain(|r| r.id != spec.id);
+            w.revisions.push(spec.clone());
+            cat.revisions.insert(record.id, record.clone());
+            for c in clouds {
+                w.revision_clouds.retain(|x| x.id != c.id);
+                w.revision_clouds.push(c.clone());
+            }
+            spec.id
+        }
+        StudioCommand::BulkParameterEdited { items } => {
+            for item in items {
+                if let Some(slot) =
+                    w.parameters.iter_mut().find(|p| p.element_id == item.element_id && p.name.eq_ignore_ascii_case(&item.parameter_name))
+                {
+                    *slot = item.next.clone();
+                } else {
+                    w.add_parameter(item.next.clone());
+                }
+            }
+            items.first().map_or(0, |i| i.element_id)
         }
     }
 }
@@ -6319,7 +6426,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 52);
+        assert_eq!(tools.len(), 56);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_datums"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_level"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_place_hosted_opening"));
@@ -11201,5 +11308,365 @@ mod tests {
         .to_string();
         let (st_blk4, _, _) = http_call(s.addr, Method::POST, "/api/studio/fabrication/spools", Some(&s.admin_tok), Some(&mep_blk)).await;
         assert_eq!(st_blk4, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn studio_phase24_design_options_revisions_model_audit_bulk_params_and_ifc4_e2e() {
+        let s = spawn_test_studio().await;
+
+        let (el_a, el_b, view_id, base_revs, base_sets) = {
+            let w = s.state.writer.read().unwrap();
+            let mut placed = w.elements.iter().filter(|e| e.placed);
+            let a = placed.next().unwrap().id;
+            let b = placed.next().unwrap().id;
+            let vid = w.views.first().map(|v| v.id).or_else(|| w.sheets.first().map(|sh| sh.id)).unwrap();
+            (a, b, vid, w.revisions.len(), w.design_option_sets.len())
+        };
+
+        // 1. Viewer RBAC denied (403) on Phase 24 authoring routes
+        let opt1_body = serde_json::json!({
+            "set_name": "Facade Study",
+            "option_name": "Curtain Wall Scheme",
+            "is_primary": true,
+            "member_element_ids": [el_a]
+        })
+        .to_string();
+        let (st_v1, _, _) = http_call(s.addr, Method::POST, "/api/studio/design-options", Some(&s.viewer_tok), Some(&opt1_body)).await;
+        assert_eq!(st_v1, StatusCode::FORBIDDEN);
+
+        let rev1_body = serde_json::json!({
+            "revision_number": "1",
+            "number_type": "numeric",
+            "date": "2026-12-26",
+            "description": "Addendum 1 - Lobby Entrance",
+            "issued": true,
+            "issued_to": "NYC DOB",
+            "issued_by": "RevCraft Arch",
+            "clouds": [
+                {
+                    "view_or_sheet_id": view_id,
+                    "boundary_xy_m": [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]],
+                    "mark": "RC-1",
+                    "comments": "Revised vestibule door"
+                }
+            ]
+        })
+        .to_string();
+        let (st_v2, _, _) = http_call(s.addr, Method::POST, "/api/studio/revisions", Some(&s.viewer_tok), Some(&rev1_body)).await;
+        assert_eq!(st_v2, StatusCode::FORBIDDEN);
+
+        let bulk_preview = serde_json::json!({
+            "parameter_name": "Mark",
+            "element_ids": [el_a, el_b],
+            "sequence_prefix": "W-",
+            "start_index": 101,
+            "pad_width": 3,
+            "dry_run": true
+        })
+        .to_string();
+        let (st_v3, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/parameters/bulk-edit", Some(&s.viewer_tok), Some(&bulk_preview)).await;
+        assert_eq!(st_v3, StatusCode::FORBIDDEN);
+
+        // 2. Negative validation: bad element IDs, duplicate members, bad cloud target, constant Mark on 2 elements -> 400/409
+        let bad_opt = serde_json::json!({
+            "set_name": "Bad Set",
+            "option_name": "Opt A",
+            "is_primary": true,
+            "member_element_ids": [999_999]
+        })
+        .to_string();
+        let (st_bo, _, _) = http_call(s.addr, Method::POST, "/api/studio/design-options", Some(&s.admin_tok), Some(&bad_opt)).await;
+        assert_eq!(st_bo, StatusCode::BAD_REQUEST);
+
+        let bad_rev = serde_json::json!({
+            "revision_number": "BAD",
+            "date": "2026-12-26",
+            "description": "Invalid Cloud View",
+            "clouds": [{ "view_or_sheet_id": 999_999, "boundary_xy_m": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]] }]
+        })
+        .to_string();
+        let (st_br, _, _) = http_call(s.addr, Method::POST, "/api/studio/revisions", Some(&s.admin_tok), Some(&bad_rev)).await;
+        assert_eq!(st_br, StatusCode::BAD_REQUEST);
+
+        let dup_mark_bulk = serde_json::json!({
+            "parameter_name": "Mark",
+            "element_ids": [el_a, el_b],
+            "value": "DUP-1",
+            "dry_run": false
+        })
+        .to_string();
+        let (st_dm, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/parameters/bulk-edit", Some(&s.admin_tok), Some(&dup_mark_bulk)).await;
+        assert_eq!(st_dm, StatusCode::CONFLICT);
+
+        // 3. Design Options: create set + primary option, reject duplicate primary (409), add secondary option, verify visibility
+        let (st_o1, _, b_o1) = http_call(s.addr, Method::POST, "/api/studio/design-options", Some(&s.admin_tok), Some(&opt1_body)).await;
+        assert_eq!(st_o1, StatusCode::CREATED, "create design option 1 failed: {}", String::from_utf8_lossy(&b_o1));
+        let o1: serde_json::Value = serde_json::from_slice(&b_o1).unwrap();
+        let set_id = o1["set_id"].as_u64().unwrap() as u32;
+        assert_eq!(o1["set_count"], base_sets + 1);
+
+        let dup_primary = serde_json::json!({
+            "set_id": set_id,
+            "option_name": "Second Primary",
+            "is_primary": true
+        })
+        .to_string();
+        let (st_dp, _, _) = http_call(s.addr, Method::POST, "/api/studio/design-options", Some(&s.admin_tok), Some(&dup_primary)).await;
+        assert_eq!(st_dp, StatusCode::CONFLICT);
+
+        let opt2_body = serde_json::json!({
+            "set_id": set_id,
+            "option_name": "Precast Panels Scheme",
+            "is_primary": false,
+            "member_element_ids": [el_b]
+        })
+        .to_string();
+        let (st_o2, _, b_o2) = http_call(s.addr, Method::POST, "/api/studio/design-options", Some(&s.admin_tok), Some(&opt2_body)).await;
+        assert_eq!(st_o2, StatusCode::CREATED, "create design option 2 failed: {}", String::from_utf8_lossy(&b_o2));
+        let o2: serde_json::Value = serde_json::from_slice(&b_o2).unwrap();
+        let opt2_id = o2["option_id"].as_u64().unwrap() as u32;
+
+        let (st_do_get, _, b_do_get) = http_call(
+            s.addr,
+            Method::GET,
+            &format!("/api/studio/design-options?set_id={set_id}&option_id={opt2_id}"),
+            Some(&s.viewer_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st_do_get, StatusCode::OK);
+        let do_get: serde_json::Value = serde_json::from_slice(&b_do_get).unwrap();
+        let vis: Vec<u64> = do_get["visible_element_ids"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).collect();
+        assert!(vis.contains(&u64::from(el_b)));
+        assert!(!vis.contains(&u64::from(el_a)));
+
+        let (st_do_md, _, b_do_md) =
+            http_call(s.addr, Method::GET, "/api/studio/design-options?format=md", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_do_md, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&b_do_md).contains("Facade Study"));
+
+        let (st_do_404, _, _) = http_call(s.addr, Method::GET, "/api/studio/design-options?set_id=999999", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_do_404, StatusCode::NOT_FOUND);
+
+        // 4. Revisions & Revision Clouds + Revision Schedule (JSON/CSV/MD)
+        let (st_r1, _, b_r1) = http_call(s.addr, Method::POST, "/api/studio/revisions", Some(&s.admin_tok), Some(&rev1_body)).await;
+        assert_eq!(st_r1, StatusCode::CREATED, "create revision failed: {}", String::from_utf8_lossy(&b_r1));
+        let r1: serde_json::Value = serde_json::from_slice(&b_r1).unwrap();
+        assert_eq!(r1["revision_count"], base_revs + 1);
+        assert_eq!(r1["cloud_count"], 1);
+
+        let (st_r_dup, _, _) = http_call(s.addr, Method::POST, "/api/studio/revisions", Some(&s.admin_tok), Some(&rev1_body)).await;
+        assert_eq!(st_r_dup, StatusCode::CONFLICT);
+
+        let (st_rs, _, b_rs) = http_call(s.addr, Method::GET, "/api/studio/schedules/revisions", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_rs, StatusCode::OK);
+        let rs: serde_json::Value = serde_json::from_slice(&b_rs).unwrap();
+        assert_eq!(rs["revision_count"], base_revs + 1);
+        assert_eq!(rs["total_clouds"], 1);
+
+        let (st_rs_csv, _, b_rs_csv) =
+            http_call(s.addr, Method::GET, "/api/studio/schedules/revisions?format=csv", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_rs_csv, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&b_rs_csv).contains("Addendum 1 - Lobby Entrance"));
+
+        let (st_rs_md, _, b_rs_md) =
+            http_call(s.addr, Method::GET, "/api/studio/schedules/revisions?format=md", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_rs_md, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&b_rs_md).contains("Addendum 1 - Lobby Entrance"));
+
+        let (st_rs_404, _, _) =
+            http_call(s.addr, Method::GET, "/api/studio/schedules/revisions?sheet_id=999999", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_rs_404, StatusCode::NOT_FOUND);
+
+        // 5. Atomic Bulk Parameter Edit: mixed-batch rollback -> dry_run preview (no undo entry) -> apply -> idempotent skip
+        let mixed_bad = serde_json::json!({
+            "parameter_name": "Comments",
+            "element_ids": [el_a, 999_999],
+            "value": "ShouldNotApply",
+            "dry_run": false
+        })
+        .to_string();
+        let (st_mb, _, _) = http_call(s.addr, Method::POST, "/api/studio/parameters/bulk-edit", Some(&s.admin_tok), Some(&mixed_bad)).await;
+        assert_eq!(st_mb, StatusCode::BAD_REQUEST);
+        let check_el_a = serde_json::json!({
+            "parameter_name": "Comments",
+            "element_ids": [el_a],
+            "value": "ShouldNotApply",
+            "dry_run": true
+        })
+        .to_string();
+        let (_, _, b_chk) =
+            http_call(s.addr, Method::POST, "/api/studio/parameters/bulk-edit", Some(&s.admin_tok), Some(&check_el_a)).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_chk).unwrap()["applied"], 1);
+
+        let undo_depth_before_dry = s.state.history.read().unwrap().undo_stack.len();
+        let (st_bp, _, b_bp) =
+            http_call(s.addr, Method::POST, "/api/studio/parameters/bulk-edit", Some(&s.admin_tok), Some(&bulk_preview)).await;
+        assert_eq!(st_bp, StatusCode::OK);
+        let bp: serde_json::Value = serde_json::from_slice(&b_bp).unwrap();
+        assert_eq!(bp["dry_run"], true);
+        assert_eq!(bp["applied"], 2);
+        assert_eq!(s.state.history.read().unwrap().undo_stack.len(), undo_depth_before_dry);
+
+        let bulk_apply = serde_json::json!({
+            "parameter_name": "Mark",
+            "element_ids": [el_a, el_b],
+            "sequence_prefix": "W-",
+            "start_index": 101,
+            "pad_width": 3,
+            "dry_run": false
+        })
+        .to_string();
+        let (st_ba, _, b_ba) =
+            http_call(s.addr, Method::POST, "/api/studio/parameters/bulk-edit", Some(&s.admin_tok), Some(&bulk_apply)).await;
+        assert_eq!(st_ba, StatusCode::OK, "bulk apply failed: {}", String::from_utf8_lossy(&b_ba));
+        let ba: serde_json::Value = serde_json::from_slice(&b_ba).unwrap();
+        assert_eq!(ba["dry_run"], false);
+        assert_eq!(ba["applied"], 2);
+        assert_eq!(ba["skipped"], 0);
+
+        let (st_ba2, _, b_ba2) =
+            http_call(s.addr, Method::POST, "/api/studio/parameters/bulk-edit", Some(&s.admin_tok), Some(&bulk_apply)).await;
+        assert_eq!(st_ba2, StatusCode::OK);
+        let ba2: serde_json::Value = serde_json::from_slice(&b_ba2).unwrap();
+        assert_eq!(ba2["applied"], 0);
+        assert_eq!(ba2["skipped"], 2);
+
+        // 6. Read-only Model Health Audit (JSON & Markdown)
+        let (st_mh, _, b_mh) = http_call(s.addr, Method::GET, "/api/studio/audit/model-health", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_mh, StatusCode::OK);
+        let mh: serde_json::Value = serde_json::from_slice(&b_mh).unwrap();
+        assert!(mh["health_score"].as_u64().unwrap() <= 100);
+        assert_eq!(mh["statistics"]["revisions"], base_revs + 1);
+        assert_eq!(mh["statistics"]["design_option_sets"], base_sets + 1);
+
+        let (st_mh_md, _, b_mh_md) =
+            http_call(s.addr, Method::GET, "/api/studio/audit/model-health?format=md", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_mh_md, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&b_mh_md).contains("### Revit Model Health Audit"));
+
+        // 7. Native IFC4 export includes DesignOption & ProjectRevision IFCGROUP + PropertySets
+        let (st_ifc, _, b_ifc) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ifc, StatusCode::OK);
+        let ifc_text = String::from_utf8_lossy(&b_ifc);
+        assert!(ifc_text.contains("'DesignOption'"));
+        assert!(ifc_text.contains("'DesignOptionMembers'"));
+        assert!(ifc_text.contains("'Pset_RevCraftDesignOption'"));
+        assert!(ifc_text.contains("'ProjectRevision'"));
+        assert!(ifc_text.contains("'Pset_RevCraftRevision'"));
+        assert!(ifc_text.contains("'CloudCount'"));
+        assert!(ifc_text.contains("'NumberType'"));
+
+        // 8. 1-Step Undo / Redo across BulkParameterEdited, RevisionCreated, DesignOptionCreated (x2)
+        // Undo 3 steps first (BulkParameterEdited, RevisionCreated, secondary DesignOption) -> set still exists with 1 primary option
+        for _ in 0..3 {
+            let (st_u, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+            assert_eq!(st_u, StatusCode::OK);
+        }
+        let (_, _, b_do_mid) = http_call(s.addr, Method::GET, "/api/studio/design-options", Some(&s.viewer_tok), None).await;
+        let do_mid: serde_json::Value = serde_json::from_slice(&b_do_mid).unwrap();
+        assert_eq!(do_mid["set_count"], base_sets + 1);
+        let (st_u4, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_u4, StatusCode::OK);
+        let (_, _, b_rs_u) = http_call(s.addr, Method::GET, "/api/studio/schedules/revisions", Some(&s.viewer_tok), None).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_rs_u).unwrap()["revision_count"], base_revs);
+        let (_, _, b_do_u) = http_call(s.addr, Method::GET, "/api/studio/design-options", Some(&s.viewer_tok), None).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_do_u).unwrap()["set_count"], base_sets);
+        let (_, _, b_bp_u) =
+            http_call(s.addr, Method::POST, "/api/studio/parameters/bulk-edit", Some(&s.admin_tok), Some(&bulk_preview)).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_bp_u).unwrap()["applied"], 2);
+
+        for _ in 0..4 {
+            let (st_r, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+            assert_eq!(st_r, StatusCode::OK);
+        }
+        let (_, _, b_rs_r) = http_call(s.addr, Method::GET, "/api/studio/schedules/revisions", Some(&s.viewer_tok), None).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_rs_r).unwrap()["revision_count"], base_revs + 1);
+        let (_, _, b_bp_r) =
+            http_call(s.addr, Method::POST, "/api/studio/parameters/bulk-edit", Some(&s.admin_tok), Some(&bulk_preview)).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_bp_r).unwrap()["skipped"], 2);
+
+        // 9. MCP tools #53-#56: Viewer allowed on #55, denied on #53/#54/#56; Admin succeeds; unknown keys rejected
+        let mcp_audit = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "revcraft_audit_model_health", "arguments": {} }
+        })
+        .to_string();
+        let (_, _, b_ma) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&mcp_audit)).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_ma).unwrap()["result"]["isError"], false);
+
+        for (idx, (tool, args)) in [
+            (
+                "revcraft_create_design_option",
+                serde_json::json!({ "set_name": "Roof Study", "option_name": "Flat", "is_primary": true }),
+            ),
+            (
+                "revcraft_create_revision",
+                serde_json::json!({ "revision_number": "A", "number_type": "alphanumeric", "date": "2026-12-26", "description": "Issued for Permit" }),
+            ),
+            (
+                "revcraft_bulk_edit_parameters",
+                serde_json::json!({ "parameter_name": "Comments", "element_ids": [el_a], "value": "Checked", "dry_run": false }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let body = serde_json::json!({
+                "jsonrpc": "2.0", "id": 10 + idx, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (_, _, bv) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&body)).await;
+            assert_eq!(serde_json::from_slice::<serde_json::Value>(&bv).unwrap()["result"]["isError"], true);
+            let (_, _, ba_mcp) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.admin_tok), Some(&body)).await;
+            let ja: serde_json::Value = serde_json::from_slice(&ba_mcp).unwrap();
+            assert_eq!(ja["result"]["isError"], false, "admin MCP {tool} failed: {ja}");
+        }
+
+        // Unknown-key rejection (root across #53-#56 + nested clouds[0].extra on #54)
+        for (idx, (tool, args)) in [
+            ("revcraft_create_design_option", serde_json::json!({ "set_name": "X", "option_name": "Y", "bogus": 1 })),
+            (
+                "revcraft_create_revision",
+                serde_json::json!({ "revision_number": "Z", "date": "2026-12-26", "description": "D", "bogus": 1 }),
+            ),
+            (
+                "revcraft_create_revision",
+                serde_json::json!({
+                    "revision_number": "Z2", "date": "2026-12-26", "description": "D",
+                    "clouds": [{ "view_or_sheet_id": view_id, "boundary_xy_m": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]], "extra": true }]
+                }),
+            ),
+            ("revcraft_audit_model_health", serde_json::json!({ "bogus": 1 })),
+            (
+                "revcraft_bulk_edit_parameters",
+                serde_json::json!({ "parameter_name": "Comments", "element_ids": [el_a], "value": "Ok", "bogus": 1 }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let body = serde_json::json!({
+                "jsonrpc": "2.0", "id": 50 + idx, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (_, _, rb) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.admin_tok), Some(&body)).await;
+            let rj: serde_json::Value = serde_json::from_slice(&rb).unwrap();
+            assert_eq!(rj["result"]["isError"], true, "expected unknown-key rejection for {tool} case {idx}: {rj}");
+        }
+
+        // 10. Workset lease conflict (409) when Architecture is borrowed by another editor
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", unix_now_s(), 300).unwrap();
+        let (st_lk1, _, _) = http_call(s.addr, Method::POST, "/api/studio/design-options", Some(&s.admin_tok), Some(&opt1_body)).await;
+        assert_eq!(st_lk1, StatusCode::CONFLICT);
+        let (st_lk2, _, _) = http_call(s.addr, Method::POST, "/api/studio/revisions", Some(&s.admin_tok), Some(&rev1_body)).await;
+        assert_eq!(st_lk2, StatusCode::CONFLICT);
+        let (st_lk3, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/parameters/bulk-edit", Some(&s.admin_tok), Some(&bulk_apply)).await;
+        assert_eq!(st_lk3, StatusCode::CONFLICT);
     }
 }

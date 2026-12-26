@@ -1092,6 +1092,97 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_create_design_option",
+            description: "Atomically creates a Revit Design Option Set and/or Design Option (OST_DesignOptionSets / OST_DesignOptions; provide set_id or set_name) with optional element assignments, IFC4 IFCGROUP export, and 1-step Undo/Redo (Editor+, Architecture workset).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["option_name"],
+                "properties": {
+                    "set_id": { "type": "integer", "minimum": 1 },
+                    "set_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "option_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "is_primary": { "type": "boolean", "default": false },
+                    "member_element_ids": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 512, "uniqueItems": true }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_create_revision",
+            description: "Atomically creates a sequential Project Revision (OST_Revisions) with optional Revision Clouds (OST_RevisionClouds), IFC4 Pset_RevCraftRevision export, and 1-step Undo/Redo (Editor+, Architecture workset).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["revision_number", "date", "description"],
+                "properties": {
+                    "sequence_number": { "type": "integer", "minimum": 1 },
+                    "revision_number": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "number_type": { "type": "string", "enum": ["numeric", "alphanumeric", "none"], "default": "numeric" },
+                    "date": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "description": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "issued": { "type": "boolean", "default": false },
+                    "issued_to": { "type": "string", "maxLength": 128 },
+                    "issued_by": { "type": "string", "maxLength": 128 },
+                    "clouds": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["view_or_sheet_id", "boundary_xy_m"],
+                            "properties": {
+                                "view_or_sheet_id": { "type": "integer", "minimum": 1 },
+                                "boundary_xy_m": {
+                                    "type": "array",
+                                    "minItems": 3,
+                                    "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+                                },
+                                "mark": { "type": "string", "minLength": 1, "maxLength": 32 },
+                                "comments": { "type": "string", "minLength": 1, "maxLength": 256 }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_model_health",
+            description: "Runs a read-only Revit Model Health Audit (model statistics, duplicate Marks, missing Mark parameters, unplaced elements/views, duplicate level elevations, sheet metadata, and 0-100 health score) (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_bulk_edit_parameters",
+            description: "Previews (dry_run: true) or atomically applies (1-step Undo/Redo) a constant value or sequential renumbering rule (provide element_ids or category, and value or sequence_prefix) enforcing Mark uniqueness and discipline worksets (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["parameter_name"],
+                "properties": {
+                    "parameter_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "group": { "type": "string", "enum": ["identity_data", "dimensions", "materials_and_finishes", "constraints", "structural", "mechanical", "other"], "default": "identity_data" },
+                    "element_ids": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1, "maxItems": 512, "uniqueItems": true },
+                    "category": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "value": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "sequence_prefix": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "start_index": { "type": "integer", "minimum": 0, "default": 1 },
+                    "pad_width": { "type": "integer", "minimum": 0, "maximum": 8, "default": 0 },
+                    "dry_run": { "type": "boolean", "default": false }
+                }
+            }),
+        },
     ]
 }
 
@@ -3836,6 +3927,137 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             );
             Ok((structured, text, None))
         })(),
+
+        "revcraft_create_design_option" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["set_id", "set_name", "option_name", "is_primary", "member_element_ids"],
+            )?;
+            let req: crate::phase24::CreateDesignOptionRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid design option payload: {e}"),
+                    suggestion: "Provide set_id or set_name, option_name, optional is_primary, and member_element_ids.".to_string(),
+                })?;
+            let resp = crate::phase24::create_studio_design_option_inner(state, actor, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize design option response: {e}"),
+                )
+            })?;
+            let text = format!(
+                "Created design option #{} '{}' in set #{} '{}' (primary={}, assigned={}).",
+                resp.option_id, resp.option_name, resp.set_id, resp.set_name, resp.is_primary, resp.assigned_elements
+            );
+            Ok((structured, text, Some(resp.option_id)))
+        })
+        .await,
+
+        "revcraft_create_revision" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "sequence_number",
+                    "revision_number",
+                    "number_type",
+                    "date",
+                    "description",
+                    "issued",
+                    "issued_to",
+                    "issued_by",
+                    "clouds",
+                ],
+            )?;
+            let req: crate::phase24::CreateRevisionRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid revision payload: {e}"),
+                    suggestion: "Provide revision_number, date, description, and optional clouds.".to_string(),
+                })?;
+            let resp = crate::phase24::create_studio_revision_inner(state, actor, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize revision response: {e}"),
+                )
+            })?;
+            let text = format!(
+                "Created revision #{} (seq {}, num '{}', date {}, clouds={}).",
+                resp.revision_id, resp.sequence_number, resp.revision_number, resp.date, resp.cloud_count
+            );
+            Ok((structured, text, Some(resp.revision_id)))
+        })
+        .await,
+
+        "revcraft_audit_model_health" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &[])?;
+            let (resp, _md) = crate::phase24::get_studio_model_health_audit_inner(state)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize model health audit: {e}"),
+                )
+            })?;
+            let text = format!(
+                "Model health audit: score {}/100, {} placed/{} total elements, {} findings.",
+                resp.health_score, resp.statistics.placed_elements, resp.statistics.total_elements, resp.findings.len()
+            );
+            Ok((structured, text, None))
+        })(),
+
+        "revcraft_bulk_edit_parameters" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "parameter_name",
+                    "group",
+                    "element_ids",
+                    "category",
+                    "value",
+                    "sequence_prefix",
+                    "start_index",
+                    "pad_width",
+                    "dry_run",
+                ],
+            )?;
+            let req: crate::phase24::BulkParameterEditRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid bulk parameter edit payload: {e}"),
+                    suggestion: "Provide parameter_name, element_ids or category, and value or sequence_prefix.".to_string(),
+                })?;
+            let resp = crate::phase24::bulk_edit_studio_parameters_inner(state, actor, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize bulk parameter edit response: {e}"),
+                )
+            })?;
+            let text = format!(
+                "Bulk edit '{}' (dry_run={}): targeted={}, applied={}, skipped={}.",
+                resp.parameter_name, resp.dry_run, resp.total_targeted, resp.applied, resp.skipped
+            );
+            Ok((structured, text, None))
+        })
+        .await,
 
         _ => Err(McpToolError {
             code: "UNKNOWN_TOOL",
