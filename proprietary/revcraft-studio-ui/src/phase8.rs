@@ -1011,6 +1011,87 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_register_point_cloud",
+            description: "Registers a Scan-to-BIM Point Cloud (OST_PointClouds, E57 or LAS 1.4), builds a deterministic spatial voxel index, computes USIBD LOA 10-50 P95 deviation audit against placed BIM elements, exports IFC4 IFCGROUP + Pset_RevCraftPointCloud, and supports 1-step Undo/Redo (Editor+, Architecture workset).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "format", "source_path", "voxel_size_m", "samples"],
+                "properties": {
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "format": { "type": "string", "enum": ["e57", "las14"] },
+                    "source_path": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "origin_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "default": [0.0, 0.0, 0.0] },
+                    "yaw_deg": { "type": "number", "minimum": -360.0, "maximum": 360.0, "default": 0.0 },
+                    "voxel_size_m": { "type": "number", "exclusiveMinimum": 0.01, "maximum": 10.0 },
+                    "tolerance_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 10.0, "default": 0.015 },
+                    "samples": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 4096,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["position_m"],
+                            "properties": {
+                                "position_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                                "intensity": { "type": "integer", "minimum": 0, "maximum": 65535 },
+                                "classification": { "type": "integer", "minimum": 0, "maximum": 255 }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_create_fabrication_spool",
+            description: "Authors a Structural Steel or MEP (Piping/Ductwork/Conduit) Fabrication Spool referencing model elements, computes cut-list lengths/mass/welds, exports IFC4 IFCGROUP + IFCRELASSIGNSTOGROUP + Pset_RevCraftFabricationSpool, and supports 1-step Undo/Redo (Editor+, Structure/MEP workset).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["spool_code", "name", "discipline", "material_grade", "member_element_ids", "unit_weight_kg_per_m"],
+                "properties": {
+                    "spool_code": { "type": "string", "minLength": 1, "maxLength": 48 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "discipline": { "type": "string", "enum": ["structural_steel", "piping", "ductwork", "conduit"] },
+                    "status": { "type": "string", "enum": ["detailing", "issued_for_fab", "in_shop", "shipped", "erected"], "default": "detailing" },
+                    "material_grade": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "member_element_ids": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1, "maxItems": 512, "uniqueItems": true },
+                    "shop_weld_count": { "type": "integer", "minimum": 0, "default": 0 },
+                    "field_weld_count": { "type": "integer", "minimum": 0, "default": 0 },
+                    "unit_weight_kg_per_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 10000.0 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_list_fabrication_cut_lists",
+            description: "Returns the project-wide Structural & MEP Fabrication Spool Cut-List schedule (spools, piece dimensions, total length, total mass, shop/field weld counts) (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_evaluate_renovation_delta",
+            description: "Evaluates Revit's 4-state Phased Demolition & Renovation Delta Schedule (Existing, NewConstruction, Demolished, Temporary) per category with net count and volume deltas for a target project phase (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "phase_id": { "type": "integer", "minimum": 1 }
+                }
+            }),
+        },
     ]
 }
 
@@ -3628,6 +3709,130 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 resp.eui_kbtu_ft2_yr,
                 resp.envelope_compliant,
                 resp.lpd_violations
+            );
+            Ok((structured, text, None))
+        })(),
+
+        "revcraft_register_point_cloud" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["name", "format", "source_path", "origin_m", "yaw_deg", "voxel_size_m", "tolerance_m", "samples"],
+            )?;
+            let req: crate::phase23::RegisterPointCloudRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid point cloud payload: {e}"),
+                    suggestion: "Provide valid name, format (e57|las14), source_path, voxel_size_m, and samples.".to_string(),
+                })?;
+            let resp = crate::phase23::register_studio_point_cloud_inner(state, actor, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize point cloud response: {e}"),
+                )
+            })?;
+            let p95_display = resp.p95_deviation_mm.map_or_else(|| "N/A".to_string(), |v| format!("{v:.2} mm"));
+            let text = format!(
+                "Registered point cloud #{} '{}' ({}, {} pts, {} matched, {} voxels): P95={} ({}, within_tol={}).",
+                resp.scan_id,
+                resp.name,
+                resp.format,
+                resp.total_points,
+                resp.matched_points,
+                resp.occupied_voxels,
+                p95_display,
+                resp.usibd_loa,
+                resp.all_within_tolerance
+            );
+            Ok((structured, text, Some(resp.scan_id)))
+        })
+        .await,
+
+        "revcraft_create_fabrication_spool" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "spool_code",
+                    "name",
+                    "discipline",
+                    "status",
+                    "material_grade",
+                    "member_element_ids",
+                    "shop_weld_count",
+                    "field_weld_count",
+                    "unit_weight_kg_per_m",
+                ],
+            )?;
+            let req: crate::phase23::CreateFabricationSpoolRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid fabrication spool payload: {e}"),
+                    suggestion: "Provide valid spool_code, name, discipline, material_grade, member_element_ids, and unit_weight_kg_per_m.".to_string(),
+                })?;
+            let resp = crate::phase23::create_studio_fabrication_spool_inner(state, actor, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize fabrication spool response: {e}"),
+                )
+            })?;
+            let text = format!(
+                "Created fabrication spool #{} '{}' ({}, {}): {} pieces, {:.2} m, {:.2} kg, {} shop / {} field welds.",
+                resp.spool_id, resp.spool_code, resp.discipline, resp.status, resp.piece_count, resp.total_length_m, resp.total_mass_kg, resp.shop_weld_count, resp.field_weld_count
+            );
+            Ok((structured, text, Some(resp.spool_id)))
+        })
+        .await,
+
+        "revcraft_list_fabrication_cut_lists" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &[])?;
+            let (resp, _csv, _md) = crate::phase23::get_studio_fabrication_schedule_inner(state)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize fabrication cut list: {e}"),
+                )
+            })?;
+            let text = format!(
+                "Fabrication cut list: {} spools, {} pieces, {:.2} m, {:.2} kg, {} shop / {} field welds.",
+                resp.spool_count, resp.total_pieces, resp.total_length_m, resp.total_mass_kg, resp.total_shop_welds, resp.total_field_welds
+            );
+            Ok((structured, text, None))
+        })(),
+
+        "revcraft_evaluate_renovation_delta" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &["phase_id"])?;
+            let phase_id = opt_u32_pos(tool_name, &args_obj, "phase_id")?;
+            let (resp, _csv, _md) = crate::phase23::get_studio_renovation_delta_inner(state, phase_id)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize renovation delta: {e}"),
+                )
+            })?;
+            let text = format!(
+                "Renovation delta ({}): existing={}, new={}, demolished={}, temporary={}, net_count={:+}, net_vol={:+.3} m^3.",
+                resp.target_phase_name,
+                resp.total_existing,
+                resp.total_new,
+                resp.total_demolished,
+                resp.total_temporary,
+                resp.total_net_count_delta,
+                resp.total_net_volume_delta_m3
             );
             Ok((structured, text, None))
         })(),

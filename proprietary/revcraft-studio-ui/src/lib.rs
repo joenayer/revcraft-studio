@@ -52,6 +52,7 @@ mod phase19;
 mod phase20;
 mod phase21;
 mod phase22;
+mod phase23;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -350,6 +351,18 @@ pub(crate) enum StudioCommand {
         record: phase5::StudioHvacZoneRecord,
         spec: revcraft_rvt_writer::HvacZoneSpec,
     },
+    PointCloudCreated {
+        record: phase5::StudioPointCloudRecord,
+        spec: revcraft_rvt_writer::PointCloudScanSpec,
+    },
+    FabricationSpoolCreated {
+        record: phase5::StudioFabricationSpoolRecord,
+        spec: revcraft_rvt_writer::FabricationSpoolSpec,
+    },
+    CoordinationViewCreated {
+        record: phase5::StudioCoordinationViewRecord,
+        spec: revcraft_rvt_writer::CoordinationViewSpec,
+    },
 }
 
 impl StudioCommand {
@@ -410,6 +423,12 @@ impl StudioCommand {
             }
             Self::MepRunCreated { .. } | Self::EnergySpaceCreated { .. } | Self::HvacZoneCreated { .. } => {
                 out.insert("MEP");
+            }
+            Self::PointCloudCreated { .. } | Self::CoordinationViewCreated { .. } => {
+                out.insert("Architecture");
+            }
+            Self::FabricationSpoolCreated { spec, .. } => {
+                out.insert(phase23::workset_for_fabrication_discipline(spec.discipline));
             }
             Self::SheetCreated { record, .. } => {
                 let ws: &'static str = match record.workset.as_str() {
@@ -948,6 +967,12 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/energy/zones", post(phase22::create_studio_hvac_zone))
         .route("/api/studio/schedules/energy", get(phase22::get_studio_energy_schedule))
         .route("/api/studio/export/gbxml", get(phase22::export_studio_gbxml))
+        .route("/api/studio/scan/point-clouds", post(phase23::register_studio_point_cloud))
+        .route("/api/studio/scan/deviations", get(phase23::get_studio_scan_deviations))
+        .route("/api/studio/fabrication/spools", post(phase23::create_studio_fabrication_spool))
+        .route("/api/studio/schedules/fabrication", get(phase23::get_studio_fabrication_schedule))
+        .route("/api/studio/schedules/renovation-delta", get(phase23::get_studio_renovation_delta))
+        .route("/api/studio/coordination/views", get(phase23::get_studio_coordination_views).post(phase23::create_studio_coordination_view))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -1903,6 +1928,21 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             cat.hvac_zones.remove(&record.id);
             spec.id
         }
+        StudioCommand::PointCloudCreated { record, spec } => {
+            w.point_clouds.retain(|p| p.id != spec.id);
+            cat.point_clouds.remove(&record.id);
+            spec.id
+        }
+        StudioCommand::FabricationSpoolCreated { record, spec } => {
+            w.fabrication_spools.retain(|s| s.id != spec.id);
+            cat.fabrication_spools.remove(&record.id);
+            spec.id
+        }
+        StudioCommand::CoordinationViewCreated { record, spec } => {
+            w.coordination_views.retain(|c| c.id != spec.id);
+            cat.coordination_views.remove(&record.id);
+            spec.id
+        }
     }
 }
 
@@ -2226,6 +2266,24 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             w.hvac_zones.retain(|z| z.id != spec.id);
             w.hvac_zones.push(spec.clone());
             cat.hvac_zones.insert(record.id, record.clone());
+            spec.id
+        }
+        StudioCommand::PointCloudCreated { record, spec } => {
+            w.point_clouds.retain(|p| p.id != spec.id);
+            w.point_clouds.push(spec.clone());
+            cat.point_clouds.insert(record.id, record.clone());
+            spec.id
+        }
+        StudioCommand::FabricationSpoolCreated { record, spec } => {
+            w.fabrication_spools.retain(|s| s.id != spec.id);
+            w.fabrication_spools.push(spec.clone());
+            cat.fabrication_spools.insert(record.id, record.clone());
+            spec.id
+        }
+        StudioCommand::CoordinationViewCreated { record, spec } => {
+            w.coordination_views.retain(|c| c.id != spec.id);
+            w.coordination_views.push(spec.clone());
+            cat.coordination_views.insert(record.id, record.clone());
             spec.id
         }
     }
@@ -6261,7 +6319,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 48);
+        assert_eq!(tools.len(), 52);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_datums"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_level"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_place_hosted_opening"));
@@ -10719,5 +10777,429 @@ mod tests {
         .to_string();
         let (st_blk2, _, _) = http_call(s.addr, Method::POST, "/api/studio/energy/zones", Some(&s.admin_tok), Some(&blk_z)).await;
         assert_eq!(st_blk2, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn studio_phase23_scan_to_bim_fabrication_spools_renovation_delta_and_ifc4_e2e() {
+        let s = spawn_test_studio().await;
+
+        // Grab an existing placed element ID & min corner (m) + baseline spool totals from the booted sample project
+        let (target_id, ox, oy, oz, base_spools, base_shop_welds, base_field_welds) = {
+            let w = s.state.writer.read().unwrap();
+            let el = w.elements.iter().find(|e| e.placed).unwrap();
+            let sw: u64 = w.fabrication_spools.iter().map(|sp| u64::from(sp.shop_weld_count)).sum();
+            let fw: u64 = w.fabrication_spools.iter().map(|sp| u64::from(sp.field_weld_count)).sum();
+            (el.id, el.bbox.min[0] * 0.3048, el.bbox.min[1] * 0.3048, el.bbox.min[2] * 0.3048, w.fabrication_spools.len(), sw, fw)
+        };
+
+        // 1. Viewer RBAC denied (403) on Phase 23 authoring routes
+        let scan_body = serde_json::json!({
+            "name": "Level 1 Terrestrial Scan",
+            "format": "e57",
+            "source_path": "scans/level1_asbuilt.e57",
+            "voxel_size_m": 0.25,
+            "samples": [
+                { "position_m": [ox, oy, oz + 0.002], "intensity": 42000, "classification": 6 },
+                { "position_m": [ox + 0.1, oy, oz + 0.004], "intensity": 41500, "classification": 6 },
+                { "position_m": [ox + 0.2, oy, oz + 0.003], "intensity": 43000, "classification": 6 },
+                { "position_m": [ox + 0.3, oy, oz + 0.005], "intensity": 41000, "classification": 6 }
+            ]
+        })
+        .to_string();
+        let (st_v1, _, _) = http_call(s.addr, Method::POST, "/api/studio/scan/point-clouds", Some(&s.viewer_tok), Some(&scan_body)).await;
+        assert_eq!(st_v1, StatusCode::FORBIDDEN);
+
+        let spool_body = serde_json::json!({
+            "spool_code": "SP-STR-01",
+            "name": "North Bay Frame Spool",
+            "discipline": "structural_steel",
+            "status": "issued_for_fab",
+            "material_grade": "ASTM A992",
+            "member_element_ids": [target_id],
+            "shop_weld_count": 6,
+            "field_weld_count": 2,
+            "unit_weight_kg_per_m": 45.0
+        })
+        .to_string();
+        let (st_v2, _, _) = http_call(s.addr, Method::POST, "/api/studio/fabrication/spools", Some(&s.viewer_tok), Some(&spool_body)).await;
+        assert_eq!(st_v2, StatusCode::FORBIDDEN);
+
+        let coord_body = serde_json::json!({
+            "name": "L1 Multi-Discipline Coordination",
+            "clearance_tolerance_m": 0.05,
+            "discipline_categories": ["Walls", "Doors", "StructuralFraming"]
+        })
+        .to_string();
+        let (st_v3, _, _) = http_call(s.addr, Method::POST, "/api/studio/coordination/views", Some(&s.viewer_tok), Some(&coord_body)).await;
+        assert_eq!(st_v3, StatusCode::FORBIDDEN);
+
+        // 2. Negative validation: path traversal, absolute/Windows paths, bad member IDs, duplicate member IDs -> 400
+        for bad_path in ["../etc/passwd.e57", "/etc/passwd.e57", "C:\\scans\\evil.e57"] {
+            let bad_scan = serde_json::json!({
+                "name": "Evil Scan",
+                "format": "e57",
+                "source_path": bad_path,
+                "voxel_size_m": 0.25,
+                "samples": [{ "position_m": [0.0, 0.0, 0.0], "intensity": 100, "classification": 1 }]
+            })
+            .to_string();
+            let (st_bad1, _, _) =
+                http_call(s.addr, Method::POST, "/api/studio/scan/point-clouds", Some(&s.admin_tok), Some(&bad_scan)).await;
+            assert_eq!(st_bad1, StatusCode::BAD_REQUEST, "expected 400 for source_path={bad_path}");
+        }
+
+        let bad_spool = serde_json::json!({
+            "spool_code": "SP-BAD",
+            "name": "Dangling Member",
+            "discipline": "piping",
+            "status": "detailing",
+            "material_grade": "A53 Grade B",
+            "member_element_ids": [999_999],
+            "shop_weld_count": 1,
+            "field_weld_count": 0,
+            "unit_weight_kg_per_m": 12.5
+        })
+        .to_string();
+        let (st_bad2, _, _) = http_call(s.addr, Method::POST, "/api/studio/fabrication/spools", Some(&s.admin_tok), Some(&bad_spool)).await;
+        assert_eq!(st_bad2, StatusCode::BAD_REQUEST);
+
+        let dup_mem_spool = serde_json::json!({
+            "spool_code": "SP-DUP-MEM",
+            "name": "Duplicate Member",
+            "discipline": "piping",
+            "status": "detailing",
+            "material_grade": "A53 Grade B",
+            "member_element_ids": [target_id, target_id],
+            "shop_weld_count": 1,
+            "field_weld_count": 0,
+            "unit_weight_kg_per_m": 12.5
+        })
+        .to_string();
+        let (st_bad3, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/fabrication/spools", Some(&s.admin_tok), Some(&dup_mem_spool)).await;
+        assert_eq!(st_bad3, StatusCode::BAD_REQUEST);
+
+        // 3. Admin registers Point Cloud Scan #1 (201)
+        let (st_pc, _, b_pc) = http_call(s.addr, Method::POST, "/api/studio/scan/point-clouds", Some(&s.admin_tok), Some(&scan_body)).await;
+        assert_eq!(st_pc, StatusCode::CREATED, "register point cloud failed: {}", String::from_utf8_lossy(&b_pc));
+        let pc_resp: serde_json::Value = serde_json::from_slice(&b_pc).unwrap();
+        let scan_id = pc_resp["scan_id"].as_u64().unwrap() as u32;
+        assert_eq!(pc_resp["total_points"], 4);
+        assert_eq!(pc_resp["matched_points"], 4);
+        assert!(pc_resp["occupied_voxels"].as_u64().unwrap() >= 1);
+        assert!(pc_resp["p95_deviation_mm"].as_f64().unwrap().is_finite());
+        assert!(matches!(pc_resp["usibd_loa"].as_str().unwrap(), "LOA 50" | "LOA 40" | "LOA 30"));
+
+        // 4. Viewer queries Scan-to-BIM deviations (JSON, CSV, Markdown)
+        let (st_dev, _, b_dev) = http_call(
+            s.addr,
+            Method::GET,
+            &format!("/api/studio/scan/deviations?scan_id={scan_id}&tolerance_m=0.015"),
+            Some(&s.viewer_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st_dev, StatusCode::OK);
+        let dev: serde_json::Value = serde_json::from_slice(&b_dev).unwrap();
+        assert_eq!(dev["scan_id"], scan_id);
+        assert_eq!(dev["all_within_tolerance"], true);
+        assert!(matches!(dev["usibd_loa"].as_str().unwrap(), "LOA 50" | "LOA 40" | "LOA 30"));
+
+        let (st_dev_csv, _, b_dev_csv) =
+            http_call(s.addr, Method::GET, &format!("/api/studio/scan/deviations?scan_id={scan_id}&format=csv"), Some(&s.viewer_tok), None)
+                .await;
+        assert_eq!(st_dev_csv, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&b_dev_csv).contains("ElementId,Category,Samples"));
+
+        let (st_dev_md, _, b_dev_md) =
+            http_call(s.addr, Method::GET, &format!("/api/studio/scan/deviations?scan_id={scan_id}&format=md"), Some(&s.viewer_tok), None)
+                .await;
+        assert_eq!(st_dev_md, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&b_dev_md).contains("### Scan-to-BIM Deviation Report"));
+
+        // 5. Admin creates Fabrication Spool #1 (201) + Viewer queries cut-list schedule (JSON/CSV/MD)
+        let (st_sp, _, b_sp) =
+            http_call(s.addr, Method::POST, "/api/studio/fabrication/spools", Some(&s.admin_tok), Some(&spool_body)).await;
+        assert_eq!(st_sp, StatusCode::CREATED, "create spool failed: {}", String::from_utf8_lossy(&b_sp));
+        let sp_resp: serde_json::Value = serde_json::from_slice(&b_sp).unwrap();
+        assert_eq!(sp_resp["spool_code"], "SP-STR-01");
+        assert!(sp_resp["total_length_m"].as_f64().unwrap() > 0.0);
+        assert!(sp_resp["total_mass_kg"].as_f64().unwrap() > 0.0);
+
+        let (st_fab, _, b_fab) = http_call(s.addr, Method::GET, "/api/studio/schedules/fabrication", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_fab, StatusCode::OK);
+        let fab: serde_json::Value = serde_json::from_slice(&b_fab).unwrap();
+        assert_eq!(fab["spool_count"], base_spools + 1);
+        assert_eq!(fab["total_shop_welds"], base_shop_welds + 6);
+        assert_eq!(fab["total_field_welds"], base_field_welds + 2);
+
+        let (st_fab_csv, _, b_fab_csv) =
+            http_call(s.addr, Method::GET, "/api/studio/schedules/fabrication?format=csv", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_fab_csv, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&b_fab_csv).contains("SP-STR-01"));
+
+        let (st_fab_md, _, b_fab_md) =
+            http_call(s.addr, Method::GET, "/api/studio/schedules/fabrication?format=md", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_fab_md, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&b_fab_md).contains("SP-STR-01"));
+
+        // Duplicate spool_code -> 409 Conflict
+        let (st_sp_dup, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/fabrication/spools", Some(&s.admin_tok), Some(&spool_body)).await;
+        assert_eq!(st_sp_dup, StatusCode::CONFLICT);
+
+        // 6. Viewer queries Phased Renovation Delta Schedule (JSON/CSV/MD)
+        let (st_ren, _, b_ren) = http_call(s.addr, Method::GET, "/api/studio/schedules/renovation-delta", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ren, StatusCode::OK);
+        let ren: serde_json::Value = serde_json::from_slice(&b_ren).unwrap();
+        assert!(!ren["rows"].as_array().unwrap().is_empty());
+
+        let (st_ren_md, _, b_ren_md) =
+            http_call(s.addr, Method::GET, "/api/studio/schedules/renovation-delta?format=md", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ren_md, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&b_ren_md).contains("### Phased Renovation Delta Schedule"));
+
+        // 7. Admin creates Coordination View #1 & Viewer evaluates it
+        let (st_cv, _, b_cv) =
+            http_call(s.addr, Method::POST, "/api/studio/coordination/views", Some(&s.admin_tok), Some(&coord_body)).await;
+        assert_eq!(st_cv, StatusCode::CREATED, "create coord view failed: {}", String::from_utf8_lossy(&b_cv));
+        let cv_resp: serde_json::Value = serde_json::from_slice(&b_cv).unwrap();
+        let coord_view_id = cv_resp["coord_view_id"].as_u64().unwrap() as u32;
+
+        let (st_cv_get, _, b_cv_get) = http_call(
+            s.addr,
+            Method::GET,
+            &format!("/api/studio/coordination/views?coord_view_id={coord_view_id}"),
+            Some(&s.viewer_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st_cv_get, StatusCode::OK);
+        let cv_eval: serde_json::Value = serde_json::from_slice(&b_cv_get).unwrap();
+        assert_eq!(cv_eval["coord_view_id"], coord_view_id);
+        assert!(cv_eval["checked_elements"].as_u64().unwrap() >= 1);
+
+        // 8. Native IFC4 Export contains IFCGROUP, IFCRELASSIGNSTOGROUP, Pset_RevCraftFabricationSpool, Pset_RevCraftPointCloud
+        let (st_ifc, _, b_ifc) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ifc, StatusCode::OK);
+        let ifc_text = String::from_utf8_lossy(&b_ifc);
+        assert!(ifc_text.contains("IFCGROUP("), "IFC4 must emit IFCGROUP for fabrication spools and point clouds");
+        assert!(ifc_text.contains("'FabricationSpool'"));
+        assert!(ifc_text.contains("IFCRELASSIGNSTOGROUP("));
+        assert!(ifc_text.contains("'FabricationSpoolMembers'"));
+        assert!(ifc_text.contains("'Pset_RevCraftFabricationSpool'"));
+        assert!(ifc_text.contains("'PointCloudScan'"));
+        assert!(ifc_text.contains("'Pset_RevCraftPointCloud'"));
+
+        // 9. 1-Step Undo / Redo across CoordinationViewCreated, FabricationSpoolCreated, PointCloudCreated
+        for _ in 0..3 {
+            let (st_u, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+            assert_eq!(st_u, StatusCode::OK);
+        }
+        let (_, _, b_fab_u) = http_call(s.addr, Method::GET, "/api/studio/schedules/fabrication", Some(&s.viewer_tok), None).await;
+        let fab_u: serde_json::Value = serde_json::from_slice(&b_fab_u).unwrap();
+        assert_eq!(fab_u["spool_count"], base_spools);
+        let (st_pc_u, _, _) =
+            http_call(s.addr, Method::GET, &format!("/api/studio/scan/deviations?scan_id={scan_id}"), Some(&s.viewer_tok), None).await;
+        assert_eq!(st_pc_u, StatusCode::NOT_FOUND);
+        let (st_cv_u, _, _) = http_call(
+            s.addr,
+            Method::GET,
+            &format!("/api/studio/coordination/views?coord_view_id={coord_view_id}"),
+            Some(&s.viewer_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st_cv_u, StatusCode::NOT_FOUND);
+
+        for _ in 0..3 {
+            let (st_r, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+            assert_eq!(st_r, StatusCode::OK);
+        }
+        let (_, _, b_fab_r) = http_call(s.addr, Method::GET, "/api/studio/schedules/fabrication", Some(&s.viewer_tok), None).await;
+        let fab_r: serde_json::Value = serde_json::from_slice(&b_fab_r).unwrap();
+        assert_eq!(fab_r["spool_count"], base_spools + 1);
+        let (st_pc_r, _, _) =
+            http_call(s.addr, Method::GET, &format!("/api/studio/scan/deviations?scan_id={scan_id}"), Some(&s.viewer_tok), None).await;
+        assert_eq!(st_pc_r, StatusCode::OK);
+        let (st_cv_r, _, _) = http_call(
+            s.addr,
+            Method::GET,
+            &format!("/api/studio/coordination/views?coord_view_id={coord_view_id}"),
+            Some(&s.viewer_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st_cv_r, StatusCode::OK);
+
+        // 9b. Edge cases: 0-matched-points scan (p95_deviation_mm == null, LOA 10) and out-of-tolerance scan
+        let unmatched_scan = serde_json::json!({
+            "name": "Far Unmatched Scan",
+            "format": "e57",
+            "source_path": "scans/far_unmatched.e57",
+            "voxel_size_m": 0.5,
+            "samples": [{ "position_m": [500.0, 500.0, 500.0], "intensity": 1000, "classification": 1 }]
+        })
+        .to_string();
+        let (st_unm, _, b_unm) =
+            http_call(s.addr, Method::POST, "/api/studio/scan/point-clouds", Some(&s.admin_tok), Some(&unmatched_scan)).await;
+        assert_eq!(st_unm, StatusCode::CREATED);
+        let unm_resp: serde_json::Value = serde_json::from_slice(&b_unm).unwrap();
+        assert_eq!(unm_resp["matched_points"], 0);
+        assert!(unm_resp["p95_deviation_mm"].is_null());
+        assert_eq!(unm_resp["usibd_loa"], "LOA 10");
+
+        let oot_scan = serde_json::json!({
+            "name": "Out Of Tolerance Scan",
+            "format": "e57",
+            "source_path": "scans/oot.e57",
+            "voxel_size_m": 0.25,
+            "tolerance_m": 0.005,
+            "samples": [{ "position_m": [ox - 0.04, oy, oz], "intensity": 2000, "classification": 6 }]
+        })
+        .to_string();
+        let (st_oot, _, b_oot) =
+            http_call(s.addr, Method::POST, "/api/studio/scan/point-clouds", Some(&s.admin_tok), Some(&oot_scan)).await;
+        assert_eq!(st_oot, StatusCode::CREATED);
+        let oot_resp: serde_json::Value = serde_json::from_slice(&b_oot).unwrap();
+        assert_eq!(oot_resp["matched_points"], 1);
+        assert!(oot_resp["p95_deviation_mm"].as_f64().unwrap() > 15.0);
+        assert_eq!(oot_resp["all_within_tolerance"], false);
+
+        // 10. MCP tools #49-#52: Viewer allowed on #51 & #52, denied on #49 & #50, unknown-key rejected, Admin creates Scan #2 & Spool #2
+        let mcp_fab = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "revcraft_list_fabrication_cut_lists", "arguments": {} }
+        })
+        .to_string();
+        let (st_mf, _, b_mf) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&mcp_fab)).await;
+        assert_eq!(st_mf, StatusCode::OK);
+        let mf: serde_json::Value = serde_json::from_slice(&b_mf).unwrap();
+        assert_eq!(mf["result"]["isError"], false);
+        assert_eq!(mf["result"]["structuredContent"]["spool_count"], base_spools + 1);
+
+        let mcp_ren = serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "revcraft_evaluate_renovation_delta", "arguments": {} }
+        })
+        .to_string();
+        let (_, _, b_mr) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&mcp_ren)).await;
+        let mr: serde_json::Value = serde_json::from_slice(&b_mr).unwrap();
+        assert_eq!(mr["result"]["isError"], false);
+
+        let mcp_v_pc = serde_json::json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "revcraft_register_point_cloud", "arguments": {
+                "name": "Denied Scan", "format": "las14", "source_path": "scans/denied.las",
+                "voxel_size_m": 0.25, "samples": [{ "position_m": [0.0, 0.0, 0.0], "intensity": 10, "classification": 6 }]
+            } }
+        })
+        .to_string();
+        let (_, _, b_mv1) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&mcp_v_pc)).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_mv1).unwrap()["result"]["isError"], true);
+
+        let mcp_v_sp = serde_json::json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": { "name": "revcraft_create_fabrication_spool", "arguments": {
+                "spool_code": "SP-DENY", "name": "Denied", "discipline": "piping", "status": "detailing",
+                "material_grade": "A53", "member_element_ids": [target_id], "shop_weld_count": 1, "field_weld_count": 0, "unit_weight_kg_per_m": 10.0
+            } }
+        })
+        .to_string();
+        let (_, _, b_mv2) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&mcp_v_sp)).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_mv2).unwrap()["result"]["isError"], true);
+
+        let mcp_a_pc = serde_json::json!({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": { "name": "revcraft_register_point_cloud", "arguments": {
+                "name": "Roof LiDAR Scan", "format": "las14", "source_path": "scans/roof.las",
+                "voxel_size_m": 0.5, "samples": [{ "position_m": [ox, oy, oz + 0.001], "intensity": 50000, "classification": 6 }]
+            } }
+        })
+        .to_string();
+        let (_, _, b_ma1) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.admin_tok), Some(&mcp_a_pc)).await;
+        let ma1: serde_json::Value = serde_json::from_slice(&b_ma1).unwrap();
+        assert_eq!(ma1["result"]["isError"], false, "MCP register_point_cloud failed: {ma1}");
+
+        let mcp_a_sp = serde_json::json!({
+            "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+            "params": { "name": "revcraft_create_fabrication_spool", "arguments": {
+                "spool_code": "SP-MEP-02", "name": "Chilled Water Riser", "discipline": "piping", "status": "in_shop",
+                "material_grade": "ASTM A53 Gr B", "member_element_ids": [target_id],
+                "shop_weld_count": 4, "field_weld_count": 1, "unit_weight_kg_per_m": 18.5
+            } }
+        })
+        .to_string();
+        let (_, _, b_ma2) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.admin_tok), Some(&mcp_a_sp)).await;
+        let ma2: serde_json::Value = serde_json::from_slice(&b_ma2).unwrap();
+        assert_eq!(ma2["result"]["isError"], false, "MCP create_fabrication_spool failed: {ma2}");
+        assert_eq!(ma2["result"]["structuredContent"]["spool_count"], base_spools + 2);
+
+        // MCP unknown-key rejection (top-level across #49-#52 AND nested inside samples[0])
+        for (idx, (tool, args)) in [
+            (
+                "revcraft_register_point_cloud",
+                serde_json::json!({
+                    "name": "Bad Key", "format": "e57", "source_path": "scans/k.e57", "voxel_size_m": 0.25,
+                    "samples": [{ "position_m": [0.0, 0.0, 0.0] }], "bogus": 1
+                }),
+            ),
+            (
+                "revcraft_register_point_cloud",
+                serde_json::json!({
+                    "name": "Bad Nested Key", "format": "e57", "source_path": "scans/k2.e57", "voxel_size_m": 0.25,
+                    "samples": [{ "position_m": [0.0, 0.0, 0.0], "extra": true }]
+                }),
+            ),
+            (
+                "revcraft_create_fabrication_spool",
+                serde_json::json!({
+                    "spool_code": "SP-UNK", "name": "Bad Key", "discipline": "piping", "material_grade": "A53",
+                    "member_element_ids": [target_id], "unit_weight_kg_per_m": 10.0, "bogus": 1
+                }),
+            ),
+            ("revcraft_list_fabrication_cut_lists", serde_json::json!({ "bogus": 1 })),
+            ("revcraft_evaluate_renovation_delta", serde_json::json!({ "bogus": 1 })),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let body = serde_json::json!({
+                "jsonrpc": "2.0", "id": 100 + idx, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (_, _, resp_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.admin_tok), Some(&body)).await;
+            let resp_j: serde_json::Value = serde_json::from_slice(&resp_b).unwrap();
+            assert_eq!(resp_j["result"]["isError"], true, "expected unknown-key rejection for {tool} case {idx}: {resp_j}");
+        }
+
+        // 11. Workset lease conflicts (409): Architecture blocks point clouds & coord views; Structure blocks steel spools; MEP blocks piping spools
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", unix_now_s(), 300).unwrap();
+        let (st_blk1, _, _) = http_call(s.addr, Method::POST, "/api/studio/scan/point-clouds", Some(&s.admin_tok), Some(&scan_body)).await;
+        assert_eq!(st_blk1, StatusCode::CONFLICT);
+        let (st_blk2, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/coordination/views", Some(&s.admin_tok), Some(&coord_body)).await;
+        assert_eq!(st_blk2, StatusCode::CONFLICT);
+
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Structure", unix_now_s(), 300).unwrap();
+        let steel_blk = serde_json::json!({
+            "spool_code": "SP-STR-BLK", "name": "Blocked Steel", "discipline": "structural_steel",
+            "status": "detailing", "material_grade": "A992", "member_element_ids": [target_id],
+            "shop_weld_count": 1, "field_weld_count": 0, "unit_weight_kg_per_m": 30.0
+        })
+        .to_string();
+        let (st_blk3, _, _) = http_call(s.addr, Method::POST, "/api/studio/fabrication/spools", Some(&s.admin_tok), Some(&steel_blk)).await;
+        assert_eq!(st_blk3, StatusCode::CONFLICT);
+
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "MEP", unix_now_s(), 300).unwrap();
+        let mep_blk = serde_json::json!({
+            "spool_code": "SP-MEP-BLK", "name": "Blocked Piping", "discipline": "piping",
+            "status": "detailing", "material_grade": "A53", "member_element_ids": [target_id],
+            "shop_weld_count": 1, "field_weld_count": 0, "unit_weight_kg_per_m": 15.0
+        })
+        .to_string();
+        let (st_blk4, _, _) = http_call(s.addr, Method::POST, "/api/studio/fabrication/spools", Some(&s.admin_tok), Some(&mep_blk)).await;
+        assert_eq!(st_blk4, StatusCode::CONFLICT);
     }
 }

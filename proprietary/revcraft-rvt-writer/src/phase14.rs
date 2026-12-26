@@ -1068,6 +1068,94 @@ impl RvtWriter {
             property_set_count += 1;
         }
 
+        // Emit Phase 15 / Studio Phase 23 Fabrication Spools as IFCGROUP + IFCRELASSIGNSTOGROUP
+        // (avoids violating IFC4 WR31 single spatial containment on already-contained physical elements)
+        // plus Pset_RevCraftFabricationSpool via IFCRELDEFINESBYPROPERTIES.
+        for sp in &self.fabrication_spools {
+            let gid = alloc();
+            lines.push(format!(
+                "#{gid}=IFCGROUP('{}',$,'{}','{}','FabricationSpool');",
+                deterministic_ifc_guid(doc_guid, "SPOOL", sp.id),
+                escape_step_str(&sp.spool_code),
+                escape_step_str(&sp.name)
+            ));
+            let mut seen_mem_ids = std::collections::BTreeSet::new();
+            let mem_refs: Vec<String> = sp
+                .member_element_ids
+                .iter()
+                .filter(|id| seen_mem_ids.insert(**id))
+                .filter_map(|id| elem_id_to_step.get(id).map(|s| format!("#{s}")))
+                .collect();
+            if !mem_refs.is_empty() {
+                let rel_g = alloc();
+                lines.push(format!(
+                    "#{rel_g}=IFCRELASSIGNSTOGROUP('{}',$,'FabricationSpoolMembers',$,({}),$,#{gid});",
+                    deterministic_ifc_guid(doc_guid, "REL_SP", sp.id),
+                    mem_refs.join(",")
+                ));
+            }
+            let p_code = alloc();
+            lines.push(format!("#{p_code}=IFCPROPERTYSINGLEVALUE('SpoolCode',$,IFCLABEL('{}'),$);", escape_step_str(&sp.spool_code)));
+            let p_disc = alloc();
+            lines.push(format!("#{p_disc}=IFCPROPERTYSINGLEVALUE('Discipline',$,IFCLABEL('{:?}'),$);", sp.discipline));
+            let p_stat = alloc();
+            lines.push(format!("#{p_stat}=IFCPROPERTYSINGLEVALUE('Status',$,IFCLABEL('{:?}'),$);", sp.status));
+            let p_grade = alloc();
+            lines.push(format!(
+                "#{p_grade}=IFCPROPERTYSINGLEVALUE('MaterialGrade',$,IFCLABEL('{}'),$);",
+                escape_step_str(&sp.material_grade)
+            ));
+            let p_sw = alloc();
+            lines.push(format!("#{p_sw}=IFCPROPERTYSINGLEVALUE('ShopWeldCount',$,IFCINTEGER({}),$);", sp.shop_weld_count));
+            let p_fw = alloc();
+            lines.push(format!("#{p_fw}=IFCPROPERTYSINGLEVALUE('FieldWeldCount',$,IFCINTEGER({}),$);", sp.field_weld_count));
+            let p_wt = alloc();
+            let safe_wt = if sp.unit_weight_kg_per_m.is_finite() { sp.unit_weight_kg_per_m } else { 0.0 };
+            lines.push(format!("#{p_wt}=IFCPROPERTYSINGLEVALUE('UnitWeightKgPerM',$,IFCREAL({safe_wt:.4}),$);"));
+            let pset = alloc();
+            lines.push(format!(
+                "#{pset}=IFCPROPERTYSET('{}',$,'Pset_RevCraftFabricationSpool',$,(#{p_code},#{p_disc},#{p_stat},#{p_grade},#{p_sw},#{p_fw},#{p_wt}));",
+                deterministic_ifc_guid(doc_guid, "PSET_SP", sp.id)
+            ));
+            let rel_p = alloc();
+            lines.push(format!(
+                "#{rel_p}=IFCRELDEFINESBYPROPERTIES('{}',$,$,$,(#{gid}),#{pset});",
+                deterministic_ifc_guid(doc_guid, "REL_PSET_SP", sp.id)
+            ));
+            property_set_count += 1;
+        }
+
+        // Emit Phase 15 / Studio Phase 23 Scan-to-BIM Point Clouds as IFCGROUP + Pset_RevCraftPointCloud
+        for pc in &self.point_clouds {
+            let gid = alloc();
+            lines.push(format!(
+                "#{gid}=IFCGROUP('{}',$,'{}','{}','PointCloudScan');",
+                deterministic_ifc_guid(doc_guid, "PCSCAN", pc.id),
+                escape_step_str(&pc.name),
+                escape_step_str(&pc.source_path)
+            ));
+            let p_fmt = alloc();
+            lines.push(format!("#{p_fmt}=IFCPROPERTYSINGLEVALUE('Format',$,IFCLABEL('{:?}'),$);", pc.format));
+            let p_src = alloc();
+            lines.push(format!("#{p_src}=IFCPROPERTYSINGLEVALUE('SourcePath',$,IFCLABEL('{}'),$);", escape_step_str(&pc.source_path)));
+            let p_vox = alloc();
+            let safe_vox = if pc.voxel_size_m.is_finite() { pc.voxel_size_m } else { 0.0 };
+            lines.push(format!("#{p_vox}=IFCPROPERTYSINGLEVALUE('VoxelSizeM',$,IFCREAL({safe_vox:.4}),$);"));
+            let p_cnt = alloc();
+            lines.push(format!("#{p_cnt}=IFCPROPERTYSINGLEVALUE('SampleCount',$,IFCINTEGER({}),$);", pc.samples.len()));
+            let pset = alloc();
+            lines.push(format!(
+                "#{pset}=IFCPROPERTYSET('{}',$,'Pset_RevCraftPointCloud',$,(#{p_fmt},#{p_src},#{p_vox},#{p_cnt}));",
+                deterministic_ifc_guid(doc_guid, "PSET_PC", pc.id)
+            ));
+            let rel_p = alloc();
+            lines.push(format!(
+                "#{rel_p}=IFCRELDEFINESBYPROPERTIES('{}',$,$,$,(#{gid}),#{pset});",
+                deterministic_ifc_guid(doc_guid, "REL_PSET_PC", pc.id)
+            ));
+            property_set_count += 1;
+        }
+
         // Emit native IFC4 4D Construction Schedule (IFCWORKSCHEDULE, IFCTASK, IFCRELSEQUENCE, IFCRELASSIGNSTOPROCESS)
         if !self.schedule_tasks_4d.is_empty() {
             let ws_step = alloc();
