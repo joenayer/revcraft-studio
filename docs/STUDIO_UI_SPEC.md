@@ -2,7 +2,7 @@
 
 **Repository:** `joenayer/revcraft-studio` (Private & Proprietary)  
 **Crate:** `proprietary/revcraft-studio-ui`  
-**Status:** Phases 1–28 Completed & Verified on `main` (`4e734918a`, GHA Run #20); Phase 29 Implemented & Verified (Structural Analytical Model & Load Equilibrium, Electrical Panel Schedules & NEC 80% Continuous-Load Circuit Checks, Parametric Family Formulas & Constraints DAG Evaluator, Detail Components & Custom Title Blocks + Live Drawing List, 76 MCP tools)
+**Status:** Phases 1–29 Completed & Verified on `main` (`dcea12947`, GHA Run #21); Phase 30 Implemented & Verified (Revit Scope Boxes & 3D OBB Datum Cropping, GUID-Backed Shared Parameters & Project Information, Linked Models & Copy/Monitor Level Drift Alerts, and IBC 2024 / ADA 2010 Building Code + SARIF Audit, 80 MCP tools)
 
 ## 1. Architecture & Isolation
 - Lives strictly under `proprietary/revcraft-studio-ui/` (`0` diff and `0` untracked files on `crates/core`, `crates/rvt`, `crates/cowork`, root `Cargo.toml`; `0` Autodesk binary assets; `#![forbid(unsafe_code)]` in `src/lib.rs`, `src/bin/revcraft_studio_ui.rs`, `src/bin/revcraft_studio_desktop.rs`, and `src/bin/revcraft_studio_mcp.rs`).

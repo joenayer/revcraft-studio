@@ -356,6 +356,11 @@ pub(crate) struct StudioCatalog {
     pub(crate) design_option_sets: BTreeMap<u32, StudioDesignOptionSetRecord>,
     pub(crate) design_options: BTreeMap<u32, StudioDesignOptionRecord>,
     pub(crate) revisions: BTreeMap<u32, StudioRevisionRecord>,
+    pub(crate) scope_boxes: BTreeMap<u32, crate::phase30::ScopeBoxSpec>,
+    pub(crate) shared_parameter_defs: BTreeMap<u32, crate::phase30::SharedParameterDef>,
+    pub(crate) shared_parameter_values: BTreeMap<(u32, u32), String>,
+    pub(crate) project_info: crate::phase30::ProjectInfoSpec,
+    pub(crate) linked_models: BTreeMap<u32, crate::phase30::LinkedModelSpec>,
     pub(crate) next_family_id: u32,
 }
 
@@ -578,6 +583,11 @@ pub(crate) fn seed_default_catalog(writer: &mut RvtWriter) -> StudioCatalog {
         design_option_sets: BTreeMap::new(),
         design_options: BTreeMap::new(),
         revisions: BTreeMap::new(),
+        scope_boxes: BTreeMap::new(),
+        shared_parameter_defs: BTreeMap::new(),
+        shared_parameter_values: BTreeMap::new(),
+        project_info: crate::phase30::ProjectInfoSpec::default(),
+        linked_models: BTreeMap::new(),
         next_family_id: 700,
     };
     type SeedFamilyRow<'a> = (u32, &'a str, CategoryId, [f64; 3], f64, &'a str, &'a [(&'a str, &'a str)]);

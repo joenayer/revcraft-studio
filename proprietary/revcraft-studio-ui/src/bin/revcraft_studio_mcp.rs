@@ -5,7 +5,7 @@
 //! - `revcraft-studio-mcp serve-stdio [--data-dir <dir>] [--open-file <path.ifc|.rvt>] [--actor <name>] [--read-only]`
 //!   Runs an MCP `2025-03-26` JSON-RPC 2.0 server over stdin/stdout (logs strictly to stderr).
 //! - `revcraft-studio-mcp cli tools`
-//!   Lists all 76 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
+//!   Lists all 80 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
 //! - `revcraft-studio-mcp cli call <tool_name> [--json <args>] [--data-dir <dir>] [--open-file <path>] [--actor <name>] [--read-only]`
 //!   Executes a single BIM MCP tool directly from the shell and prints structured JSON to stdout.
 
@@ -441,19 +441,30 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_family_formulas\",\"arguments\":{\"action\":\"evaluate\",\"base_values\":{\"Width\":2.0}}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_family_formulas\",\"arguments\":{\"action\":\"create\",\"kind\":\"formula\",\"parameter_name\":\"Blocked\",\"expression\":\"Width + 1\"}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_sheet_details\",\"arguments\":{\"action\":\"list\"}}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_sheet_details\",\"arguments\":{\"action\":\"create\",\"kind\":\"detail_component\",\"view_id\":6001,\"family_name\":\"Blocked\",\"type_name\":\"Std\",\"origin_m\":[0,0],\"width_m\":1,\"height_m\":1}}}\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_sheet_details\",\"arguments\":{\"action\":\"create\",\"kind\":\"detail_component\",\"view_id\":6001,\"family_name\":\"Blocked\",\"type_name\":\"Std\",\"origin_m\":[0,0],\"width_m\":1,\"height_m\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":16,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_scope_boxes\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_scope_boxes\",\"arguments\":{\"action\":\"create\",\"name\":\"Blocked\",\"min_m\":[0,0,0],\"max_m\":[5,5,5]}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":18,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_shared_parameters\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":19,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_shared_parameters\",\"arguments\":{\"action\":\"create\",\"kind\":\"project_info\",\"project_number\":\"RO\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_linked_models\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_linked_models\",\"arguments\":{\"action\":\"create\",\"name\":\"Blocked\",\"source_path\":\"a.rvt\",\"format\":\"rvt\",\"discipline\":\"structure\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_audit_building_code\",\"arguments\":{\"strict_metric_815mm\":true,\"include_sarif\":true}}}\n"
         );
         let mut reader = BufReader::new(input.as_bytes());
         let mut out = Vec::new();
         run_stdio_loop(&state, "mcp-test", true, &mut reader, &mut out).await.unwrap();
 
         let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        // Notification produces no output line, so 16 responses (init, -32700 parse err, tools/list, 2x read-only err, Phase 28 list OK + 2x read-only err, Phase 29 4x read-only OK + 4x read-only err).
-        assert_eq!(lines.len(), 16);
+        // Notification produces no output line, so 23 responses (16 prior + 4 Phase 30 read-only OK + 3 Phase 30 read-only blocked).
+        assert_eq!(lines.len(), 23);
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 76);
+        assert_eq!(tools.len(), 80);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_scope_boxes"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_shared_parameters"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_linked_models"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_audit_building_code"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_analytical_model"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_electrical_circuits"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_family_formulas"));
@@ -519,11 +530,11 @@ mod tests {
         assert_eq!(lines[6]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
         assert_eq!(lines[7]["result"]["isError"], true);
         assert_eq!(lines[7]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
-        // Phase 29 read-only subactions (list/evaluate) allowed; create subactions blocked with READ_ONLY_BLOCKED
-        for ro_ok_idx in [8, 10, 12, 14] {
+        // Phase 29 & 30 read-only subactions (list/evaluate/audit) allowed; create subactions blocked with READ_ONLY_BLOCKED
+        for ro_ok_idx in [8, 10, 12, 14, 16, 18, 20, 22] {
             assert_eq!(lines[ro_ok_idx]["result"]["isError"], false, "expected read-only OK at line {ro_ok_idx}");
         }
-        for ro_blk_idx in [9, 11, 13, 15] {
+        for ro_blk_idx in [9, 11, 13, 15, 17, 19, 21] {
             assert_eq!(lines[ro_blk_idx]["result"]["isError"], true, "expected read-only blocked at line {ro_blk_idx}");
             assert_eq!(lines[ro_blk_idx]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
         }

@@ -1736,6 +1736,108 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_scope_boxes",
+            description: "List or create Revit-style 3D Scope Boxes (OST_VolumeOfInterest) with yaw rotation, view/datum assignment, and live OBB/AABB element containment audit (Viewer+ list, Editor+ create).",
+            min_role: Role::Viewer,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create"] },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "min_m": { "type": "array", "items": { "type": "number", "minimum": -MAX_COORD_M, "maximum": MAX_COORD_M }, "minItems": 3, "maxItems": 3 },
+                    "max_m": { "type": "array", "items": { "type": "number", "minimum": -MAX_COORD_M, "maximum": MAX_COORD_M }, "minItems": 3, "maxItems": 3 },
+                    "yaw_deg": { "type": "number", "minimum": -MAX_YAW_DEG, "maximum": MAX_YAW_DEG },
+                    "assigned_view_ids": { "type": "array", "maxItems": 256, "items": { "type": "integer", "minimum": 1 } },
+                    "assigned_datum_ids": { "type": "array", "maxItems": 256, "items": { "type": "integer", "minimum": 1 } }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_shared_parameters",
+            description: "List or author GUID-backed Revit Shared Parameter definitions, type-checked element parameter values, and Project Information metadata (Viewer+ list, Editor+ create).",
+            min_role: Role::Viewer,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create"] },
+                    "kind": { "type": "string", "enum": ["definition", "value", "project_info"] },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "group_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "data_type": { "type": "string", "enum": ["text", "length", "area", "volume", "number", "integer", "yes_no"] },
+                    "binding": { "type": "string", "enum": ["instance", "type"] },
+                    "categories": { "type": "array", "minItems": 1, "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 64 } },
+                    "guid": { "type": "string", "minLength": 36, "maxLength": 36 },
+                    "user_modifiable": { "type": "boolean" },
+                    "parameter_id": { "type": "integer", "minimum": 1 },
+                    "element_id": { "type": "integer", "minimum": 1 },
+                    "value": { "type": "string", "minLength": 1, "maxLength": 512 },
+                    "organization_name": { "type": "string", "maxLength": 128 },
+                    "building_name": { "type": "string", "maxLength": 128 },
+                    "project_number": { "type": "string", "maxLength": 64 },
+                    "client_name": { "type": "string", "maxLength": 128 },
+                    "project_status": { "type": "string", "maxLength": 64 },
+                    "issue_date": { "type": "string", "maxLength": 64 },
+                    "project_address": { "type": "string", "maxLength": 256 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_linked_models",
+            description: "List or register Revit Linked Models (.rvt/.ifc/.dwg) with safe relative paths, positioning/reference type, and live Copy/Monitor level elevation drift alerts (Viewer+ list, Editor+ create).",
+            min_role: Role::Viewer,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create"] },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "source_path": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "format": { "type": "string", "enum": ["rvt", "ifc", "dwg"] },
+                    "discipline": { "type": "string", "enum": ["architecture", "structure", "mep", "site", "coordination"] },
+                    "positioning": { "type": "string", "enum": ["origin_to_origin", "shared_coordinates", "center_to_center"] },
+                    "reference_type": { "type": "string", "enum": ["overlay", "attachment"] },
+                    "loaded": { "type": "boolean" },
+                    "offset_m": { "type": "array", "items": { "type": "number", "minimum": -MAX_COORD_M, "maximum": MAX_COORD_M }, "minItems": 3, "maxItems": 3 },
+                    "rotation_deg": { "type": "number", "minimum": -MAX_YAW_DEG, "maximum": MAX_YAW_DEG },
+                    "monitored_levels": {
+                        "type": "array",
+                        "maxItems": 128,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["level_name", "elevation_m"],
+                            "properties": {
+                                "level_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                                "elevation_m": { "type": "number", "minimum": -MAX_COORD_M, "maximum": MAX_COORD_M }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_building_code",
+            description: "Run deterministic IBC 2024 & ADA 2010 building code and egress compliance checks on the live Studio model with optional SARIF 2.1.0 output (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "strict_metric_815mm": { "type": "boolean", "default": false },
+                    "include_sarif": { "type": "boolean", "default": false }
+                }
+            }),
+        },
     ]
 }
 
@@ -2076,6 +2178,9 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             | "revcraft_manage_analytical_model"
             | "revcraft_manage_electrical_circuits"
             | "revcraft_manage_sheet_details"
+            | "revcraft_manage_scope_boxes"
+            | "revcraft_manage_shared_parameters"
+            | "revcraft_manage_linked_models"
     ) && subaction == Some("list"))
         || (tool_name == "revcraft_manage_family_formulas" && matches!(subaction, Some("list") | Some("evaluate")));
 
@@ -5432,6 +5537,191 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                     suggestion: "Pass action='list' or action='create'.".to_string(),
                 }),
             }
+        })(),
+
+        "revcraft_manage_scope_boxes" => (|| {
+            let action = req_str(tool_name, &args_obj, "action", "Pass action='list' or action='create'.")?.trim().to_ascii_lowercase();
+            match action.as_str() {
+                "list" => {
+                    reject_unknown_keys(tool_name, &args_obj, &["action"])?;
+                    let summary = crate::phase30::get_studio_scope_boxes_inner(state)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let count = summary.total_scope_boxes;
+                    let structured = serde_json::to_value(&summary).map_err(|e| {
+                        map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize scope boxes: {e}"))
+                    })?;
+                    Ok((structured, format!("Listed {count} scope box(es)."), None))
+                }
+                "create" => {
+                    if !role_satisfies(role, Role::Editor) {
+                        return Err(McpToolError {
+                            code: "FORBIDDEN_ROLE",
+                            tool: tool_name.to_string(),
+                            field: Some("action".to_string()),
+                            message: format!("role {role:?} is insufficient to create scope boxes (requires Editor)"),
+                            suggestion: "Use an Editor or Admin token for scope box creation.".to_string(),
+                        });
+                    }
+                    let mut payload = args_obj.clone();
+                    payload.remove("action");
+                    let req: crate::phase30::CreateScopeBoxRequest =
+                        serde_json::from_value(Value::Object(payload)).map_err(|e| McpToolError {
+                            code: "INVALID_PARAMS",
+                            tool: tool_name.to_string(),
+                            field: None,
+                            message: format!("invalid scope box arguments: {e}"),
+                            suggestion: "Pass name, min_m, max_m, and optional yaw_deg/assigned_view_ids/assigned_datum_ids.".to_string(),
+                        })?;
+                    let resp = crate::phase30::create_studio_scope_box_inner(state, actor, req)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let id = resp.created_id;
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize scope box: {e}"))
+                    })?;
+                    Ok((structured, format!("Created scope box (id={id})."), Some(id)))
+                }
+                other => Err(McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: Some("action".to_string()),
+                    message: format!("unsupported action '{other}' (expected 'list' or 'create')"),
+                    suggestion: "Pass action='list' or action='create'.".to_string(),
+                }),
+            }
+        })(),
+
+        "revcraft_manage_shared_parameters" => (|| {
+            let action = req_str(tool_name, &args_obj, "action", "Pass action='list' or action='create'.")?.trim().to_ascii_lowercase();
+            match action.as_str() {
+                "list" => {
+                    reject_unknown_keys(tool_name, &args_obj, &["action"])?;
+                    let summary = crate::phase30::get_studio_shared_parameters_inner(state)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let count = summary.definition_count;
+                    let structured = serde_json::to_value(&summary).map_err(|e| {
+                        map_http_err_to_mcp(
+                            tool_name,
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("failed to serialize shared parameters: {e}"),
+                        )
+                    })?;
+                    Ok((structured, format!("Listed {count} shared parameter definition(s)."), None))
+                }
+                "create" => {
+                    if !role_satisfies(role, Role::Editor) {
+                        return Err(McpToolError {
+                            code: "FORBIDDEN_ROLE",
+                            tool: tool_name.to_string(),
+                            field: Some("action".to_string()),
+                            message: format!("role {role:?} is insufficient to mutate shared parameters (requires Editor)"),
+                            suggestion: "Use an Editor or Admin token for shared parameter mutations.".to_string(),
+                        });
+                    }
+                    let mut payload = args_obj.clone();
+                    payload.remove("action");
+                    let req: crate::phase30::CreateSharedParameterRequest =
+                        serde_json::from_value(Value::Object(payload)).map_err(|e| McpToolError {
+                            code: "INVALID_PARAMS",
+                            tool: tool_name.to_string(),
+                            field: None,
+                            message: format!("invalid shared parameter arguments: {e}"),
+                            suggestion: "Pass kind ('definition'|'value'|'project_info') with its required fields.".to_string(),
+                        })?;
+                    let resp = crate::phase30::create_studio_shared_parameter_inner(state, actor, req)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let id = resp.created_id;
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(
+                            tool_name,
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("failed to serialize shared parameter response: {e}"),
+                        )
+                    })?;
+                    Ok((structured, format!("Updated shared parameters ({}).", resp.kind), (id > 0).then_some(id)))
+                }
+                other => Err(McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: Some("action".to_string()),
+                    message: format!("unsupported action '{other}' (expected 'list' or 'create')"),
+                    suggestion: "Pass action='list' or action='create'.".to_string(),
+                }),
+            }
+        })(),
+
+        "revcraft_manage_linked_models" => (|| {
+            let action = req_str(tool_name, &args_obj, "action", "Pass action='list' or action='create'.")?.trim().to_ascii_lowercase();
+            match action.as_str() {
+                "list" => {
+                    reject_unknown_keys(tool_name, &args_obj, &["action"])?;
+                    let summary = crate::phase30::get_studio_linked_models_inner(state)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let count = summary.link_count;
+                    let structured = serde_json::to_value(&summary).map_err(|e| {
+                        map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize linked models: {e}"))
+                    })?;
+                    Ok((structured, format!("Listed {count} linked model(s)."), None))
+                }
+                "create" => {
+                    if !role_satisfies(role, Role::Editor) {
+                        return Err(McpToolError {
+                            code: "FORBIDDEN_ROLE",
+                            tool: tool_name.to_string(),
+                            field: Some("action".to_string()),
+                            message: format!("role {role:?} is insufficient to create linked models (requires Editor)"),
+                            suggestion: "Use an Editor or Admin token for linked model creation.".to_string(),
+                        });
+                    }
+                    let mut payload = args_obj.clone();
+                    payload.remove("action");
+                    let req: crate::phase30::CreateLinkedModelRequest =
+                        serde_json::from_value(Value::Object(payload)).map_err(|e| McpToolError {
+                            code: "INVALID_PARAMS",
+                            tool: tool_name.to_string(),
+                            field: None,
+                            message: format!("invalid linked model arguments: {e}"),
+                            suggestion: "Pass name, source_path, format ('rvt'|'ifc'|'dwg'), and discipline.".to_string(),
+                        })?;
+                    let resp = crate::phase30::create_studio_linked_model_inner(state, actor, req)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let id = resp.created_id;
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize linked model: {e}"))
+                    })?;
+                    Ok((structured, format!("Created linked model (id={id})."), Some(id)))
+                }
+                other => Err(McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: Some("action".to_string()),
+                    message: format!("unsupported action '{other}' (expected 'list' or 'create')"),
+                    suggestion: "Pass action='list' or action='create'.".to_string(),
+                }),
+            }
+        })(),
+
+        "revcraft_audit_building_code" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &["strict_metric_815mm", "include_sarif"])?;
+            let req: crate::phase30::CodeComplianceAuditRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid building code audit arguments: {e}"),
+                    suggestion: "Pass optional booleans strict_metric_815mm and include_sarif.".to_string(),
+                })?;
+            let resp = crate::phase30::run_studio_code_compliance_inner(state, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let passed = resp.report.passed_count;
+            let failed = resp.report.failed_errors;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize code compliance report: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Building code audit complete: {passed} passed, {failed} error(s)."), None))
         })(),
 
         _ => Err(McpToolError {

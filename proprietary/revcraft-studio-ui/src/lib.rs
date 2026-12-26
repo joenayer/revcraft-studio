@@ -59,6 +59,7 @@ mod phase26;
 mod phase27;
 mod phase28;
 mod phase29;
+mod phase30;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -462,6 +463,25 @@ pub(crate) enum StudioCommand {
     TitleBlockCreated {
         spec: revcraft_rvt_writer::TitleBlockSpec,
     },
+    ScopeBoxCreated {
+        spec: phase30::ScopeBoxSpec,
+    },
+    SharedParameterDefCreated {
+        def: phase30::SharedParameterDef,
+    },
+    SharedParameterValueSet {
+        parameter_id: u32,
+        element_id: u32,
+        previous: Option<String>,
+        new_value: String,
+    },
+    ProjectInfoUpdated {
+        before: phase30::ProjectInfoSpec,
+        after: phase30::ProjectInfoSpec,
+    },
+    LinkedModelCreated {
+        spec: phase30::LinkedModelSpec,
+    },
 }
 
 impl StudioCommand {
@@ -557,7 +577,12 @@ impl StudioCommand {
             | Self::FamilyFormulaCreated { .. }
             | Self::FamilyConstraintCreated { .. }
             | Self::DetailComponentCreated { .. }
-            | Self::TitleBlockCreated { .. } => {
+            | Self::TitleBlockCreated { .. }
+            | Self::ScopeBoxCreated { .. }
+            | Self::SharedParameterDefCreated { .. }
+            | Self::SharedParameterValueSet { .. }
+            | Self::ProjectInfoUpdated { .. }
+            | Self::LinkedModelCreated { .. } => {
                 out.insert("Architecture");
             }
             Self::BulkParameterEdited { items } => {
@@ -1142,6 +1167,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         )
         .route("/api/studio/families/formulas/evaluate", post(phase29::evaluate_studio_family_formulas))
         .route("/api/studio/documentation/sheet-details", get(phase29::get_studio_sheet_details).post(phase29::create_studio_sheet_detail))
+        .route("/api/studio/scope-boxes", get(phase30::get_studio_scope_boxes).post(phase30::create_studio_scope_box))
+        .route("/api/studio/shared-parameters", get(phase30::get_studio_shared_parameters).post(phase30::create_studio_shared_parameter))
+        .route("/api/studio/linked-models", get(phase30::get_studio_linked_models).post(phase30::create_studio_linked_model))
+        .route("/api/studio/code-compliance", get(phase30::get_studio_code_compliance).post(phase30::post_studio_code_compliance))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -2266,6 +2295,30 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             w.title_blocks.retain(|t| t.id != spec.id);
             spec.id
         }
+        StudioCommand::ScopeBoxCreated { spec } => {
+            cat.scope_boxes.remove(&spec.id);
+            spec.id
+        }
+        StudioCommand::SharedParameterDefCreated { def } => {
+            cat.shared_parameter_defs.remove(&def.id);
+            def.id
+        }
+        StudioCommand::SharedParameterValueSet { parameter_id, element_id, previous, .. } => {
+            if let Some(prev) = previous {
+                cat.shared_parameter_values.insert((*parameter_id, *element_id), prev.clone());
+            } else {
+                cat.shared_parameter_values.remove(&(*parameter_id, *element_id));
+            }
+            *element_id
+        }
+        StudioCommand::ProjectInfoUpdated { before, .. } => {
+            cat.project_info = before.clone();
+            0
+        }
+        StudioCommand::LinkedModelCreated { spec } => {
+            cat.linked_models.remove(&spec.id);
+            spec.id
+        }
     }
 }
 
@@ -2786,6 +2839,26 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
         StudioCommand::TitleBlockCreated { spec } => {
             w.title_blocks.retain(|t| t.id != spec.id);
             w.title_blocks.push(spec.clone());
+            spec.id
+        }
+        StudioCommand::ScopeBoxCreated { spec } => {
+            cat.scope_boxes.insert(spec.id, spec.clone());
+            spec.id
+        }
+        StudioCommand::SharedParameterDefCreated { def } => {
+            cat.shared_parameter_defs.insert(def.id, def.clone());
+            def.id
+        }
+        StudioCommand::SharedParameterValueSet { parameter_id, element_id, new_value, .. } => {
+            cat.shared_parameter_values.insert((*parameter_id, *element_id), new_value.clone());
+            *element_id
+        }
+        StudioCommand::ProjectInfoUpdated { after, .. } => {
+            cat.project_info = after.clone();
+            0
+        }
+        StudioCommand::LinkedModelCreated { spec } => {
+            cat.linked_models.insert(spec.id, spec.clone());
             spec.id
         }
     }
@@ -6821,7 +6894,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 76);
+        assert_eq!(tools.len(), 80);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13033,7 +13106,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 76);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 80);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14119,6 +14192,373 @@ mod tests {
         ] {
             let (st_lk, _, _) = http_call(s.addr, Method::POST, path, Some(&s.admin_tok), Some(&body)).await;
             assert_eq!(st_lk, StatusCode::CONFLICT, "expected 409 workset lock conflict on {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase30_scope_boxes_shared_params_links_code_audit_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 1. Scope Boxes: create valid scope box enclosing a newly created wall, evaluate OBB containment
+        let w_body = serde_json::json!({
+            "category": "Wall",
+            "x_m": 1.0,
+            "y_m": 1.0,
+            "z_m": 0.0,
+            "length_x_m": 4.0,
+            "width_y_m": 0.3,
+            "height_z_m": 3.0
+        })
+        .to_string();
+        let (st_w, _, b_w) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.admin_tok), Some(&w_body)).await;
+        assert_eq!(st_w, StatusCode::CREATED, "wall create: {}", String::from_utf8_lossy(&b_w));
+        let w_val: serde_json::Value = serde_json::from_slice(&b_w).unwrap();
+        let wall_id = w_val["id"].as_u64().unwrap() as u32;
+
+        let sb_body = serde_json::json!({
+            "name": "Core Tower Scope Box",
+            "min_m": [0.0, 0.0, -0.5],
+            "max_m": [6.0, 4.0, 4.0],
+            "yaw_deg": 0.0
+        })
+        .to_string();
+        let (st_sb, _, b_sb) = http_call(s.addr, Method::POST, "/api/studio/scope-boxes", Some(&s.admin_tok), Some(&sb_body)).await;
+        assert_eq!(st_sb, StatusCode::CREATED, "scope box create: {}", String::from_utf8_lossy(&b_sb));
+        let sb_val: serde_json::Value = serde_json::from_slice(&b_sb).unwrap();
+        assert_eq!(sb_val["summary"]["total_scope_boxes"], 1);
+        let contained = sb_val["summary"]["scope_boxes"][0]["contained_element_ids"].as_array().unwrap();
+        assert!(contained.iter().any(|v| v.as_u64() == Some(wall_id as u64)), "expected wall {wall_id} inside scope box");
+
+        // Invalid scope box bounds (max <= min) -> 400
+        let bad_sb = serde_json::json!({
+            "name": "Inverted Box",
+            "min_m": [5.0, 5.0, 0.0],
+            "max_m": [1.0, 1.0, 3.0]
+        })
+        .to_string();
+        let (st_bad_sb, _, _) = http_call(s.addr, Method::POST, "/api/studio/scope-boxes", Some(&s.admin_tok), Some(&bad_sb)).await;
+        assert_eq!(st_bad_sb, StatusCode::BAD_REQUEST);
+
+        // 2. Shared Parameters & Project Information
+        let sp_def = serde_json::json!({
+            "kind": "definition",
+            "name": "STC_Acoustic_Rating",
+            "group_name": "Acoustics",
+            "data_type": "integer",
+            "binding": "instance",
+            "categories": ["Wall", "Door"]
+        })
+        .to_string();
+        let (st_spd, _, b_spd) = http_call(s.addr, Method::POST, "/api/studio/shared-parameters", Some(&s.admin_tok), Some(&sp_def)).await;
+        assert_eq!(st_spd, StatusCode::CREATED, "shared param def: {}", String::from_utf8_lossy(&b_spd));
+        let spd_val: serde_json::Value = serde_json::from_slice(&b_spd).unwrap();
+        let param_id = spd_val["created_id"].as_u64().unwrap() as u32;
+        assert_eq!(spd_val["summary"]["definition_count"], 1);
+
+        // Type mismatch (non-integer for integer param) -> 400
+        let bad_spv = serde_json::json!({
+            "kind": "value",
+            "parameter_id": param_id,
+            "element_id": wall_id,
+            "value": "not-an-int"
+        })
+        .to_string();
+        let (st_bad_spv, _, _) = http_call(s.addr, Method::POST, "/api/studio/shared-parameters", Some(&s.admin_tok), Some(&bad_spv)).await;
+        assert_eq!(st_bad_spv, StatusCode::BAD_REQUEST);
+
+        // Valid integer value
+        let sp_val_req = serde_json::json!({
+            "kind": "value",
+            "parameter_id": param_id,
+            "element_id": wall_id,
+            "value": "55"
+        })
+        .to_string();
+        let (st_spv, _, b_spv) =
+            http_call(s.addr, Method::POST, "/api/studio/shared-parameters", Some(&s.admin_tok), Some(&sp_val_req)).await;
+        assert_eq!(st_spv, StatusCode::CREATED, "shared param value: {}", String::from_utf8_lossy(&b_spv));
+        let spv_json: serde_json::Value = serde_json::from_slice(&b_spv).unwrap();
+        assert_eq!(spv_json["summary"]["value_count"], 1);
+
+        // Update Project Info
+        let pi_req = serde_json::json!({
+            "kind": "project_info",
+            "organization_name": "RevCraft Architects",
+            "building_name": "Tower A",
+            "project_number": "RC-2026-030",
+            "project_status": "CD 90%"
+        })
+        .to_string();
+        let (st_pi, _, b_pi) = http_call(s.addr, Method::POST, "/api/studio/shared-parameters", Some(&s.admin_tok), Some(&pi_req)).await;
+        assert_eq!(st_pi, StatusCode::CREATED, "project info: {}", String::from_utf8_lossy(&b_pi));
+        let pi_json: serde_json::Value = serde_json::from_slice(&b_pi).unwrap();
+        assert_eq!(pi_json["summary"]["project_info"]["project_number"], "RC-2026-030");
+
+        // 3. Linked Models & Copy/Monitor
+        // Path traversal must fail -> 400
+        let bad_link = serde_json::json!({
+            "name": "Evil Link",
+            "source_path": "../secret.rvt",
+            "format": "rvt",
+            "discipline": "structure"
+        })
+        .to_string();
+        let (st_bad_link, _, _) = http_call(s.addr, Method::POST, "/api/studio/linked-models", Some(&s.admin_tok), Some(&bad_link)).await;
+        assert_eq!(st_bad_link, StatusCode::BAD_REQUEST);
+
+        // Valid linked model with 1 aligned level (Level 1 @ 0.0m) + 1 drifted level (Level 2 @ 4.15m vs host 3.6m/3.0m)
+        let link_req = serde_json::json!({
+            "name": "STR_Core_Model",
+            "source_path": "links/str_core.rvt",
+            "format": "rvt",
+            "discipline": "structure",
+            "positioning": "shared_coordinates",
+            "reference_type": "overlay",
+            "loaded": true,
+            "monitored_levels": [
+                { "level_name": "Level 1", "elevation_m": 0.0 },
+                { "level_name": "Roof Penthouse", "elevation_m": 42.0 }
+            ]
+        })
+        .to_string();
+        let (st_lk, _, b_lk) = http_call(s.addr, Method::POST, "/api/studio/linked-models", Some(&s.admin_tok), Some(&link_req)).await;
+        assert_eq!(st_lk, StatusCode::CREATED, "linked model: {}", String::from_utf8_lossy(&b_lk));
+        let lk_json: serde_json::Value = serde_json::from_slice(&b_lk).unwrap();
+        assert_eq!(lk_json["summary"]["link_count"], 1);
+        assert_eq!(lk_json["summary"]["missing_level_count"], 1);
+
+        // 4. IBC 2024 / ADA 2010 Building Code Audit + SARIF
+        let code_req = serde_json::json!({
+            "strict_metric_815mm": true,
+            "include_sarif": true
+        })
+        .to_string();
+        let (st_code, _, b_code) =
+            http_call(s.addr, Method::POST, "/api/studio/code-compliance", Some(&s.viewer_tok), Some(&code_req)).await;
+        assert_eq!(st_code, StatusCode::OK, "code compliance: {}", String::from_utf8_lossy(&b_code));
+        let code_json: serde_json::Value = serde_json::from_slice(&b_code).unwrap();
+        assert_eq!(code_json["strict_metric_815mm"], true);
+        assert_eq!(code_json["sarif"]["version"], "2.1.0");
+
+        // 5. Undo/Redo roundtrip across all 5 Phase 30 StudioCommand variants
+        // Stack top-to-bottom: LinkedModelCreated, ProjectInfoUpdated, SharedParameterValueSet, SharedParameterDefCreated, ScopeBoxCreated
+        for _ in 0..5 {
+            let (st_u, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+            assert_eq!(st_u, StatusCode::OK);
+        }
+        let (_, _, b_sb_u) = http_call(s.addr, Method::GET, "/api/studio/scope-boxes", Some(&s.viewer_tok), None).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_sb_u).unwrap()["total_scope_boxes"], 0);
+        let (_, _, b_sp_u) = http_call(s.addr, Method::GET, "/api/studio/shared-parameters", Some(&s.viewer_tok), None).await;
+        let sp_u: serde_json::Value = serde_json::from_slice(&b_sp_u).unwrap();
+        assert_eq!(sp_u["definition_count"], 0);
+        assert_eq!(sp_u["value_count"], 0);
+        assert_eq!(sp_u["project_info"]["project_number"], "");
+        let (_, _, b_lm_u) = http_call(s.addr, Method::GET, "/api/studio/linked-models", Some(&s.viewer_tok), None).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_lm_u).unwrap()["link_count"], 0);
+
+        for _ in 0..5 {
+            let (st_r, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+            assert_eq!(st_r, StatusCode::OK);
+        }
+        let (_, _, b_sb_r) = http_call(s.addr, Method::GET, "/api/studio/scope-boxes", Some(&s.viewer_tok), None).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_sb_r).unwrap()["total_scope_boxes"], 1);
+        let (_, _, b_sp_r) = http_call(s.addr, Method::GET, "/api/studio/shared-parameters", Some(&s.viewer_tok), None).await;
+        let sp_r: serde_json::Value = serde_json::from_slice(&b_sp_r).unwrap();
+        assert_eq!(sp_r["definition_count"], 1);
+        assert_eq!(sp_r["value_count"], 1);
+        assert_eq!(sp_r["project_info"]["project_number"], "RC-2026-030");
+        let (_, _, b_lm_r) = http_call(s.addr, Method::GET, "/api/studio/linked-models", Some(&s.viewer_tok), None).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_lm_r).unwrap()["link_count"], 1);
+
+        // 6. MCP tools #77-#80 discovery & call
+        let list_rpc = serde_json::json!({ "jsonrpc": "2.0", "id": 300, "method": "tools/list", "params": {} }).to_string();
+        let (st_tl, _, b_tl) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
+        assert_eq!(st_tl, StatusCode::OK);
+        let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
+        let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools_arr.len(), 80, "expected 80 MCP tools after Phase 30");
+        for expected in [
+            "revcraft_manage_scope_boxes",
+            "revcraft_manage_shared_parameters",
+            "revcraft_manage_linked_models",
+            "revcraft_audit_building_code",
+        ] {
+            assert!(tools_arr.iter().any(|t| t["name"] == expected), "missing MCP tool {expected}");
+        }
+
+        // 7. Round 2 hardened checks:
+        // (a) Rotated Scope Box (yaw_deg = 45) OBB vs AABB exclusion
+        let el_in_body = serde_json::json!({
+            "category": "Column",
+            "x_m": 20.3,
+            "y_m": 20.3,
+            "z_m": 0.0,
+            "length_x_m": 0.4,
+            "width_y_m": 0.4,
+            "height_z_m": 2.5
+        })
+        .to_string();
+        let (st_in, _, b_in) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.admin_tok), Some(&el_in_body)).await;
+        assert_eq!(st_in, StatusCode::CREATED);
+        let in_id = serde_json::from_slice::<serde_json::Value>(&b_in).unwrap()["id"].as_u64().unwrap() as u32;
+
+        // Inside the unrotated bounding box of the 45-deg rotated 4x2 box around (20,20), but outside the rotated OBB
+        let el_out_body = serde_json::json!({
+            "category": "Column",
+            "x_m": 18.0,
+            "y_m": 21.5,
+            "z_m": 0.0,
+            "length_x_m": 0.2,
+            "width_y_m": 0.2,
+            "height_z_m": 2.5
+        })
+        .to_string();
+        let (st_out, _, b_out) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.admin_tok), Some(&el_out_body)).await;
+        assert_eq!(st_out, StatusCode::CREATED);
+        let out_id = serde_json::from_slice::<serde_json::Value>(&b_out).unwrap()["id"].as_u64().unwrap() as u32;
+
+        let rot_sb_body = serde_json::json!({
+            "name": "Rotated Wing 45deg",
+            "min_m": [18.0, 19.0, 0.0],
+            "max_m": [22.0, 21.0, 3.0],
+            "yaw_deg": 45.0
+        })
+        .to_string();
+        let (st_rsb, _, b_rsb) = http_call(s.addr, Method::POST, "/api/studio/scope-boxes", Some(&s.admin_tok), Some(&rot_sb_body)).await;
+        assert_eq!(st_rsb, StatusCode::CREATED, "rotated scope box: {}", String::from_utf8_lossy(&b_rsb));
+        let rsb_val: serde_json::Value = serde_json::from_slice(&b_rsb).unwrap();
+        let rsb_entry = rsb_val["summary"]["scope_boxes"].as_array().unwrap().iter().find(|b| b["name"] == "Rotated Wing 45deg").unwrap();
+        let rsb_ids = rsb_entry["contained_element_ids"].as_array().unwrap();
+        assert!(rsb_ids.iter().any(|v| v.as_u64() == Some(in_id as u64)), "expected inside column {in_id} in rotated OBB");
+        assert!(!rsb_ids.iter().any(|v| v.as_u64() == Some(out_id as u64)), "expected corner column {out_id} outside rotated OBB");
+
+        // (b) Shared Parameter category mismatch (Column on Wall/Door-only param -> 400) & type-binding enforcement
+        let cat_mismatch = serde_json::json!({
+            "kind": "value",
+            "parameter_id": param_id,
+            "element_id": in_id,
+            "value": "50"
+        })
+        .to_string();
+        let (st_cm, _, _) = http_call(s.addr, Method::POST, "/api/studio/shared-parameters", Some(&s.admin_tok), Some(&cat_mismatch)).await;
+        assert_eq!(st_cm, StatusCode::BAD_REQUEST, "expected category mismatch 400");
+
+        let type_def_req = serde_json::json!({
+            "kind": "definition",
+            "name": "UL_Fire_Assembly_Code",
+            "group_name": "Fire Protection",
+            "data_type": "text",
+            "binding": "type",
+            "categories": ["Wall"]
+        })
+        .to_string();
+        let (st_td, _, b_td) =
+            http_call(s.addr, Method::POST, "/api/studio/shared-parameters", Some(&s.admin_tok), Some(&type_def_req)).await;
+        assert_eq!(st_td, StatusCode::CREATED);
+        let type_param_id = serde_json::from_slice::<serde_json::Value>(&b_td).unwrap()["created_id"].as_u64().unwrap() as u32;
+
+        // Type-bound param on instance wall_id -> 400; on seeded Wall family type 101 -> 201
+        let bad_type_val = serde_json::json!({
+            "kind": "value",
+            "parameter_id": type_param_id,
+            "element_id": wall_id,
+            "value": "UL-U419"
+        })
+        .to_string();
+        let (st_btv, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/shared-parameters", Some(&s.admin_tok), Some(&bad_type_val)).await;
+        assert_eq!(st_btv, StatusCode::BAD_REQUEST, "expected type-binding mismatch 400 on instance id");
+
+        let ok_type_val = serde_json::json!({
+            "kind": "value",
+            "parameter_id": type_param_id,
+            "element_id": 101,
+            "value": "UL-U419"
+        })
+        .to_string();
+        let (st_otv, _, b_otv) =
+            http_call(s.addr, Method::POST, "/api/studio/shared-parameters", Some(&s.admin_tok), Some(&ok_type_val)).await;
+        assert_eq!(st_otv, StatusCode::CREATED, "type-bound value on family 101: {}", String::from_utf8_lossy(&b_otv));
+
+        // (c) Linked Model Copy/Monitor elevation_drift alert (> 5mm)
+        let drift_link = serde_json::json!({
+            "name": "MEP_Riser_Model",
+            "source_path": "links/mep_riser.ifc",
+            "format": "ifc",
+            "discipline": "mep",
+            "monitored_levels": [
+                { "level_name": "Level 1", "elevation_m": 0.05 }
+            ]
+        })
+        .to_string();
+        let (st_dl, _, b_dl) = http_call(s.addr, Method::POST, "/api/studio/linked-models", Some(&s.admin_tok), Some(&drift_link)).await;
+        assert_eq!(st_dl, StatusCode::CREATED, "drift link: {}", String::from_utf8_lossy(&b_dl));
+        let dl_val: serde_json::Value = serde_json::from_slice(&b_dl).unwrap();
+        assert_eq!(dl_val["summary"]["drift_alert_count"], 1);
+        assert!(
+            dl_val["summary"]["alerts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["link_name"] == "MEP_Riser_Model" && a["status"] == "elevation_drift")
+        );
+
+        // (d) Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 30 endpoints/tools
+        for (path, body) in
+            [("/api/studio/scope-boxes", &sb_body), ("/api/studio/shared-parameters", &sp_def), ("/api/studio/linked-models", &link_req)]
+        {
+            let (st_v403, _, _) = http_call(s.addr, Method::POST, path, Some(&s.viewer_tok), Some(body)).await;
+            assert_eq!(st_v403, StatusCode::FORBIDDEN, "expected 403 for Viewer POST {path}");
+        }
+        for (tool_name, args) in [
+            (
+                "revcraft_manage_scope_boxes",
+                serde_json::json!({ "action": "create", "name": "VBox", "min_m": [0, 0, 0], "max_m": [2, 2, 2] }),
+            ),
+            (
+                "revcraft_manage_shared_parameters",
+                serde_json::json!({ "action": "create", "kind": "project_info", "project_number": "V1" }),
+            ),
+            (
+                "revcraft_manage_linked_models",
+                serde_json::json!({ "action": "create", "name": "VLink", "source_path": "v.rvt", "format": "rvt", "discipline": "structure" }),
+            ),
+        ] {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 301,
+                "method": "tools/call",
+                "params": { "name": tool_name, "arguments": args }
+            })
+            .to_string();
+            let (st_mr, _, b_mr) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st_mr, StatusCode::OK);
+            let mv: serde_json::Value = serde_json::from_slice(&b_mr).unwrap();
+            assert_eq!(mv["result"]["isError"].as_bool(), Some(true));
+            assert_eq!(mv["result"]["structuredContent"]["error"]["code"], "FORBIDDEN_ROLE");
+        }
+
+        // (e) Unknown DTO field -> 422 Unprocessable Entity
+        for (path, body) in [
+            ("/api/studio/scope-boxes", r#"{"name":"U","min_m":[0,0,0],"max_m":[1,1,1],"bogus":1}"#),
+            ("/api/studio/shared-parameters", r#"{"kind":"project_info","project_number":"X","bogus":1}"#),
+            ("/api/studio/linked-models", r#"{"name":"U","source_path":"u.rvt","format":"rvt","discipline":"structure","bogus":1}"#),
+            ("/api/studio/code-compliance", r#"{"strict_metric_815mm":false,"bogus":1}"#),
+        ] {
+            let (st_422, _, _) = http_call(s.addr, Method::POST, path, Some(&s.admin_tok), Some(body)).await;
+            assert_eq!(st_422, StatusCode::UNPROCESSABLE_ENTITY, "expected 422 unknown field on {path}");
+        }
+
+        // (f) Workset lock conflict (409) on Architecture across all 3 mutating Phase 30 endpoints
+        let now_ws = unix_now_s();
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", now_ws, 300).unwrap();
+        for (path, body) in [
+            ("/api/studio/scope-boxes", r#"{"name":"LockedBox","min_m":[0,0,0],"max_m":[2,2,2]}"#),
+            ("/api/studio/shared-parameters", r#"{"kind":"project_info","project_number":"LOCKED"}"#),
+            ("/api/studio/linked-models", r#"{"name":"LockedLink","source_path":"l.rvt","format":"rvt","discipline":"structure"}"#),
+        ] {
+            let (st_409, _, _) = http_call(s.addr, Method::POST, path, Some(&s.admin_tok), Some(body)).await;
+            assert_eq!(st_409, StatusCode::CONFLICT, "expected 409 workset conflict on {path}");
         }
     }
 }
