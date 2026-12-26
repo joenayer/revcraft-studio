@@ -2264,6 +2264,112 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_analyze_curved_wall",
+            description: "Evaluate straight, 3-point circular arc, DXF-bulge arc, or cubic Bezier walls with exact arc length, adaptive <=2mm tessellation, radial opening cutouts, watertight 3D mesh invariants, and 2D footprint polygon (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "start", "end", "thickness_m", "height_m"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["line", "arc", "arc_bulge", "cubic_bezier"] },
+                    "start": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+                    "end": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+                    "mid": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+                    "bulge": { "type": "number", "minimum": -10.0, "maximum": 10.0 },
+                    "c1": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+                    "c2": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+                    "thickness_m": { "type": "number", "exclusiveMinimum": 0.02, "maximum": 5.0 },
+                    "base_z_m": { "type": "number", "minimum": -500.0, "maximum": 2000.0, "default": 0.0 },
+                    "height_m": { "type": "number", "exclusiveMinimum": 0.1, "maximum": 100.0 },
+                    "max_chord_err_m": { "type": "number", "minimum": 0.0005, "maximum": 0.05, "default": 0.002 },
+                    "openings": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["s_min_m", "s_max_m", "z_min_m", "z_max_m"],
+                            "properties": {
+                                "s_min_m": { "type": "number", "minimum": 0.0 },
+                                "s_max_m": { "type": "number", "exclusiveMinimum": 0.0 },
+                                "z_min_m": { "type": "number", "minimum": -500.0, "maximum": 2100.0 },
+                                "z_max_m": { "type": "number", "minimum": -500.0, "maximum": 2100.0 }
+                            }
+                        }
+                    },
+                    "include_footprint": { "type": "boolean", "default": true },
+                    "include_markdown": { "type": "boolean", "default": false }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_solve_wall_joins",
+            description: "Solve 2D mitered L-joins, acute bevel fallbacks, T-joins, and priority X-joins into disjoint CCW wall footprint polygons for the live Studio model or custom wall centerlines (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "mode": { "type": "string", "enum": ["model", "custom"], "default": "model" },
+                    "walls": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 512,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "start", "end", "thickness_m"],
+                            "properties": {
+                                "id": { "type": "integer", "minimum": 0 },
+                                "start": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+                                "end": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+                                "thickness_m": { "type": "number", "exclusiveMinimum": 0.02, "maximum": 5.0 },
+                                "priority": { "type": "integer", "minimum": 0, "maximum": 255, "default": 1 }
+                            }
+                        }
+                    },
+                    "snap_radius_m": { "type": "number", "minimum": 0.001, "maximum": 1.0, "default": 0.02 },
+                    "max_miter_ratio": { "type": "number", "minimum": 1.0, "maximum": 20.0, "default": 4.0 },
+                    "min_miter_angle_deg": { "type": "number", "minimum": 1.0, "maximum": 89.0, "default": 15.0 },
+                    "include_polygons": { "type": "boolean", "default": true },
+                    "include_markdown": { "type": "boolean", "default": false }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_generate_sheet_svg",
+            description: "Render a live architectural 2D floor plan SVG 1.1 sheet with cut-plane wall hatching, door swings, window glazing, grid bubbles, room tags, and titleblock (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "level_filter": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "include_svg": { "type": "boolean", "default": true }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_inspect_rvt_forensics",
+            description: "Run clean-room OLE2 CFB binary forensics on the live Studio .rvt export or a base64 .rvt/.rfa payload: verifies D0 CF 11 E0 A1 B1 1A E1 signature, parses BasicFileInfo, checks RevitPreview4.0 PNG, and reports semantic stream coverage grades (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "source": { "type": "string", "enum": ["model", "rvt_base64"], "default": "model" },
+                    "rvt_base64": { "type": "string", "minLength": 4, "maxLength": 22369624 },
+                    "include_stream_list": { "type": "boolean", "default": true },
+                    "include_markdown": { "type": "boolean", "default": false }
+                }
+            }),
+        },
     ]
 }
 
@@ -6848,6 +6954,145 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 )
             })?;
             Ok((structured, format!("Parametric solid ({kind}) complete: {tris} triangles, watertight={wt}."), None))
+        })
+        .await,
+
+        "revcraft_analyze_curved_wall" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "kind",
+                    "start",
+                    "end",
+                    "mid",
+                    "bulge",
+                    "c1",
+                    "c2",
+                    "thickness_m",
+                    "base_z_m",
+                    "height_m",
+                    "max_chord_err_m",
+                    "openings",
+                    "include_footprint",
+                    "include_markdown",
+                ],
+            )?;
+            let req: crate::phase35::CurvedWallRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid curved wall arguments: {e}"),
+                    suggestion: "Pass kind ('line'|'arc'|'arc_bulge'|'cubic_bezier'), start, end, thickness_m, height_m, and curve params."
+                        .to_string(),
+                })?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase35::analyze_studio_curved_wall_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "curved wall task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let kind = resp.kind.clone();
+            let len = resp.centerline_length_m;
+            let wt = resp.watertight;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize curved wall report: {e}"))
+            })?;
+            Ok((structured, format!("Curved wall ({kind}) analyzed: length={len:.3}m, watertight={wt}."), None))
+        })
+        .await,
+
+        "revcraft_solve_wall_joins" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "mode",
+                    "walls",
+                    "snap_radius_m",
+                    "max_miter_ratio",
+                    "min_miter_angle_deg",
+                    "include_polygons",
+                    "include_markdown",
+                ],
+            )?;
+            let req: crate::phase35::WallJoinsRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid wall joins arguments: {e}"),
+                    suggestion: "Pass mode ('model'|'custom') and optional walls/snap_radius_m/max_miter_ratio/min_miter_angle_deg."
+                        .to_string(),
+                })?;
+            let st_owned = state.clone();
+            let resp = tokio::task::spawn_blocking(move || crate::phase35::solve_studio_wall_joins_inner(&st_owned, req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "wall joins task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let wc = resp.wall_count;
+            let ml = resp.summary.miter_l_count;
+            let tt = resp.summary.trim_t_count;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize wall joins report: {e}"))
+            })?;
+            Ok((structured, format!("Wall joins solved for {wc} walls ({ml} miter L, {tt} trim T)."), None))
+        })
+        .await,
+
+        "revcraft_generate_sheet_svg" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["level_filter", "include_svg"])?;
+            let req: crate::phase35::SheetSvgRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid sheet svg arguments: {e}"),
+                    suggestion: "Pass optional level_filter (string) and include_svg (boolean).".to_string(),
+                })?;
+            let st_owned = state.clone();
+            let resp = tokio::task::spawn_blocking(move || crate::phase35::generate_studio_sheet_svg_inner(&st_owned, req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "sheet svg task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let walls = resp.wall_count;
+            let bytes = resp.svg_bytes;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize sheet svg report: {e}"))
+            })?;
+            Ok((structured, format!("Architectural floor plan SVG generated ({walls} walls, {bytes} bytes)."), None))
+        })
+        .await,
+
+        "revcraft_inspect_rvt_forensics" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["source", "rvt_base64", "include_stream_list", "include_markdown"])?;
+            let req: crate::phase35::RvtForensicsRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid rvt forensics arguments: {e}"),
+                    suggestion: "Pass source ('model'|'rvt_base64'), optional rvt_base64, include_stream_list, include_markdown."
+                        .to_string(),
+                })?;
+            let st_owned = state.clone();
+            let resp = tokio::task::spawn_blocking(move || crate::phase35::inspect_studio_rvt_forensics_inner(&st_owned, req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "rvt forensics task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let sc = resp.stream_count;
+            let fb = resp.file_bytes;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize rvt forensics report: {e}"))
+            })?;
+            Ok((structured, format!("RVT forensics complete: {fb} bytes, {sc} OLE2 streams inspected."), None))
         })
         .await,
 

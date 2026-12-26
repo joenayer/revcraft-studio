@@ -64,6 +64,7 @@ mod phase31;
 mod phase32;
 mod phase33;
 mod phase34;
+mod phase35;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -1229,6 +1230,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/views/hlr-section", post(phase34::post_studio_hlr_section))
         .route("/api/studio/infra/ifc43-alignment", post(phase34::post_studio_ifc43_alignment))
         .route("/api/studio/geometry/parametric-solids", post(phase34::post_studio_parametric_solids))
+        .route("/api/studio/geometry/curved-wall", post(phase35::post_studio_curved_wall))
+        .route("/api/studio/geometry/wall-joins", post(phase35::post_studio_wall_joins))
+        .route("/api/studio/views/sheet-svg", post(phase35::post_studio_sheet_svg))
+        .route("/api/studio/audit/rvt-forensics", post(phase35::post_studio_rvt_forensics))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -7012,7 +7017,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 96);
+        assert_eq!(tools.len(), 100);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13224,7 +13229,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 96);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 100);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14494,7 +14499,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 96, "expected 96 MCP tools after Phase 34");
+        assert_eq!(tools_arr.len(), 100, "expected 100 MCP tools after Phase 35");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14835,7 +14840,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 96);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 100);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15275,7 +15280,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 96);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 100);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -16364,6 +16369,296 @@ mod tests {
             let rpc = serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": 1070 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], true, "MCP {tool} expected error: {j}");
+            assert_eq!(j["result"]["structuredContent"]["error"]["code"], expected_code, "MCP {tool} wrong code: {j}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase35_curved_wall_joins_sheet_svg_rvt_forensics_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 1. POST /api/studio/geometry/curved-wall — semicircular arc (R=2.0m, L=2*pi) with door opening
+        let arc_body = serde_json::json!({
+            "kind": "arc",
+            "start": [0.0, 0.0],
+            "end": [4.0, 0.0],
+            "mid": [2.0, 2.0],
+            "thickness_m": 0.25,
+            "base_z_m": 0.0,
+            "height_m": 3.0,
+            "max_chord_err_m": 0.002,
+            "openings": [
+                { "s_min_m": 2.0, "s_max_m": 3.0, "z_min_m": 0.0, "z_max_m": 2.1 }
+            ],
+            "include_footprint": true,
+            "include_markdown": true
+        })
+        .to_string();
+        let (st_arc, _, b_arc) =
+            http_call(s.addr, Method::POST, "/api/studio/geometry/curved-wall", Some(&s.viewer_tok), Some(&arc_body)).await;
+        assert_eq!(st_arc, StatusCode::OK, "curved-wall arc failed: {}", String::from_utf8_lossy(&b_arc));
+        let j_arc: serde_json::Value = serde_json::from_slice(&b_arc).unwrap();
+        assert_eq!(j_arc["kind"], "arc");
+        assert_eq!(j_arc["watertight"], true);
+        let arc_len = j_arc["centerline_length_m"].as_f64().unwrap();
+        assert!((arc_len - 2.0 * std::f64::consts::PI).abs() < 1e-4, "expected 2*pi, got {arc_len}");
+        let radius = j_arc["resolved_arc"]["radius_m"].as_f64().unwrap();
+        assert!((radius - 2.0).abs() < 1e-4, "expected radius 2.0, got {radius}");
+        let bulge = j_arc["resolved_arc"]["bulge"].as_f64().unwrap();
+        assert!((bulge.abs() - 1.0).abs() < 1e-4, "semicircle bulge must be +/-1.0, got {bulge}");
+        let vol = j_arc["volume_m3"].as_f64().unwrap();
+        let expected_vol = (2.0 * std::f64::consts::PI) * 0.25 * 3.0 - 1.0 * 0.25 * 2.1;
+        assert!((vol - expected_vol).abs() < 0.08, "curved wall volume {vol} vs {expected_vol}");
+        assert!(j_arc["footprint_polygon"].as_array().unwrap().len() >= 8);
+        assert!(j_arc["markdown_report"].as_str().unwrap().contains("Curved Wall"));
+
+        // 1b. Curved wall via DXF bulge + Cubic Bezier + gating (include_footprint=false)
+        let bulge_body = serde_json::json!({
+            "kind": "arc_bulge",
+            "start": [0.0, 0.0],
+            "end": [4.0, 0.0],
+            "bulge": -1.0,
+            "thickness_m": 0.20,
+            "height_m": 3.0,
+            "include_footprint": false
+        })
+        .to_string();
+        let (st_b, _, b_b) =
+            http_call(s.addr, Method::POST, "/api/studio/geometry/curved-wall", Some(&s.viewer_tok), Some(&bulge_body)).await;
+        assert_eq!(st_b, StatusCode::OK, "arc_bulge failed: {}", String::from_utf8_lossy(&b_b));
+        let j_b: serde_json::Value = serde_json::from_slice(&b_b).unwrap();
+        assert_eq!(j_b["watertight"], true);
+        assert!((j_b["resolved_arc"]["radius_m"].as_f64().unwrap() - 2.0).abs() < 1e-4);
+        assert!(j_b["footprint_polygon"].is_null(), "footprint_polygon should be omitted when include_footprint=false");
+
+        let bez_body = serde_json::json!({
+            "kind": "cubic_bezier",
+            "start": [0.0, 0.0],
+            "end": [6.0, 0.0],
+            "c1": [2.0, 2.5],
+            "c2": [4.0, -2.5],
+            "thickness_m": 0.20,
+            "height_m": 3.0
+        })
+        .to_string();
+        let (st_bz, _, b_bz) =
+            http_call(s.addr, Method::POST, "/api/studio/geometry/curved-wall", Some(&s.viewer_tok), Some(&bez_body)).await;
+        assert_eq!(st_bz, StatusCode::OK, "cubic_bezier failed: {}", String::from_utf8_lossy(&b_bz));
+        let j_bz: serde_json::Value = serde_json::from_slice(&b_bz).unwrap();
+        assert_eq!(j_bz["watertight"], true);
+        let bz_len = j_bz["centerline_length_m"].as_f64().unwrap();
+        assert!(bz_len > 6.5 && bz_len < 9.0, "unexpected bezier len {bz_len}");
+
+        // 1c. Negative curved-wall cases (collinear arc, zero-length wall, bad opening range)
+        for bad_cw in [
+            r#"{"kind":"arc","start":[0,0],"end":[4,0],"mid":[2,0],"thickness_m":0.2,"height_m":3.0}"#,
+            r#"{"kind":"line","start":[1,1],"end":[1,1],"thickness_m":0.2,"height_m":3.0}"#,
+            r#"{"kind":"line","start":[0,0],"end":[4,0],"thickness_m":0.2,"height_m":3.0,"openings":[{"s_min_m":3.0,"s_max_m":2.0,"z_min_m":0.0,"z_max_m":2.0}]}"#,
+        ] {
+            let (st_err, _, _) =
+                http_call(s.addr, Method::POST, "/api/studio/geometry/curved-wall", Some(&s.viewer_tok), Some(bad_cw)).await;
+            assert_eq!(st_err, StatusCode::BAD_REQUEST, "expected 400 for {bad_cw}");
+        }
+
+        // 2. POST /api/studio/geometry/wall-joins — custom L-join + T-join + live model mode
+        let wj_body = serde_json::json!({
+            "mode": "custom",
+            "walls": [
+                { "id": 1, "start": [0.0, 0.0], "end": [6.0, 0.0], "thickness_m": 0.25, "priority": 2 },
+                { "id": 2, "start": [6.0, 0.0], "end": [6.0, 5.0], "thickness_m": 0.25, "priority": 2 },
+                { "id": 3, "start": [3.0, 0.0], "end": [3.0, 4.0], "thickness_m": 0.15, "priority": 1 }
+            ],
+            "include_polygons": true,
+            "include_markdown": true
+        })
+        .to_string();
+        let (st_wj, _, b_wj) =
+            http_call(s.addr, Method::POST, "/api/studio/geometry/wall-joins", Some(&s.viewer_tok), Some(&wj_body)).await;
+        assert_eq!(st_wj, StatusCode::OK, "wall-joins custom failed: {}", String::from_utf8_lossy(&b_wj));
+        let j_wj: serde_json::Value = serde_json::from_slice(&b_wj).unwrap();
+        assert_eq!(j_wj["mode"], "custom");
+        assert_eq!(j_wj["wall_count"], 3);
+        assert!(j_wj["summary"]["miter_l_count"].as_u64().unwrap() >= 2, "expected L-join miter: {j_wj}");
+        assert!(j_wj["summary"]["trim_t_count"].as_u64().unwrap() >= 1, "expected T-join trim: {j_wj}");
+        assert_eq!(j_wj["polygons"].as_array().unwrap().len(), 3);
+        assert!(j_wj["markdown_report"].as_str().unwrap().contains("Wall Join"));
+
+        // 2b. Live Studio model mode + include_polygons=false
+        let wj_model = serde_json::json!({ "mode": "model", "include_polygons": false }).to_string();
+        let (st_wjm, _, b_wjm) =
+            http_call(s.addr, Method::POST, "/api/studio/geometry/wall-joins", Some(&s.viewer_tok), Some(&wj_model)).await;
+        assert_eq!(st_wjm, StatusCode::OK, "wall-joins model failed: {}", String::from_utf8_lossy(&b_wjm));
+        let j_wjm: serde_json::Value = serde_json::from_slice(&b_wjm).unwrap();
+        assert_eq!(j_wjm["mode"], "model");
+        assert!(j_wjm["wall_count"].as_u64().unwrap() >= 1);
+        assert!(j_wjm["polygons"].is_null());
+
+        // 2c. Negative wall-joins (empty custom walls)
+        let (st_wje, _, _) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/geometry/wall-joins",
+            Some(&s.viewer_tok),
+            Some(r#"{"mode":"custom","walls":[]}"#),
+        )
+        .await;
+        assert_eq!(st_wje, StatusCode::BAD_REQUEST);
+
+        // 3. POST /api/studio/views/sheet-svg — live architectural floor plan SVG 1.1 + gating
+        let svg_body = serde_json::json!({ "include_svg": true }).to_string();
+        let (st_svg, _, b_svg) = http_call(s.addr, Method::POST, "/api/studio/views/sheet-svg", Some(&s.viewer_tok), Some(&svg_body)).await;
+        assert_eq!(st_svg, StatusCode::OK, "sheet-svg failed: {}", String::from_utf8_lossy(&b_svg));
+        let j_svg: serde_json::Value = serde_json::from_slice(&b_svg).unwrap();
+        let svg_str = j_svg["svg"].as_str().unwrap();
+        assert!(svg_str.contains("<svg"), "expected valid SVG 1.1 root");
+        assert!(svg_str.contains("wallHatch"), "expected architectural wall hatch pattern");
+        assert!(j_svg["svg_bytes"].as_u64().unwrap() > 200);
+        assert!(j_svg["wall_count"].as_u64().unwrap() >= 1);
+
+        let svg_gated = serde_json::json!({ "include_svg": false }).to_string();
+        let (st_sg, _, b_sg) = http_call(s.addr, Method::POST, "/api/studio/views/sheet-svg", Some(&s.viewer_tok), Some(&svg_gated)).await;
+        assert_eq!(st_sg, StatusCode::OK);
+        let j_sg: serde_json::Value = serde_json::from_slice(&b_sg).unwrap();
+        assert!(j_sg["svg"].is_null(), "svg must be omitted when include_svg=false");
+        assert_eq!(j_sg["svg_bytes"], 0);
+
+        // 4. POST /api/studio/audit/rvt-forensics — live Studio .rvt binary forensics (clean-room OLE2 CFB)
+        let rvt_body = serde_json::json!({ "source": "model", "include_markdown": true }).to_string();
+        let (st_rvt, _, b_rvt) =
+            http_call(s.addr, Method::POST, "/api/studio/audit/rvt-forensics", Some(&s.viewer_tok), Some(&rvt_body)).await;
+        assert_eq!(st_rvt, StatusCode::OK, "rvt-forensics model failed: {}", String::from_utf8_lossy(&b_rvt));
+        let j_rvt: serde_json::Value = serde_json::from_slice(&b_rvt).unwrap();
+        assert_eq!(j_rvt["source"], "model");
+        assert_eq!(j_rvt["ole2_signature_valid"], true);
+        assert!(j_rvt["file_bytes"].as_u64().unwrap() >= 512);
+        assert!(j_rvt["stream_count"].as_u64().unwrap() >= 1);
+        assert!(j_rvt["basic_file_info"]["release"].as_u64().unwrap() >= 2015);
+        let grades = j_rvt["stream_coverage"].as_array().unwrap();
+        assert!(!grades.is_empty());
+        for g in grades {
+            let grade = g["grade"].as_str().unwrap();
+            assert!(
+                matches!(grade, "Full" | "Partial" | "Detected" | "None"),
+                "semantic grade must be Full/Partial/Detected/None, got {grade}"
+            );
+        }
+        assert!(j_rvt["markdown_report"].as_str().unwrap().contains("RVT Binary Forensics"));
+
+        // 4b. Negative rvt-forensics: invalid OLE2 magic & invalid Base64
+        let bad_magic = serde_json::json!({ "source": "rvt_base64", "rvt_base64": "SGVsbG8gd29ybGQ=" }).to_string();
+        let (st_bm, _, _) = http_call(s.addr, Method::POST, "/api/studio/audit/rvt-forensics", Some(&s.viewer_tok), Some(&bad_magic)).await;
+        assert_eq!(st_bm, StatusCode::BAD_REQUEST, "non-OLE2 bytes must return 400");
+
+        let bad_b64 = serde_json::json!({ "source": "rvt_base64", "rvt_base64": "!!!not-base64!!!" }).to_string();
+        let (st_b64, _, _) = http_call(s.addr, Method::POST, "/api/studio/audit/rvt-forensics", Some(&s.viewer_tok), Some(&bad_b64)).await;
+        assert_eq!(st_b64, StatusCode::BAD_REQUEST, "invalid base64 must return 400");
+
+        // 5. MCP tools #97-#100 (100 MCP tools milestone!) + auth 401/403 + 422 + negative MCP tests
+        let list_req = serde_json::json!({ "jsonrpc": "2.0", "id": 1100, "method": "tools/list", "params": {} }).to_string();
+        let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
+        assert_eq!(st_list, StatusCode::OK);
+        let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
+        let tools_arr = j_list["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools_arr.len(), 100, "expected 100 MCP tools after Phase 35");
+        for expected in
+            ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
+        {
+            assert!(tools_arr.iter().any(|t| t["name"] == expected), "missing MCP tool {expected}");
+        }
+
+        // MCP tools/call happy path for #97-#100
+        for (idx, (tool, args)) in [
+            (
+                "revcraft_analyze_curved_wall",
+                serde_json::json!({ "kind": "arc", "start": [0.0, 0.0], "end": [4.0, 0.0], "mid": [2.0, 2.0], "thickness_m": 0.25, "height_m": 3.0 }),
+            ),
+            ("revcraft_solve_wall_joins", serde_json::json!({ "mode": "model" })),
+            ("revcraft_generate_sheet_svg", serde_json::json!({ "include_svg": true })),
+            ("revcraft_inspect_rvt_forensics", serde_json::json!({ "source": "model" })),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1110 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], false, "MCP {tool} failed: {j}");
+        }
+
+        // Auth 401/403 + 422 deny_unknown_fields on all 4 Phase 35 HTTP routes
+        for route in [
+            "/api/studio/geometry/curved-wall",
+            "/api/studio/geometry/wall-joins",
+            "/api/studio/views/sheet-svg",
+            "/api/studio/audit/rvt-forensics",
+        ] {
+            let (st401, _, _) = http_call(s.addr, Method::POST, route, None, Some("{}")).await;
+            assert_eq!(st401, StatusCode::UNAUTHORIZED);
+            let (st403_out, _, _) = http_call(s.addr, Method::POST, route, Some(&s.outsider_tok), Some("{}")).await;
+            assert_eq!(st403_out, StatusCode::FORBIDDEN);
+            let (st403_sc, _, _) = http_call(s.addr, Method::POST, route, Some(&s.wrong_scope_tok), Some("{}")).await;
+            assert_eq!(st403_sc, StatusCode::FORBIDDEN);
+            let (st422, _, _) = http_call(s.addr, Method::POST, route, Some(&s.viewer_tok), Some(r#"{"bogus":1}"#)).await;
+            assert_eq!(st422, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+
+        // MCP UNKNOWN_FIELD + INVALID_PARAM_VALUE + nested INVALID_PARAMS
+        for (idx, (tool, args, expected_code)) in [
+            ("revcraft_analyze_curved_wall", serde_json::json!({ "bogus": true }), "UNKNOWN_FIELD"),
+            ("revcraft_solve_wall_joins", serde_json::json!({ "bogus": true }), "UNKNOWN_FIELD"),
+            ("revcraft_generate_sheet_svg", serde_json::json!({ "bogus": true }), "UNKNOWN_FIELD"),
+            ("revcraft_inspect_rvt_forensics", serde_json::json!({ "bogus": true }), "UNKNOWN_FIELD"),
+            (
+                "revcraft_analyze_curved_wall",
+                serde_json::json!({ "kind": "arc", "start": [0.0, 0.0], "end": [4.0, 0.0], "mid": [2.0, 0.0], "thickness_m": 0.25, "height_m": 3.0 }),
+                "INVALID_PARAM_VALUE",
+            ),
+            (
+                "revcraft_analyze_curved_wall",
+                serde_json::json!({
+                    "kind": "line",
+                    "start": [0.0, 0.0],
+                    "end": [4.0, 0.0],
+                    "thickness_m": 0.25,
+                    "height_m": 3.0,
+                    "openings": [{ "s_min_m": 1.0, "s_max_m": 2.0, "z_min_m": 0.0, "z_max_m": 2.0, "extra": 1 }]
+                }),
+                "INVALID_PARAMS",
+            ),
+            (
+                "revcraft_solve_wall_joins",
+                serde_json::json!({ "mode": "custom", "walls": [{ "id": 1, "start": [0.0, 0.0], "end": [2.0, 0.0], "thickness_m": 0.2, "extra": 1 }] }),
+                "INVALID_PARAMS",
+            ),
+            (
+                "revcraft_generate_sheet_svg",
+                serde_json::json!({ "level_filter": "L".repeat(129) }),
+                "INVALID_PARAM_VALUE",
+            ),
+            ("revcraft_inspect_rvt_forensics", serde_json::json!({ "source": "rvt_base64" }), "INVALID_PARAM_VALUE"),
+            ("revcraft_inspect_rvt_forensics", serde_json::json!({ "source": "rvt_base64", "rvt_base64": "SGVsbG8=" }), "INVALID_PARAM_VALUE"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1150 + idx,
                 "method": "tools/call",
                 "params": { "name": tool, "arguments": args }
             })
