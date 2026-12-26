@@ -767,6 +767,39 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 "properties": {}
             }),
         },
+        McpToolSpec {
+            name: "revcraft_create_rebar_cage",
+            description: "Authors a parametric structural rebar cage (longitudinal bars + closed stirrups/ties with 135° seismic or 90° standard hooks) inside an existing concrete host element (Beam, StructuralColumn, StructuralFoundation, Wall, Floor), computing BS 8666 shape codes (00/51), ACI 318-19/EC2 reinforcement ratio compliance, native IFC4 IFCREINFORCINGBAR export, and 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["host_element_id", "mark"],
+                "properties": {
+                    "host_element_id": { "type": "integer", "minimum": 1 },
+                    "mark": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "grade": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "main_bar_diameter_mm": { "type": "number", "minimum": 10.0, "maximum": 40.0 },
+                    "main_bar_count": { "type": "integer", "minimum": 2, "maximum": 32 },
+                    "stirrup_diameter_mm": { "type": "number", "minimum": 6.0, "maximum": 20.0 },
+                    "stirrup_spacing_mm": { "type": "number", "minimum": 50.0, "maximum": 500.0 },
+                    "cover_mm": { "type": "number", "minimum": 20.0, "maximum": 150.0 },
+                    "seismic_hooks": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_list_rebar_schedule",
+            description: "Returns the live BS 8666 / ACI 318-19 Bar Bending Schedule (BBS) reconciled against active rebar cages and hosts (bar marks, shape codes 00/51, cut lengths, steel mass kg & tonnage, and reinforcement ratio %) (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
     ]
 }
 
@@ -3013,6 +3046,69 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let text = format!(
                 "Sheet register: {}/{} active sheets ({} active viewports).",
                 resp.active_sheets, resp.total_sheets, resp.active_viewports
+            );
+            Ok((structured, text, None))
+        })(),
+
+        "revcraft_create_rebar_cage" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "host_element_id",
+                    "mark",
+                    "grade",
+                    "main_bar_diameter_mm",
+                    "main_bar_count",
+                    "stirrup_diameter_mm",
+                    "stirrup_spacing_mm",
+                    "cover_mm",
+                    "seismic_hooks",
+                ],
+            )?;
+            let req: crate::phase19::CreateRebarCageRequest = serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| {
+                McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid rebar cage arguments: {e}"),
+                    suggestion: "Pass host_element_id, mark, and optional bar diameters, count, spacing, cover_mm, grade, seismic_hooks.".to_string(),
+                }
+            })?;
+            let resp = crate::phase19::create_studio_rebar_cage_inner(state, actor, req)
+                .await
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize rebar cage: {e}"))
+            })?;
+            let text = format!(
+                "Created rebar cage {} on {} #{} ({} bars, {:.1} kg, rho={:.2}%).",
+                resp.cage.mark,
+                resp.cage.host_category,
+                resp.cage.host_element_id,
+                resp.cage.total_bar_count,
+                resp.cage.total_steel_mass_kg,
+                resp.cage.reinforcement_ratio_pct
+            );
+            let el_id = resp.created_rebar_ids.first().copied();
+            Ok((structured, text, el_id))
+        })
+        .await,
+
+        "revcraft_list_rebar_schedule" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &[])?;
+            let resp = crate::phase19::get_studio_rebar_schedule_inner(state)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize rebar schedule: {e}"),
+                )
+            })?;
+            let text = format!(
+                "Rebar schedule (BBS): {}/{} active cages, {} bars, {:.2} kg ({:.3} t).",
+                resp.active_cages, resp.total_cages, resp.total_bar_count, resp.total_steel_mass_kg, resp.total_steel_tonnes
             );
             Ok((structured, text, None))
         })(),

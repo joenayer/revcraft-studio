@@ -220,6 +220,35 @@ pub(crate) struct StudioSheetRecord {
     pub(crate) viewports: Vec<StudioViewportRecord>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct StudioRebarCageItemRecord {
+    pub(crate) bar_mark: String,
+    pub(crate) rebar_id: u32,
+    pub(crate) bar_type_id: u32,
+    pub(crate) role: String,
+    pub(crate) bs8666_shape_code: String,
+    pub(crate) bar_diameter_mm: f64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StudioRebarCageRecord {
+    pub(crate) id: u32,
+    pub(crate) mark: String,
+    pub(crate) host_element_id: u32,
+    pub(crate) host_category: String,
+    pub(crate) grade: String,
+    pub(crate) cover_mm: f64,
+    pub(crate) seismic_hooks: bool,
+    pub(crate) main_bar_diameter_mm: f64,
+    pub(crate) stirrup_diameter_mm: f64,
+    pub(crate) stirrup_spacing_mm: f64,
+    pub(crate) main_steel_area_mm2: f64,
+    pub(crate) reinforcement_ratio_pct: f64,
+    pub(crate) compliance_ok: bool,
+    pub(crate) warnings: Vec<String>,
+    pub(crate) items: Vec<StudioRebarCageItemRecord>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StudioCatalog {
     pub(crate) families: BTreeMap<u32, StudioFamilyType>,
@@ -231,6 +260,7 @@ pub(crate) struct StudioCatalog {
     pub(crate) roofs: BTreeMap<u32, StudioRoofRecord>,
     pub(crate) mep_runs: BTreeMap<u32, StudioMepRunRecord>,
     pub(crate) sheets: BTreeMap<u32, StudioSheetRecord>,
+    pub(crate) rebar_cages: BTreeMap<u32, StudioRebarCageRecord>,
     pub(crate) next_family_id: u32,
 }
 
@@ -440,6 +470,7 @@ pub(crate) fn seed_default_catalog(writer: &mut RvtWriter) -> StudioCatalog {
         roofs: BTreeMap::new(),
         mep_runs: BTreeMap::new(),
         sheets: BTreeMap::new(),
+        rebar_cages: BTreeMap::new(),
         next_family_id: 700,
     };
     type SeedFamilyRow<'a> = (u32, &'a str, CategoryId, [f64; 3], f64, &'a str, &'a [(&'a str, &'a str)]);

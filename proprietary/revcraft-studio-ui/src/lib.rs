@@ -48,6 +48,7 @@ mod phase15;
 mod phase16;
 mod phase17;
 mod phase18;
+mod phase19;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -314,6 +315,12 @@ pub(crate) enum StudioCommand {
         added_phases: Vec<ElementPhaseSpec>,
         added_meta: Vec<(u32, StudioElementMetadata)>,
     },
+    RebarCageCreated {
+        record: phase5::StudioRebarCageRecord,
+        added_bar_types: Vec<revcraft_rvt_writer::RebarBarTypeSpec>,
+        added_rebars: Vec<revcraft_rvt_writer::RebarSpec>,
+        added_phases: Vec<ElementPhaseSpec>,
+    },
 }
 
 impl StudioCommand {
@@ -383,6 +390,9 @@ impl StudioCommand {
                     _ => "Shared",
                 };
                 out.insert(ws);
+            }
+            Self::RebarCageCreated { .. } => {
+                out.insert("Structure");
             }
         }
         out
@@ -891,6 +901,8 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/sheets", post(phase18::create_studio_sheet))
         .route("/api/studio/sheets/{id}/svg", get(phase18::get_studio_sheet_svg))
         .route("/api/studio/schedules/sheets", get(phase18::get_studio_sheet_schedule))
+        .route("/api/studio/rebar/cages", post(phase19::create_studio_rebar_cage))
+        .route("/api/studio/schedules/rebar", get(phase19::get_studio_rebar_schedule))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -1123,6 +1135,8 @@ pub(crate) fn parse_supported_category(raw: &str) -> Result<CategoryId, (StatusC
         "Door" => Ok(CategoryId::Door),
         "Window" => Ok(CategoryId::Window),
         "Column" => Ok(CategoryId::Column),
+        "StructuralColumn" => Ok(CategoryId::StructuralColumn),
+        "StructuralFoundation" => Ok(CategoryId::StructuralFoundation),
         "Beam" => Ok(CategoryId::Beam),
         "Pipe" => Ok(CategoryId::Pipe),
         "Duct" => Ok(CategoryId::Duct),
@@ -1554,6 +1568,13 @@ pub(crate) fn delete_studio_element_inner(
             return Err((StatusCode::CONFLICT, format!("cannot delete wall {id}: remove its {hosted_count} hosted opening(s) first")));
         }
     }
+    let hosted_rebar_count = w.rebars.iter().filter(|r| r.host_element_id == id).count();
+    if hosted_rebar_count > 0 {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("cannot delete element {id}: remove its {hosted_rebar_count} hosted rebar set(s) first"),
+        ));
+    }
     let removed = w.elements.remove(idx);
     let phase = w.element_phases.iter().position(|ep| ep.element_id == id).map(|p_idx| w.element_phases.remove(p_idx));
     let meta = cat.element_meta.remove(&id);
@@ -1794,6 +1815,16 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             }
             cat.sheets.remove(&record.id);
             record.sheet_element_id
+        }
+        StudioCommand::RebarCageCreated { record, added_bar_types, added_rebars, added_phases } => {
+            let bt_ids: BTreeSet<u32> = added_bar_types.iter().map(|bt| bt.id).collect();
+            let rb_ids: BTreeSet<u32> = added_rebars.iter().map(|r| r.id).collect();
+            let ph_ids: BTreeSet<u32> = added_phases.iter().map(|p| p.element_id).collect();
+            w.rebars.retain(|r| !rb_ids.contains(&r.id));
+            w.rebar_bar_types.retain(|bt| !bt_ids.contains(&bt.id));
+            w.element_phases.retain(|p| !ph_ids.contains(&p.element_id));
+            cat.rebar_cages.remove(&record.id);
+            record.items.first().map(|it| it.rebar_id).unwrap_or(0)
         }
     }
 }
@@ -2066,6 +2097,19 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             }
             cat.sheets.insert(record.id, record.clone());
             record.sheet_element_id
+        }
+        StudioCommand::RebarCageCreated { record, added_bar_types, added_rebars, added_phases } => {
+            let bt_ids: BTreeSet<u32> = added_bar_types.iter().map(|bt| bt.id).collect();
+            let rb_ids: BTreeSet<u32> = added_rebars.iter().map(|r| r.id).collect();
+            let ph_ids: BTreeSet<u32> = added_phases.iter().map(|p| p.element_id).collect();
+            w.rebar_bar_types.retain(|bt| !bt_ids.contains(&bt.id));
+            w.rebar_bar_types.extend(added_bar_types.iter().cloned());
+            w.rebars.retain(|r| !rb_ids.contains(&r.id));
+            w.rebars.extend(added_rebars.iter().cloned());
+            w.element_phases.retain(|p| !ph_ids.contains(&p.element_id));
+            w.element_phases.extend(added_phases.iter().copied());
+            cat.rebar_cages.insert(record.id, record.clone());
+            record.items.first().map(|it| it.rebar_id).unwrap_or(0)
         }
     }
 }
@@ -6100,7 +6144,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 37);
+        assert_eq!(tools.len(), 39);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_datums"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_level"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_place_hosted_opening"));
@@ -6119,6 +6163,8 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_mep_schedule"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_sheet"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_sheet_schedule"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_rebar_cage"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_list_rebar_schedule"));
         assert!(tools.iter().all(|t| t["inputSchema"].is_object() && t["annotations"].is_object()));
 
         // 3. Resources list & read
@@ -9295,5 +9341,277 @@ mod tests {
         assert_eq!(st_dsvg, StatusCode::OK);
         let dsvg = String::from_utf8(b_dsvg).unwrap();
         assert!(dsvg.contains("2D DRAFTING CANVAS"));
+    }
+
+    #[tokio::test]
+    async fn studio_phase19_parametric_rebar_cage_bbs_and_ifc4_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 1. Viewer cannot author rebar cages (403), can read schedule (200)
+        let bad_viewer = serde_json::json!({
+            "host_element_id": 1001,
+            "mark": "RC-V1"
+        })
+        .to_string();
+        let (st_v, _, _) = http_call(s.addr, Method::POST, "/api/studio/rebar/cages", Some(&s.viewer_tok), Some(&bad_viewer)).await;
+        assert_eq!(st_v, StatusCode::FORBIDDEN);
+        let (st_s0, _, b_s0) = http_call(s.addr, Method::GET, "/api/studio/schedules/rebar", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_s0, StatusCode::OK);
+        let s0: serde_json::Value = serde_json::from_slice(&b_s0).unwrap();
+        assert_eq!(s0["active_cages"], 0);
+
+        // 2. Create concrete Structural Beam (6.0m x 0.30m x 0.60m) + Structural Column (0.45m x 0.45m x 3.20m) + unsupported Furniture
+        let beam_req = serde_json::json!({
+            "category": "Beam",
+            "x_m": 0.0,
+            "y_m": 0.0,
+            "z_m": 3.0,
+            "length_x_m": 6.0,
+            "width_y_m": 0.30,
+            "height_z_m": 0.60
+        })
+        .to_string();
+        let (st_b, _, b_b) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.admin_tok), Some(&beam_req)).await;
+        assert_eq!(st_b, StatusCode::CREATED, "beam create failed: {}", String::from_utf8_lossy(&b_b));
+        let beam_id = serde_json::from_slice::<serde_json::Value>(&b_b).unwrap()["id"].as_u64().unwrap() as u32;
+
+        let col_req = serde_json::json!({
+            "category": "StructuralColumn",
+            "x_m": 8.0,
+            "y_m": 0.0,
+            "z_m": 0.0,
+            "length_x_m": 0.45,
+            "width_y_m": 0.45,
+            "height_z_m": 3.20
+        })
+        .to_string();
+        let (st_c, _, b_c) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.admin_tok), Some(&col_req)).await;
+        assert_eq!(st_c, StatusCode::CREATED, "column create failed: {}", String::from_utf8_lossy(&b_c));
+        let col_id = serde_json::from_slice::<serde_json::Value>(&b_c).unwrap()["id"].as_u64().unwrap() as u32;
+
+        let furn_req = serde_json::json!({
+            "category": "Roof",
+            "x_m": 2.0,
+            "y_m": 2.0,
+            "z_m": 0.0,
+            "length_x_m": 1.0,
+            "width_y_m": 1.0,
+            "height_z_m": 1.0
+        })
+        .to_string();
+        let (st_f, _, b_f) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.admin_tok), Some(&furn_req)).await;
+        assert_eq!(st_f, StatusCode::CREATED);
+        let furn_id = serde_json::from_slice::<serde_json::Value>(&b_f).unwrap()["id"].as_u64().unwrap() as u32;
+
+        // 3. Rejections: unknown host (404), unsupported host category (400), excessive cover (400), unknown field (422)
+        let missing_host = serde_json::json!({"host_element_id": 999999, "mark": "RC-M1"}).to_string();
+        let (st_nh, _, _) = http_call(s.addr, Method::POST, "/api/studio/rebar/cages", Some(&s.admin_tok), Some(&missing_host)).await;
+        assert_eq!(st_nh, StatusCode::NOT_FOUND);
+
+        let bad_cat = serde_json::json!({"host_element_id": furn_id, "mark": "RC-F1"}).to_string();
+        let (st_bc, _, _) = http_call(s.addr, Method::POST, "/api/studio/rebar/cages", Some(&s.admin_tok), Some(&bad_cat)).await;
+        assert_eq!(st_bc, StatusCode::BAD_REQUEST);
+
+        let huge_cover = serde_json::json!({
+            "host_element_id": beam_id,
+            "mark": "RC-OV",
+            "cover_mm": 140.0,
+            "main_bar_diameter_mm": 25.0,
+            "stirrup_diameter_mm": 12.0
+        })
+        .to_string();
+        let (st_hc, _, _) = http_call(s.addr, Method::POST, "/api/studio/rebar/cages", Some(&s.admin_tok), Some(&huge_cover)).await;
+        assert_eq!(st_hc, StatusCode::BAD_REQUEST);
+
+        let extra_field = serde_json::json!({"host_element_id": beam_id, "mark": "RC-X", "bogus": 1}).to_string();
+        let (st_ef, _, _) = http_call(s.addr, Method::POST, "/api/studio/rebar/cages", Some(&s.admin_tok), Some(&extra_field)).await;
+        assert_eq!(st_ef, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // Physical bar overlap inside 300mm beam (32 bars of 40mm -> 16 per face) rejected (400)
+        let overlap_bars = serde_json::json!({
+            "host_element_id": beam_id,
+            "mark": "RC-CLASH",
+            "main_bar_diameter_mm": 40.0,
+            "main_bar_count": 32,
+            "stirrup_diameter_mm": 10.0,
+            "cover_mm": 35.0
+        })
+        .to_string();
+        let (st_ov, _, _) = http_call(s.addr, Method::POST, "/api/studio/rebar/cages", Some(&s.admin_tok), Some(&overlap_bars)).await;
+        assert_eq!(st_ov, StatusCode::BAD_REQUEST);
+
+        // Control character in mark & out-of-range bar diameter rejected (400)
+        let ctrl_mark = serde_json::json!({"host_element_id": beam_id, "mark": "RC\nBAD"}).to_string();
+        let (st_cm, _, _) = http_call(s.addr, Method::POST, "/api/studio/rebar/cages", Some(&s.admin_tok), Some(&ctrl_mark)).await;
+        assert_eq!(st_cm, StatusCode::BAD_REQUEST);
+
+        let bad_diam = serde_json::json!({"host_element_id": beam_id, "mark": "RC-D50", "main_bar_diameter_mm": 50.0}).to_string();
+        let (st_bd, _, _) = http_call(s.addr, Method::POST, "/api/studio/rebar/cages", Some(&s.admin_tok), Some(&bad_diam)).await;
+        assert_eq!(st_bd, StatusCode::BAD_REQUEST);
+
+        // 4. Author parametric rebar cage inside concrete beam (BS 8666 shapes 00 + 51, ACI 318 / EC2 ratio)
+        let cage_req = serde_json::json!({
+            "host_element_id": beam_id,
+            "mark": "RC-B1",
+            "grade": "B500B",
+            "main_bar_diameter_mm": 20.0,
+            "main_bar_count": 6,
+            "stirrup_diameter_mm": 10.0,
+            "stirrup_spacing_mm": 150.0,
+            "cover_mm": 35.0,
+            "seismic_hooks": true
+        })
+        .to_string();
+        let (st_ok, _, b_ok) = http_call(s.addr, Method::POST, "/api/studio/rebar/cages", Some(&s.admin_tok), Some(&cage_req)).await;
+        assert_eq!(st_ok, StatusCode::CREATED, "rebar cage create failed: {}", String::from_utf8_lossy(&b_ok));
+        let created: serde_json::Value = serde_json::from_slice(&b_ok).unwrap();
+        assert_eq!(created["cage"]["mark"], "RC-B1");
+        assert_eq!(created["cage"]["host_element_id"], beam_id);
+        assert_eq!(created["cage"]["host_category"], "Beam");
+        assert_eq!(created["cage"]["main_bar_count"], 6);
+        assert!(created["cage"]["stirrup_count"].as_u64().unwrap() >= 35);
+        assert!(created["cage"]["total_steel_mass_kg"].as_f64().unwrap() > 100.0);
+        assert_eq!(created["cage"]["compliance_ok"], true);
+        let rho = created["cage"]["reinforcement_ratio_pct"].as_f64().unwrap();
+        assert!(rho > 0.5 && rho < 3.0, "expected realistic reinforcement ratio %, got {rho}");
+        assert_eq!(created["cage"]["items"].as_array().unwrap().len(), 3);
+        assert_eq!(created["cage"]["items"][0]["bs8666_shape_code"], "00");
+        assert_eq!(created["cage"]["items"][0]["bar_mark"], "RC-B1-M1");
+        assert_eq!(created["cage"]["items"][1]["bs8666_shape_code"], "00");
+        assert_eq!(created["cage"]["items"][1]["bar_mark"], "RC-B1-M2");
+        assert_eq!(created["cage"]["items"][2]["bs8666_shape_code"], "51");
+        assert_eq!(created["cage"]["items"][2]["bar_mark"], "RC-B1-S1");
+
+        // Duplicate active mark rejected (409)
+        let (st_dup, _, _) = http_call(s.addr, Method::POST, "/api/studio/rebar/cages", Some(&s.admin_tok), Some(&cage_req)).await;
+        assert_eq!(st_dup, StatusCode::CONFLICT);
+
+        // 5. Live BS 8666 / ACI 318 Bar Bending Schedule
+        let (st_sch, _, b_sch) = http_call(s.addr, Method::GET, "/api/studio/schedules/rebar", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_sch, StatusCode::OK);
+        let sch: serde_json::Value = serde_json::from_slice(&b_sch).unwrap();
+        assert_eq!(sch["active_cages"], 1);
+        assert_eq!(sch["schedule_rows"].as_array().unwrap().len(), 3);
+        assert!(sch["total_steel_mass_kg"].as_f64().unwrap() > 100.0);
+        assert!(sch["total_steel_tonnes"].as_f64().unwrap() > 0.1);
+
+        // 6. Deleting hosted beam is blocked with 409 while rebar is hosted
+        let (st_del_blk, _, _) =
+            http_call(s.addr, Method::DELETE, &format!("/api/studio/elements/{beam_id}"), Some(&s.admin_tok), None).await;
+        assert_eq!(st_del_blk, StatusCode::CONFLICT);
+
+        // 7. Native IFC4 IFCREINFORCINGBAR + .rvt binary export
+        let (st_ifc, _, b_ifc) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ifc, StatusCode::OK);
+        let ifc_text = String::from_utf8(b_ifc).unwrap();
+        assert!(ifc_text.matches("IFCREINFORCINGBAR(").count() >= 3, "expected >=3 IFCREINFORCINGBAR entities");
+
+        let (st_rvt, _, b_rvt) = http_call(s.addr, Method::GET, "/api/studio/export/rvt", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_rvt, StatusCode::OK);
+        assert!(b_rvt.len() > 2048);
+
+        // 8. 1-step Undo removes cage & rebars; Redo restores them
+        let (st_u, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_u, StatusCode::OK);
+        let (_, _, b_sch_u) = http_call(s.addr, Method::GET, "/api/studio/schedules/rebar", Some(&s.viewer_tok), None).await;
+        let sch_u: serde_json::Value = serde_json::from_slice(&b_sch_u).unwrap();
+        assert_eq!(sch_u["active_cages"], 0);
+        assert_eq!(sch_u["schedule_rows"].as_array().unwrap().len(), 0);
+
+        let (st_r, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_r, StatusCode::OK);
+        let (_, _, b_sch_r) = http_call(s.addr, Method::GET, "/api/studio/schedules/rebar", Some(&s.viewer_tok), None).await;
+        let sch_r: serde_json::Value = serde_json::from_slice(&b_sch_r).unwrap();
+        assert_eq!(sch_r["active_cages"], 1);
+        assert_eq!(sch_r["schedule_rows"].as_array().unwrap().len(), 3);
+
+        // 9. MCP tools #38 & #39: revcraft_create_rebar_cage & revcraft_list_rebar_schedule
+        let (_, _, b_mlist) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 950,
+                "method": "tools/call",
+                "params": { "name": "revcraft_list_rebar_schedule", "arguments": {} }
+            }),
+        )
+        .await;
+        let mlist: serde_json::Value = serde_json::from_slice(&b_mlist).unwrap();
+        assert_eq!(mlist["result"]["isError"], false);
+        assert_eq!(mlist["result"]["structuredContent"]["active_cages"], 1);
+
+        // Viewer denied on revcraft_create_rebar_cage
+        let (_, _, b_mview) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 951,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_rebar_cage",
+                    "arguments": { "host_element_id": col_id, "mark": "RC-C1" }
+                }
+            }),
+        )
+        .await;
+        let mview: serde_json::Value = serde_json::from_slice(&b_mview).unwrap();
+        assert_eq!(mview["result"]["isError"], true);
+
+        // Admin creates vertical column rebar cage via MCP
+        let (_, _, b_mcol) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 952,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_rebar_cage",
+                    "arguments": {
+                        "host_element_id": col_id,
+                        "mark": "RC-C1",
+                        "grade": "ASTM A615 Gr 60",
+                        "main_bar_diameter_mm": 22.0,
+                        "main_bar_count": 8,
+                        "stirrup_diameter_mm": 10.0,
+                        "stirrup_spacing_mm": 150.0,
+                        "cover_mm": 40.0
+                    }
+                }
+            }),
+        )
+        .await;
+        let mcol: serde_json::Value = serde_json::from_slice(&b_mcol).unwrap();
+        assert_eq!(mcol["result"]["isError"], false, "MCP column rebar failed: {mcol}");
+        assert_eq!(mcol["result"]["structuredContent"]["cage"]["host_category"], "StructuralColumn");
+        assert_eq!(mcol["result"]["structuredContent"]["cage"]["main_bar_count"], 8);
+
+        // 10. Structure workset lease conflict blocks rebar cage authoring (409 & MCP error)
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Structure", unix_now_s(), 300).unwrap();
+        let blk_req = serde_json::json!({
+            "host_element_id": beam_id,
+            "mark": "RC-BLK"
+        })
+        .to_string();
+        let (st_blk, _, _) = http_call(s.addr, Method::POST, "/api/studio/rebar/cages", Some(&s.admin_tok), Some(&blk_req)).await;
+        assert_eq!(st_blk, StatusCode::CONFLICT);
+        let (_, _, b_mblk) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 953,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_rebar_cage",
+                    "arguments": { "host_element_id": beam_id, "mark": "RC-BLK" }
+                }
+            }),
+        )
+        .await;
+        let mblk: serde_json::Value = serde_json::from_slice(&b_mblk).unwrap();
+        assert_eq!(mblk["result"]["isError"], true);
     }
 }
