@@ -859,6 +859,57 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 "properties": {}
             }),
         },
+        McpToolSpec {
+            name: "revcraft_create_schedule_task_4d",
+            description: "Authors a 4D construction schedule activity with Finish-to-Start predecessors, linked BIM element IDs, and live CPM critical path evaluation (ES/EF/LS/LF/Float, IFC4 IFCTASK/IFCRELSEQUENCE/IFCRELASSIGNSTOPROCESS export) (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["wbs_code", "name", "duration_days"],
+                "properties": {
+                    "wbs_code": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "start_day": { "type": "integer", "minimum": 0, "maximum": 36500, "default": 0 },
+                    "duration_days": { "type": "integer", "minimum": 1, "maximum": 36500 },
+                    "predecessor_task_ids": { "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "type": "integer", "minimum": 1 } },
+                    "element_ids": { "type": "array", "maxItems": 256, "uniqueItems": true, "items": { "type": "integer", "minimum": 1 } },
+                    "percent_complete": { "type": "number", "minimum": 0.0, "maximum": 100.0, "default": 0.0 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_create_cost_rate",
+            description: "Authors a 5D CSI MasterFormat / UNIFORMAT II unit cost rate with ISO-4217 currency and waste factor, returning live QTO takeoff totals and IFC4 IFCCOSTITEM export (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["classification_code", "description", "category", "unit", "unit_cost"],
+                "properties": {
+                    "classification_code": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "description": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "category": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "unit": { "type": "string", "enum": ["EA", "m", "m2", "m3", "kg"] },
+                    "unit_cost": { "type": "number", "minimum": 0.0, "maximum": 1000000000.0 },
+                    "currency": { "type": "string", "minLength": 3, "maxLength": 3, "pattern": "^[A-Z]{3}$", "default": "USD" },
+                    "waste_factor_pct": { "type": "number", "minimum": 0.0, "maximum": 100.0, "default": 0.0 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_list_4d5d_schedule",
+            description: "Returns the live 4D CPM Critical Path schedule, 5D CSI QTO cost roll-up grouped strictly by ISO-4217 currency, and duration-weighted Earned Value summary (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
     ]
 }
 
@@ -3257,6 +3308,95 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 resp.total_fill_m3,
                 resp.net_earthwork_m3,
                 resp.overall_balance_status
+            );
+            Ok((structured, text, None))
+        })(),
+
+        "revcraft_create_schedule_task_4d" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["wbs_code", "name", "start_day", "duration_days", "predecessor_task_ids", "element_ids", "percent_complete"],
+            )?;
+            let req: crate::phase21::CreateScheduleTask4DRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| {
+                    map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, format!("invalid 4D task arguments: {e}"))
+                })?;
+            let resp = crate::phase21::create_studio_schedule_task_4d_inner(state, actor, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize 4D task response: {e}"),
+                )
+            })?;
+            let text = format!(
+                "Created 4D task '{}' ({}) #{} ({}d, ES {}..EF {}, float {}, critical={}, project {}d).",
+                resp.task.name,
+                resp.task.wbs_code,
+                resp.task.task_id,
+                resp.task.duration_days,
+                resp.task.early_start,
+                resp.task.early_finish,
+                resp.task.total_float,
+                resp.task.is_critical,
+                resp.project_duration_days
+            );
+            Ok((structured, text, Some(resp.task.task_id)))
+        })
+        .await,
+
+        "revcraft_create_cost_rate" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["classification_code", "description", "category", "unit", "unit_cost", "currency", "waste_factor_pct"],
+            )?;
+            let req: crate::phase21::CreateCostRateRequest = serde_json::from_value(Value::Object(args_obj.clone()))
+                .map_err(|e| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, format!("invalid 5D cost rate arguments: {e}")))?;
+            let resp = crate::phase21::create_studio_cost_rate_inner(state, actor, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize 5D cost rate response: {e}"),
+                )
+            })?;
+            let text = format!(
+                "Created 5D cost rate {} '{}' #{} ({} matched, {:.2} {}, total {:.2} {}).",
+                resp.cost_rate.classification_code,
+                resp.cost_rate.description,
+                resp.cost_rate.cost_rate_id,
+                resp.cost_rate.matched_element_count,
+                resp.cost_rate.gross_quantity_with_waste,
+                resp.cost_rate.unit,
+                resp.cost_rate.total_cost,
+                resp.cost_rate.currency
+            );
+            Ok((structured, text, Some(resp.cost_rate.cost_rate_id)))
+        })
+        .await,
+
+        "revcraft_list_4d5d_schedule" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &[])?;
+            let resp = crate::phase21::get_studio_4d5d_schedule_inner(state)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize 4D/5D schedule: {e}"),
+                )
+            })?;
+            let text = format!(
+                "4D/5D schedule: {} tasks ({} critical, {}d total, {:.1}% complete), {} cost rates.",
+                resp.task_count,
+                resp.critical_task_count,
+                resp.project_duration_days,
+                resp.weighted_percent_complete,
+                resp.cost_rate_count
             );
             Ok((structured, text, None))
         })(),

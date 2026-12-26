@@ -1035,6 +1035,107 @@ impl RvtWriter {
             property_set_count += 1;
         }
 
+        // Emit native IFC4 4D Construction Schedule (IFCWORKSCHEDULE, IFCTASK, IFCRELSEQUENCE, IFCRELASSIGNSTOPROCESS)
+        if !self.schedule_tasks_4d.is_empty() {
+            let ws_step = alloc();
+            lines.push(format!(
+                "#{ws_step}=IFCWORKSCHEDULE('{}',$,'4D Construction Schedule',$,'4D CPM',$,'2026-01-01T00:00:00',$,$,$,$,'2026-01-01T00:00:00',$,.PLANNED.);",
+                deterministic_ifc_guid(doc_guid, "WORKSCHED", 1)
+            ));
+            let decl_ws = alloc();
+            lines.push(format!(
+                "#{decl_ws}=IFCRELDECLARES('{}',$,'ProjectToWorkSchedule',$,#{proj_id},(#{ws_step}));",
+                deterministic_ifc_guid(doc_guid, "DECL_WS", 1)
+            ));
+            let mut task_step_ids: BTreeMap<u32, usize> = BTreeMap::new();
+            let mut all_task_steps: Vec<String> = Vec::with_capacity(self.schedule_tasks_4d.len());
+            for t in &self.schedule_tasks_4d {
+                let tt_step = alloc();
+                lines.push(format!("#{tt_step}=IFCTASKTIME($,$,$,.WORKTIME.,'P{}D',$,$,$,$,$,$,$,$,$,$,$,$,$,$,$);", t.duration_days));
+                let task_step = alloc();
+                lines.push(format!(
+                    "#{task_step}=IFCTASK('{}',$,'{}',$,$,'{}',$,$,$,.F.,$,#{tt_step},.CONSTRUCTION.);",
+                    deterministic_ifc_guid(doc_guid, "TASK4D", t.id),
+                    escape_step_str(&t.name),
+                    escape_step_str(&t.wbs_code)
+                ));
+                task_step_ids.insert(t.id, task_step);
+                all_task_steps.push(format!("#{task_step}"));
+            }
+            let ctrl_ws = alloc();
+            lines.push(format!(
+                "#{ctrl_ws}=IFCRELASSIGNSTOCONTROL('{}',$,'WorkScheduleTasks',$,({}),$,#{ws_step});",
+                deterministic_ifc_guid(doc_guid, "CTRL_WS", 1),
+                all_task_steps.join(",")
+            ));
+            let mut seq_idx: u32 = 1;
+            for t in &self.schedule_tasks_4d {
+                let Some(&succ_step) = task_step_ids.get(&t.id) else {
+                    continue;
+                };
+                for &pred_id in &t.predecessor_task_ids {
+                    if let Some(&pred_step) = task_step_ids.get(&pred_id) {
+                        let seq_step = alloc();
+                        lines.push(format!(
+                            "#{seq_step}=IFCRELSEQUENCE('{}',$,'FS',$,#{pred_step},#{succ_step},$,.FINISH_START.,$);",
+                            deterministic_ifc_guid(doc_guid, "SEQ4D", seq_idx)
+                        ));
+                        if let Some(next_seq) = seq_idx.checked_add(1) {
+                            seq_idx = next_seq;
+                        }
+                    }
+                }
+                let linked_steps: Vec<String> =
+                    t.element_ids.iter().filter_map(|eid| elem_id_to_step.get(eid).map(|s| format!("#{s}"))).collect();
+                if !linked_steps.is_empty() {
+                    let proc_step = alloc();
+                    lines.push(format!(
+                        "#{proc_step}=IFCRELASSIGNSTOPROCESS('{}',$,'4DElementLink',$,({}),$,#{succ_step},$);",
+                        deterministic_ifc_guid(doc_guid, "PROC4D", t.id),
+                        linked_steps.join(",")
+                    ));
+                }
+            }
+        }
+
+        // Emit native IFC4 5D Cost Schedule (IFCCOSTSCHEDULE, IFCCOSTVALUE, IFCCOSTITEM)
+        if !self.cost_rates.is_empty() {
+            let cs_step = alloc();
+            lines.push(format!(
+                "#{cs_step}=IFCCOSTSCHEDULE('{}',$,'5D Cost Schedule',$,'CSI MasterFormat',$,.BUDGET.,$,$,$);",
+                deterministic_ifc_guid(doc_guid, "COSTSCHED", 1)
+            ));
+            let decl_cs = alloc();
+            lines.push(format!(
+                "#{decl_cs}=IFCRELDECLARES('{}',$,'ProjectToCostSchedule',$,#{proj_id},(#{cs_step}));",
+                deterministic_ifc_guid(doc_guid, "DECL_CS", 1)
+            ));
+            let mut all_cost_steps: Vec<String> = Vec::with_capacity(self.cost_rates.len());
+            for cr in &self.cost_rates {
+                let cv_step = alloc();
+                lines.push(format!(
+                    "#{cv_step}=IFCCOSTVALUE('{}','{}',IFCREAL({:.4}),$,$,$,$,$,$,$);",
+                    escape_step_str(&cr.classification_code),
+                    escape_step_str(&cr.currency),
+                    cr.unit_cost
+                ));
+                let ci_step = alloc();
+                lines.push(format!(
+                    "#{ci_step}=IFCCOSTITEM('{}',$,'{}',$,$,'{}',$,(#{cv_step}),$);",
+                    deterministic_ifc_guid(doc_guid, "COST5D", cr.id),
+                    escape_step_str(&cr.description),
+                    escape_step_str(&cr.classification_code)
+                ));
+                all_cost_steps.push(format!("#{ci_step}"));
+            }
+            let ctrl_cs = alloc();
+            lines.push(format!(
+                "#{ctrl_cs}=IFCRELASSIGNSTOCONTROL('{}',$,'CostScheduleItems',$,({}),$,#{cs_step});",
+                deterministic_ifc_guid(doc_guid, "CTRL_CS", 1),
+                all_cost_steps.join(",")
+            ));
+        }
+
         lines.push("ENDSEC;".to_string());
         lines.push("END-ISO-10303-21;".to_string());
 

@@ -50,6 +50,7 @@ mod phase17;
 mod phase18;
 mod phase19;
 mod phase20;
+mod phase21;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -332,6 +333,14 @@ pub(crate) enum StudioCommand {
         spec: revcraft_rvt_writer::BuildingPadSpec,
         added_phase: ElementPhaseSpec,
     },
+    ScheduleTask4DCreated {
+        record: phase5::StudioScheduleTask4DRecord,
+        spec: revcraft_rvt_writer::ScheduleTask4DSpec,
+    },
+    CostRateCreated {
+        record: phase5::StudioCostRateRecord,
+        spec: revcraft_rvt_writer::CostRateSpec,
+    },
 }
 
 impl StudioCommand {
@@ -405,7 +414,10 @@ impl StudioCommand {
             Self::RebarCageCreated { .. } => {
                 out.insert("Structure");
             }
-            Self::ToposurfaceCreated { .. } | Self::BuildingPadCreated { .. } => {
+            Self::ToposurfaceCreated { .. }
+            | Self::BuildingPadCreated { .. }
+            | Self::ScheduleTask4DCreated { .. }
+            | Self::CostRateCreated { .. } => {
                 out.insert("Architecture");
             }
         }
@@ -920,6 +932,9 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/site/toposurfaces", post(phase20::create_studio_toposurface))
         .route("/api/studio/site/pads", post(phase20::create_studio_building_pad))
         .route("/api/studio/schedules/site", get(phase20::get_studio_site_schedule))
+        .route("/api/studio/schedule4d/tasks", post(phase21::create_studio_schedule_task_4d))
+        .route("/api/studio/schedule4d/cost-rates", post(phase21::create_studio_cost_rate))
+        .route("/api/studio/schedules/4d5d", get(phase21::get_studio_4d5d_schedule))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -1855,6 +1870,16 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             cat.building_pads.remove(&record.id);
             spec.id
         }
+        StudioCommand::ScheduleTask4DCreated { record, spec } => {
+            w.schedule_tasks_4d.retain(|t| t.id != spec.id);
+            cat.schedule_tasks_4d.remove(&record.id);
+            spec.id
+        }
+        StudioCommand::CostRateCreated { record, spec } => {
+            w.cost_rates.retain(|c| c.id != spec.id);
+            cat.cost_rates.remove(&record.id);
+            spec.id
+        }
     }
 }
 
@@ -2154,6 +2179,18 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             w.element_phases.retain(|p| p.element_id != added_phase.element_id);
             w.element_phases.push(*added_phase);
             cat.building_pads.insert(record.id, record.clone());
+            spec.id
+        }
+        StudioCommand::ScheduleTask4DCreated { record, spec } => {
+            w.schedule_tasks_4d.retain(|t| t.id != spec.id);
+            w.schedule_tasks_4d.push(spec.clone());
+            cat.schedule_tasks_4d.insert(record.id, record.clone());
+            spec.id
+        }
+        StudioCommand::CostRateCreated { record, spec } => {
+            w.cost_rates.retain(|c| c.id != spec.id);
+            w.cost_rates.push(spec.clone());
+            cat.cost_rates.insert(record.id, record.clone());
             spec.id
         }
     }
@@ -6189,7 +6226,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 42);
+        assert_eq!(tools.len(), 45);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_datums"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_level"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_place_hosted_opening"));
@@ -6213,6 +6250,9 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_toposurface"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_building_pad"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_site_schedule"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_schedule_task_4d"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_cost_rate"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_list_4d5d_schedule"));
         assert!(tools.iter().all(|t| t["inputSchema"].is_object() && t["annotations"].is_object()));
 
         // 3. Resources list & read
@@ -9883,5 +9923,396 @@ mod tests {
         .to_string();
         let (st_blk, _, _) = http_call(s.addr, Method::POST, "/api/studio/site/toposurfaces", Some(&s.admin_tok), Some(&blk_topo)).await;
         assert_eq!(st_blk, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn studio_phase21_4d_cpm_schedule_5d_qto_cost_and_ifc4_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 1. Viewer denied on POST /api/studio/schedule4d/tasks (403) and POST /api/studio/schedule4d/cost-rates (403)
+        let t1_req = serde_json::json!({
+            "wbs_code": "2.1",
+            "name": "Foundation Excavation",
+            "start_day": 0,
+            "duration_days": 10,
+            "predecessor_task_ids": [],
+            "element_ids": [],
+            "percent_complete": 100.0
+        })
+        .to_string();
+        let (st_v, _, _) = http_call(s.addr, Method::POST, "/api/studio/schedule4d/tasks", Some(&s.viewer_tok), Some(&t1_req)).await;
+        assert_eq!(st_v, StatusCode::FORBIDDEN);
+        let viewer_cr = serde_json::json!({
+            "classification_code": "04-99-00",
+            "description": "Viewer Denied Rate",
+            "category": "Wall",
+            "unit": "m2",
+            "unit_cost": 100.0,
+            "currency": "USD"
+        })
+        .to_string();
+        let (st_vcr, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/schedule4d/cost-rates", Some(&s.viewer_tok), Some(&viewer_cr)).await;
+        assert_eq!(st_vcr, StatusCode::FORBIDDEN);
+
+        // 2. Create a Wall so 4D element linking & 5D QTO cost takeoff have real placed geometry
+        let wall_req = serde_json::json!({
+            "category": "Wall",
+            "x_m": 0.0,
+            "y_m": 0.0,
+            "z_m": 0.0,
+            "length_x_m": 10.0,
+            "width_y_m": 0.25,
+            "height_z_m": 3.0
+        })
+        .to_string();
+        let (st_w, _, b_w) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.admin_tok), Some(&wall_req)).await;
+        assert_eq!(st_w, StatusCode::CREATED);
+        let wall_json: serde_json::Value = serde_json::from_slice(&b_w).unwrap();
+        let wall_id = wall_json["id"].as_u64().unwrap() as u32;
+
+        // 3. Validation guards: zero duration (400), unknown predecessor (400), unknown element (400), unknown field (422)
+        let bad_dur = serde_json::json!({"wbs_code": "0.0", "name": "Zero", "duration_days": 0}).to_string();
+        let (st_bd, _, _) = http_call(s.addr, Method::POST, "/api/studio/schedule4d/tasks", Some(&s.admin_tok), Some(&bad_dur)).await;
+        assert_eq!(st_bd, StatusCode::BAD_REQUEST);
+
+        let bad_pred = serde_json::json!({
+            "wbs_code": "0.1",
+            "name": "Bad Pred",
+            "duration_days": 2,
+            "predecessor_task_ids": [999999]
+        })
+        .to_string();
+        let (st_bp, _, _) = http_call(s.addr, Method::POST, "/api/studio/schedule4d/tasks", Some(&s.admin_tok), Some(&bad_pred)).await;
+        assert_eq!(st_bp, StatusCode::BAD_REQUEST);
+
+        let bad_elem = serde_json::json!({
+            "wbs_code": "0.2",
+            "name": "Bad Elem",
+            "duration_days": 2,
+            "element_ids": [999999]
+        })
+        .to_string();
+        let (st_be, _, _) = http_call(s.addr, Method::POST, "/api/studio/schedule4d/tasks", Some(&s.admin_tok), Some(&bad_elem)).await;
+        assert_eq!(st_be, StatusCode::BAD_REQUEST);
+
+        let extra_f = serde_json::json!({
+            "wbs_code": "0.3",
+            "name": "Extra",
+            "duration_days": 2,
+            "rogue": true
+        })
+        .to_string();
+        let (st_ef, _, _) = http_call(s.addr, Method::POST, "/api/studio/schedule4d/tasks", Some(&s.admin_tok), Some(&extra_f)).await;
+        assert_eq!(st_ef, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 4. Create 3-task CPM sub-network alongside seeded 24d schedule (1.1 10d -> 1.2 14d):
+        //    2.1 (10d) -> 2.2 (20d, linked to wall_id, drives project to 30d critical path)
+        //    2.1 (10d) -> 2.3 (4d, ES=10, EF=14, LS=26, LF=30, float=16, non-critical)
+        let (st_t1, _, b_t1) = http_call(s.addr, Method::POST, "/api/studio/schedule4d/tasks", Some(&s.admin_tok), Some(&t1_req)).await;
+        assert_eq!(st_t1, StatusCode::CREATED, "t1 failed: {}", String::from_utf8_lossy(&b_t1));
+        let j_t1: serde_json::Value = serde_json::from_slice(&b_t1).unwrap();
+        let t1_id = j_t1["task"]["id"].as_u64().unwrap() as u32;
+        assert_eq!(j_t1["project_duration_days"], 24);
+        assert_eq!(j_t1["task"]["is_critical"], false);
+
+        // Duplicate WBS code rejected (409)
+        let (st_dup, _, _) = http_call(s.addr, Method::POST, "/api/studio/schedule4d/tasks", Some(&s.admin_tok), Some(&t1_req)).await;
+        assert_eq!(st_dup, StatusCode::CONFLICT);
+
+        let t2_req = serde_json::json!({
+            "wbs_code": "2.2",
+            "name": "Concrete Wall Framing",
+            "start_day": 0,
+            "duration_days": 20,
+            "predecessor_task_ids": [t1_id],
+            "element_ids": [wall_id],
+            "percent_complete": 50.0
+        })
+        .to_string();
+        let (st_t2, _, b_t2) = http_call(s.addr, Method::POST, "/api/studio/schedule4d/tasks", Some(&s.admin_tok), Some(&t2_req)).await;
+        assert_eq!(st_t2, StatusCode::CREATED, "t2 failed: {}", String::from_utf8_lossy(&b_t2));
+        let j_t2: serde_json::Value = serde_json::from_slice(&b_t2).unwrap();
+        let t2_id = j_t2["task"]["id"].as_u64().unwrap() as u32;
+        assert_eq!(j_t2["project_duration_days"], 30);
+        assert_eq!(j_t2["task"]["early_start"], 10);
+        assert_eq!(j_t2["task"]["early_finish"], 30);
+        assert_eq!(j_t2["task"]["total_float"], 0);
+        assert_eq!(j_t2["task"]["is_critical"], true);
+
+        let t3_req = serde_json::json!({
+            "wbs_code": "2.3",
+            "name": "Site Grading",
+            "start_day": 0,
+            "duration_days": 4,
+            "predecessor_task_ids": [t1_id],
+            "element_ids": [],
+            "percent_complete": 25.0
+        })
+        .to_string();
+        let (st_t3, _, b_t3) = http_call(s.addr, Method::POST, "/api/studio/schedule4d/tasks", Some(&s.admin_tok), Some(&t3_req)).await;
+        assert_eq!(st_t3, StatusCode::CREATED, "t3 failed: {}", String::from_utf8_lossy(&b_t3));
+        let j_t3: serde_json::Value = serde_json::from_slice(&b_t3).unwrap();
+        assert_eq!(j_t3["project_duration_days"], 30);
+        assert_eq!(j_t3["task"]["early_start"], 10);
+        assert_eq!(j_t3["task"]["early_finish"], 14);
+        assert_eq!(j_t3["task"]["late_start"], 26);
+        assert_eq!(j_t3["task"]["late_finish"], 30);
+        assert_eq!(j_t3["task"]["total_float"], 16);
+        assert_eq!(j_t3["task"]["is_critical"], false);
+
+        // 5. Create 5D CSI MasterFormat cost rate for Wall (m2) with 10% waste (seeded has 2 rates)
+        let cr_req = serde_json::json!({
+            "classification_code": "04-20-00",
+            "description": "Unit Masonry Concrete Wall Veneer",
+            "category": "Wall",
+            "unit": "m2",
+            "unit_cost": 120.0,
+            "currency": "USD",
+            "waste_factor_pct": 10.0
+        })
+        .to_string();
+        let (st_cr, _, b_cr) =
+            http_call(s.addr, Method::POST, "/api/studio/schedule4d/cost-rates", Some(&s.admin_tok), Some(&cr_req)).await;
+        assert_eq!(st_cr, StatusCode::CREATED, "cost_rate failed: {}", String::from_utf8_lossy(&b_cr));
+        let j_cr: serde_json::Value = serde_json::from_slice(&b_cr).unwrap();
+        assert!(j_cr["cost_rate"]["matched_element_count"].as_u64().unwrap() >= 1);
+        let total_cost = j_cr["cost_rate"]["total_cost"].as_f64().unwrap();
+        assert!(total_cost > 0.0, "expected positive 5D QTO wall cost, got {total_cost}");
+        assert!(j_cr["totals_by_currency"]["USD"].as_f64().unwrap() > 0.0);
+
+        // Duplicate classification_code rejected (409); invalid/unknown currency rejected (400)
+        let (st_cr_dup, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/schedule4d/cost-rates", Some(&s.admin_tok), Some(&cr_req)).await;
+        assert_eq!(st_cr_dup, StatusCode::CONFLICT);
+        let bad_curr = serde_json::json!({
+            "classification_code": "04-21-00",
+            "description": "Bad Currency",
+            "category": "Wall",
+            "unit": "m2",
+            "unit_cost": 50.0,
+            "currency": "us"
+        })
+        .to_string();
+        let (st_bc, _, _) = http_call(s.addr, Method::POST, "/api/studio/schedule4d/cost-rates", Some(&s.admin_tok), Some(&bad_curr)).await;
+        assert_eq!(st_bc, StatusCode::BAD_REQUEST);
+        let fake_curr = serde_json::json!({
+            "classification_code": "04-22-00",
+            "description": "Fake ISO Currency",
+            "category": "Wall",
+            "unit": "m2",
+            "unit_cost": 50.0,
+            "currency": "ZZZ"
+        })
+        .to_string();
+        let (st_fc, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/schedule4d/cost-rates", Some(&s.admin_tok), Some(&fake_curr)).await;
+        assert_eq!(st_fc, StatusCode::BAD_REQUEST);
+
+        // 6. GET /api/studio/schedules/4d5d (Viewer+): 2 seeded + 3 authored = 5 tasks; 2 critical (2.1 & 2.2); 2 seeded + 1 authored = 3 cost rates
+        let (st_s, _, b_s) = http_call(s.addr, Method::GET, "/api/studio/schedules/4d5d", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_s, StatusCode::OK);
+        let sched: serde_json::Value = serde_json::from_slice(&b_s).unwrap();
+        assert_eq!(sched["task_count"], 5);
+        assert_eq!(sched["critical_task_count"], 2);
+        assert_eq!(sched["project_duration_days"], 30);
+        assert_eq!(sched["cost_rate_count"], 3);
+        let wpct = sched["weighted_percent_complete"].as_f64().unwrap();
+        let usd_tot = sched["totals_by_currency"]["USD"].as_f64().unwrap();
+        let usd_ev = sched["schedule_weighted_earned_value_by_currency"]["USD"].as_f64().unwrap();
+        assert!((wpct - 64.31).abs() < 0.05, "expected weighted_percent_complete ~64.31, got {wpct}");
+        assert!(
+            (usd_ev - (usd_tot * wpct / 100.0)).abs() < 0.05,
+            "expected schedule_weighted_earned_value ~{}, got {usd_ev}",
+            usd_tot * wpct / 100.0
+        );
+
+        // 7. Native IFC4 export emits IFC4 ADD2 TC1-valid 4D/5D STEP entities
+        let (st_ifc, _, b_ifc) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ifc, StatusCode::OK);
+        let ifc_text = String::from_utf8(b_ifc).unwrap();
+        assert!(
+            ifc_text.contains("IFCWORKSCHEDULE(") && ifc_text.contains("'2026-01-01T00:00:00',$,.PLANNED.);"),
+            "invalid IFCWORKSCHEDULE in IFC4 export"
+        );
+        assert!(ifc_text.contains("IFCTASKTIME($,$,$,.WORKTIME.,'P20D',"), "invalid IFCTASKTIME attribute slots in IFC4 export");
+        assert!(
+            ifc_text.contains("IFCTASK(") && ifc_text.contains(",$,$,'2.2',$,$,$,.F.,$,"),
+            "invalid IFCTASK 13-attr schema in IFC4 export"
+        );
+        assert!(ifc_text.contains("IFCRELASSIGNSTOCONTROL("), "missing IFCRELASSIGNSTOCONTROL in IFC4 export");
+        assert!(ifc_text.contains("IFCRELSEQUENCE("), "missing IFCRELSEQUENCE in IFC4 export");
+        assert!(ifc_text.contains("IFCRELASSIGNSTOPROCESS("), "missing IFCRELASSIGNSTOPROCESS in IFC4 export");
+        assert!(
+            ifc_text.contains("IFCCOSTSCHEDULE(") && ifc_text.contains("'CSI MasterFormat',$,.BUDGET.,$,$,$);"),
+            "invalid IFCCOSTSCHEDULE in IFC4 export"
+        );
+        assert!(
+            ifc_text.contains("IFCCOSTITEM(") && ifc_text.contains(",$,$,'04-20-00',$,(#"),
+            "invalid IFCCOSTITEM 9-attr schema in IFC4 export"
+        );
+
+        // 8. 1-Step Undo/Redo restores cost rate, tasks, and recomputed CPM project duration (30 -> 24 -> 30)
+        for _ in 0..3 {
+            let (st_u, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+            assert_eq!(st_u, StatusCode::OK);
+        }
+        let (_, _, b_su) = http_call(s.addr, Method::GET, "/api/studio/schedules/4d5d", Some(&s.viewer_tok), None).await;
+        let su: serde_json::Value = serde_json::from_slice(&b_su).unwrap();
+        assert_eq!(su["cost_rate_count"], 2);
+        assert_eq!(su["task_count"], 3);
+        assert_eq!(su["project_duration_days"], 24);
+
+        for _ in 0..3 {
+            let (st_r, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+            assert_eq!(st_r, StatusCode::OK);
+        }
+        let (_, _, b_sr) = http_call(s.addr, Method::GET, "/api/studio/schedules/4d5d", Some(&s.viewer_tok), None).await;
+        let sr: serde_json::Value = serde_json::from_slice(&b_sr).unwrap();
+        assert_eq!(sr["cost_rate_count"], 3);
+        assert_eq!(sr["task_count"], 5);
+        assert_eq!(sr["project_duration_days"], 30);
+
+        // 9. MCP tools #43-#45: list 4D/5D schedule, Viewer RBAC denial on #43 & #44, unknown-key rejection, Admin create task & cost rate
+        let (_, _, b_mlist) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 970,
+                "method": "tools/call",
+                "params": { "name": "revcraft_list_4d5d_schedule", "arguments": {} }
+            }),
+        )
+        .await;
+        let mlist: serde_json::Value = serde_json::from_slice(&b_mlist).unwrap();
+        assert_eq!(mlist["result"]["isError"], false);
+        assert_eq!(mlist["result"]["structuredContent"]["project_duration_days"], 30);
+
+        let (_, _, b_mview) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 971,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_schedule_task_4d",
+                    "arguments": { "wbs_code": "9.1", "name": "Viewer Task", "duration_days": 3 }
+                }
+            }),
+        )
+        .await;
+        let mview: serde_json::Value = serde_json::from_slice(&b_mview).unwrap();
+        assert_eq!(mview["result"]["isError"], true);
+
+        let (_, _, b_mview_cr) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 974,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_cost_rate",
+                    "arguments": {
+                        "classification_code": "09-99-00",
+                        "description": "Viewer Denied",
+                        "category": "Wall",
+                        "unit": "m2",
+                        "unit_cost": 10.0,
+                        "currency": "USD"
+                    }
+                }
+            }),
+        )
+        .await;
+        let mview_cr: serde_json::Value = serde_json::from_slice(&b_mview_cr).unwrap();
+        assert_eq!(mview_cr["result"]["isError"], true);
+
+        let (_, _, b_munk) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 975,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_schedule_task_4d",
+                    "arguments": { "wbs_code": "9.2", "name": "Unknown Key", "duration_days": 2, "rogue": true }
+                }
+            }),
+        )
+        .await;
+        let munk: serde_json::Value = serde_json::from_slice(&b_munk).unwrap();
+        assert_eq!(munk["result"]["isError"], true);
+
+        let (_, _, b_mtask) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 972,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_schedule_task_4d",
+                    "arguments": {
+                        "wbs_code": "2.4",
+                        "name": "Closeout Inspection",
+                        "duration_days": 3,
+                        "predecessor_task_ids": [t2_id],
+                        "percent_complete": 0.0
+                    }
+                }
+            }),
+        )
+        .await;
+        let mtask: serde_json::Value = serde_json::from_slice(&b_mtask).unwrap();
+        assert_eq!(mtask["result"]["isError"], false, "MCP task failed: {mtask}");
+        assert_eq!(mtask["result"]["structuredContent"]["project_duration_days"], 33);
+
+        let (_, _, b_mcr) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 973,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_cost_rate",
+                    "arguments": {
+                        "classification_code": "09-90-00",
+                        "description": "Wall Painting",
+                        "category": "Wall",
+                        "unit": "m2",
+                        "unit_cost": 18.5,
+                        "currency": "EUR",
+                        "waste_factor_pct": 5.0
+                    }
+                }
+            }),
+        )
+        .await;
+        let mcr: serde_json::Value = serde_json::from_slice(&b_mcr).unwrap();
+        assert_eq!(mcr["result"]["isError"], false, "MCP cost_rate failed: {mcr}");
+        assert!(mcr["result"]["structuredContent"]["totals_by_currency"]["EUR"].as_f64().unwrap() > 0.0);
+
+        // 10. Architecture workset lease blocks both 4D task and 5D cost rate authoring (409)
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", unix_now_s(), 300).unwrap();
+        let blk_task = serde_json::json!({"wbs_code": "3.0", "name": "Blocked Task", "duration_days": 2}).to_string();
+        let (st_blk, _, _) = http_call(s.addr, Method::POST, "/api/studio/schedule4d/tasks", Some(&s.admin_tok), Some(&blk_task)).await;
+        assert_eq!(st_blk, StatusCode::CONFLICT);
+        let blk_cr = serde_json::json!({
+            "classification_code": "09-95-00",
+            "description": "Blocked Rate",
+            "category": "Wall",
+            "unit": "m2",
+            "unit_cost": 20.0,
+            "currency": "USD"
+        })
+        .to_string();
+        let (st_blk_cr, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/schedule4d/cost-rates", Some(&s.admin_tok), Some(&blk_cr)).await;
+        assert_eq!(st_blk_cr, StatusCode::CONFLICT);
     }
 }

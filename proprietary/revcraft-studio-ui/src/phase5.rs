@@ -278,6 +278,16 @@ pub(crate) struct StudioBuildingPadRecord {
     pub(crate) fill_m3: f64,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct StudioScheduleTask4DRecord {
+    pub(crate) id: u32,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StudioCostRateRecord {
+    pub(crate) id: u32,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StudioCatalog {
     pub(crate) families: BTreeMap<u32, StudioFamilyType>,
@@ -292,6 +302,8 @@ pub(crate) struct StudioCatalog {
     pub(crate) rebar_cages: BTreeMap<u32, StudioRebarCageRecord>,
     pub(crate) toposurfaces: BTreeMap<u32, StudioToposurfaceRecord>,
     pub(crate) building_pads: BTreeMap<u32, StudioBuildingPadRecord>,
+    pub(crate) schedule_tasks_4d: BTreeMap<u32, StudioScheduleTask4DRecord>,
+    pub(crate) cost_rates: BTreeMap<u32, StudioCostRateRecord>,
     pub(crate) next_family_id: u32,
 }
 
@@ -504,6 +516,8 @@ pub(crate) fn seed_default_catalog(writer: &mut RvtWriter) -> StudioCatalog {
         rebar_cages: BTreeMap::new(),
         toposurfaces: BTreeMap::new(),
         building_pads: BTreeMap::new(),
+        schedule_tasks_4d: BTreeMap::new(),
+        cost_rates: BTreeMap::new(),
         next_family_id: 700,
     };
     type SeedFamilyRow<'a> = (u32, &'a str, CategoryId, [f64; 3], f64, &'a str, &'a [(&'a str, &'a str)]);
