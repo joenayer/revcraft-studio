@@ -665,6 +665,50 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 "properties": {}
             }),
         },
+        McpToolSpec {
+            name: "revcraft_create_mep_run",
+            description: "Atomically authors a multi-segment 3D MEP duct (duct_rect/duct_round), pipe, or cable_tray run with ASHRAE Ch. 21 HVAC duct velocity/friction and Darcy-Weisbach pipe hydraulic checks, native IFC4 IFCDUCTSEGMENT/IFCPIPESEGMENT/IFCCABLECARRIERSEGMENT export, MEP workset lease enforcement, and 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "waypoints_m"],
+                "properties": {
+                    "level_id": { "type": "integer", "minimum": 1 },
+                    "kind": { "type": "string", "enum": ["duct_rect", "duct_round", "pipe", "cable_tray"] },
+                    "system_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "waypoints_m": {
+                        "type": "array",
+                        "description": "Ordered 3D centerline waypoints in meters (2..=32 points; each coordinate plus half-section padding must stay within +/-10000 m).",
+                        "minItems": 2,
+                        "maxItems": 32,
+                        "items": {
+                            "type": "array",
+                            "minItems": 3,
+                            "maxItems": 3,
+                            "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 }
+                        }
+                    },
+                    "width_m": { "type": "number", "description": "Cross-section width in meters (duct_rect & cable_tray only: 0.05..=5.0 m; rejected for duct_round/pipe).", "minimum": 0.05, "maximum": 5.0 },
+                    "height_m": { "type": "number", "description": "Cross-section height in meters (duct_rect & cable_tray only: 0.05..=5.0 m; rejected for duct_round/pipe).", "minimum": 0.05, "maximum": 5.0 },
+                    "diameter_m": { "type": "number", "description": "Nominal diameter in meters (duct_round: 0.05..=3.0 m, pipe: 0.015..=2.0 m; rejected for duct_rect/cable_tray).", "minimum": 0.015, "maximum": 3.0 },
+                    "flow_rate_l_s": { "type": "number", "minimum": 0.0, "maximum": 50000.0 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 64 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_list_mep_schedule",
+            description: "Returns the live MEP duct, pipe, and cable-tray schedule takeoff reconciled against active scene segments (linear lengths m, sheet-metal/insulation surface area m2, velocities m/s, pressure drops Pa, head losses m, and sizing compliance) (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
     ]
 }
 
@@ -2716,6 +2760,137 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 resp.total_sloped_surface_area_m2,
                 resp.total_roof_volume_m3,
                 resp.drainage_compliant_count
+            );
+            Ok((structured, text, None))
+        })(),
+
+        "revcraft_create_mep_run" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["level_id", "kind", "system_name", "waypoints_m", "width_m", "height_m", "diameter_m", "flow_rate_l_s", "name"],
+            )?;
+            let level_id = opt_u32_pos(tool_name, &args_obj, "level_id")?;
+            let kind_str = req_str(tool_name, &args_obj, "kind", "Pass kind as 'duct_rect', 'duct_round', 'pipe', or 'cable_tray'.")?;
+            let kind = match kind_str {
+                "duct_rect" => crate::phase17::MepRunKind::DuctRect,
+                "duct_round" => crate::phase17::MepRunKind::DuctRound,
+                "pipe" => crate::phase17::MepRunKind::Pipe,
+                "cable_tray" => crate::phase17::MepRunKind::CableTray,
+                other => {
+                    return Err(McpToolError {
+                        code: "INVALID_PARAM_VALUE",
+                        tool: tool_name.to_string(),
+                        field: Some("kind".to_string()),
+                        message: format!("unknown MEP run kind '{other}'"),
+                        suggestion: "Pass kind as 'duct_rect', 'duct_round', 'pipe', or 'cable_tray'.".to_string(),
+                    });
+                }
+            };
+            let wp_arr = args_obj
+                .get("waypoints_m")
+                .and_then(Value::as_array)
+                .ok_or_else(|| McpToolError {
+                    code: "INVALID_TYPE",
+                    tool: tool_name.to_string(),
+                    field: Some("waypoints_m".to_string()),
+                    message: "argument 'waypoints_m' must be an array of [x_m, y_m, z_m] 3D points".to_string(),
+                    suggestion: "Pass at least 2 [x_m, y_m, z_m] waypoints.".to_string(),
+                })?;
+            let mut waypoints_m = Vec::with_capacity(wp_arr.len());
+            for (idx, item) in wp_arr.iter().enumerate() {
+                let coords = item.as_array().filter(|a| a.len() == 3).ok_or_else(|| McpToolError {
+                    code: "INVALID_TYPE",
+                    tool: tool_name.to_string(),
+                    field: Some("waypoints_m".to_string()),
+                    message: format!("waypoints_m[{idx}] must be a 3-element [x_m, y_m, z_m] number array"),
+                    suggestion: "Pass each waypoint as [x_m, y_m, z_m].".to_string(),
+                })?;
+                let x = coords[0].as_f64().ok_or_else(|| McpToolError {
+                    code: "INVALID_TYPE",
+                    tool: tool_name.to_string(),
+                    field: Some("waypoints_m".to_string()),
+                    message: format!("waypoints_m[{idx}][0] must be a finite number"),
+                    suggestion: "Pass numeric coordinates in meters.".to_string(),
+                })?;
+                let y = coords[1].as_f64().ok_or_else(|| McpToolError {
+                    code: "INVALID_TYPE",
+                    tool: tool_name.to_string(),
+                    field: Some("waypoints_m".to_string()),
+                    message: format!("waypoints_m[{idx}][1] must be a finite number"),
+                    suggestion: "Pass numeric coordinates in meters.".to_string(),
+                })?;
+                let z = coords[2].as_f64().ok_or_else(|| McpToolError {
+                    code: "INVALID_TYPE",
+                    tool: tool_name.to_string(),
+                    field: Some("waypoints_m".to_string()),
+                    message: format!("waypoints_m[{idx}][2] must be a finite number"),
+                    suggestion: "Pass numeric coordinates in meters.".to_string(),
+                })?;
+                waypoints_m.push([x, y, z]);
+            }
+            let system_name = opt_str(tool_name, &args_obj, "system_name")?.map(ToString::to_string);
+            let width_m = opt_f64(tool_name, &args_obj, "width_m")?;
+            let height_m = opt_f64(tool_name, &args_obj, "height_m")?;
+            let diameter_m = opt_f64(tool_name, &args_obj, "diameter_m")?;
+            let flow_rate_l_s = opt_f64(tool_name, &args_obj, "flow_rate_l_s")?;
+            let name = opt_str(tool_name, &args_obj, "name")?.map(ToString::to_string);
+
+            let req = crate::phase17::CreateMepRunRequest {
+                level_id,
+                kind,
+                system_name,
+                waypoints_m,
+                width_m,
+                height_m,
+                diameter_m,
+                flow_rate_l_s,
+                name,
+            };
+            let resp = crate::phase17::create_studio_mep_run_inner(state, actor, req)
+                .await
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize MEP run: {e}"))
+            })?;
+            let text = format!(
+                "Created MEP run {} ({}, {}, {} segs): {:.2} m, {:.2} m/s, {:.2} Pa drop (sizing_ok={}).",
+                resp.run.mark,
+                resp.run.name,
+                resp.run.ifc_entity,
+                resp.run.segment_count,
+                resp.run.total_length_m,
+                resp.run.velocity_m_s,
+                resp.run.pressure_drop_pa,
+                resp.run.sizing_ok
+            );
+            let first_id = resp.segment_ids.first().copied();
+            state.emit_studio_event("mcp_tool_called", actor, first_id, Some(format!("{tool_name}: {text}")));
+            Ok((structured, text, first_id))
+        })
+        .await,
+
+        "revcraft_list_mep_schedule" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &[])?;
+            let resp = crate::phase17::get_studio_mep_schedule_inner(state)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize MEP schedule: {e}"),
+                )
+            })?;
+            let text = format!(
+                "MEP schedule: {}/{} active runs ({} segments), {:.2} m ducts, {:.2} m pipes, {:.2} m trays, {:.2} m2 surface ({} sizing-compliant).",
+                resp.active_runs,
+                resp.total_runs,
+                resp.active_segments,
+                resp.total_duct_length_m,
+                resp.total_pipe_length_m,
+                resp.total_cable_tray_length_m,
+                resp.total_surface_area_m2,
+                resp.sizing_compliant_count
             );
             Ok((structured, text, None))
         })(),

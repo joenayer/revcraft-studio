@@ -46,6 +46,7 @@ mod phase13;
 mod phase14;
 mod phase15;
 mod phase16;
+mod phase17;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -294,6 +295,15 @@ pub(crate) enum StudioCommand {
         added_phases: Vec<ElementPhaseSpec>,
         added_meta: Vec<(u32, StudioElementMetadata)>,
     },
+    MepRunCreated {
+        record: phase5::StudioMepRunRecord,
+        added_elements: Vec<ElementSpec>,
+        added_level_refs: Vec<(u32, u32)>,
+        added_ducts: Vec<revcraft_rvt_writer::DuctSpec>,
+        added_pipes: Vec<revcraft_rvt_writer::PipeSpec>,
+        added_phases: Vec<ElementPhaseSpec>,
+        added_meta: Vec<(u32, StudioElementMetadata)>,
+    },
 }
 
 impl StudioCommand {
@@ -351,6 +361,9 @@ impl StudioCommand {
             }
             Self::RoofCreated { .. } => {
                 out.insert("Architecture");
+            }
+            Self::MepRunCreated { .. } => {
+                out.insert("MEP");
             }
         }
         out
@@ -854,6 +867,8 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/schedules/structural-framing", get(phase15::get_studio_framing_schedule))
         .route("/api/studio/roofs", post(phase16::create_studio_roof))
         .route("/api/studio/schedules/roofs", get(phase16::get_studio_roof_schedule))
+        .route("/api/studio/mep/runs", post(phase17::create_studio_mep_run))
+        .route("/api/studio/schedules/mep", get(phase17::get_studio_mep_schedule))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -1724,6 +1739,23 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             cat.roofs.remove(&record.id);
             record.roof_element_id
         }
+        StudioCommand::MepRunCreated { record, added_elements, added_level_refs, added_ducts, added_pipes, added_phases, added_meta } => {
+            let el_ids: BTreeSet<u32> = added_elements.iter().map(|e| e.id).collect();
+            let lref_set: BTreeSet<(u32, u32)> = added_level_refs.iter().copied().collect();
+            let duct_ids: BTreeSet<u32> = added_ducts.iter().map(|d| d.id).collect();
+            let pipe_ids: BTreeSet<u32> = added_pipes.iter().map(|p| p.id).collect();
+            let ph_ids: BTreeSet<u32> = added_phases.iter().map(|p| p.element_id).collect();
+            w.elements.retain(|e| !el_ids.contains(&e.id));
+            w.required_level_refs.retain(|lr| !lref_set.contains(lr));
+            w.ducts.retain(|d| !duct_ids.contains(&d.id));
+            w.pipes.retain(|p| !pipe_ids.contains(&p.id));
+            w.element_phases.retain(|p| !ph_ids.contains(&p.element_id));
+            for (el_id, _) in added_meta {
+                cat.element_meta.remove(el_id);
+            }
+            cat.mep_runs.remove(&record.id);
+            record.segments.first().map(|(id, _)| *id).unwrap_or(0)
+        }
     }
 }
 
@@ -1951,6 +1983,28 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             }
             cat.roofs.insert(record.id, record.clone());
             record.roof_element_id
+        }
+        StudioCommand::MepRunCreated { record, added_elements, added_level_refs, added_ducts, added_pipes, added_phases, added_meta } => {
+            let el_ids: BTreeSet<u32> = added_elements.iter().map(|e| e.id).collect();
+            let lref_set: BTreeSet<(u32, u32)> = added_level_refs.iter().copied().collect();
+            let duct_ids: BTreeSet<u32> = added_ducts.iter().map(|d| d.id).collect();
+            let pipe_ids: BTreeSet<u32> = added_pipes.iter().map(|p| p.id).collect();
+            let ph_ids: BTreeSet<u32> = added_phases.iter().map(|p| p.element_id).collect();
+            w.elements.retain(|x| !el_ids.contains(&x.id));
+            w.elements.extend(added_elements.iter().cloned());
+            w.required_level_refs.retain(|lr| !lref_set.contains(lr));
+            w.required_level_refs.extend(added_level_refs.iter().copied());
+            w.ducts.retain(|d| !duct_ids.contains(&d.id));
+            w.ducts.extend(added_ducts.iter().cloned());
+            w.pipes.retain(|p| !pipe_ids.contains(&p.id));
+            w.pipes.extend(added_pipes.iter().cloned());
+            w.element_phases.retain(|x| !ph_ids.contains(&x.element_id));
+            w.element_phases.extend(added_phases.iter().copied());
+            for (el_id, meta) in added_meta {
+                cat.element_meta.insert(*el_id, meta.clone());
+            }
+            cat.mep_runs.insert(record.id, record.clone());
+            record.segments.first().map(|(id, _)| *id).unwrap_or(0)
         }
     }
 }
@@ -5985,7 +6039,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 33);
+        assert_eq!(tools.len(), 35);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_datums"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_level"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_place_hosted_opening"));
@@ -6000,6 +6054,8 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_structural_framing_schedule"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_roof"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_roof_schedule"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_mep_run"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_list_mep_schedule"));
         assert!(tools.iter().all(|t| t["inputSchema"].is_object() && t["annotations"].is_object()));
 
         // 3. Resources list & read
@@ -8565,6 +8621,305 @@ mod tests {
                 "params": {
                     "name": "revcraft_create_roof",
                     "arguments": { "origin_m": [95.0, 0.0], "width_x_m": 8.0, "depth_y_m": 6.0, "kind": "gable" }
+                }
+            }),
+        )
+        .await;
+        let mconf: serde_json::Value = serde_json::from_slice(&b_mconf).unwrap();
+        assert_eq!(mconf["result"]["isError"], true);
+    }
+
+    #[tokio::test]
+    async fn studio_phase17_parametric_mep_run_authoring_and_ifc4_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 1. Viewer cannot author MEP runs -> 403 Forbidden
+        let duct_req = serde_json::json!({
+            "kind": "duct_rect",
+            "system_name": "Supply Air",
+            "waypoints_m": [[0.0, 0.0, 3.0], [10.0, 0.0, 3.0], [10.0, 6.0, 3.0]],
+            "width_m": 0.50,
+            "height_m": 0.30,
+            "flow_rate_l_s": 600.0,
+            "name": "Main Supply Trunk"
+        })
+        .to_string();
+        let (st_vf, _, _) = http_call(s.addr, Method::POST, "/api/studio/mep/runs", Some(&s.viewer_tok), Some(&duct_req)).await;
+        assert_eq!(st_vf, StatusCode::FORBIDDEN);
+
+        // 2. Invalid payloads -> 400 / 422 / 404
+        for bad in [
+            serde_json::json!({"kind": "duct_rect", "waypoints_m": [[0.0, 0.0, 3.0]]}),
+            serde_json::json!({"kind": "duct_rect", "waypoints_m": [[0.0, 0.0, 3.0], [0.01, 0.0, 3.0]]}),
+            serde_json::json!({"kind": "duct_rect", "waypoints_m": [[0.0, 0.0, 3.0], [10.0, 0.0, 3.0]], "width_m": 0.01}),
+            serde_json::json!({"kind": "pipe", "waypoints_m": [[0.0, 0.0, 2.5], [8.0, 0.0, 2.5]], "diameter_m": 3.0}),
+            serde_json::json!({"kind": "pipe", "waypoints_m": [[0.0, 0.0, 2.5], [8.0, 0.0, 2.5]], "width_m": 0.20}),
+            serde_json::json!({"kind": "duct_rect", "waypoints_m": [[0.0, 0.0, 3.0], [10.0, 0.0, 3.0]], "diameter_m": 0.30}),
+            serde_json::json!({"kind": "pipe", "waypoints_m": [[0.0, 0.0, 2.5], [8.0, 0.0, 2.5]], "flow_rate_l_s": -1.0}),
+            serde_json::json!({"kind": "duct_rect", "waypoints_m": [[0.0, 0.0, 3.0], [10.0, 0.0, 3.0]], "name": "   "}),
+            serde_json::json!({"kind": "duct_rect", "waypoints_m": [[10005.0, 0.0, 3.0], [10010.0, 0.0, 3.0]]}),
+        ] {
+            let (st_bad, _, _) = http_call(s.addr, Method::POST, "/api/studio/mep/runs", Some(&s.admin_tok), Some(&bad.to_string())).await;
+            assert_eq!(st_bad, StatusCode::BAD_REQUEST, "expected 400 for {bad}");
+        }
+        let unknown_key = serde_json::json!({"kind": "pipe", "waypoints_m": [[0.0, 0.0, 2.5], [5.0, 0.0, 2.5]], "extra": 1}).to_string();
+        let (st_422, _, _) = http_call(s.addr, Method::POST, "/api/studio/mep/runs", Some(&s.admin_tok), Some(&unknown_key)).await;
+        assert_eq!(st_422, StatusCode::UNPROCESSABLE_ENTITY);
+
+        let missing_lvl =
+            serde_json::json!({"level_id": 99999, "kind": "pipe", "waypoints_m": [[0.0, 0.0, 2.5], [5.0, 0.0, 2.5]]}).to_string();
+        let (st_404, _, _) = http_call(s.addr, Method::POST, "/api/studio/mep/runs", Some(&s.admin_tok), Some(&missing_lvl)).await;
+        assert_eq!(st_404, StatusCode::NOT_FOUND);
+
+        // Baseline IFC4 MEP counts & writer refs
+        let base_lrefs = s.state.writer.read().unwrap().required_level_refs.len();
+        let (_, _, b_ifc0) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        let ifc0 = String::from_utf8(b_ifc0).unwrap();
+        let base_ducts = ifc0.matches("=IFCDUCTSEGMENT(").count();
+        let base_pipes = ifc0.matches("=IFCPIPESEGMENT(").count();
+        let base_trays = ifc0.matches("=IFCCABLECARRIERSEGMENT(").count();
+
+        // 3. Create 2-segment Rectangular Supply Duct (L = 16.0 m, 0.50 x 0.30 m, Q = 600 L/s -> V = 4.0 m/s <= 7.5 m/s, AR = 1.67 <= 4.0 -> sizing_ok = true)
+        let (st_d, _, b_d) = http_call(s.addr, Method::POST, "/api/studio/mep/runs", Some(&s.admin_tok), Some(&duct_req)).await;
+        assert_eq!(st_d, StatusCode::CREATED, "duct run failed: {}", String::from_utf8_lossy(&b_d));
+        let d: serde_json::Value = serde_json::from_slice(&b_d).unwrap();
+        assert_eq!(d["run"]["mark"], "MEP-001");
+        assert_eq!(d["run"]["kind"], "duct_rect");
+        assert_eq!(d["run"]["ifc_entity"], "IFCDUCTSEGMENT");
+        assert_eq!(d["run"]["segment_count"], 2);
+        assert_eq!(d["run"]["elbow_count"], 1);
+        assert!((d["run"]["total_length_m"].as_f64().unwrap() - 16.0).abs() < 0.01);
+        assert!((d["run"]["velocity_m_s"].as_f64().unwrap() - 4.0).abs() < 0.01);
+        assert!(d["run"]["pressure_drop_pa"].as_f64().unwrap() > 0.0);
+        assert_eq!(d["run"]["sizing_ok"], true);
+        // Sheet-metal surface area = 2*(0.50 + 0.30)*16.0 = 25.6 m2
+        assert!((d["run"]["surface_area_m2"].as_f64().unwrap() - 25.6).abs() < 0.02);
+
+        // 4. Create 2-segment Pressurized Pipe with high velocity (D = 0.05 m, Q = 10 L/s -> V = 5.093 m/s > 2.5 m/s -> sizing_ok = false + warning)
+        let pipe_req = serde_json::json!({
+            "kind": "pipe",
+            "system_name": "Domestic Cold Water",
+            "waypoints_m": [[0.0, 2.0, 2.6], [8.0, 2.0, 2.6], [8.0, 6.0, 2.6]],
+            "diameter_m": 0.05,
+            "flow_rate_l_s": 10.0,
+            "name": "Undersized CW Riser"
+        })
+        .to_string();
+        let (st_p, _, b_p) = http_call(s.addr, Method::POST, "/api/studio/mep/runs", Some(&s.admin_tok), Some(&pipe_req)).await;
+        assert_eq!(st_p, StatusCode::CREATED, "pipe run failed: {}", String::from_utf8_lossy(&b_p));
+        let p: serde_json::Value = serde_json::from_slice(&b_p).unwrap();
+        assert_eq!(p["run"]["mark"], "MEP-002");
+        assert_eq!(p["run"]["ifc_entity"], "IFCPIPESEGMENT");
+        assert_eq!(p["run"]["segment_count"], 2);
+        assert!((p["run"]["total_length_m"].as_f64().unwrap() - 12.0).abs() < 0.01);
+        assert!(p["run"]["velocity_m_s"].as_f64().unwrap() > 5.0);
+        assert!(p["run"]["head_loss_m"].as_f64().unwrap() > 0.0);
+        assert_eq!(p["run"]["sizing_ok"], false);
+        assert!(!p["run"]["warnings"].as_array().unwrap().is_empty());
+
+        // 5. Create 1-segment Cable Tray (L = 10.0 m, 0.30 x 0.10 m)
+        let tray_req = serde_json::json!({
+            "kind": "cable_tray",
+            "system_name": "Power Distribution",
+            "waypoints_m": [[0.0, 4.0, 2.8], [10.0, 4.0, 2.8]],
+            "width_m": 0.30,
+            "height_m": 0.10,
+            "name": "Main Power Tray"
+        })
+        .to_string();
+        let (st_t, _, b_t) = http_call(s.addr, Method::POST, "/api/studio/mep/runs", Some(&s.admin_tok), Some(&tray_req)).await;
+        assert_eq!(st_t, StatusCode::CREATED, "cable tray failed: {}", String::from_utf8_lossy(&b_t));
+        let t: serde_json::Value = serde_json::from_slice(&b_t).unwrap();
+        assert_eq!(t["run"]["mark"], "MEP-003");
+        assert_eq!(t["run"]["ifc_entity"], "IFCCABLECARRIERSEGMENT");
+        assert_eq!(t["run"]["sizing_ok"], true);
+
+        // 6. Native IFC4 export includes +2 IFCDUCTSEGMENT, +2 IFCPIPESEGMENT, +1 IFCCABLECARRIERSEGMENT
+        let (st_ifc, _, b_ifc) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ifc, StatusCode::OK);
+        let ifc_text = String::from_utf8(b_ifc).unwrap();
+        assert!(ifc_text.contains("FILE_SCHEMA(('IFC4'))"));
+        assert_eq!(ifc_text.matches("=IFCDUCTSEGMENT(").count(), base_ducts + 2);
+        assert_eq!(ifc_text.matches("=IFCPIPESEGMENT(").count(), base_pipes + 2);
+        assert_eq!(ifc_text.matches("=IFCCABLECARRIERSEGMENT(").count(), base_trays + 1);
+
+        // 7. Live MEP Schedule (Viewer+)
+        let (st_sc, _, b_sc) = http_call(s.addr, Method::GET, "/api/studio/schedules/mep", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_sc, StatusCode::OK);
+        let sc: serde_json::Value = serde_json::from_slice(&b_sc).unwrap();
+        assert_eq!(sc["total_runs"], 3);
+        assert_eq!(sc["active_runs"], 3);
+        assert_eq!(sc["active_segments"], 5);
+        assert_eq!(sc["sizing_compliant_count"], 2);
+        assert!((sc["total_duct_length_m"].as_f64().unwrap() - 16.0).abs() < 0.01);
+        assert!((sc["total_pipe_length_m"].as_f64().unwrap() - 12.0).abs() < 0.01);
+        assert!((sc["total_cable_tray_length_m"].as_f64().unwrap() - 10.0).abs() < 0.01);
+
+        // 8. Undo removes MEP-003 cleanly (elements, level refs, IFC4 count, live schedule); Redo restores MEP-003
+        let (st_u, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_u, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().required_level_refs.len(), base_lrefs + 4);
+        let (_, _, b_sc_u) = http_call(s.addr, Method::GET, "/api/studio/schedules/mep", Some(&s.viewer_tok), None).await;
+        let sc_u: serde_json::Value = serde_json::from_slice(&b_sc_u).unwrap();
+        assert_eq!(sc_u["active_runs"], 2);
+        assert_eq!(sc_u["active_segments"], 4);
+
+        let (st_r, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_r, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().required_level_refs.len(), base_lrefs + 5);
+        let (_, _, b_sc_r) = http_call(s.addr, Method::GET, "/api/studio/schedules/mep", Some(&s.viewer_tok), None).await;
+        let sc_r: serde_json::Value = serde_json::from_slice(&b_sc_r).unwrap();
+        assert_eq!(sc_r["active_runs"], 3);
+        assert_eq!(sc_r["active_segments"], 5);
+
+        // 9. Partial & full segment deletion reconciliation:
+        //    (a) Delete seg 0 of MEP-001 (10 m segment) -> active_segments drops 5 -> 4, duct length drops 16 -> 6 m,
+        //        elbow_count drops 1 -> 0, surface_area_m2 drops 25.6 -> 9.6 m2, pressure_drop_pa drops cleanly,
+        //        and IFC4 IFCDUCTSEGMENT count drops +2 -> +1.
+        let orig_dp = d["run"]["pressure_drop_pa"].as_f64().unwrap();
+        let del_seg_id = d["segment_ids"][0].as_u64().unwrap();
+        let (st_del, _, _) =
+            http_call(s.addr, Method::DELETE, &format!("/api/studio/elements/{del_seg_id}"), Some(&s.admin_tok), None).await;
+        assert_eq!(st_del, StatusCode::OK);
+        let (_, _, b_sc_d) = http_call(s.addr, Method::GET, "/api/studio/schedules/mep", Some(&s.viewer_tok), None).await;
+        let sc_d: serde_json::Value = serde_json::from_slice(&b_sc_d).unwrap();
+        assert_eq!(sc_d["active_segments"], 4);
+        assert!((sc_d["total_duct_length_m"].as_f64().unwrap() - 6.0).abs() < 0.01);
+        let row1_part = sc_d["runs"].as_array().unwrap().iter().find(|r| r["mark"] == "MEP-001").unwrap();
+        assert_eq!(row1_part["active"], true);
+        assert_eq!(row1_part["elbow_count"], 0);
+        assert!((row1_part["surface_area_m2"].as_f64().unwrap() - 9.6).abs() < 0.02);
+        let part_dp = row1_part["pressure_drop_pa"].as_f64().unwrap();
+        assert!(part_dp > 0.0 && part_dp < orig_dp, "partial pressure_drop_pa {part_dp} should be in (0, {orig_dp})");
+        let (_, _, b_ifc_d) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        let ifc_d = String::from_utf8(b_ifc_d).unwrap();
+        assert_eq!(ifc_d.matches("=IFCDUCTSEGMENT(").count(), base_ducts + 1);
+
+        //    (b) Delete seg 1 of MEP-001 (full run deletion) -> active_runs 3 -> 2, sizing_compliant_count 2 -> 1,
+        //        MEP-001 active == false, length == 0, velocity == 0, pressure_drop == 0.
+        let del_seg_id_2 = d["segment_ids"][1].as_u64().unwrap();
+        let (st_del2, _, _) =
+            http_call(s.addr, Method::DELETE, &format!("/api/studio/elements/{del_seg_id_2}"), Some(&s.admin_tok), None).await;
+        assert_eq!(st_del2, StatusCode::OK);
+        let (_, _, b_sc_d2) = http_call(s.addr, Method::GET, "/api/studio/schedules/mep", Some(&s.viewer_tok), None).await;
+        let sc_d2: serde_json::Value = serde_json::from_slice(&b_sc_d2).unwrap();
+        assert_eq!(sc_d2["active_runs"], 2);
+        assert_eq!(sc_d2["active_segments"], 3);
+        assert_eq!(sc_d2["sizing_compliant_count"], 1);
+        let row1_gone = sc_d2["runs"].as_array().unwrap().iter().find(|r| r["mark"] == "MEP-001").unwrap();
+        assert_eq!(row1_gone["active"], false);
+        assert_eq!(row1_gone["total_length_m"].as_f64().unwrap(), 0.0);
+        assert_eq!(row1_gone["velocity_m_s"].as_f64().unwrap(), 0.0);
+        assert_eq!(row1_gone["pressure_drop_pa"].as_f64().unwrap(), 0.0);
+
+        //    (c) 64-char system_name with omitted name succeeds and truncates default name to <= 64 chars
+        let long_sys = "S".repeat(64);
+        let long_req = serde_json::json!({
+            "kind": "pipe",
+            "system_name": long_sys,
+            "waypoints_m": [[0.0, 7.0, 2.5], [5.0, 7.0, 2.5]],
+            "diameter_m": 0.10,
+            "flow_rate_l_s": 5.0
+        })
+        .to_string();
+        let (st_long, _, b_long) = http_call(s.addr, Method::POST, "/api/studio/mep/runs", Some(&s.admin_tok), Some(&long_req)).await;
+        assert_eq!(st_long, StatusCode::CREATED, "64-char system_name failed: {}", String::from_utf8_lossy(&b_long));
+        let long_json: serde_json::Value = serde_json::from_slice(&b_long).unwrap();
+        assert!(long_json["run"]["name"].as_str().unwrap().chars().count() <= 64);
+        assert_eq!(long_json["run"]["sizing_ok"], true);
+
+        // 10. MCP tools #34 & #35: revcraft_create_mep_run & revcraft_list_mep_schedule
+        let (st_ms, _, b_ms) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 931,
+                "method": "tools/call",
+                "params": { "name": "revcraft_list_mep_schedule", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(st_ms, StatusCode::OK);
+        let ms: serde_json::Value = serde_json::from_slice(&b_ms).unwrap();
+        assert_eq!(ms["result"]["isError"], false);
+        assert_eq!(ms["result"]["structuredContent"]["active_segments"], 4);
+
+        let ro_m = handle_mcp_jsonrpc(
+            &s.state,
+            "studio-admin",
+            Role::Admin,
+            true,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 932,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_mep_run",
+                    "arguments": { "kind": "duct_round", "waypoints_m": [[0.0, 5.0, 3.0], [6.0, 5.0, 3.0]], "diameter_m": 0.30, "flow_rate_l_s": 250.0 }
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ro_m["result"]["isError"], true);
+        assert_eq!(ro_m["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
+
+        let (_, _, b_mv) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 933,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_mep_run",
+                    "arguments": { "kind": "duct_round", "waypoints_m": [[0.0, 5.0, 3.0], [6.0, 5.0, 3.0]], "diameter_m": 0.30 }
+                }
+            }),
+        )
+        .await;
+        let mv: serde_json::Value = serde_json::from_slice(&b_mv).unwrap();
+        assert_eq!(mv["result"]["isError"], true);
+
+        let (st_ma, _, b_ma) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 934,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_mep_run",
+                    "arguments": { "kind": "duct_round", "system_name": "Exhaust Air", "waypoints_m": [[0.0, 5.0, 3.0], [6.0, 5.0, 3.0]], "diameter_m": 0.30, "flow_rate_l_s": 250.0 }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(st_ma, StatusCode::OK);
+        let ma: serde_json::Value = serde_json::from_slice(&b_ma).unwrap();
+        assert_eq!(ma["result"]["isError"], false, "MCP create MEP run failed: {ma}");
+        assert_eq!(ma["result"]["structuredContent"]["run"]["mark"], "MEP-005");
+        assert_eq!(ma["result"]["structuredContent"]["run"]["kind"], "duct_round");
+        assert_eq!(ma["result"]["structuredContent"]["run"]["sizing_ok"], true);
+        let (_, _, b_ifc_r) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        let ifc_r = String::from_utf8(b_ifc_r).unwrap();
+        assert_eq!(ifc_r.matches("=IFCDUCTSEGMENT(").count(), base_ducts + 1);
+
+        // 11. Workset lease conflict -> MEP lock blocks MEP run authoring (HTTP 409 & MCP error)
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "MEP", unix_now_s(), 300).unwrap();
+        let (st_conf, _, _) = http_call(s.addr, Method::POST, "/api/studio/mep/runs", Some(&s.admin_tok), Some(&duct_req)).await;
+        assert_eq!(st_conf, StatusCode::CONFLICT);
+        let (_, _, b_mconf) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 935,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_mep_run",
+                    "arguments": { "kind": "pipe", "waypoints_m": [[0.0, 6.0, 2.5], [4.0, 6.0, 2.5]], "diameter_m": 0.08 }
                 }
             }),
         )
