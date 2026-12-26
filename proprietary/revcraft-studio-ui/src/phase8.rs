@@ -2870,6 +2870,139 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_generate_ifc_guid",
+            description: "Generate deterministic 22-character buildingSMART IFC4/IFC4X3 Base64 GlobalIds (with hyphenated lowercase 36-char UUIDs) and/or validate & decode candidate IFC GlobalIds. Provide at least one entry in 'items' (requires 'doc_guid') or 'validate_guids' (empty strings are evaluated and reported as valid: false; omit 'doc_guid' when 'items' is empty) (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "anyOf": [
+                    { "required": ["items"], "properties": { "items": { "minItems": 1 } } },
+                    { "required": ["validate_guids"], "properties": { "validate_guids": { "minItems": 1 } } }
+                ],
+                "dependentRequired": {
+                    "items": ["doc_guid"]
+                },
+                "properties": {
+                    "doc_guid": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "items": {
+                        "type": "array",
+                        "maxItems": 128,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["tag", "element_id"],
+                            "properties": {
+                                "tag": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "element_id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 }
+                            }
+                        }
+                    },
+                    "validate_guids": {
+                        "type": "array",
+                        "maxItems": 128,
+                        "items": { "type": "string", "maxLength": 64 }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_compute_grid_stations",
+            description: "Compute curtain wall / facade parametric gridline stations and bay widths using Revit-style 'fixed_number' (requires 'count', rejects 'spacing_m'), 'maximum_spacing' (requires 'spacing_m', rejects 'count'), or 'fixed_distance' (requires 'spacing_m', rejects 'count') layouts; 'count' and 'spacing_m' are mutually exclusive (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["span_m", "layout"],
+                "allOf": [
+                    {
+                        "if": { "properties": { "layout": { "const": "fixed_number" } } },
+                        "then": { "required": ["count"], "not": { "required": ["spacing_m"] } }
+                    },
+                    {
+                        "if": { "properties": { "layout": { "enum": ["maximum_spacing", "fixed_distance"] } } },
+                        "then": { "required": ["spacing_m"], "not": { "required": ["count"] } }
+                    }
+                ],
+                "properties": {
+                    "span_m": { "type": "number", "minimum": 0.05, "maximum": 10000.0 },
+                    "layout": { "type": "string", "enum": ["fixed_number", "maximum_spacing", "fixed_distance"] },
+                    "count": { "type": "integer", "minimum": 1, "maximum": 512 },
+                    "spacing_m": { "type": "number", "minimum": 0.05, "maximum": 1000.0 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_analyze_mep_topology",
+            description: "Analyze undirected MEP system connectivity graph (connected components, orphan members, cycle detection, tree check, and sum of per-edge flow_l_s attributes) for 1..=256 unique members and 0..=512 edges; rejects self-loops, duplicate/parallel/antiparallel edges, and non-member endpoints (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["system_id", "name", "member_ids"],
+                "properties": {
+                    "system_id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "member_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 256,
+                        "uniqueItems": true,
+                        "items": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 }
+                    },
+                    "edges": {
+                        "type": "array",
+                        "maxItems": 512,
+                        "default": [],
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["from_element_id", "to_element_id"],
+                            "properties": {
+                                "from_element_id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                                "to_element_id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                                "flow_l_s": { "type": "number", "minimum": 0.0, "maximum": 100000.0 }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_compute_dimension_chain",
+            description: "Compute exact 3D projected chain dimension segment distances (m & mm), cumulative stations, total span, and Revit EQ equal-spacing compliance along a non-zero measurement axis; points_m must advance strictly monotonically along direction (signed consecutive projection > 1e-6 m) (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["direction", "points_m"],
+                "properties": {
+                    "direction": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "items": { "type": "number", "minimum": -1000000.0, "maximum": 1000000.0 }
+                    },
+                    "points_m": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 128,
+                        "items": {
+                            "type": "array",
+                            "minItems": 3,
+                            "maxItems": 3,
+                            "items": { "type": "number", "minimum": -1000000.0, "maximum": 1000000.0 }
+                        }
+                    },
+                    "eq_tolerance_m": { "type": "number", "minimum": 0.000001, "maximum": 1.0, "default": 0.001 }
+                }
+            }),
+        },
     ]
 }
 
@@ -8271,6 +8404,115 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         })
         .await,
 
+        "revcraft_generate_ifc_guid" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["doc_guid", "items", "validate_guids"])?;
+            let req: crate::phase40::GenerateIfcGuidRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "IFC GUID",
+                "Pass items (with doc_guid) and/or validate_guids (omit doc_guid if items is empty).",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase40::generate_studio_ifc_guid_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "IFC GUID task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let gen_n = resp.generated.len();
+            let val_n = resp.validations.len();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize IFC GUID response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Generated {gen_n} IFC GlobalId(s) and validated {val_n} candidate(s)."), None))
+        })
+        .await,
+
+        "revcraft_compute_grid_stations" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["span_m", "layout", "count", "spacing_m"])?;
+            let req: crate::phase40::ComputeGridStationsRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "grid stations",
+                "Pass span_m, layout ('fixed_number' with count only, or 'maximum_spacing'/'fixed_distance' with spacing_m only).",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase40::compute_studio_grid_stations_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "grid stations task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let bays = resp.bay_count;
+            let layout = resp.layout.clone();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize grid stations response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Computed {bays} parametric grid bay(s) using {layout} layout."), None))
+        })
+        .await,
+
+        "revcraft_analyze_mep_topology" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["system_id", "name", "member_ids", "edges"])?;
+            let req: crate::phase40::AnalyzeMepTopologyRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "MEP topology",
+                "Pass system_id, name, unique member_ids, and simple undirected edges connecting listed members.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase40::analyze_studio_mep_topology_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "MEP topology task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let comps = resp.connected_components;
+            let cyc = resp.has_cycle;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize MEP topology response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Analyzed MEP topology: components={comps}, has_cycle={cyc}."), None))
+        })
+        .await,
+
+        "revcraft_compute_dimension_chain" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["direction", "points_m", "eq_tolerance_m"])?;
+            let req: crate::phase40::ComputeDimensionChainRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "dimension chain",
+                "Pass non-zero direction [dx,dy,dz] and 2..=128 3D points_m advancing strictly monotonically along direction.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase40::compute_studio_dimension_chain_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "dimension chain task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let segs = resp.segment_count;
+            let tot = resp.total_length_m;
+            let eq = resp.is_equal_spacing;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize dimension chain response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Computed {segs} chain dimension segment(s): total={tot:.3} m, EQ={eq}."), None))
+        })
+        .await,
+
         _ => Err(McpToolError {
             code: "UNKNOWN_TOOL",
             tool: tool_name.to_string(),
@@ -8289,6 +8531,37 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         }
         Err(err) => mcp_tool_err(err),
     }
+}
+
+fn extract_serde_field(msg: &str) -> Option<String> {
+    for marker in ["unknown field `", "missing field `"] {
+        if let Some(rest) = msg.split_once(marker).map(|(_, r)| r)
+            && let Some(field) = rest.split('`').next()
+            && !field.is_empty()
+        {
+            return Some(field.to_string());
+        }
+    }
+    None
+}
+
+fn parse_phase40_args<T: serde::de::DeserializeOwned>(
+    tool_name: &str,
+    args_obj: &serde_json::Map<String, Value>,
+    label: &str,
+    suggestion: &str,
+) -> Result<T, McpToolError> {
+    serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| {
+        let msg = e.to_string();
+        let code = if msg.contains("unknown field") { "UNKNOWN_FIELD" } else { "INVALID_PARAMS" };
+        McpToolError {
+            code,
+            tool: tool_name.to_string(),
+            field: extract_serde_field(&msg),
+            message: format!("invalid {label} arguments: {msg}"),
+            suggestion: suggestion.to_string(),
+        }
+    })
 }
 
 fn normalize_mcp_discipline(tool: &str, field: &str, raw: Option<&str>) -> Result<Option<&'static str>, McpToolError> {

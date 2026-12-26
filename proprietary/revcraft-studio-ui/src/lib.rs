@@ -69,6 +69,7 @@ mod phase36;
 mod phase37;
 mod phase38;
 mod phase39;
+mod phase40;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -1254,6 +1255,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/energy/monthly-simulation", post(phase39::post_studio_simulate_monthly_energy))
         .route("/api/studio/mep/duct-equivalence", post(phase39::post_studio_calculate_duct_equivalence))
         .route("/api/studio/geometry/arc-3pt", post(phase39::post_studio_resolve_arc_3pt))
+        .route("/api/studio/ifc/guid", post(phase40::post_studio_generate_ifc_guid))
+        .route("/api/studio/geometry/grid-stations", post(phase40::post_studio_compute_grid_stations))
+        .route("/api/studio/mep/system-topology", post(phase40::post_studio_analyze_mep_topology))
+        .route("/api/studio/geometry/dimension-chain", post(phase40::post_studio_compute_dimension_chain))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -7037,7 +7042,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 116);
+        assert_eq!(tools.len(), 120);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13249,7 +13254,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 116);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 120);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14519,7 +14524,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 116, "expected 116 MCP tools after Phase 39");
+        assert_eq!(tools_arr.len(), 120, "expected 120 MCP tools after Phase 40");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14860,7 +14865,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 116);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 120);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15300,7 +15305,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 116);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 120);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -16587,7 +16592,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 116, "expected 116 MCP tools after Phase 39");
+        assert_eq!(tools_arr.len(), 120, "expected 120 MCP tools after Phase 40");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -16791,7 +16796,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 116, "expected 116 MCP tools");
+        assert_eq!(tools.len(), 120, "expected 120 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -17007,7 +17012,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 116, "expected 116 MCP tools");
+        assert_eq!(tools.len(), 120, "expected 120 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -17302,7 +17307,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 116);
+        assert_eq!(tools.len(), 120);
         for name in [
             "revcraft_design_rc_member",
             "revcraft_calculate_rebar_shape",
@@ -17600,7 +17605,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 116);
+        assert_eq!(tools.len(), 120);
         for name in [
             "revcraft_downsample_point_cloud",
             "revcraft_simulate_monthly_energy",
@@ -17682,6 +17687,294 @@ mod tests {
             let rpc = serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": 1550 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], true, "MCP {tool} expected error: {j}");
+            assert_eq!(j["result"]["structuredContent"]["error"]["code"], expected_code, "MCP {tool} wrong code: {j}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase40_ifc_guid_grid_stations_mep_topology_dim_chain_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 0. Unauthenticated 401 on all 4 Phase 40 REST routes
+        for path in [
+            "/api/studio/ifc/guid",
+            "/api/studio/geometry/grid-stations",
+            "/api/studio/mep/system-topology",
+            "/api/studio/geometry/dimension-chain",
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, None, Some("{}")).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "expected 401 on {path}");
+        }
+
+        // 1. #117 Deterministic IFC4/IFC4X3 22-char Base64 GlobalId Generator & Validator
+        let guid_req = serde_json::json!({
+            "doc_guid": "550e8400-e29b-41d4-a716-446655440000",
+            "items": [
+                { "tag": "WALL", "element_id": 1001 },
+                { "tag": "DOOR", "element_id": 2002 }
+            ],
+            "validate_guids": ["2O2Fr$t4X7Zf8NOew3FLOH", "invalid-short", "4O2Fr$t4X7Zf8NOew3FLOH"]
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/ifc/guid", Some(&s.viewer_tok), Some(&guid_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let gj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(gj["generated"].as_array().unwrap().len(), 2);
+        let g0 = gj["generated"][0]["ifc_guid"].as_str().unwrap();
+        assert_eq!(g0.len(), 22);
+        assert_eq!(gj["generated"][0]["uuid"].as_str().unwrap().len(), 36);
+        assert_eq!(gj["validations"].as_array().unwrap().len(), 3);
+        assert_eq!(gj["validations"][0]["valid"], true);
+        assert_eq!(gj["validations"][0]["uuid"].as_str().unwrap().len(), 36);
+        assert_eq!(gj["validations"][1]["valid"], false);
+        assert_eq!(gj["validations"][2]["valid"], false); // leading '4' exceeds 128-bit IFC GUID max ('0'..'3')
+
+        // 1b. #117 Validate-only without doc_guid (happy path)
+        let val_only = serde_json::json!({ "validate_guids": [g0] }).to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/ifc/guid", Some(&s.viewer_tok), Some(&val_only)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let vj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(vj["generated"].as_array().unwrap().len(), 0);
+        assert_eq!(vj["validations"][0]["valid"], true);
+
+        // 2. #118 Curtain Wall / Facade Parametric Grid Station Layout Calculator
+        for (layout_req, exp_bays) in [
+            (serde_json::json!({ "span_m": 12.0, "layout": "fixed_number", "count": 4 }), 4usize),
+            (serde_json::json!({ "span_m": 10.0, "layout": "maximum_spacing", "spacing_m": 1.8 }), 6usize),
+            (serde_json::json!({ "span_m": 10.0, "layout": "fixed_distance", "spacing_m": 3.0 }), 5usize),
+        ] {
+            let (st, _, body) =
+                http_call(s.addr, Method::POST, "/api/studio/geometry/grid-stations", Some(&s.viewer_tok), Some(&layout_req.to_string()))
+                    .await;
+            assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+            let grj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(grj["bay_count"].as_u64().unwrap() as usize, exp_bays, "layout={layout_req}: {grj}");
+            assert_eq!(grj["stations_m"].as_array().unwrap().len(), exp_bays + 1);
+            assert!((grj["stations_m"][0].as_f64().unwrap() - 0.0).abs() < 1e-9);
+            assert!((grj["stations_m"][exp_bays].as_f64().unwrap() - layout_req["span_m"].as_f64().unwrap()).abs() < 1e-6);
+        }
+
+        // 3. #119 MEP System Topology & Connectivity Graph Analyzer (tree + cycle + orphan)
+        let topo_req = serde_json::json!({
+            "system_id": 10,
+            "name": "CHW-Supply-Loop",
+            "member_ids": [1, 2, 3, 4],
+            "edges": [
+                { "from_element_id": 1, "to_element_id": 2, "flow_l_s": 5.0 },
+                { "from_element_id": 2, "to_element_id": 3, "flow_l_s": 5.0 },
+                { "from_element_id": 3, "to_element_id": 1, "flow_l_s": 5.0 }
+            ]
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mep/system-topology", Some(&s.viewer_tok), Some(&topo_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let tj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(tj["member_count"], 4);
+        assert_eq!(tj["edge_count"], 3);
+        assert_eq!(tj["connected_components"], 2);
+        assert_eq!(tj["has_cycle"], true);
+        assert_eq!(tj["is_fully_connected"], false);
+        assert_eq!(tj["is_connected_tree"], false);
+        assert_eq!(tj["orphan_member_ids"], serde_json::json!([4]));
+        assert!((tj["total_edge_flow_l_s"].as_f64().unwrap() - 15.0).abs() < 1e-6);
+
+        // Clean tree topology
+        let tree_req = serde_json::json!({
+            "system_id": 11,
+            "name": "SA-Branch",
+            "member_ids": [1, 2, 3],
+            "edges": [
+                { "from_element_id": 1, "to_element_id": 2, "flow_l_s": 2.5 },
+                { "from_element_id": 2, "to_element_id": 3, "flow_l_s": 1.5 }
+            ]
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mep/system-topology", Some(&s.viewer_tok), Some(&tree_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let trj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(trj["connected_components"], 1);
+        assert_eq!(trj["has_cycle"], false);
+        assert_eq!(trj["is_fully_connected"], true);
+        assert_eq!(trj["is_connected_tree"], true);
+        assert_eq!(trj["orphan_member_ids"], serde_json::json!([]));
+
+        // Single-member degenerate tree (1 member, 0 edges -> 1 component, is_connected_tree == true)
+        let single_req = serde_json::json!({
+            "system_id": 12,
+            "name": "Solo-Unit",
+            "member_ids": [1],
+            "edges": []
+        })
+        .to_string();
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/mep/system-topology", Some(&s.viewer_tok), Some(&single_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let sj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(sj["connected_components"], 1);
+        assert_eq!(sj["is_fully_connected"], true);
+        assert_eq!(sj["is_connected_tree"], true);
+        assert_eq!(sj["has_cycle"], false);
+
+        // 4. #120 3D Dimension Chain Distance & Equality (EQ) Calculator
+        let dim_req = serde_json::json!({
+            "direction": [2.0, 0.0, 0.0],
+            "points_m": [
+                [0.0, 0.0, 0.0],
+                [3.0, 0.5, 0.0],
+                [6.0, -0.5, 1.0],
+                [9.0, 0.0, 0.0]
+            ],
+            "eq_tolerance_m": 0.001
+        })
+        .to_string();
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/geometry/dimension-chain", Some(&s.viewer_tok), Some(&dim_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let dj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(dj["segment_count"], 3);
+        assert!((dj["total_length_m"].as_f64().unwrap() - 9.0).abs() < 1e-6);
+        assert_eq!(dj["is_equal_spacing"], true);
+        assert_eq!(dj["unit_direction"], serde_json::json!([1.0, 0.0, 0.0]));
+
+        // #120 Non-EQ + custom eq_tolerance_m threshold boundary
+        let dim_neq = serde_json::json!({
+            "direction": [1.0, 0.0, 0.0],
+            "points_m": [[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [6.005, 0.0, 0.0]],
+            "eq_tolerance_m": 0.001
+        })
+        .to_string();
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/geometry/dimension-chain", Some(&s.viewer_tok), Some(&dim_neq)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let dnj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(dnj["is_equal_spacing"], false);
+
+        let dim_eq_loose = serde_json::json!({
+            "direction": [1.0, 0.0, 0.0],
+            "points_m": [[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [6.005, 0.0, 0.0]],
+            "eq_tolerance_m": 0.01
+        })
+        .to_string();
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/geometry/dimension-chain", Some(&s.viewer_tok), Some(&dim_eq_loose)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let dlj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(dlj["is_equal_spacing"], true);
+
+        // 5. Authenticated HTTP 400 validation parity on all 4 REST routes
+        for (path, bad_body) in [
+            ("/api/studio/ifc/guid", r#"{"doc_guid":"abc"}"#),
+            ("/api/studio/geometry/grid-stations", r#"{"span_m":10.0,"layout":"fixed_number"}"#),
+            ("/api/studio/mep/system-topology", r#"{"system_id":1,"name":"S","member_ids":[],"edges":[]}"#),
+            ("/api/studio/geometry/dimension-chain", r#"{"direction":[0,0,0],"points_m":[[0,0,0],[1,0,0]]}"#),
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, Some(&s.viewer_tok), Some(bad_body)).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected 400 on {path}");
+        }
+
+        // 6. MCP tools/list discovers all 120 tools including #117-#120
+        let list_rpc = serde_json::json!({ "jsonrpc": "2.0", "id": 1600, "method": "tools/list", "params": {} }).to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
+        assert_eq!(st, StatusCode::OK);
+        let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let tools = list_j["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 120);
+        for name in [
+            "revcraft_generate_ifc_guid",
+            "revcraft_compute_grid_stations",
+            "revcraft_analyze_mep_topology",
+            "revcraft_compute_dimension_chain",
+        ] {
+            assert!(tools.iter().any(|t| t["name"] == name), "missing Phase 40 MCP tool {name}");
+        }
+
+        // 7. MCP tools/call happy paths (all 4 tools)
+        for (idx, (tool, args)) in [
+            ("revcraft_generate_ifc_guid", serde_json::json!({ "doc_guid": "doc-40", "items": [{ "tag": "BEAM", "element_id": 42 }] })),
+            ("revcraft_compute_grid_stations", serde_json::json!({ "span_m": 8.0, "layout": "fixed_number", "count": 4 })),
+            (
+                "revcraft_analyze_mep_topology",
+                serde_json::json!({
+                    "system_id": 1,
+                    "name": "HW-1",
+                    "member_ids": [10, 20],
+                    "edges": [{ "from_element_id": 10, "to_element_id": 20, "flow_l_s": 3.0 }]
+                }),
+            ),
+            (
+                "revcraft_compute_dimension_chain",
+                serde_json::json!({ "direction": [0.0, 1.0, 0.0], "points_m": [[0.0, 0.0, 0.0], [0.0, 2.5, 0.0], [0.0, 6.0, 0.0]] }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1610 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], false, "MCP {tool} failed: {j}");
+            assert!(j["result"]["structuredContent"].is_object());
+        }
+
+        // 8. MCP tools/call negative / boundary cases (full Axis 5 matrix across #117-#120)
+        for (idx, (tool, args, expected_code)) in [
+            // #117 negative matrix
+            ("revcraft_generate_ifc_guid", serde_json::json!({ "doc_guid": "doc-40" }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_guid", serde_json::json!({ "items": [{ "tag": "WALL", "element_id": 1 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_guid", serde_json::json!({ "doc_guid": "doc-40", "validate_guids": ["2O2Fr$t4X7Zf8NOew3FLOH"] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_guid", serde_json::json!({ "doc_guid": "doc-40", "items": [{ "tag": "WALL", "element_id": 0 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_guid", serde_json::json!({ "doc_guid": "doc-40", "items": [{ "tag": "\tWALL", "element_id": 1 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_guid", serde_json::json!({ "doc_guid": "doc-40", "items": [{ "tag": "WALL", "element_id": 1, "nested_extra": 1 }] }), "UNKNOWN_FIELD"),
+            ("revcraft_generate_ifc_guid", serde_json::json!({ "doc_guid": "doc-40", "items": [{ "tag": "WALL", "element_id": 1 }], "extra": 1 }), "UNKNOWN_FIELD"),
+            // #118 negative matrix
+            ("revcraft_compute_grid_stations", serde_json::json!({ "span_m": 10.0, "layout": "fixed_number" }), "INVALID_PARAM_VALUE"),
+            ("revcraft_compute_grid_stations", serde_json::json!({ "span_m": 10.0, "layout": "fixed_number", "spacing_m": 1.5 }), "INVALID_PARAM_VALUE"),
+            ("revcraft_compute_grid_stations", serde_json::json!({ "span_m": 10.0, "layout": "maximum_spacing" }), "INVALID_PARAM_VALUE"),
+            ("revcraft_compute_grid_stations", serde_json::json!({ "span_m": 10.0, "layout": "maximum_spacing", "spacing_m": 1.5, "count": 4 }), "INVALID_PARAM_VALUE"),
+            ("revcraft_compute_grid_stations", serde_json::json!({ "span_m": 10.0, "layout": "fixed_distance" }), "INVALID_PARAM_VALUE"),
+            ("revcraft_compute_grid_stations", serde_json::json!({ "span_m": 10.0, "layout": "fixed_distance", "spacing_m": 1.5, "count": 4 }), "INVALID_PARAM_VALUE"),
+            ("revcraft_compute_grid_stations", serde_json::json!({ "span_m": 10.0, "layout": "bogus_layout", "count": 4 }), "INVALID_PARAM_VALUE"),
+            ("revcraft_compute_grid_stations", serde_json::json!({ "span_m": 0.01, "layout": "fixed_number", "count": 2 }), "OUT_OF_RANGE"),
+            ("revcraft_compute_grid_stations", serde_json::json!({ "span_m": 20000.0, "layout": "fixed_number", "count": 2 }), "OUT_OF_RANGE"),
+            ("revcraft_compute_grid_stations", serde_json::json!({ "span_m": 10.0, "layout": "fixed_distance", "spacing_m": 0.01 }), "OUT_OF_RANGE"),
+            ("revcraft_compute_grid_stations", serde_json::json!({ "span_m": 10.0, "layout": "fixed_number", "count": 4, "extra": 1 }), "UNKNOWN_FIELD"),
+            // #119 negative matrix
+            ("revcraft_analyze_mep_topology", serde_json::json!({ "system_id": 1, "name": "S", "member_ids": [1, 1], "edges": [] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_analyze_mep_topology", serde_json::json!({ "system_id": 1, "name": "S", "member_ids": [1, 2], "edges": [{ "from_element_id": 1, "to_element_id": 1 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_analyze_mep_topology", serde_json::json!({ "system_id": 1, "name": "S", "member_ids": [1, 2], "edges": [{ "from_element_id": 1, "to_element_id": 99 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_analyze_mep_topology", serde_json::json!({ "system_id": 1, "name": "S", "member_ids": [1, 2], "edges": [{ "from_element_id": 1, "to_element_id": 2 }, { "from_element_id": 1, "to_element_id": 2 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_analyze_mep_topology", serde_json::json!({ "system_id": 1, "name": "S", "member_ids": [1, 2], "edges": [{ "from_element_id": 1, "to_element_id": 2 }, { "from_element_id": 2, "to_element_id": 1 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_analyze_mep_topology", serde_json::json!({ "system_id": 1, "name": "S", "member_ids": [1, 2], "edges": [{ "from_element_id": 1, "to_element_id": 2, "flow_l_s": -1.0 }] }), "OUT_OF_RANGE"),
+            ("revcraft_analyze_mep_topology", serde_json::json!({ "system_id": 1, "name": "S", "member_ids": [1, 2], "edges": [{ "from_element_id": 1, "to_element_id": 2, "nested_extra": 1 }] }), "UNKNOWN_FIELD"),
+            ("revcraft_analyze_mep_topology", serde_json::json!({ "system_id": 1, "name": "S", "member_ids": [1, 2], "edges": [], "extra": 1 }), "UNKNOWN_FIELD"),
+            // #120 negative matrix
+            ("revcraft_compute_dimension_chain", serde_json::json!({ "direction": [0.0, 0.0, 0.0], "points_m": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_compute_dimension_chain", serde_json::json!({ "direction": [1.0, 0.0, 0.0], "points_m": [[0.0, 0.0, 0.0]] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_compute_dimension_chain", serde_json::json!({ "direction": [1.0, 0.0, 0.0], "points_m": [[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [1.0, 0.0, 0.0]] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_compute_dimension_chain", serde_json::json!({ "direction": [1.0, 0.0, 0.0], "points_m": [[0.0, 0.0, 0.0], [0.0, 5.0, 0.0]] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_compute_dimension_chain", serde_json::json!({ "direction": [1.0, 0.0, 0.0], "points_m": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], "extra": 1 }), "UNKNOWN_FIELD"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1650 + idx,
                 "method": "tools/call",
                 "params": { "name": tool, "arguments": args }
             })
