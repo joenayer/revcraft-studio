@@ -1607,6 +1607,135 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_analytical_model",
+            description: "Lists or authors Structural Analytical Model entities (nodes with supports/springs, 1D members with end releases, ASCE/Eurocode load cases, and point/line structural loads) with live equilibrium load resultants and 1-step Undo/Redo (list: Viewer+; create: Editor+, Structure workset).",
+            min_role: Role::Viewer,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create"] },
+                    "kind": { "type": "string", "enum": ["node", "member", "load_case", "structural_load"] },
+                    "position_m": { "type": "array", "items": { "type": "number", "minimum": -MAX_COORD_M, "maximum": MAX_COORD_M }, "minItems": 3, "maxItems": 3 },
+                    "support": { "type": "string", "enum": ["Free", "Pinned", "Fixed", "RollerX", "RollerY", "RollerZ", "Spring"] },
+                    "translational_stiffness_kn_per_m": { "type": "array", "items": { "type": "number", "minimum": 0.0, "maximum": 1.0e12 }, "minItems": 3, "maxItems": 3 },
+                    "physical_element_id": { "type": "integer", "minimum": 1 },
+                    "start_node_id": { "type": "integer", "minimum": 1 },
+                    "end_node_id": { "type": "integer", "minimum": 1 },
+                    "section_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "area_cm2": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0e12 },
+                    "ix_cm4": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0e12 },
+                    "iy_cm4": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0e12 },
+                    "elastic_modulus_mpa": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0e12 },
+                    "start_release": { "type": "string", "enum": ["Fixed", "Pinned", "MomentY", "MomentZ"] },
+                    "end_release": { "type": "string", "enum": ["Fixed", "Pinned", "MomentY", "MomentZ"] },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "category": { "type": "string", "enum": ["Dead", "Live", "Wind", "Snow", "Seismic", "Temperature", "RoofLive"] },
+                    "load_factor": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+                    "load_case_id": { "type": "integer", "minimum": 1 },
+                    "target_id": { "type": "integer", "minimum": 1 },
+                    "load_kind": { "type": "string", "enum": ["PointLoad", "LineLoad"] },
+                    "force_kn": { "type": "array", "items": { "type": "number", "minimum": -1.0e9, "maximum": 1.0e9 }, "minItems": 3, "maxItems": 3 },
+                    "moment_knm": { "type": "array", "items": { "type": "number", "minimum": -1.0e9, "maximum": 1.0e9 }, "minItems": 3, "maxItems": 3 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_electrical_circuits",
+            description: "Lists Electrical Panel Schedules (with NEC 80% continuous-load breaker checks) or creates Electrical Circuit Loads with 1-step Undo/Redo (list: Viewer+; create: Editor+, MEP workset).",
+            min_role: Role::Viewer,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create"] },
+                    "system_id": { "type": "integer", "minimum": 1 },
+                    "panel_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "circuit_number": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "description": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "voltage_v": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 100000.0 },
+                    "phases": { "type": "integer", "enum": [1, 3] },
+                    "power_factor": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0 },
+                    "apparent_load_va": { "type": "number", "minimum": 0.0, "maximum": 1.0e9 },
+                    "demand_factor": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0 },
+                    "breaker_rating_a": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 100000.0 },
+                    "wire_size_awg": { "type": "string", "minLength": 1, "maxLength": 64 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_family_formulas",
+            description: "Lists, evaluates (topological DAG + constraint checks), or creates Parametric Family Formulas and Constraints with 1-step Undo/Redo (list/evaluate: Viewer+; create: Editor+, Architecture workset).",
+            min_role: Role::Viewer,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "evaluate", "create"] },
+                    "kind": { "type": "string", "enum": ["formula", "constraint"] },
+                    "parameter_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "expression": { "type": "string", "minLength": 1, "maxLength": 1024 },
+                    "unit_label": { "type": "string", "maxLength": 64 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "constraint_kind": { "type": "string", "enum": ["DimensionLock", "AlignmentLock", "EqualityChain", "MinMaxBound"] },
+                    "target_element_ids": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 256 },
+                    "min_value": { "type": "number" },
+                    "max_value": { "type": "number" },
+                    "locked_value": { "type": "number" },
+                    "locked": { "type": "boolean" },
+                    "base_values": { "type": "object", "maxProperties": 1024, "additionalProperties": { "type": "number" } }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_sheet_details",
+            description: "Lists Detail Components, Custom Title Blocks & the live Drawing List, or places a Detail Component / binds a Custom Title Block to a sheet with 1-step Undo/Redo (list: Viewer+; create: Editor+, Architecture workset).",
+            min_role: Role::Viewer,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create"] },
+                    "kind": { "type": "string", "enum": ["detail_component", "title_block"] },
+                    "family_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "type_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "view_id": { "type": "integer", "minimum": 1 },
+                    "origin_m": { "type": "array", "items": { "type": "number", "minimum": -MAX_COORD_M, "maximum": MAX_COORD_M }, "minItems": 2, "maxItems": 2 },
+                    "width_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": MAX_COORD_M },
+                    "height_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": MAX_COORD_M },
+                    "rotation_deg": { "type": "number", "minimum": -MAX_YAW_DEG, "maximum": MAX_YAW_DEG },
+                    "mirrored": { "type": "boolean" },
+                    "draw_order": { "type": "integer" },
+                    "sheet_id": { "type": "integer", "minimum": 1 },
+                    "paper_size": { "type": "string", "enum": ["AnsiA", "AnsiB", "AnsiC", "AnsiD", "AnsiE", "ArchC", "ArchD", "ArchE", "IsoA4", "IsoA3", "IsoA2", "IsoA1", "IsoA0", "Custom"] },
+                    "width_mm": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 10000.0 },
+                    "height_mm": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 10000.0 },
+                    "drawn_by": { "type": "string", "maxLength": 128 },
+                    "checked_by": { "type": "string", "maxLength": 128 },
+                    "designed_by": { "type": "string", "maxLength": 128 },
+                    "approved_by": { "type": "string", "maxLength": 128 },
+                    "issue_date": { "type": "string", "maxLength": 64 },
+                    "project_number": { "type": "string", "maxLength": 64 },
+                    "project_name": { "type": "string", "maxLength": 128 },
+                    "client_name": { "type": "string", "maxLength": 128 },
+                    "scale_label": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "custom_parameters": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": { "type": "array", "items": { "type": "string", "maxLength": 256 }, "minItems": 2, "maxItems": 2 }
+                    }
+                }
+            }),
+        },
     ]
 }
 
@@ -1938,11 +2067,19 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         });
     }
 
-    let is_phase28_list_action =
-        matches!(tool_name, "revcraft_manage_view_filters" | "revcraft_manage_color_fill_schemes" | "revcraft_manage_model_groups")
-            && args.as_object().and_then(|o| o.get("action")).and_then(Value::as_str).map(str::trim) == Some("list");
+    let subaction = args.as_object().and_then(|o| o.get("action")).and_then(Value::as_str).map(str::trim);
+    let is_readonly_subaction = (matches!(
+        tool_name,
+        "revcraft_manage_view_filters"
+            | "revcraft_manage_color_fill_schemes"
+            | "revcraft_manage_model_groups"
+            | "revcraft_manage_analytical_model"
+            | "revcraft_manage_electrical_circuits"
+            | "revcraft_manage_sheet_details"
+    ) && subaction == Some("list"))
+        || (tool_name == "revcraft_manage_family_formulas" && matches!(subaction, Some("list") | Some("evaluate")));
 
-    if read_only && !spec.annotations.read_only_hint && !is_phase28_list_action {
+    if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
             code: "READ_ONLY_BLOCKED",
             tool: tool_name.to_string(),
@@ -5048,6 +5185,255 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             Ok((structured, text, Some(id)))
         })(),
 
+        "revcraft_manage_analytical_model" => (|| {
+            let action = req_str(tool_name, &args_obj, "action", "Pass action='list' or action='create'.")?;
+            match action.trim() {
+                "list" => {
+                    reject_unknown_keys(tool_name, &args_obj, &["action"])?;
+                    let resp = crate::phase29::get_studio_analytical_model_inner(state)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize analytical model: {e}"))
+                    })?;
+                    let text = format!(
+                        "Analytical model: {} nodes ({} supported), {} members ({:.2} m total), {} load cases, {} loads.",
+                        resp.summary.node_count,
+                        resp.summary.supported_node_count,
+                        resp.summary.member_count,
+                        resp.summary.total_member_length_m,
+                        resp.load_cases.len(),
+                        resp.structural_loads.len()
+                    );
+                    Ok((structured, text, None))
+                }
+                "create" => {
+                    if !role_satisfies(role, Role::Editor) {
+                        return Err(McpToolError {
+                            code: "FORBIDDEN_ROLE",
+                            tool: tool_name.to_string(),
+                            field: Some("action".to_string()),
+                            message: format!("role {role:?} cannot create analytical entities (requires Editor)"),
+                            suggestion: "Use action='list' as Viewer or authenticate as Editor/Admin.".to_string(),
+                        });
+                    }
+                    let mut payload = args_obj.clone();
+                    payload.remove("action");
+                    let req: crate::phase29::CreateAnalyticalEntityRequest =
+                        serde_json::from_value(Value::Object(payload)).map_err(|e| McpToolError {
+                            code: "INVALID_PARAMS",
+                            tool: tool_name.to_string(),
+                            field: None,
+                            message: format!("invalid analytical entity arguments: {e}"),
+                            suggestion: "Pass kind ('node'|'member'|'load_case'|'structural_load') and required fields.".to_string(),
+                        })?;
+                    let resp = crate::phase29::create_studio_analytical_entity_inner(state, actor, &req)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let id = resp.created_id;
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize analytical entity: {e}"))
+                    })?;
+                    let text = format!("Created analytical {} (id={id}).", resp.kind);
+                    Ok((structured, text, Some(id)))
+                }
+                other => Err(McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: Some("action".to_string()),
+                    message: format!("unsupported action '{other}' (expected 'list' or 'create')"),
+                    suggestion: "Pass action='list' or action='create'.".to_string(),
+                }),
+            }
+        })(),
+
+        "revcraft_manage_electrical_circuits" => (|| {
+            let action = req_str(tool_name, &args_obj, "action", "Pass action='list' or action='create'.")?;
+            match action.trim() {
+                "list" => {
+                    reject_unknown_keys(tool_name, &args_obj, &["action", "panel_name"])?;
+                    let panel_name = opt_str(tool_name, &args_obj, "panel_name")?;
+                    let resp = crate::phase29::get_studio_electrical_circuits_inner(state, panel_name)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize panel schedules: {e}"))
+                    })?;
+                    let text = format!("Listed {} electrical circuit(s) across {} panel(s).", resp.total_circuits, resp.panels.len());
+                    Ok((structured, text, None))
+                }
+                "create" => {
+                    if !role_satisfies(role, Role::Editor) {
+                        return Err(McpToolError {
+                            code: "FORBIDDEN_ROLE",
+                            tool: tool_name.to_string(),
+                            field: Some("action".to_string()),
+                            message: format!("role {role:?} cannot create electrical circuits (requires Editor)"),
+                            suggestion: "Use action='list' as Viewer or authenticate as Editor/Admin.".to_string(),
+                        });
+                    }
+                    let mut payload = args_obj.clone();
+                    payload.remove("action");
+                    let req: crate::phase29::CreateElectricalCircuitRequest =
+                        serde_json::from_value(Value::Object(payload)).map_err(|e| McpToolError {
+                            code: "INVALID_PARAMS",
+                            tool: tool_name.to_string(),
+                            field: None,
+                            message: format!("invalid electrical circuit arguments: {e}"),
+                            suggestion: "Pass panel_name, circuit_number, description, voltage_v, phases, power_factor, apparent_load_va, demand_factor, breaker_rating_a, wire_size_awg.".to_string(),
+                        })?;
+                    let resp = crate::phase29::create_studio_electrical_circuit_inner(state, actor, &req)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let id = resp.circuit_id;
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize electrical circuit: {e}"))
+                    })?;
+                    let text = format!(
+                        "Created electrical circuit id={id} on panel '{}' (demand {:.1} VA, overloaded={}).",
+                        resp.panel.panel_name, resp.panel.total_demand_va, resp.panel.overloaded_circuit_count
+                    );
+                    Ok((structured, text, Some(id)))
+                }
+                other => Err(McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: Some("action".to_string()),
+                    message: format!("unsupported action '{other}' (expected 'list' or 'create')"),
+                    suggestion: "Pass action='list' or action='create'.".to_string(),
+                }),
+            }
+        })(),
+
+        "revcraft_manage_family_formulas" => (|| {
+            let action = req_str(tool_name, &args_obj, "action", "Pass action='list', 'evaluate', or 'create'.")?;
+            match action.trim() {
+                "list" => {
+                    reject_unknown_keys(tool_name, &args_obj, &["action"])?;
+                    let resp = crate::phase29::get_studio_family_formulas_inner(state)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize family formulas: {e}"))
+                    })?;
+                    let text = format!("Listed {} family formula(s) and {} constraint(s).", resp.formulas.len(), resp.constraints.len());
+                    Ok((structured, text, None))
+                }
+                "evaluate" => {
+                    reject_unknown_keys(tool_name, &args_obj, &["action", "base_values"])?;
+                    let mut payload = args_obj.clone();
+                    payload.remove("action");
+                    let req: crate::phase29::EvaluateFamilyFormulasRequest =
+                        serde_json::from_value(Value::Object(payload)).map_err(|e| McpToolError {
+                            code: "INVALID_PARAMS",
+                            tool: tool_name.to_string(),
+                            field: Some("base_values".to_string()),
+                            message: format!("invalid base_values for formula evaluation: {e}"),
+                            suggestion: "Pass base_values as an object mapping parameter names to finite numbers.".to_string(),
+                        })?;
+                    let resp = crate::phase29::evaluate_studio_family_formulas_inner(state, &req)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize evaluation: {e}"))
+                    })?;
+                    let text = format!(
+                        "Evaluated {} formula(s); all_constraints_satisfied={}.",
+                        resp.evaluation_order.len(),
+                        resp.all_constraints_satisfied
+                    );
+                    Ok((structured, text, None))
+                }
+                "create" => {
+                    if !role_satisfies(role, Role::Editor) {
+                        return Err(McpToolError {
+                            code: "FORBIDDEN_ROLE",
+                            tool: tool_name.to_string(),
+                            field: Some("action".to_string()),
+                            message: format!("role {role:?} cannot create family formulas/constraints (requires Editor)"),
+                            suggestion: "Use action='list' or 'evaluate' as Viewer, or authenticate as Editor/Admin.".to_string(),
+                        });
+                    }
+                    let mut payload = args_obj.clone();
+                    payload.remove("action");
+                    let req: crate::phase29::CreateFamilyFormulaOrConstraintRequest =
+                        serde_json::from_value(Value::Object(payload)).map_err(|e| McpToolError {
+                            code: "INVALID_PARAMS",
+                            tool: tool_name.to_string(),
+                            field: None,
+                            message: format!("invalid family formula/constraint arguments: {e}"),
+                            suggestion: "Pass kind ('formula'|'constraint'), parameter_name, and kind-specific fields.".to_string(),
+                        })?;
+                    let resp = crate::phase29::create_studio_family_formula_or_constraint_inner(state, actor, &req)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let cid = resp.constraint_id;
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize formula/constraint: {e}"))
+                    })?;
+                    let text = format!("Created family {} for parameter '{}'.", resp.kind, resp.parameter_name);
+                    Ok((structured, text, cid))
+                }
+                other => Err(McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: Some("action".to_string()),
+                    message: format!("unsupported action '{other}' (expected 'list', 'evaluate', or 'create')"),
+                    suggestion: "Pass action='list', action='evaluate', or action='create'.".to_string(),
+                }),
+            }
+        })(),
+
+        "revcraft_manage_sheet_details" => (|| {
+            let action = req_str(tool_name, &args_obj, "action", "Pass action='list' or action='create'.")?;
+            match action.trim() {
+                "list" => {
+                    reject_unknown_keys(tool_name, &args_obj, &["action"])?;
+                    let resp = crate::phase29::get_studio_sheet_details_inner(state)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize sheet details: {e}"))
+                    })?;
+                    let text = format!(
+                        "Listed {} detail component(s), {} title block(s), and {} drawing list row(s).",
+                        resp.detail_components.len(),
+                        resp.title_blocks.len(),
+                        resp.drawing_list.rows.len()
+                    );
+                    Ok((structured, text, None))
+                }
+                "create" => {
+                    if !role_satisfies(role, Role::Editor) {
+                        return Err(McpToolError {
+                            code: "FORBIDDEN_ROLE",
+                            tool: tool_name.to_string(),
+                            field: Some("action".to_string()),
+                            message: format!("role {role:?} cannot create detail components or title blocks (requires Editor)"),
+                            suggestion: "Use action='list' as Viewer or authenticate as Editor/Admin.".to_string(),
+                        });
+                    }
+                    let mut payload = args_obj.clone();
+                    payload.remove("action");
+                    let req: crate::phase29::CreateSheetDetailRequest =
+                        serde_json::from_value(Value::Object(payload)).map_err(|e| McpToolError {
+                            code: "INVALID_PARAMS",
+                            tool: tool_name.to_string(),
+                            field: None,
+                            message: format!("invalid sheet detail arguments: {e}"),
+                            suggestion: "Pass kind ('detail_component'|'title_block'), family_name, type_name, and target view_id or sheet_id.".to_string(),
+                        })?;
+                    let resp = crate::phase29::create_studio_sheet_detail_inner(state, actor, &req)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let id = resp.created_id;
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize sheet detail: {e}"))
+                    })?;
+                    let text = format!("Created {} (id={id}).", resp.kind);
+                    Ok((structured, text, Some(id)))
+                }
+                other => Err(McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: Some("action".to_string()),
+                    message: format!("unsupported action '{other}' (expected 'list' or 'create')"),
+                    suggestion: "Pass action='list' or action='create'.".to_string(),
+                }),
+            }
+        })(),
+
         _ => Err(McpToolError {
             code: "UNKNOWN_TOOL",
             tool: tool_name.to_string(),
@@ -5059,7 +5445,7 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
 
     match outcome {
         Ok((structured, summary, elem_id)) => {
-            if !spec.annotations.read_only_hint && !is_phase28_list_action {
+            if !spec.annotations.read_only_hint && !is_readonly_subaction {
                 state.emit_studio_event("mcp_tool_called", actor, elem_id, Some(format!("{tool_name}: {summary}")));
             }
             mcp_tool_ok(structured, summary)

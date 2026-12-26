@@ -58,6 +58,7 @@ mod phase25;
 mod phase26;
 mod phase27;
 mod phase28;
+mod phase29;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -434,6 +435,33 @@ pub(crate) enum StudioCommand {
     DetailLineCreated {
         spec: revcraft_rvt_writer::DetailLineSpec,
     },
+    AnalyticalNodeCreated {
+        spec: revcraft_rvt_writer::AnalyticalNodeSpec,
+    },
+    AnalyticalMemberCreated {
+        spec: revcraft_rvt_writer::AnalyticalMemberSpec,
+    },
+    LoadCaseCreated {
+        spec: revcraft_rvt_writer::LoadCaseSpec,
+    },
+    StructuralLoadCreated {
+        spec: revcraft_rvt_writer::StructuralLoadSpec,
+    },
+    ElectricalCircuitCreated {
+        spec: revcraft_rvt_writer::ElectricalCircuitLoadSpec,
+    },
+    FamilyFormulaCreated {
+        spec: revcraft_rvt_writer::FamilyFormulaSpec,
+    },
+    FamilyConstraintCreated {
+        spec: revcraft_rvt_writer::FamilyConstraintSpec,
+    },
+    DetailComponentCreated {
+        spec: revcraft_rvt_writer::DetailComponentSpec,
+    },
+    TitleBlockCreated {
+        spec: revcraft_rvt_writer::TitleBlockSpec,
+    },
 }
 
 impl StudioCommand {
@@ -507,8 +535,15 @@ impl StudioCommand {
                     out.insert(ws);
                 }
             }
-            Self::SteelConnectionCreated { .. } => {
+            Self::SteelConnectionCreated { .. }
+            | Self::AnalyticalNodeCreated { .. }
+            | Self::AnalyticalMemberCreated { .. }
+            | Self::LoadCaseCreated { .. }
+            | Self::StructuralLoadCreated { .. } => {
                 out.insert("Structure");
+            }
+            Self::ElectricalCircuitCreated { .. } => {
+                out.insert("MEP");
             }
             Self::CustomScheduleCreated { .. }
             | Self::ViewTemplateCreated { .. }
@@ -518,7 +553,11 @@ impl StudioCommand {
             | Self::ColorFillSchemeCreated { .. }
             | Self::ModelGroupCreated { .. }
             | Self::FilledRegionCreated { .. }
-            | Self::DetailLineCreated { .. } => {
+            | Self::DetailLineCreated { .. }
+            | Self::FamilyFormulaCreated { .. }
+            | Self::FamilyConstraintCreated { .. }
+            | Self::DetailComponentCreated { .. }
+            | Self::TitleBlockCreated { .. } => {
                 out.insert("Architecture");
             }
             Self::BulkParameterEdited { items } => {
@@ -1092,6 +1131,17 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/color-fill-schemes", get(phase28::get_studio_color_fill_schemes).post(phase28::create_studio_color_fill_scheme))
         .route("/api/studio/model-groups", get(phase28::get_studio_model_groups).post(phase28::create_studio_model_group))
         .route("/api/studio/detailing", get(phase28::get_studio_detailing).post(phase28::create_studio_detailing))
+        .route("/api/studio/analytical/model", get(phase29::get_studio_analytical_model).post(phase29::create_studio_analytical_entity))
+        .route(
+            "/api/studio/mep/electrical-circuits",
+            get(phase29::get_studio_electrical_circuits).post(phase29::create_studio_electrical_circuit),
+        )
+        .route(
+            "/api/studio/families/formulas",
+            get(phase29::get_studio_family_formulas).post(phase29::create_studio_family_formula_or_constraint),
+        )
+        .route("/api/studio/families/formulas/evaluate", post(phase29::evaluate_studio_family_formulas))
+        .route("/api/studio/documentation/sheet-details", get(phase29::get_studio_sheet_details).post(phase29::create_studio_sheet_detail))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -2180,6 +2230,42 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             w.detail_lines.retain(|dl| dl.id != spec.id);
             spec.id
         }
+        StudioCommand::AnalyticalNodeCreated { spec } => {
+            w.analytical_nodes.retain(|n| n.id != spec.id);
+            spec.id
+        }
+        StudioCommand::AnalyticalMemberCreated { spec } => {
+            w.analytical_members.retain(|m| m.id != spec.id);
+            spec.id
+        }
+        StudioCommand::LoadCaseCreated { spec } => {
+            w.load_cases.retain(|lc| lc.id != spec.id);
+            spec.id
+        }
+        StudioCommand::StructuralLoadCreated { spec } => {
+            w.structural_loads.retain(|sl| sl.id != spec.id);
+            spec.id
+        }
+        StudioCommand::ElectricalCircuitCreated { spec } => {
+            w.electrical_circuit_loads.retain(|ec| ec.id != spec.id);
+            spec.id
+        }
+        StudioCommand::FamilyFormulaCreated { spec } => {
+            w.family_formulas.retain(|f| f.parameter_name != spec.parameter_name);
+            0
+        }
+        StudioCommand::FamilyConstraintCreated { spec } => {
+            w.family_constraints.retain(|c| c.id != spec.id);
+            spec.id
+        }
+        StudioCommand::DetailComponentCreated { spec } => {
+            w.detail_components.retain(|d| d.id != spec.id);
+            spec.id
+        }
+        StudioCommand::TitleBlockCreated { spec } => {
+            w.title_blocks.retain(|t| t.id != spec.id);
+            spec.id
+        }
     }
 }
 
@@ -2655,6 +2741,51 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
         StudioCommand::DetailLineCreated { spec } => {
             w.detail_lines.retain(|dl| dl.id != spec.id);
             w.detail_lines.push(spec.clone());
+            spec.id
+        }
+        StudioCommand::AnalyticalNodeCreated { spec } => {
+            w.analytical_nodes.retain(|n| n.id != spec.id);
+            w.analytical_nodes.push(spec.clone());
+            spec.id
+        }
+        StudioCommand::AnalyticalMemberCreated { spec } => {
+            w.analytical_members.retain(|m| m.id != spec.id);
+            w.analytical_members.push(spec.clone());
+            spec.id
+        }
+        StudioCommand::LoadCaseCreated { spec } => {
+            w.load_cases.retain(|lc| lc.id != spec.id);
+            w.load_cases.push(spec.clone());
+            spec.id
+        }
+        StudioCommand::StructuralLoadCreated { spec } => {
+            w.structural_loads.retain(|sl| sl.id != spec.id);
+            w.structural_loads.push(spec.clone());
+            spec.id
+        }
+        StudioCommand::ElectricalCircuitCreated { spec } => {
+            w.electrical_circuit_loads.retain(|ec| ec.id != spec.id);
+            w.electrical_circuit_loads.push(spec.clone());
+            spec.id
+        }
+        StudioCommand::FamilyFormulaCreated { spec } => {
+            w.family_formulas.retain(|f| f.parameter_name != spec.parameter_name);
+            w.family_formulas.push(spec.clone());
+            0
+        }
+        StudioCommand::FamilyConstraintCreated { spec } => {
+            w.family_constraints.retain(|c| c.id != spec.id);
+            w.family_constraints.push(spec.clone());
+            spec.id
+        }
+        StudioCommand::DetailComponentCreated { spec } => {
+            w.detail_components.retain(|d| d.id != spec.id);
+            w.detail_components.push(spec.clone());
+            spec.id
+        }
+        StudioCommand::TitleBlockCreated { spec } => {
+            w.title_blocks.retain(|t| t.id != spec.id);
+            w.title_blocks.push(spec.clone());
             spec.id
         }
     }
@@ -6690,7 +6821,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 72);
+        assert_eq!(tools.len(), 76);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -12902,7 +13033,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 72);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 76);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -13517,6 +13648,477 @@ mod tests {
         ] {
             let (st_lk, _, _) = http_call(s.addr, Method::POST, path, Some(&s.admin_tok), Some(&body)).await;
             assert_eq!(st_lk, StatusCode::CONFLICT, "expected 409 lock conflict on {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase29_analytical_electrical_formulas_sheet_details_e2e() {
+        let s = spawn_test_studio().await;
+        let view1_id = s.state.writer.read().unwrap().views[0].id;
+        let sheet1_id = s.state.writer.read().unwrap().sheets[0].id;
+
+        // 1. Structural Analytical Model & Load Equilibrium (Node -> Node -> Member -> LoadCase -> Point/Line Loads + Undo/Redo)
+        let n1_body = serde_json::json!({
+            "kind": "node",
+            "position_m": [0.0, 0.0, 0.0],
+            "support": "Pinned"
+        })
+        .to_string();
+        let (st_n1, _, b_n1) = http_call(s.addr, Method::POST, "/api/studio/analytical/model", Some(&s.admin_tok), Some(&n1_body)).await;
+        assert_eq!(st_n1, StatusCode::OK, "expected 200 creating analytical node 1: {b_n1:?}");
+        let n1_id = serde_json::from_slice::<serde_json::Value>(&b_n1).unwrap()["created_id"].as_u64().unwrap() as u32;
+
+        let n2_body = serde_json::json!({
+            "kind": "node",
+            "position_m": [6.0, 0.0, 0.0],
+            "support": "RollerY"
+        })
+        .to_string();
+        let (st_n2, _, b_n2) = http_call(s.addr, Method::POST, "/api/studio/analytical/model", Some(&s.admin_tok), Some(&n2_body)).await;
+        assert_eq!(st_n2, StatusCode::OK);
+        let n2_id = serde_json::from_slice::<serde_json::Value>(&b_n2).unwrap()["created_id"].as_u64().unwrap() as u32;
+
+        let mem_body = serde_json::json!({
+            "kind": "member",
+            "start_node_id": n1_id,
+            "end_node_id": n2_id,
+            "section_name": "W18x50",
+            "area_cm2": 94.8,
+            "ix_cm4": 33300.0,
+            "iy_cm4": 1670.0,
+            "elastic_modulus_mpa": 200000.0,
+            "start_release": "Pinned",
+            "end_release": "Pinned"
+        })
+        .to_string();
+        let (st_m, _, b_m) = http_call(s.addr, Method::POST, "/api/studio/analytical/model", Some(&s.admin_tok), Some(&mem_body)).await;
+        assert_eq!(st_m, StatusCode::OK, "expected 200 creating analytical member: {b_m:?}");
+        let mem_id = serde_json::from_slice::<serde_json::Value>(&b_m).unwrap()["created_id"].as_u64().unwrap() as u32;
+
+        let lc_body = serde_json::json!({
+            "kind": "load_case",
+            "name": "DL1",
+            "category": "Dead",
+            "load_factor": 1.2
+        })
+        .to_string();
+        let (st_lc, _, b_lc) = http_call(s.addr, Method::POST, "/api/studio/analytical/model", Some(&s.admin_tok), Some(&lc_body)).await;
+        assert_eq!(st_lc, StatusCode::OK);
+        let lc_id = serde_json::from_slice::<serde_json::Value>(&b_lc).unwrap()["created_id"].as_u64().unwrap() as u32;
+
+        // Duplicate load case name must return 409 Conflict
+        let (st_lc_dup, _, _) = http_call(s.addr, Method::POST, "/api/studio/analytical/model", Some(&s.admin_tok), Some(&lc_body)).await;
+        assert_eq!(st_lc_dup, StatusCode::CONFLICT);
+
+        let sl_body = serde_json::json!({
+            "kind": "structural_load",
+            "load_case_id": lc_id,
+            "target_id": mem_id,
+            "load_kind": "LineLoad",
+            "force_kn": [0.0, 0.0, -10.0],
+            "moment_knm": [0.0, 0.0, 0.0]
+        })
+        .to_string();
+        let (st_sl, _, b_sl) = http_call(s.addr, Method::POST, "/api/studio/analytical/model", Some(&s.admin_tok), Some(&sl_body)).await;
+        assert_eq!(st_sl, StatusCode::OK, "expected 200 creating structural load: {b_sl:?}");
+
+        let (st_am_get, _, b_am_get) = http_call(s.addr, Method::GET, "/api/studio/analytical/model", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_am_get, StatusCode::OK);
+        let am_j: serde_json::Value = serde_json::from_slice(&b_am_get).unwrap();
+        assert_eq!(am_j["summary"]["node_count"].as_u64(), Some(2));
+        assert_eq!(am_j["summary"]["member_count"].as_u64(), Some(1));
+        assert_eq!(am_j["summary"]["has_boundary_support"].as_bool(), Some(true));
+        // 6.0 m * -10.0 kN/m = -60.0 kN unfactored, * 1.2 = -72.0 kN factored
+        assert!((am_j["summary"]["unfactored_total_force_kn"][2].as_f64().unwrap() + 60.0).abs() < 1e-6);
+        assert!((am_j["summary"]["factored_total_force_kn"][2].as_f64().unwrap() + 72.0).abs() < 1e-6);
+
+        // Undo/Redo roundtrip across all 4 analytical StudioCommand variants (Load -> LoadCase -> Member -> Node)
+        let (st_u1, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), Some("{}")).await;
+        assert_eq!(st_u1, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().structural_loads.len(), 0);
+        let (st_u_lc, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), Some("{}")).await;
+        assert_eq!(st_u_lc, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().load_cases.len(), 0);
+        let (st_u_mem, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), Some("{}")).await;
+        assert_eq!(st_u_mem, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().analytical_members.len(), 0);
+        let (st_u_n2, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), Some("{}")).await;
+        assert_eq!(st_u_n2, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().analytical_nodes.len(), 1);
+        for _ in 0..4 {
+            let (st_r, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), Some("{}")).await;
+            assert_eq!(st_r, StatusCode::OK);
+        }
+        {
+            let w_chk = s.state.writer.read().unwrap();
+            assert_eq!(w_chk.analytical_nodes.len(), 2);
+            assert_eq!(w_chk.analytical_members.len(), 1);
+            assert_eq!(w_chk.load_cases.len(), 1);
+            assert_eq!(w_chk.structural_loads.len(), 1);
+        }
+
+        // 2. Electrical Panel Schedules & Circuit Loads (JSON + CSV + Markdown + Duplicate 409 + Undo/Redo)
+        let ec1_body = serde_json::json!({
+            "panel_name": "LP-1",
+            "circuit_number": "1",
+            "description": "Lighting Level 1",
+            "voltage_v": 120.0,
+            "phases": 1,
+            "power_factor": 0.95,
+            "apparent_load_va": 1800.0,
+            "demand_factor": 1.0,
+            "breaker_rating_a": 20.0,
+            "wire_size_awg": "#12 AWG"
+        })
+        .to_string();
+        let (st_ec1, _, b_ec1) =
+            http_call(s.addr, Method::POST, "/api/studio/mep/electrical-circuits", Some(&s.admin_tok), Some(&ec1_body)).await;
+        assert_eq!(st_ec1, StatusCode::OK, "expected 200 creating electrical circuit: {b_ec1:?}");
+        // Duplicate (panel_name, circuit_number) -> 409 Conflict
+        let (st_ec_dup, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/mep/electrical-circuits", Some(&s.admin_tok), Some(&ec1_body)).await;
+        assert_eq!(st_ec_dup, StatusCode::CONFLICT);
+
+        let (st_ec_get, _, b_ec_get) =
+            http_call(s.addr, Method::GET, "/api/studio/mep/electrical-circuits?panel_name=LP-1", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ec_get, StatusCode::OK);
+        let ec_j: serde_json::Value = serde_json::from_slice(&b_ec_get).unwrap();
+        assert_eq!(ec_j["panels"].as_array().unwrap().len(), 1);
+        assert_eq!(ec_j["panels"][0]["overloaded_circuit_count"].as_u64(), Some(0));
+
+        let (st_ec_csv, _, b_ec_csv) =
+            http_call(s.addr, Method::GET, "/api/studio/mep/electrical-circuits?panel_name=LP-1&format=csv", Some(&s.viewer_tok), None)
+                .await;
+        assert_eq!(st_ec_csv, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&b_ec_csv).contains("LP-1,1,Lighting Level 1"));
+
+        let (st_ec_md, _, b_ec_md) = http_call(
+            s.addr,
+            Method::GET,
+            "/api/studio/mep/electrical-circuits?panel_name=LP-1&format=markdown",
+            Some(&s.viewer_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st_ec_md, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&b_ec_md).contains("### Panel Schedule: LP-1"));
+
+        // Undo/Redo electrical circuit
+        let (st_u2, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), Some("{}")).await;
+        assert_eq!(st_u2, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().electrical_circuit_loads.len(), 0);
+        let (st_r2, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), Some("{}")).await;
+        assert_eq!(st_r2, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().electrical_circuit_loads.len(), 1);
+
+        // 3. Parametric Family Formulas & Constraints (Create Formula + Constraint + Evaluate + Cycle 400 + Dup 409 + Undo/Redo)
+        let ff_body = serde_json::json!({
+            "kind": "formula",
+            "parameter_name": "Area",
+            "expression": "Width * Height",
+            "unit_label": "m2"
+        })
+        .to_string();
+        let (st_ff, _, b_ff) = http_call(s.addr, Method::POST, "/api/studio/families/formulas", Some(&s.admin_tok), Some(&ff_body)).await;
+        assert_eq!(st_ff, StatusCode::OK, "expected 200 creating formula: {b_ff:?}");
+        // Duplicate formula parameter_name -> 409
+        let (st_ff_dup, _, _) = http_call(s.addr, Method::POST, "/api/studio/families/formulas", Some(&s.admin_tok), Some(&ff_body)).await;
+        assert_eq!(st_ff_dup, StatusCode::CONFLICT);
+
+        let fc_body = serde_json::json!({
+            "kind": "constraint",
+            "name": "Min Area Check",
+            "constraint_kind": "MinMaxBound",
+            "parameter_name": "Area",
+            "min_value": 2.0,
+            "max_value": 20.0
+        })
+        .to_string();
+        let (st_fc, _, b_fc) = http_call(s.addr, Method::POST, "/api/studio/families/formulas", Some(&s.admin_tok), Some(&fc_body)).await;
+        assert_eq!(st_fc, StatusCode::OK, "expected 200 creating constraint: {b_fc:?}");
+
+        let eval_body = serde_json::json!({
+            "base_values": { "Width": 2.5, "Height": 3.0 }
+        })
+        .to_string();
+        let (st_ev, _, b_ev) =
+            http_call(s.addr, Method::POST, "/api/studio/families/formulas/evaluate", Some(&s.viewer_tok), Some(&eval_body)).await;
+        assert_eq!(st_ev, StatusCode::OK, "expected 200 evaluating formulas: {b_ev:?}");
+        let ev_j: serde_json::Value = serde_json::from_slice(&b_ev).unwrap();
+        assert!((ev_j["values"]["Area"].as_f64().unwrap() - 7.5).abs() < 1e-6);
+        assert_eq!(ev_j["all_constraints_satisfied"].as_bool(), Some(true));
+
+        // Constraint violation check (Area = 0.5 < min_value 2.0 -> all_constraints_satisfied: false)
+        let eval_viol_body = serde_json::json!({
+            "base_values": { "Width": 0.5, "Height": 1.0 }
+        })
+        .to_string();
+        let (st_ev_v, _, b_ev_v) =
+            http_call(s.addr, Method::POST, "/api/studio/families/formulas/evaluate", Some(&s.viewer_tok), Some(&eval_viol_body)).await;
+        assert_eq!(st_ev_v, StatusCode::OK);
+        let ev_vj: serde_json::Value = serde_json::from_slice(&b_ev_v).unwrap();
+        assert_eq!(ev_vj["all_constraints_satisfied"].as_bool(), Some(false));
+
+        // Cyclic formula dependency must be rejected with 400 Bad Request and rolled back
+        let cyc_a = serde_json::json!({
+            "kind": "formula",
+            "parameter_name": "CycleA",
+            "expression": "CycleB + 1"
+        })
+        .to_string();
+        let (st_ca, _, _) = http_call(s.addr, Method::POST, "/api/studio/families/formulas", Some(&s.admin_tok), Some(&cyc_a)).await;
+        assert_eq!(st_ca, StatusCode::OK);
+        let cyc_b = serde_json::json!({
+            "kind": "formula",
+            "parameter_name": "CycleB",
+            "expression": "CycleA + 1"
+        })
+        .to_string();
+        let (st_cb, _, _) = http_call(s.addr, Method::POST, "/api/studio/families/formulas", Some(&s.admin_tok), Some(&cyc_b)).await;
+        assert_eq!(st_cb, StatusCode::BAD_REQUEST, "expected 400 on cyclic formula dependency");
+        assert!(!s.state.writer.read().unwrap().family_formulas.iter().any(|f| f.parameter_name == "CycleB"));
+
+        // Undo/Redo roundtrip for FamilyFormulaCreated (CycleA) and FamilyConstraintCreated (Min Area Check)
+        let (st_u_ff, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), Some("{}")).await;
+        assert_eq!(st_u_ff, StatusCode::OK);
+        assert!(!s.state.writer.read().unwrap().family_formulas.iter().any(|f| f.parameter_name == "CycleA"));
+        let (st_u_fc, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), Some("{}")).await;
+        assert_eq!(st_u_fc, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().family_constraints.len(), 0);
+        let (st_r_fc, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), Some("{}")).await;
+        assert_eq!(st_r_fc, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().family_constraints.len(), 1);
+
+        // 4. Detail Components, Custom Title Blocks & Drawing List
+        let dc_body = serde_json::json!({
+            "kind": "detail_component",
+            "view_id": view1_id,
+            "family_name": "Break Line",
+            "type_name": "Standard",
+            "origin_m": [2.0, 1.5],
+            "width_m": 1.2,
+            "height_m": 0.4,
+            "rotation_deg": 0.0,
+            "mirrored": false,
+            "draw_order": 10
+        })
+        .to_string();
+        let (st_dc, _, b_dc) =
+            http_call(s.addr, Method::POST, "/api/studio/documentation/sheet-details", Some(&s.admin_tok), Some(&dc_body)).await;
+        assert_eq!(st_dc, StatusCode::OK, "expected 200 creating detail component: {b_dc:?}");
+
+        let tb_body = serde_json::json!({
+            "kind": "title_block",
+            "sheet_id": sheet1_id,
+            "family_name": "E1 30x42 Horizontal",
+            "type_name": "Standard",
+            "paper_size": "IsoA1",
+            "drawn_by": "J.M.",
+            "checked_by": "A.R.",
+            "issue_date": "2026-12-26",
+            "project_number": "RC-2026-01",
+            "project_name": "RevCraft Tower",
+            "client_name": "Acme Architecture",
+            "scale_label": "1:100",
+            "custom_parameters": [["Discipline", "Architectural"]]
+        })
+        .to_string();
+        let (st_tb, _, b_tb) =
+            http_call(s.addr, Method::POST, "/api/studio/documentation/sheet-details", Some(&s.admin_tok), Some(&tb_body)).await;
+        assert_eq!(st_tb, StatusCode::OK, "expected 200 creating title block: {b_tb:?}");
+        // Duplicate title block on same sheet -> 409 Conflict
+        let (st_tb_dup, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/documentation/sheet-details", Some(&s.admin_tok), Some(&tb_body)).await;
+        assert_eq!(st_tb_dup, StatusCode::CONFLICT);
+
+        let (st_sd_get, _, b_sd_get) =
+            http_call(s.addr, Method::GET, "/api/studio/documentation/sheet-details", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_sd_get, StatusCode::OK);
+        let sd_j: serde_json::Value = serde_json::from_slice(&b_sd_get).unwrap();
+        assert_eq!(sd_j["detail_components"].as_array().unwrap().len(), 1);
+        assert_eq!(sd_j["title_blocks"].as_array().unwrap().len(), 1);
+        assert!(!sd_j["drawing_list"]["rows"].as_array().unwrap().is_empty());
+
+        // Undo/Redo roundtrip for TitleBlockCreated and DetailComponentCreated
+        let (st_u_tb, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), Some("{}")).await;
+        assert_eq!(st_u_tb, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().title_blocks.len(), 0);
+        let (st_u_dc, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), Some("{}")).await;
+        assert_eq!(st_u_dc, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().detail_components.len(), 0);
+        for _ in 0..2 {
+            let (st_r, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), Some("{}")).await;
+            assert_eq!(st_r, StatusCode::OK);
+        }
+        assert_eq!(s.state.writer.read().unwrap().detail_components.len(), 1);
+        assert_eq!(s.state.writer.read().unwrap().title_blocks.len(), 1);
+
+        // Verify full .rvt build succeeds with all Phase 29 engineering entities populated
+        let (st_rvt, _, b_rvt) = http_call(s.addr, Method::GET, "/api/studio/export/rvt", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_rvt, StatusCode::OK, "expected .rvt export 200 with Phase 29 entities");
+        assert!(b_rvt.len() >= 4096);
+
+        // 5. MCP Tools #73-#76 (76 total): list/evaluate allowed for Viewer; create allowed for Admin, blocked for Viewer
+        for (tool_name, args) in [
+            (
+                "revcraft_manage_analytical_model",
+                serde_json::json!({ "action": "create", "kind": "node", "position_m": [12.0, 0.0, 0.0], "support": "Fixed" }),
+            ),
+            ("revcraft_manage_analytical_model", serde_json::json!({ "action": "list" })),
+            (
+                "revcraft_manage_electrical_circuits",
+                serde_json::json!({
+                    "action": "create",
+                    "panel_name": "LP-1",
+                    "circuit_number": "3",
+                    "description": "Receptacles",
+                    "voltage_v": 120.0,
+                    "phases": 1,
+                    "power_factor": 0.9,
+                    "apparent_load_va": 1200.0,
+                    "demand_factor": 1.0,
+                    "breaker_rating_a": 20.0,
+                    "wire_size_awg": "#12 AWG"
+                }),
+            ),
+            ("revcraft_manage_electrical_circuits", serde_json::json!({ "action": "list", "panel_name": "LP-1" })),
+            (
+                "revcraft_manage_family_formulas",
+                serde_json::json!({ "action": "evaluate", "base_values": { "Width": 4.0, "Height": 2.0 } }),
+            ),
+            ("revcraft_manage_family_formulas", serde_json::json!({ "action": "list" })),
+            (
+                "revcraft_manage_sheet_details",
+                serde_json::json!({
+                    "action": "create",
+                    "kind": "detail_component",
+                    "view_id": view1_id,
+                    "family_name": "MCP North Arrow",
+                    "type_name": "Default",
+                    "origin_m": [3.0, 3.0],
+                    "width_m": 0.8,
+                    "height_m": 0.8
+                }),
+            ),
+            ("revcraft_manage_sheet_details", serde_json::json!({ "action": "list" })),
+        ] {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 29,
+                "method": "tools/call",
+                "params": { "name": tool_name, "arguments": args }
+            })
+            .to_string();
+            let (st_m, _, b_m) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.admin_tok), Some(&rpc)).await;
+            let b_m_s = String::from_utf8_lossy(&b_m);
+            assert_eq!(st_m, StatusCode::OK, "mcp {tool_name}: {b_m_s}");
+            let v: serde_json::Value = serde_json::from_slice(&b_m).unwrap();
+            assert!(v.get("error").is_none(), "mcp {tool_name} error: {b_m_s}");
+            assert_eq!(v["result"]["isError"].as_bool(), Some(false), "mcp {tool_name} isError: {b_m_s}");
+        }
+
+        // Viewer allowed on list/evaluate; blocked on create
+        for (tool_name, args) in [
+            ("revcraft_manage_analytical_model", serde_json::json!({ "action": "list" })),
+            ("revcraft_manage_electrical_circuits", serde_json::json!({ "action": "list" })),
+            ("revcraft_manage_family_formulas", serde_json::json!({ "action": "list" })),
+            (
+                "revcraft_manage_family_formulas",
+                serde_json::json!({ "action": "evaluate", "base_values": { "Width": 3.0, "Height": 2.0 } }),
+            ),
+            ("revcraft_manage_sheet_details", serde_json::json!({ "action": "list" })),
+        ] {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 290,
+                "method": "tools/call",
+                "params": { "name": tool_name, "arguments": args }
+            })
+            .to_string();
+            let (st_vl, _, b_vl) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            let b_vl_s = String::from_utf8_lossy(&b_vl);
+            assert_eq!(st_vl, StatusCode::OK, "viewer {tool_name}: {b_vl_s}");
+            let v: serde_json::Value = serde_json::from_slice(&b_vl).unwrap();
+            assert_eq!(v["result"]["isError"].as_bool(), Some(false), "expected Viewer allowed on {tool_name}: {b_vl_s}");
+        }
+
+        for (tool_name, args) in [
+            (
+                "revcraft_manage_analytical_model",
+                serde_json::json!({ "action": "create", "kind": "node", "position_m": [1.0, 2.0, 0.0], "support": "Free" }),
+            ),
+            (
+                "revcraft_manage_electrical_circuits",
+                serde_json::json!({
+                    "action": "create",
+                    "panel_name": "LP-1",
+                    "circuit_number": "99",
+                    "description": "Blocked",
+                    "voltage_v": 120.0,
+                    "phases": 1,
+                    "power_factor": 0.9,
+                    "apparent_load_va": 600.0,
+                    "demand_factor": 1.0,
+                    "breaker_rating_a": 15.0,
+                    "wire_size_awg": "#14 AWG"
+                }),
+            ),
+            (
+                "revcraft_manage_family_formulas",
+                serde_json::json!({ "action": "create", "kind": "formula", "parameter_name": "BlockedP", "expression": "Width + 1" }),
+            ),
+            (
+                "revcraft_manage_sheet_details",
+                serde_json::json!({
+                    "action": "create",
+                    "kind": "detail_component",
+                    "view_id": view1_id,
+                    "family_name": "Blocked",
+                    "type_name": "Std",
+                    "origin_m": [0.0, 0.0],
+                    "width_m": 1.0,
+                    "height_m": 1.0
+                }),
+            ),
+        ] {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 291,
+                "method": "tools/call",
+                "params": { "name": tool_name, "arguments": args }
+            })
+            .to_string();
+            let (st_vb, _, b_vb) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            let b_vb_s = String::from_utf8_lossy(&b_vb);
+            assert_eq!(st_vb, StatusCode::OK, "viewer create {tool_name}: {b_vb_s}");
+            let v: serde_json::Value = serde_json::from_slice(&b_vb).unwrap();
+            assert_eq!(v["result"]["isError"].as_bool(), Some(true), "expected Viewer create blocked on {tool_name}: {b_vb_s}");
+        }
+
+        // Unknown DTO field -> 422
+        let unk_body = serde_json::json!({
+            "kind": "node",
+            "position_m": [0.0, 0.0, 0.0],
+            "support": "Free",
+            "bogus_field": 1
+        })
+        .to_string();
+        let (st_unk, _, _) = http_call(s.addr, Method::POST, "/api/studio/analytical/model", Some(&s.admin_tok), Some(&unk_body)).await;
+        assert_eq!(st_unk, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // Workset lock conflict checks: Structure, MEP, Architecture
+        let now_ws = unix_now_s();
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Structure", now_ws, 300).unwrap();
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "MEP", now_ws, 300).unwrap();
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", now_ws, 300).unwrap();
+        for (path, body) in [
+            ("/api/studio/analytical/model", n1_body),
+            ("/api/studio/mep/electrical-circuits", ec1_body),
+            ("/api/studio/families/formulas", ff_body),
+            ("/api/studio/documentation/sheet-details", dc_body),
+        ] {
+            let (st_lk, _, _) = http_call(s.addr, Method::POST, path, Some(&s.admin_tok), Some(&body)).await;
+            assert_eq!(st_lk, StatusCode::CONFLICT, "expected 409 workset lock conflict on {path}");
         }
     }
 }
