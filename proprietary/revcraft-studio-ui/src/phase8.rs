@@ -2466,6 +2466,113 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_solve_family_formulas",
+            description: "Resolve a Revit-style parametric family formula dependency DAG with cycle detection and optional final expression evaluation (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "values": {
+                        "type": "object",
+                        "additionalProperties": { "type": "number" },
+                        "maxProperties": 128
+                    },
+                    "formulas": {
+                        "type": "object",
+                        "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 512 },
+                        "maxProperties": 128
+                    },
+                    "eval_expr": { "type": "string", "minLength": 1, "maxLength": 512 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_extract_saf_model",
+            description: "Extract a SAF v2.1.0 structural analytical frame (nodes, curve/surface members, point supports, load cases) from the live Studio BIM model with optional CSV bundle and Markdown summary (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "snap_tol_m": { "type": "number", "minimum": 0.001, "maximum": 0.50, "default": 0.05 },
+                    "support_type": { "type": "string", "enum": ["Pinned", "Rigid", "Roller"], "default": "Pinned" },
+                    "include_csv_bundle": { "type": "boolean", "default": false },
+                    "include_markdown": { "type": "boolean", "default": false }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_analyze_polygon_2d",
+            description: "Compute signed/unsigned area, winding, perimeter, bounding box, exact shoelace centroid, batch point-in-polygon tests, and optional watertight 3D prism extrusion invariants for a 2D polygon (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["vertices"],
+                "properties": {
+                    "vertices": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 256,
+                        "items": {
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": 2,
+                            "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 }
+                        }
+                    },
+                    "query_points": {
+                        "type": "array",
+                        "maxItems": 256,
+                        "items": {
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": 2,
+                            "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 }
+                        }
+                    },
+                    "extrude_height_m": { "type": "number", "minimum": 0.01, "maximum": 500.0 },
+                    "base_z_m": { "type": "number", "minimum": -500.0, "maximum": 2000.0, "default": 0.0 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_transform_map_coordinates",
+            description: "Transform 3D coordinates between local project space and projected geodetic map coordinates using ISO 16739-1 IfcMapConversion 2D Helmert rotation, scale, and orthogonal height (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["direction", "points"],
+                "properties": {
+                    "direction": { "type": "string", "enum": ["local_to_map", "map_to_local"] },
+                    "crs_name": { "type": "string", "minLength": 1, "maxLength": 64, "default": "EPSG:32618" },
+                    "eastings": { "type": "number", "minimum": -25000000.0, "maximum": 25000000.0, "default": 0.0 },
+                    "northings": { "type": "number", "minimum": -25000000.0, "maximum": 25000000.0, "default": 0.0 },
+                    "orthogonal_height": { "type": "number", "minimum": -10000.0, "maximum": 20000.0, "default": 0.0 },
+                    "x_axis_abscissa": { "type": "number", "minimum": -1000.0, "maximum": 1000.0, "default": 1.0 },
+                    "x_axis_ordinate": { "type": "number", "minimum": -1000.0, "maximum": 1000.0, "default": 0.0 },
+                    "scale": { "type": "number", "minimum": 0.5, "maximum": 2.0, "default": 1.0 },
+                    "points": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 256,
+                        "items": {
+                            "type": "array",
+                            "minItems": 3,
+                            "maxItems": 3,
+                            "items": { "type": "number", "minimum": -25000000.0, "maximum": 25000000.0 }
+                        }
+                    }
+                }
+            }),
+        },
     ]
 }
 
@@ -7315,6 +7422,174 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize CSI QTO report: {e}"))
             })?;
             Ok((structured, format!("CSI QTO complete: {divs} divisions, ${total:.2} direct total USD."), None))
+        })
+        .await,
+
+        "revcraft_solve_family_formulas" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["values", "formulas", "eval_expr"])?;
+            let req: crate::phase37::SolveFormulasRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid formula solver arguments: {e}"),
+                    suggestion: "Pass optional values map, formulas map, and/or eval_expr string.".to_string(),
+                })?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase37::solve_studio_family_formulas_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "formula solver task panicked".to_string(),
+                    )
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let f_cnt = resp.formula_count;
+            let r_cnt = resp.resolved_count;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize formula solver response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Solved {f_cnt} formulas ({r_cnt} total resolved parameters)."), None))
+        })
+        .await,
+
+        "revcraft_extract_saf_model" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["snap_tol_m", "support_type", "include_csv_bundle", "include_markdown"],
+            )?;
+            let req: crate::phase37::ExtractSafModelRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid SAF extraction arguments: {e}"),
+                    suggestion: "Pass optional snap_tol_m (0.001..=0.50), support_type (Pinned|Rigid|Roller), include_csv_bundle, include_markdown.".to_string(),
+                })?;
+            let writer_snapshot = state
+                .writer
+                .read()
+                .map_err(|e| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("model lock poisoned: {e}"))
+                })?
+                .clone();
+            let resp =
+                tokio::task::spawn_blocking(move || crate::phase37::extract_studio_saf_model_inner(writer_snapshot, req))
+                    .await
+                    .map_err(|_| {
+                        map_http_err_to_mcp(
+                            tool_name,
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "SAF extraction task panicked".to_string(),
+                        )
+                    })?
+                    .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let nodes = resp.node_count;
+            let curves = resp.curve_member_count;
+            let surfaces = resp.surface_member_count;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize SAF model response: {e}"),
+                )
+            })?;
+            Ok((
+                structured,
+                format!("SAF v2.1.0 extracted: {nodes} nodes, {curves} curve members, {surfaces} surface members."),
+                None,
+            ))
+        })
+        .await,
+
+        "revcraft_analyze_polygon_2d" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["vertices", "query_points", "extrude_height_m", "base_z_m"],
+            )?;
+            let req: crate::phase37::PolygonAnalysisRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid polygon analysis arguments: {e}"),
+                    suggestion: "Pass vertices (3..=256 [x, y] pairs) and optional query_points, extrude_height_m, base_z_m.".to_string(),
+                })?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase37::analyze_studio_polygon_2d_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "polygon analysis task panicked".to_string(),
+                    )
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let area = resp.area_m2;
+            let winding = resp.winding.clone();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize polygon analysis response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Polygon analyzed: area {area:.3} m2 ({winding})."), None))
+        })
+        .await,
+
+        "revcraft_transform_map_coordinates" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "direction",
+                    "crs_name",
+                    "eastings",
+                    "northings",
+                    "orthogonal_height",
+                    "x_axis_abscissa",
+                    "x_axis_ordinate",
+                    "scale",
+                    "points",
+                ],
+            )?;
+            let req: crate::phase37::MapConversionRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid map conversion arguments: {e}"),
+                    suggestion: "Pass direction (local_to_map|map_to_local), points (1..=256 [x, y, z] triples), and optional CRS/Helmert parameters.".to_string(),
+                })?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase37::transform_studio_map_coordinates_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "map conversion task panicked".to_string(),
+                    )
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let cnt = resp.point_count;
+            let crs = resp.crs_name.clone();
+            let dir = resp.direction.clone();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize map conversion response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Transformed {cnt} coordinates ({dir}, {crs})."), None))
         })
         .await,
 

@@ -66,6 +66,7 @@ mod phase33;
 mod phase34;
 mod phase35;
 mod phase36;
+mod phase37;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -1239,6 +1240,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/coordination/obb-clash", post(phase36::post_studio_obb_clash))
         .route("/api/studio/mep/size-segment", post(phase36::post_studio_mep_size_segment))
         .route("/api/studio/qto/csi-takeoff", post(phase36::post_studio_csi_qto))
+        .route("/api/studio/formulas/solve", post(phase37::post_studio_solve_formulas))
+        .route("/api/studio/structural/saf-model", post(phase37::post_studio_saf_model))
+        .route("/api/studio/geometry/polygon-analysis", post(phase37::post_studio_polygon_analysis))
+        .route("/api/studio/coordination/map-conversion", post(phase37::post_studio_map_conversion))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -7022,7 +7027,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 104);
+        assert_eq!(tools.len(), 108);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13234,7 +13239,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 104);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 108);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14504,7 +14509,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 104, "expected 104 MCP tools after Phase 36");
+        assert_eq!(tools_arr.len(), 108, "expected 108 MCP tools after Phase 37");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14845,7 +14850,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 104);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 108);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15285,7 +15290,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 104);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 108);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -16572,7 +16577,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 104, "expected 104 MCP tools after Phase 36");
+        assert_eq!(tools_arr.len(), 108, "expected 108 MCP tools after Phase 37");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -16776,7 +16781,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 104, "expected 104 MCP tools");
+        assert_eq!(tools.len(), 108, "expected 108 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -16852,6 +16857,235 @@ mod tests {
             let rpc = serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": 1250 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], true, "MCP {tool} expected error: {j}");
+            assert_eq!(j["result"]["structuredContent"]["error"]["code"], expected_code, "MCP {tool} wrong code: {j}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase37_formulas_saf_polygon_map_conversion_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 1. Auth-before-parse: unauthenticated POST "{}" and malformed JSON "{bad" return 401 on all 4 Phase 37 routes
+        for route in [
+            "/api/studio/formulas/solve",
+            "/api/studio/structural/saf-model",
+            "/api/studio/geometry/polygon-analysis",
+            "/api/studio/coordination/map-conversion",
+        ] {
+            for payload in ["{}", "{bad"] {
+                let (st, _, _) = http_call(s.addr, Method::POST, route, None, Some(payload)).await;
+                assert_eq!(st, StatusCode::UNAUTHORIZED, "{route} must reject unauthenticated requests ({payload}) with 401");
+            }
+        }
+
+        // 2. #105 Parametric Family Formula Solver (dependent DAG + eval_expr)
+        let formula_req = serde_json::json!({
+            "values": { "Width": 1.2, "Height": 2.4 },
+            "formulas": {
+                "Area": "Width * Height",
+                "Perimeter": "2 * (Width + Height)",
+                "FrameWidth": "if(Width > 1.0, 0.08, 0.05)",
+                "ClearArea": "Area - FrameWidth * Perimeter"
+            },
+            "eval_expr": "sqrt(Area)"
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/formulas/solve", Some(&s.viewer_tok), Some(&formula_req)).await;
+        assert_eq!(st, StatusCode::OK, "solve-formulas failed: {}", String::from_utf8_lossy(&body));
+        let fj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!((fj["resolved_values"]["Area"].as_f64().unwrap() - 2.88).abs() < 1e-9);
+        assert!((fj["resolved_values"]["FrameWidth"].as_f64().unwrap() - 0.08).abs() < 1e-9);
+        assert!((fj["eval_result"].as_f64().unwrap() - 2.88_f64.sqrt()).abs() < 1e-9);
+
+        // 3. #106 SAF v2.1.0 Structural Analytical Frame Extractor (gated CSV/Markdown)
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/structural/saf-model", Some(&s.viewer_tok), Some("{}")).await;
+        assert_eq!(st, StatusCode::OK, "saf-model default failed: {}", String::from_utf8_lossy(&body));
+        let saf_min: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(saf_min["csv_bundle"].is_null());
+        assert!(saf_min["markdown"].is_null());
+        assert_eq!(saf_min["support_type"], "Pinned");
+
+        let saf_full_req = serde_json::json!({
+            "snap_tol_m": 0.05,
+            "support_type": "Rigid",
+            "include_csv_bundle": true,
+            "include_markdown": true
+        })
+        .to_string();
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/saf-model", Some(&s.viewer_tok), Some(&saf_full_req)).await;
+        assert_eq!(st, StatusCode::OK, "saf-model full failed: {}", String::from_utf8_lossy(&body));
+        let saf_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(saf_j["support_type"], "Rigid");
+        assert!(saf_j["csv_bundle"].as_object().unwrap().contains_key("StructuralPointConnection.csv"));
+        assert!(saf_j["markdown"].as_str().unwrap().contains("SAF"));
+
+        // 4. #107 2D/3D Polygon Analysis & Watertight Extrusion (L-shaped room + PIP + extrusion)
+        let poly_req = serde_json::json!({
+            "vertices": [[0.0, 0.0], [6.0, 0.0], [6.0, 2.0], [2.0, 2.0], [2.0, 5.0], [0.0, 5.0]],
+            "query_points": [[1.0, 1.0], [4.0, 4.0]],
+            "extrude_height_m": 3.0,
+            "base_z_m": 0.0
+        })
+        .to_string();
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/geometry/polygon-analysis", Some(&s.viewer_tok), Some(&poly_req)).await;
+        assert_eq!(st, StatusCode::OK, "polygon-analysis failed: {}", String::from_utf8_lossy(&body));
+        let pj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        // L-shape area: 6*2 + 2*3 = 18 m^2; perimeter = 6+2+4+3+2+5 = 22 m; extruded vol = 54 m^3
+        assert!((pj["area_m2"].as_f64().unwrap() - 18.0).abs() < 1e-6);
+        assert!((pj["perimeter_m"].as_f64().unwrap() - 22.0).abs() < 1e-6);
+        assert_eq!(pj["winding"], "CCW");
+        assert_eq!(pj["query_results"], serde_json::json!([true, false]));
+        assert_eq!(pj["extrusion"]["watertight"], true);
+        assert!((pj["extrusion"]["volume_m3"].as_f64().unwrap() - 54.0).abs() < 1e-4);
+
+        // 5. #108 IFC4 Map Conversion (local_to_map + round-trip map_to_local)
+        let map_fwd_req = serde_json::json!({
+            "direction": "local_to_map",
+            "crs_name": "EPSG:32618",
+            "eastings": 583960.0,
+            "northings": 4507523.0,
+            "orthogonal_height": 12.5,
+            "x_axis_abscissa": 0.0,
+            "x_axis_ordinate": 1.0,
+            "scale": 1.0,
+            "points": [[10.0, 0.0, 3.0], [0.0, 5.0, 0.0]]
+        })
+        .to_string();
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/coordination/map-conversion", Some(&s.viewer_tok), Some(&map_fwd_req)).await;
+        assert_eq!(st, StatusCode::OK, "map-conversion fwd failed: {}", String::from_utf8_lossy(&body));
+        let mf: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let p0_map = mf["transformed_points"][0].as_array().unwrap();
+        // With x_axis=(0,1): E = 583960 + 0*10 - 1*0 = 583960; N = 4507523 + 1*10 + 0*0 = 4507533; H = 15.5
+        assert!((p0_map[0].as_f64().unwrap() - 583960.0).abs() < 1e-6);
+        assert!((p0_map[1].as_f64().unwrap() - 4507533.0).abs() < 1e-6);
+        assert!((p0_map[2].as_f64().unwrap() - 15.5).abs() < 1e-6);
+
+        let map_inv_req = serde_json::json!({
+            "direction": "map_to_local",
+            "eastings": 583960.0,
+            "northings": 4507523.0,
+            "orthogonal_height": 12.5,
+            "x_axis_abscissa": 0.0,
+            "x_axis_ordinate": 1.0,
+            "scale": 1.0,
+            "points": [[583960.0, 4507533.0, 15.5]]
+        })
+        .to_string();
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/coordination/map-conversion", Some(&s.viewer_tok), Some(&map_inv_req)).await;
+        assert_eq!(st, StatusCode::OK, "map-conversion inv failed: {}", String::from_utf8_lossy(&body));
+        let mi: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let p0_loc = mi["transformed_points"][0].as_array().unwrap();
+        assert!((p0_loc[0].as_f64().unwrap() - 10.0).abs() < 1e-6);
+        assert!((p0_loc[1].as_f64().unwrap() - 0.0).abs() < 1e-6);
+        assert!((p0_loc[2].as_f64().unwrap() - 3.0).abs() < 1e-6);
+
+        // 6. MCP tools/list reports 108 tools including all 4 Phase 37 tools
+        let list_rpc = serde_json::json!({ "jsonrpc": "2.0", "id": 1300, "method": "tools/list", "params": {} }).to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
+        assert_eq!(st, StatusCode::OK);
+        let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let tools = list_j["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 108, "expected 108 MCP tools");
+        for name in [
+            "revcraft_solve_family_formulas",
+            "revcraft_extract_saf_model",
+            "revcraft_analyze_polygon_2d",
+            "revcraft_transform_map_coordinates",
+        ] {
+            assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
+        }
+
+        // 7. MCP positive calls across all 4 Phase 37 tools with canonical structuredContent assertions
+        for (idx, (tool, args)) in [
+            ("revcraft_solve_family_formulas", serde_json::json!({ "values": { "A": 3.0 }, "formulas": { "B": "A * 2 + 1" } })),
+            ("revcraft_extract_saf_model", serde_json::json!({ "support_type": "Pinned" })),
+            (
+                "revcraft_analyze_polygon_2d",
+                serde_json::json!({ "vertices": [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]], "extrude_height_m": 2.0 }),
+            ),
+            (
+                "revcraft_transform_map_coordinates",
+                serde_json::json!({ "direction": "local_to_map", "eastings": 100.0, "northings": 200.0, "points": [[1.0, 2.0, 3.0]] }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1310 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_ne!(j["result"]["isError"], true, "MCP {tool} failed: {j}");
+            let sc = &j["result"]["structuredContent"];
+            match tool {
+                "revcraft_solve_family_formulas" => {
+                    assert!((sc["resolved_values"]["B"].as_f64().unwrap() - 7.0).abs() < 1e-9);
+                }
+                "revcraft_extract_saf_model" => {
+                    assert_eq!(sc["support_type"], "Pinned");
+                    assert!(sc["csv_bundle"].is_null());
+                }
+                "revcraft_analyze_polygon_2d" => {
+                    assert!((sc["area_m2"].as_f64().unwrap() - 12.0).abs() < 1e-6);
+                    assert_eq!(sc["winding"], "CCW");
+                    assert!((sc["extrusion"]["volume_m3"].as_f64().unwrap() - 24.0).abs() < 1e-4);
+                }
+                "revcraft_transform_map_coordinates" => {
+                    let pt = sc["transformed_points"][0].as_array().unwrap();
+                    assert!((pt[0].as_f64().unwrap() - 101.0).abs() < 1e-6);
+                    assert!((pt[1].as_f64().unwrap() - 202.0).abs() < 1e-6);
+                    assert!((pt[2].as_f64().unwrap() - 3.0).abs() < 1e-6);
+                }
+                _ => unreachable!(),
+            }
+        }
+
+        // 8. Negative & boundary tests (formula cycle/div-zero/dup-key, unknown fields on all 4 tools, collinear degenerate polygon, zero-norm map axis, bad support_type)
+        for (idx, (tool, args, expected_code)) in [
+            ("revcraft_solve_family_formulas", serde_json::json!({ "formulas": { "A": "B + 1", "B": "A + 1" } }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_family_formulas", serde_json::json!({ "values": { "A": 1.0, "B": 0.0 }, "eval_expr": "A / B" }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_family_formulas", serde_json::json!({ "values": { "A": 1.0, " A ": 2.0 }, "eval_expr": "A" }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_family_formulas", serde_json::json!({ "extra": 1 }), "UNKNOWN_FIELD"),
+            ("revcraft_extract_saf_model", serde_json::json!({ "support_type": "Invalid" }), "INVALID_PARAM_VALUE"),
+            ("revcraft_extract_saf_model", serde_json::json!({ "extra": 1 }), "UNKNOWN_FIELD"),
+            ("revcraft_analyze_polygon_2d", serde_json::json!({ "vertices": [[0.0, 0.0], [1.0, 0.0]] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_analyze_polygon_2d", serde_json::json!({ "vertices": [[0.0, 0.0], [2.0, 0.0], [4.0, 0.0]] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_analyze_polygon_2d", serde_json::json!({ "vertices": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], "extra": 1 }), "UNKNOWN_FIELD"),
+            (
+                "revcraft_transform_map_coordinates",
+                serde_json::json!({ "direction": "local_to_map", "x_axis_abscissa": 0.0, "x_axis_ordinate": 0.0, "points": [[1.0, 0.0, 0.0]] }),
+                "INVALID_PARAM_VALUE",
+            ),
+            (
+                "revcraft_transform_map_coordinates",
+                serde_json::json!({ "direction": "local_to_map", "points": [[1.0, 0.0, 0.0]], "extra": true }),
+                "UNKNOWN_FIELD",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1350 + idx,
                 "method": "tools/call",
                 "params": { "name": tool, "arguments": args }
             })
