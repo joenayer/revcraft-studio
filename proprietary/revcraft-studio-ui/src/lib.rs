@@ -60,6 +60,7 @@ mod phase27;
 mod phase28;
 mod phase29;
 mod phase30;
+mod phase31;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -482,6 +483,33 @@ pub(crate) enum StudioCommand {
     LinkedModelCreated {
         spec: phase30::LinkedModelSpec,
     },
+    PhaseFilterCreated {
+        spec: phase31::PhaseFilterSpec,
+    },
+    ElementPhaseAssigned {
+        element_id: u32,
+        workset: &'static str,
+        before: Option<phase31::ElementPhaseAssignment>,
+        after: phase31::ElementPhaseAssignment,
+    },
+    FillPatternCreated {
+        spec: phase31::FillPatternSpec,
+    },
+    MaterialCreated {
+        spec: phase31::MaterialSpec,
+    },
+    ElementMaterialAssigned {
+        element_id: u32,
+        workset: &'static str,
+        previous: Option<u32>,
+        new_material_id: u32,
+    },
+    ModelWarningStatusSet {
+        warning_key: String,
+        workset: &'static str,
+        before: Option<phase31::WarningResolutionSpec>,
+        after: phase31::WarningResolutionSpec,
+    },
 }
 
 impl StudioCommand {
@@ -582,8 +610,16 @@ impl StudioCommand {
             | Self::SharedParameterDefCreated { .. }
             | Self::SharedParameterValueSet { .. }
             | Self::ProjectInfoUpdated { .. }
-            | Self::LinkedModelCreated { .. } => {
+            | Self::LinkedModelCreated { .. }
+            | Self::PhaseFilterCreated { .. }
+            | Self::FillPatternCreated { .. }
+            | Self::MaterialCreated { .. } => {
                 out.insert("Architecture");
+            }
+            Self::ElementPhaseAssigned { workset, .. }
+            | Self::ElementMaterialAssigned { workset, .. }
+            | Self::ModelWarningStatusSet { workset, .. } => {
+                out.insert(workset);
             }
             Self::BulkParameterEdited { items } => {
                 for item in items {
@@ -1171,6 +1207,13 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/shared-parameters", get(phase30::get_studio_shared_parameters).post(phase30::create_studio_shared_parameter))
         .route("/api/studio/linked-models", get(phase30::get_studio_linked_models).post(phase30::create_studio_linked_model))
         .route("/api/studio/code-compliance", get(phase30::get_studio_code_compliance).post(phase30::post_studio_code_compliance))
+        .route("/api/studio/phase-filters", get(phase31::get_studio_phase_filters).post(phase31::create_studio_phase_filter))
+        .route("/api/studio/materials", get(phase31::get_studio_materials).post(phase31::create_studio_material))
+        .route("/api/studio/model-warnings", get(phase31::get_studio_model_warnings).post(phase31::update_studio_model_warning))
+        .route(
+            "/api/studio/structural-code-check",
+            get(phase31::get_studio_structural_code_check).post(phase31::post_studio_structural_code_check),
+        )
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -2319,6 +2362,42 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             cat.linked_models.remove(&spec.id);
             spec.id
         }
+        StudioCommand::PhaseFilterCreated { spec } => {
+            cat.phase_filters.remove(&spec.id);
+            spec.id
+        }
+        StudioCommand::ElementPhaseAssigned { element_id, before, .. } => {
+            if let Some(prev) = before {
+                cat.element_phases.insert(*element_id, prev.clone());
+            } else {
+                cat.element_phases.remove(element_id);
+            }
+            *element_id
+        }
+        StudioCommand::FillPatternCreated { spec } => {
+            cat.fill_patterns.remove(&spec.id);
+            spec.id
+        }
+        StudioCommand::MaterialCreated { spec } => {
+            cat.materials.remove(&spec.id);
+            spec.id
+        }
+        StudioCommand::ElementMaterialAssigned { element_id, previous, .. } => {
+            if let Some(prev) = previous {
+                cat.element_materials.insert(*element_id, *prev);
+            } else {
+                cat.element_materials.remove(element_id);
+            }
+            *element_id
+        }
+        StudioCommand::ModelWarningStatusSet { warning_key, before, .. } => {
+            if let Some(prev) = before {
+                cat.warning_resolutions.insert(warning_key.clone(), prev.clone());
+            } else {
+                cat.warning_resolutions.remove(warning_key);
+            }
+            0
+        }
     }
 }
 
@@ -2860,6 +2939,30 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
         StudioCommand::LinkedModelCreated { spec } => {
             cat.linked_models.insert(spec.id, spec.clone());
             spec.id
+        }
+        StudioCommand::PhaseFilterCreated { spec } => {
+            cat.phase_filters.insert(spec.id, spec.clone());
+            spec.id
+        }
+        StudioCommand::ElementPhaseAssigned { element_id, after, .. } => {
+            cat.element_phases.insert(*element_id, after.clone());
+            *element_id
+        }
+        StudioCommand::FillPatternCreated { spec } => {
+            cat.fill_patterns.insert(spec.id, spec.clone());
+            spec.id
+        }
+        StudioCommand::MaterialCreated { spec } => {
+            cat.materials.insert(spec.id, spec.clone());
+            spec.id
+        }
+        StudioCommand::ElementMaterialAssigned { element_id, new_material_id, .. } => {
+            cat.element_materials.insert(*element_id, *new_material_id);
+            *element_id
+        }
+        StudioCommand::ModelWarningStatusSet { warning_key, after, .. } => {
+            cat.warning_resolutions.insert(warning_key.clone(), after.clone());
+            0
         }
     }
 }
@@ -6894,7 +6997,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 80);
+        assert_eq!(tools.len(), 84);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13106,7 +13209,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 80);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 84);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14376,7 +14479,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 80, "expected 80 MCP tools after Phase 30");
+        assert_eq!(tools_arr.len(), 84, "expected 84 MCP tools after Phase 31");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14560,5 +14663,372 @@ mod tests {
             let (st_409, _, _) = http_call(s.addr, Method::POST, path, Some(&s.admin_tok), Some(body)).await;
             assert_eq!(st_409, StatusCode::CONFLICT, "expected 409 workset conflict on {path}");
         }
+    }
+
+    #[tokio::test]
+    async fn phase31_phase_filters_materials_warnings_structural_code_e2e() {
+        let s = spawn_test_studio().await;
+
+        // Seed 2 architectural/structural elements: Wall + Beam + Column
+        let wall_req = serde_json::json!({
+            "category": "Wall",
+            "x_m": 0.0, "y_m": 0.0, "z_m": 0.0,
+            "length_x_m": 6.0, "width_y_m": 0.25, "height_z_m": 3.0
+        })
+        .to_string();
+        let (st_w, _, b_w) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.admin_tok), Some(&wall_req)).await;
+        assert_eq!(st_w, StatusCode::CREATED);
+        let wall_id = serde_json::from_slice::<serde_json::Value>(&b_w).unwrap()["id"].as_u64().unwrap() as u32;
+
+        let beam_req = serde_json::json!({
+            "category": "Beam",
+            "x_m": 0.0, "y_m": 0.0, "z_m": 3.0,
+            "length_x_m": 5.0, "width_y_m": 0.30, "height_z_m": 0.50
+        })
+        .to_string();
+        let (st_b, _, b_b) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.admin_tok), Some(&beam_req)).await;
+        assert_eq!(st_b, StatusCode::CREATED);
+        let beam_id = serde_json::from_slice::<serde_json::Value>(&b_b).unwrap()["id"].as_u64().unwrap() as u32;
+
+        let col_req = serde_json::json!({
+            "category": "Column",
+            "x_m": 5.0, "y_m": 0.0, "z_m": 0.0,
+            "length_x_m": 0.40, "width_y_m": 0.40, "height_z_m": 3.0
+        })
+        .to_string();
+        let (st_c, _, b_c) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.admin_tok), Some(&col_req)).await;
+        assert_eq!(st_c, StatusCode::CREATED);
+        let col_id = serde_json::from_slice::<serde_json::Value>(&b_c).unwrap()["id"].as_u64().unwrap() as u32;
+
+        // 1. Phase Filters & Element Phasing
+        let pf_req = serde_json::json!({
+            "kind": "filter",
+            "name": "Show Demo + New",
+            "new_display": "by_category",
+            "existing_display": "not_displayed",
+            "demolished_display": "overridden",
+            "temporary_display": "not_displayed"
+        })
+        .to_string();
+        let (st_pf, _, b_pf) = http_call(s.addr, Method::POST, "/api/studio/phase-filters", Some(&s.admin_tok), Some(&pf_req)).await;
+        assert_eq!(st_pf, StatusCode::CREATED, "phase filter: {}", String::from_utf8_lossy(&b_pf));
+        let pf_val: serde_json::Value = serde_json::from_slice(&b_pf).unwrap();
+        assert_eq!(pf_val["summary"]["total_filters"], 1);
+
+        // Assign wall as Existing -> Demolished in New Construction
+        let assign_phase = serde_json::json!({
+            "kind": "assign",
+            "element_id": wall_id,
+            "phase_created": "Existing",
+            "phase_demolished": "New Construction"
+        })
+        .to_string();
+        let (st_ap, _, b_ap) = http_call(s.addr, Method::POST, "/api/studio/phase-filters", Some(&s.admin_tok), Some(&assign_phase)).await;
+        assert_eq!(st_ap, StatusCode::CREATED, "assign phase: {}", String::from_utf8_lossy(&b_ap));
+        let ap_val: serde_json::Value = serde_json::from_slice(&b_ap).unwrap();
+        assert!(ap_val["summary"]["demolished_count"].as_u64().unwrap_or(0) >= 1);
+
+        // 2. Materials & Fill Patterns
+        let hatch_req = serde_json::json!({
+            "kind": "fill_pattern",
+            "name": "Concrete Cut Hatch",
+            "target": "drafting",
+            "angle_deg": 45.0,
+            "line_spacing_mm": 3.0,
+            "crosshatch_angle_deg": 135.0
+        })
+        .to_string();
+        let (st_fp, _, b_fp) = http_call(s.addr, Method::POST, "/api/studio/materials", Some(&s.admin_tok), Some(&hatch_req)).await;
+        assert_eq!(st_fp, StatusCode::CREATED, "fill pattern: {}", String::from_utf8_lossy(&b_fp));
+        let fp_id = serde_json::from_slice::<serde_json::Value>(&b_fp).unwrap()["created_id"].as_u64().unwrap() as u32;
+
+        let mat_req = serde_json::json!({
+            "kind": "material",
+            "name": "Cast-in-Place Concrete C30/37",
+            "material_class": "concrete",
+            "thermal_conductivity_w_mk": 1.65,
+            "density_kg_m3": 2400.0,
+            "specific_heat_j_kgk": 880.0,
+            "youngs_modulus_gpa": 33.0,
+            "embodied_carbon_kgco2e_per_kg": 0.14,
+            "appearance_hex": "#A8A8A8",
+            "cut_pattern_id": fp_id
+        })
+        .to_string();
+        let (st_mat, _, b_mat) = http_call(s.addr, Method::POST, "/api/studio/materials", Some(&s.admin_tok), Some(&mat_req)).await;
+        assert_eq!(st_mat, StatusCode::CREATED, "material: {}", String::from_utf8_lossy(&b_mat));
+        let mat_id = serde_json::from_slice::<serde_json::Value>(&b_mat).unwrap()["created_id"].as_u64().unwrap() as u32;
+
+        let assign_mat = serde_json::json!({
+            "kind": "assign",
+            "element_id": beam_id,
+            "material_id": mat_id
+        })
+        .to_string();
+        let (st_am, _, b_am) = http_call(s.addr, Method::POST, "/api/studio/materials", Some(&s.admin_tok), Some(&assign_mat)).await;
+        assert_eq!(st_am, StatusCode::CREATED, "assign material: {}", String::from_utf8_lossy(&b_am));
+        let am_val: serde_json::Value = serde_json::from_slice(&b_am).unwrap();
+        assert_eq!(am_val["summary"]["assigned_element_count"], 1);
+        assert_eq!(am_val["summary"]["volume_basis"], "gross_aabb_estimate");
+        let carbon = am_val["summary"]["gross_bbox_embodied_carbon_kgco2e_est"].as_f64().unwrap();
+        // Beam 5.0 * 0.30 * 0.50 = 0.75 m^3 * 2400 kg/m^3 * 0.14 kgCO2e/kg = 252.0 kgCO2e
+        assert!((carbon - 252.0).abs() < 1e-3, "expected 252.0 kgCO2e gross AABB est, got {carbon}");
+
+        // 3. Model Warnings & Resolution Tracker (create duplicate overlapping column to trigger warning)
+        let dup_col_req = serde_json::json!({
+            "category": "Column",
+            "x_m": 5.0, "y_m": 0.0, "z_m": 0.0,
+            "length_x_m": 0.40, "width_y_m": 0.40, "height_z_m": 3.0
+        })
+        .to_string();
+        let (st_dc, _, _) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.admin_tok), Some(&dup_col_req)).await;
+        assert_eq!(st_dc, StatusCode::CREATED);
+
+        let (st_mw, _, b_mw) = http_call(s.addr, Method::GET, "/api/studio/model-warnings", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_mw, StatusCode::OK, "model warnings: {}", String::from_utf8_lossy(&b_mw));
+        let mw_val: serde_json::Value = serde_json::from_slice(&b_mw).unwrap();
+        assert!(mw_val["unresolved_count"].as_u64().unwrap_or(0) >= 1, "expected overlap warning: {mw_val}");
+        let warn_key = mw_val["warnings"][0]["warning_key"].as_str().unwrap().to_string();
+
+        let resolve_req = serde_json::json!({
+            "warning_key": warn_key,
+            "status": "resolved",
+            "resolution_note": "Verified intentional composite column pair"
+        })
+        .to_string();
+        let (st_rw, _, b_rw) = http_call(s.addr, Method::POST, "/api/studio/model-warnings", Some(&s.admin_tok), Some(&resolve_req)).await;
+        assert_eq!(st_rw, StatusCode::CREATED, "resolve warning: {}", String::from_utf8_lossy(&b_rw));
+        let rw_val: serde_json::Value = serde_json::from_slice(&b_rw).unwrap();
+        assert_eq!(rw_val["summary"]["resolved_count"], 1);
+
+        // 4. Structural Member Code Check (ACI 318-19 + Eurocode 2, Viewer allowed)
+        let sc_req = serde_json::json!({
+            "design_code": "both",
+            "include_markdown": true
+        })
+        .to_string();
+        let (st_sc, _, b_sc) =
+            http_call(s.addr, Method::POST, "/api/studio/structural-code-check", Some(&s.viewer_tok), Some(&sc_req)).await;
+        assert_eq!(st_sc, StatusCode::OK, "structural code check: {}", String::from_utf8_lossy(&b_sc));
+        let sc_val: serde_json::Value = serde_json::from_slice(&b_sc).unwrap();
+        assert!(!sc_val["report"]["beams"].as_array().unwrap().is_empty());
+        assert!(!sc_val["report"]["columns"].as_array().unwrap().is_empty());
+        assert!(sc_val["markdown"].as_str().unwrap_or("").contains("Structural"));
+
+        // 5. MCP tools #81-#84 via HTTP JSON-RPC (tools/list == 84 + viewer RBAC + read-only structural check)
+        let list_rpc = serde_json::json!({ "jsonrpc": "2.0", "id": 310, "method": "tools/list", "params": {} }).to_string();
+        let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
+        assert_eq!(st_ml, StatusCode::OK);
+        let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 84);
+
+        // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
+        for (path, body) in
+            [("/api/studio/phase-filters", &pf_req), ("/api/studio/materials", &mat_req), ("/api/studio/model-warnings", &resolve_req)]
+        {
+            let (st_v403, _, _) = http_call(s.addr, Method::POST, path, Some(&s.viewer_tok), Some(body)).await;
+            assert_eq!(st_v403, StatusCode::FORBIDDEN, "expected 403 for Viewer POST {path}");
+        }
+        for (tool_name, args) in [
+            ("revcraft_manage_phase_filters", serde_json::json!({ "action": "create", "kind": "filter", "name": "VFilter" })),
+            (
+                "revcraft_manage_materials",
+                serde_json::json!({ "action": "create", "kind": "material", "name": "VMat", "material_class": "steel" }),
+            ),
+            (
+                "revcraft_manage_model_warnings",
+                serde_json::json!({ "action": "update", "warning_key": warn_key, "status": "acknowledged" }),
+            ),
+        ] {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0", "id": 311, "method": "tools/call",
+                "params": { "name": tool_name, "arguments": args }
+            })
+            .to_string();
+            let (st_mr, _, b_mr) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st_mr, StatusCode::OK);
+            let mv: serde_json::Value = serde_json::from_slice(&b_mr).unwrap();
+            assert_eq!(mv["result"]["isError"].as_bool(), Some(true));
+            assert_eq!(mv["result"]["structuredContent"]["error"]["code"], "FORBIDDEN_ROLE");
+        }
+
+        // Unknown DTO field -> 422 on all 4 POST endpoints
+        for (path, body) in [
+            ("/api/studio/phase-filters", r#"{"kind":"filter","name":"U","bogus":1}"#),
+            ("/api/studio/materials", r#"{"kind":"material","name":"U","material_class":"steel","bogus":1}"#),
+            ("/api/studio/model-warnings", r#"{"warning_key":"k","status":"resolved","bogus":1}"#),
+            ("/api/studio/structural-code-check", r#"{"design_code":"both","bogus":1}"#),
+        ] {
+            let (st_422, _, _) = http_call(s.addr, Method::POST, path, Some(&s.admin_tok), Some(body)).await;
+            assert_eq!(st_422, StatusCode::UNPROCESSABLE_ENTITY, "expected 422 unknown field on {path}");
+        }
+
+        // Undo/Redo across ALL 6 Phase 31 StudioCommand variants:
+        // (1) ModelWarningStatusSet, (2) ElementMaterialAssigned, (3) MaterialCreated,
+        // (4) FillPatternCreated, (5) ElementPhaseAssigned, (6) PhaseFilterCreated
+        // Note: duplicate column Created sits between assign_mat and resolve_req, so we undo 7 steps & redo 7 steps
+        for _ in 0..7 {
+            let (st_u, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+            assert_eq!(st_u, StatusCode::OK);
+        }
+        let (st_pf0, _, b_pf0) = http_call(s.addr, Method::GET, "/api/studio/phase-filters", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_pf0, StatusCode::OK);
+        let pf0: serde_json::Value = serde_json::from_slice(&b_pf0).unwrap();
+        assert_eq!(pf0["total_filters"], 0);
+        assert_eq!(pf0["demolished_count"], 0);
+        let (st_mat0, _, b_mat0) = http_call(s.addr, Method::GET, "/api/studio/materials", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_mat0, StatusCode::OK);
+        let mat0: serde_json::Value = serde_json::from_slice(&b_mat0).unwrap();
+        assert_eq!(mat0["total_materials"], 0);
+        assert_eq!(mat0["total_fill_patterns"], 0);
+        assert_eq!(mat0["assigned_element_count"], 0);
+
+        for _ in 0..7 {
+            let (st_r, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+            assert_eq!(st_r, StatusCode::OK);
+        }
+        let (st_mw_r, _, b_mw_r) = http_call(s.addr, Method::GET, "/api/studio/model-warnings", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_mw_r, StatusCode::OK);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_mw_r).unwrap()["resolved_count"], 1);
+
+        // Negative validation tests (400 / 409) across all 4 Phase 31 modules:
+        // - Unknown phase name -> 400
+        let (st_bad_ph, _, _) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/phase-filters",
+            Some(&s.admin_tok),
+            Some(&serde_json::json!({ "kind": "assign", "element_id": wall_id, "phase_created": "BogusPhase" }).to_string()),
+        )
+        .await;
+        assert_eq!(st_bad_ph, StatusCode::BAD_REQUEST, "expected 400 unknown phase name");
+
+        // - phase_demolished precedes phase_created -> 400
+        let (st_dem_pre, _, _) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/phase-filters",
+            Some(&s.admin_tok),
+            Some(
+                &serde_json::json!({
+                    "kind": "assign",
+                    "element_id": wall_id,
+                    "phase_created": "New Construction",
+                    "phase_demolished": "Existing"
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(st_dem_pre, StatusCode::BAD_REQUEST, "expected 400 phase_demolished < phase_created");
+
+        // - Duplicate filter / fill pattern / material names -> 409
+        for (path, body) in
+            [("/api/studio/phase-filters", &pf_req), ("/api/studio/materials", &hatch_req), ("/api/studio/materials", &mat_req)]
+        {
+            let (st_dup, _, _) = http_call(s.addr, Method::POST, path, Some(&s.admin_tok), Some(body)).await;
+            assert_eq!(st_dup, StatusCode::CONFLICT, "expected 409 duplicate on {path}");
+        }
+
+        // - Bad #RRGGBB hex & dangling cut_pattern_id / material_id / element_id -> 400
+        for bad_mat in [
+            r#"{"kind":"material","name":"BadHex","material_class":"steel","appearance_hex":"red"}"#,
+            r#"{"kind":"material","name":"BadPat","material_class":"steel","cut_pattern_id":9999}"#,
+            r#"{"kind":"assign","element_id":99999,"material_id":1}"#,
+            r#"{"kind":"assign","element_id":1,"material_id":99999}"#,
+        ] {
+            let (st_bm, _, _) = http_call(s.addr, Method::POST, "/api/studio/materials", Some(&s.admin_tok), Some(bad_mat)).await;
+            assert_eq!(st_bm, StatusCode::BAD_REQUEST, "expected 400 on {bad_mat}");
+        }
+
+        // - Unknown warning_key -> 400; invalid design_code -> 400
+        let (st_ukw, _, _) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/model-warnings",
+            Some(&s.admin_tok),
+            Some(r#"{"warning_key":"nonexistent-key","status":"resolved"}"#),
+        )
+        .await;
+        assert_eq!(st_ukw, StatusCode::BAD_REQUEST, "expected 400 on unknown warning_key");
+
+        let (st_idc, _, _) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/structural-code-check",
+            Some(&s.viewer_tok),
+            Some(r#"{"design_code":"mars-code-2099"}"#),
+        )
+        .await;
+        assert_eq!(st_idc, StatusCode::BAD_REQUEST, "expected 400 on invalid design_code");
+
+        // Trigger additional warning detectors: identical_mark_collision, linked_model_level_drift, overloaded_electrical_circuit
+        for id in [wall_id, beam_id] {
+            let meta_req = serde_json::json!({ "mark": "DUP-M1" }).to_string();
+            let (st_m, _, _) =
+                http_call(s.addr, Method::PATCH, &format!("/api/studio/elements/{id}/meta"), Some(&s.admin_tok), Some(&meta_req)).await;
+            assert_eq!(st_m, StatusCode::OK);
+        }
+        let drift_link = serde_json::json!({
+            "name": "P31_Drift_Link",
+            "source_path": "links/p31.ifc",
+            "format": "ifc",
+            "discipline": "mep",
+            "monitored_levels": [{ "level_name": "Level 1", "elevation_m": 0.04 }]
+        })
+        .to_string();
+        let (st_dl, _, _) = http_call(s.addr, Method::POST, "/api/studio/linked-models", Some(&s.admin_tok), Some(&drift_link)).await;
+        assert_eq!(st_dl, StatusCode::CREATED);
+
+        let overload_ckt = serde_json::json!({
+            "panel_name": "LP-P31",
+            "circuit_number": "1",
+            "description": "Heavy Chiller",
+            "voltage_v": 120.0,
+            "phases": 1,
+            "power_factor": 0.9,
+            "apparent_load_va": 2200.0,
+            "demand_factor": 1.0,
+            "breaker_rating_a": 20.0,
+            "wire_size_awg": "#12 AWG"
+        })
+        .to_string();
+        let (st_oc, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/mep/electrical-circuits", Some(&s.admin_tok), Some(&overload_ckt)).await;
+        assert_eq!(st_oc, StatusCode::OK);
+
+        let (st_mw_all, _, b_mw_all) = http_call(s.addr, Method::GET, "/api/studio/model-warnings", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_mw_all, StatusCode::OK);
+        let mw_all: serde_json::Value = serde_json::from_slice(&b_mw_all).unwrap();
+        let codes: Vec<&str> = mw_all["warnings"].as_array().unwrap().iter().filter_map(|w| w["code"].as_str()).collect();
+        assert!(codes.contains(&"identical_mark_collision"), "expected identical_mark_collision in {codes:?}");
+        assert!(codes.contains(&"linked_model_level_drift"), "expected linked_model_level_drift in {codes:?}");
+        assert!(codes.contains(&"overloaded_electrical_circuit"), "expected overloaded_electrical_circuit in {codes:?}");
+
+        // Discipline-accurate workset lock conflicts (409):
+        // - Structure lock blocks phase/material assignment on Beam
+        // - Architecture lock blocks filter/material/warning mutations
+        let now_ws = unix_now_s();
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Structure", now_ws, 300).unwrap();
+        let (st_str_409, _, _) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/materials",
+            Some(&s.admin_tok),
+            Some(&serde_json::json!({ "kind": "assign", "element_id": beam_id, "material_id": mat_id }).to_string()),
+        )
+        .await;
+        assert_eq!(st_str_409, StatusCode::CONFLICT, "expected 409 Structure workset conflict on beam material assign");
+
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", now_ws, 300).unwrap();
+        for (path, body) in [
+            ("/api/studio/phase-filters", r#"{"kind":"filter","name":"LockedFilter"}"#),
+            ("/api/studio/materials", r#"{"kind":"material","name":"LockedMat","material_class":"steel"}"#),
+            ("/api/studio/model-warnings", &resolve_req),
+        ] {
+            let (st_409, _, _) = http_call(s.addr, Method::POST, path, Some(&s.admin_tok), Some(body)).await;
+            assert_eq!(st_409, StatusCode::CONFLICT, "expected 409 workset conflict on {path}");
+        }
+        let _ = col_id;
     }
 }

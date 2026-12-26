@@ -1838,6 +1838,93 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_phase_filters",
+            description: "List/evaluate Revit phased renovation filters (Viewer+) or create phase filters & assign element phase_created/phase_demolished (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create"] },
+                    "active_phase": { "type": "string" },
+                    "filter_name": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["filter", "assign"] },
+                    "name": { "type": "string" },
+                    "new_display": { "type": "string", "enum": ["by_category", "overridden", "not_displayed"] },
+                    "existing_display": { "type": "string", "enum": ["by_category", "overridden", "not_displayed"] },
+                    "demolished_display": { "type": "string", "enum": ["by_category", "overridden", "not_displayed"] },
+                    "temporary_display": { "type": "string", "enum": ["by_category", "overridden", "not_displayed"] },
+                    "element_id": { "type": "integer", "minimum": 1 },
+                    "phase_created": { "type": "string" },
+                    "phase_demolished": { "type": "string" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_materials",
+            description: "List material library, fill/hatch patterns, and embodied-carbon rollups (Viewer+) or create materials/fill patterns and assign to elements (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create"] },
+                    "kind": { "type": "string", "enum": ["material", "fill_pattern", "assign"] },
+                    "name": { "type": "string" },
+                    "target": { "type": "string", "enum": ["drafting", "model"] },
+                    "angle_deg": { "type": "number" },
+                    "line_spacing_mm": { "type": "number" },
+                    "crosshatch_angle_deg": { "type": "number" },
+                    "material_class": { "type": "string" },
+                    "thermal_conductivity_w_mk": { "type": "number" },
+                    "density_kg_m3": { "type": "number" },
+                    "specific_heat_j_kgk": { "type": "number" },
+                    "youngs_modulus_gpa": { "type": "number" },
+                    "embodied_carbon_kgco2e_per_kg": { "type": "number" },
+                    "appearance_hex": { "type": "string" },
+                    "surface_pattern_id": { "type": "integer", "minimum": 1 },
+                    "cut_pattern_id": { "type": "integer", "minimum": 1 },
+                    "element_id": { "type": "integer", "minimum": 1 },
+                    "material_id": { "type": "integer", "minimum": 1 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_model_warnings",
+            description: "Scan live Revit model warnings (duplicate overlaps, degenerate geometry, mark collisions, link drift, NEC overloads) (Viewer+) or acknowledge/resolve warnings (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "update"] },
+                    "warning_key": { "type": "string" },
+                    "status": { "type": "string", "enum": ["unresolved", "acknowledged", "resolved"] },
+                    "resolution_note": { "type": "string" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_run_structural_code_check",
+            description: "Run deterministic ACI 318-19 and/or Eurocode 2 structural member code checks (RC beams & tied columns) on the live Studio model with optional Markdown report (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "design_code": { "type": "string", "enum": ["ec2", "aci318", "both"], "default": "both" },
+                    "include_markdown": { "type": "boolean", "default": false }
+                }
+            }),
+        },
     ]
 }
 
@@ -2181,6 +2268,9 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             | "revcraft_manage_scope_boxes"
             | "revcraft_manage_shared_parameters"
             | "revcraft_manage_linked_models"
+            | "revcraft_manage_phase_filters"
+            | "revcraft_manage_materials"
+            | "revcraft_manage_model_warnings"
     ) && subaction == Some("list"))
         || (tool_name == "revcraft_manage_family_formulas" && matches!(subaction, Some("list") | Some("evaluate")));
 
@@ -5722,6 +5812,243 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 )
             })?;
             Ok((structured, format!("Building code audit complete: {passed} passed, {failed} error(s)."), None))
+        })(),
+
+        "revcraft_manage_phase_filters" => (|| {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "action",
+                    "active_phase",
+                    "filter_name",
+                    "kind",
+                    "name",
+                    "new_display",
+                    "existing_display",
+                    "demolished_display",
+                    "temporary_display",
+                    "element_id",
+                    "phase_created",
+                    "phase_demolished",
+                ],
+            )?;
+            let action = args_obj.get("action").and_then(Value::as_str).unwrap_or("").trim();
+            match action {
+                "list" => {
+                    let active_phase = args_obj.get("active_phase").and_then(Value::as_str);
+                    let filter_name = args_obj.get("filter_name").and_then(Value::as_str);
+                    let summary = crate::phase31::get_studio_phase_filters_inner(state, active_phase, filter_name)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let msg = format!(
+                        "Phase '{}' ({}): {} filter(s), {} new, {} existing, {} demolished.",
+                        summary.active_phase,
+                        summary.active_filter_name,
+                        summary.total_filters,
+                        summary.new_count,
+                        summary.existing_count,
+                        summary.demolished_count
+                    );
+                    let structured = serde_json::to_value(&summary).map_err(|e| {
+                        map_http_err_to_mcp(
+                            tool_name,
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("failed to serialize phase filter summary: {e}"),
+                        )
+                    })?;
+                    Ok((structured, msg, None))
+                }
+                "create" => {
+                    let mut req_obj = args_obj.clone();
+                    req_obj.remove("action");
+                    req_obj.remove("active_phase");
+                    req_obj.remove("filter_name");
+                    let req: crate::phase31::CreatePhaseFilterRequest =
+                        serde_json::from_value(Value::Object(req_obj)).map_err(|e| McpToolError {
+                            code: "INVALID_PARAMS",
+                            tool: tool_name.to_string(),
+                            field: None,
+                            message: format!("invalid phase filter create arguments: {e}"),
+                            suggestion: "Pass kind ('filter' or 'assign') with required fields.".to_string(),
+                        })?;
+                    let resp = crate::phase31::create_studio_phase_filter_inner(state, actor, req)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let created_id = resp.created_id;
+                    let msg = resp.message.clone();
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(
+                            tool_name,
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("failed to serialize phase filter response: {e}"),
+                        )
+                    })?;
+                    Ok((structured, msg, Some(created_id)))
+                }
+                _ => Err(McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: Some("action".to_string()),
+                    message: format!("unsupported action '{action}' (expected 'list' or 'create')"),
+                    suggestion: "Pass action: 'list' or 'create'.".to_string(),
+                }),
+            }
+        })(),
+
+        "revcraft_manage_materials" => (|| {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "action",
+                    "kind",
+                    "name",
+                    "target",
+                    "angle_deg",
+                    "line_spacing_mm",
+                    "crosshatch_angle_deg",
+                    "material_class",
+                    "thermal_conductivity_w_mk",
+                    "density_kg_m3",
+                    "specific_heat_j_kgk",
+                    "youngs_modulus_gpa",
+                    "embodied_carbon_kgco2e_per_kg",
+                    "appearance_hex",
+                    "surface_pattern_id",
+                    "cut_pattern_id",
+                    "element_id",
+                    "material_id",
+                ],
+            )?;
+            let action = args_obj.get("action").and_then(Value::as_str).unwrap_or("").trim();
+            match action {
+                "list" => {
+                    let summary = crate::phase31::get_studio_materials_inner(state)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let msg = format!(
+                        "{} material(s), {} fill pattern(s), {} assigned element(s), {:.1} kgCO2e (gross AABB est).",
+                        summary.total_materials,
+                        summary.total_fill_patterns,
+                        summary.assigned_element_count,
+                        summary.gross_bbox_embodied_carbon_kgco2e_est
+                    );
+                    let structured = serde_json::to_value(&summary).map_err(|e| {
+                        map_http_err_to_mcp(
+                            tool_name,
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("failed to serialize materials summary: {e}"),
+                        )
+                    })?;
+                    Ok((structured, msg, None))
+                }
+                "create" => {
+                    let mut req_obj = args_obj.clone();
+                    req_obj.remove("action");
+                    let req: crate::phase31::CreateMaterialRequest =
+                        serde_json::from_value(Value::Object(req_obj)).map_err(|e| McpToolError {
+                            code: "INVALID_PARAMS",
+                            tool: tool_name.to_string(),
+                            field: None,
+                            message: format!("invalid material arguments: {e}"),
+                            suggestion: "Pass kind ('material', 'fill_pattern', or 'assign') with required fields.".to_string(),
+                        })?;
+                    let resp = crate::phase31::create_studio_material_inner(state, actor, req)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let created_id = resp.created_id;
+                    let msg = resp.message.clone();
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(
+                            tool_name,
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("failed to serialize material response: {e}"),
+                        )
+                    })?;
+                    Ok((structured, msg, Some(created_id)))
+                }
+                _ => Err(McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: Some("action".to_string()),
+                    message: format!("unsupported action '{action}' (expected 'list' or 'create')"),
+                    suggestion: "Pass action: 'list' or 'create'.".to_string(),
+                }),
+            }
+        })(),
+
+        "revcraft_manage_model_warnings" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &["action", "warning_key", "status", "resolution_note"])?;
+            let action = args_obj.get("action").and_then(Value::as_str).unwrap_or("").trim();
+            match action {
+                "list" => {
+                    let summary = crate::phase31::get_studio_model_warnings_inner(state)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let msg = format!(
+                        "{} model warning(s): {} unresolved, {} acknowledged, {} resolved.",
+                        summary.total_warnings, summary.unresolved_count, summary.acknowledged_count, summary.resolved_count
+                    );
+                    let structured = serde_json::to_value(&summary).map_err(|e| {
+                        map_http_err_to_mcp(
+                            tool_name,
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("failed to serialize model warnings summary: {e}"),
+                        )
+                    })?;
+                    Ok((structured, msg, None))
+                }
+                "update" => {
+                    let mut req_obj = args_obj.clone();
+                    req_obj.remove("action");
+                    let req: crate::phase31::UpdateModelWarningRequest =
+                        serde_json::from_value(Value::Object(req_obj)).map_err(|e| McpToolError {
+                            code: "INVALID_PARAMS",
+                            tool: tool_name.to_string(),
+                            field: None,
+                            message: format!("invalid model warning update arguments: {e}"),
+                            suggestion: "Pass warning_key, status ('unresolved'|'acknowledged'|'resolved'), and optional resolution_note.".to_string(),
+                        })?;
+                    let resp = crate::phase31::update_studio_model_warning_inner(state, actor, req)
+                        .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                    let msg = format!("Updated warning '{}'.", resp.warning_key);
+                    let structured = serde_json::to_value(&resp).map_err(|e| {
+                        map_http_err_to_mcp(
+                            tool_name,
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("failed to serialize model warning update response: {e}"),
+                        )
+                    })?;
+                    Ok((structured, msg, None))
+                }
+                _ => Err(McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: Some("action".to_string()),
+                    message: format!("unsupported action '{action}' (expected 'list' or 'update')"),
+                    suggestion: "Pass action: 'list' or 'update'.".to_string(),
+                }),
+            }
+        })(),
+
+        "revcraft_run_structural_code_check" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &["design_code", "include_markdown"])?;
+            let req: crate::phase31::StructuralCodeCheckRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid structural code check arguments: {e}"),
+                    suggestion: "Pass optional design_code ('ec2'|'aci318'|'both') and include_markdown.".to_string(),
+                })?;
+            let resp = crate::phase31::run_studio_structural_code_check_inner(state, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let passed = resp.report.total_pass;
+            let failed = resp.report.total_fail;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize structural code check report: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Structural code check complete: {passed} passed, {failed} failed."), None))
         })(),
 
         _ => Err(McpToolError {

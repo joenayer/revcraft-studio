@@ -448,19 +448,30 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":19,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_shared_parameters\",\"arguments\":{\"action\":\"create\",\"kind\":\"project_info\",\"project_number\":\"RO\"}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_linked_models\",\"arguments\":{\"action\":\"list\"}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_linked_models\",\"arguments\":{\"action\":\"create\",\"name\":\"Blocked\",\"source_path\":\"a.rvt\",\"format\":\"rvt\",\"discipline\":\"structure\"}}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_audit_building_code\",\"arguments\":{\"strict_metric_815mm\":true,\"include_sarif\":true}}}\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_audit_building_code\",\"arguments\":{\"strict_metric_815mm\":true,\"include_sarif\":true}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":23,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_phase_filters\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":24,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_phase_filters\",\"arguments\":{\"action\":\"create\",\"kind\":\"filter\",\"name\":\"Blocked\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":25,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_materials\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":26,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_materials\",\"arguments\":{\"action\":\"create\",\"kind\":\"material\",\"name\":\"Blocked\",\"material_class\":\"steel\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":27,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_model_warnings\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":28,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_model_warnings\",\"arguments\":{\"action\":\"update\",\"warning_key\":\"k\",\"status\":\"resolved\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":29,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_run_structural_code_check\",\"arguments\":{\"design_code\":\"both\",\"include_markdown\":true}}}\n"
         );
         let mut reader = BufReader::new(input.as_bytes());
         let mut out = Vec::new();
         run_stdio_loop(&state, "mcp-test", true, &mut reader, &mut out).await.unwrap();
 
         let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        // Notification produces no output line, so 23 responses (16 prior + 4 Phase 30 read-only OK + 3 Phase 30 read-only blocked).
-        assert_eq!(lines.len(), 23);
+        // Notification produces no output line, so 30 responses (23 prior + 4 Phase 31 read-only OK + 3 Phase 31 read-only blocked).
+        assert_eq!(lines.len(), 30);
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 80);
+        assert_eq!(tools.len(), 84);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_phase_filters"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_materials"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_warnings"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_run_structural_code_check"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_scope_boxes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_shared_parameters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_linked_models"));
@@ -530,11 +541,11 @@ mod tests {
         assert_eq!(lines[6]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
         assert_eq!(lines[7]["result"]["isError"], true);
         assert_eq!(lines[7]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
-        // Phase 29 & 30 read-only subactions (list/evaluate/audit) allowed; create subactions blocked with READ_ONLY_BLOCKED
-        for ro_ok_idx in [8, 10, 12, 14, 16, 18, 20, 22] {
+        // Phase 29, 30 & 31 read-only subactions (list/evaluate/audit/check) allowed; mutating subactions blocked with READ_ONLY_BLOCKED
+        for ro_ok_idx in [8, 10, 12, 14, 16, 18, 20, 22, 23, 25, 27, 29] {
             assert_eq!(lines[ro_ok_idx]["result"]["isError"], false, "expected read-only OK at line {ro_ok_idx}");
         }
-        for ro_blk_idx in [9, 11, 13, 15, 17, 19, 21] {
+        for ro_blk_idx in [9, 11, 13, 15, 17, 19, 21, 24, 26, 28] {
             assert_eq!(lines[ro_blk_idx]["result"]["isError"], true, "expected read-only blocked at line {ro_blk_idx}");
             assert_eq!(lines[ro_blk_idx]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
         }
