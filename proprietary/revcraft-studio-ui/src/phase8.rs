@@ -2733,6 +2733,143 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_downsample_point_cloud",
+            description: "Deterministic BTreeMap voxel-grid centroid downsampling of structured 3D point arrays or ASCII XYZ/PTS point clouds (provide exactly one of 'points' or 'ascii_xyz') (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["voxel_size_m"],
+                "properties": {
+                    "voxel_size_m": { "type": "number", "minimum": 0.001, "maximum": 100.0 },
+                    "points": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 50000,
+                        "items": {
+                            "type": "array",
+                            "minItems": 3,
+                            "maxItems": 3,
+                            "items": { "type": "number", "minimum": -1000000.0, "maximum": 1000000.0 }
+                        }
+                    },
+                    "ascii_xyz": { "type": "string", "minLength": 1, "maxLength": 393216 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_simulate_monthly_energy",
+            description: "Run EN ISO 52016-1 / ISO 13790 monthly heating and cooling energy simulation using NYC Zone 4A preset or custom 1..=12 monthly climate inputs (climate_preset and months are mutually exclusive; defaults to nyc_zone4a), returning annual EUI (kWh/m2·yr and kBtu/ft2·yr), is_full_year, and nullable peak months (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: {
+                let comp = json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["area_m2", "u_w_m2k"],
+                    "properties": {
+                        "area_m2": { "type": "number", "minimum": 0.0, "maximum": 1000000.0 },
+                        "u_w_m2k": { "type": "number", "minimum": 0.01, "maximum": 20.0 }
+                    }
+                });
+                let bridge_item = json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["length_m", "psi_w_mk"],
+                    "properties": {
+                        "length_m": { "type": "number", "minimum": 0.0, "maximum": 100000.0 },
+                        "psi_w_mk": { "type": "number", "minimum": 0.0, "maximum": 10.0 }
+                    }
+                });
+                let month_item = json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["month", "hours", "t_ext_c"],
+                    "properties": {
+                        "month": { "type": "integer", "minimum": 1, "maximum": 12 },
+                        "hours": { "type": "number", "minimum": 1.0, "maximum": 744.0 },
+                        "t_ext_c": { "type": "number", "minimum": -60.0, "maximum": 60.0 },
+                        "q_sol_kwh": { "type": "number", "minimum": 0.0, "maximum": 1000000000.0, "default": 0.0 },
+                        "q_plug_kwh": { "type": "number", "minimum": 0.0, "maximum": 1000000000.0, "default": 0.0 },
+                        "q_light_kwh": { "type": "number", "minimum": 0.0, "maximum": 1000000000.0, "default": 0.0 }
+                    }
+                });
+                json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["floor_area_m2", "volume_m3", "roof", "ground_floor", "net_walls", "glazing"],
+                    "properties": {
+                        "climate_preset": { "type": "string", "enum": ["nyc_zone4a"], "default": "nyc_zone4a" },
+                        "floor_area_m2": { "type": "number", "minimum": 1.0, "maximum": 1000000.0 },
+                        "volume_m3": { "type": "number", "minimum": 1.0, "maximum": 10000000.0 },
+                        "roof": comp,
+                        "ground_floor": comp,
+                        "net_walls": comp,
+                        "glazing": comp,
+                        "bridges": { "type": "array", "maxItems": 128, "items": bridge_item },
+                        "ach_mech": { "type": "number", "minimum": 0.0, "maximum": 50.0, "default": 0.5 },
+                        "eta_hr": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.70 },
+                        "ach_inf": { "type": "number", "minimum": 0.0, "maximum": 20.0, "default": 0.15 },
+                        "c_m_j_k": { "type": "number", "minimum": 1000.0, "maximum": 10000000000000.0 },
+                        "phi_int_w_m2": { "type": "number", "minimum": 0.0, "maximum": 500.0, "default": 5.0 },
+                        "t_set_heat_c": { "type": "number", "minimum": 5.0, "maximum": 35.0, "default": 20.0 },
+                        "t_set_cool_c": { "type": "number", "minimum": 10.0, "maximum": 40.0, "default": 26.0 },
+                        "cop_heat": { "type": "number", "minimum": 0.5, "maximum": 10.0, "default": 3.0 },
+                        "cop_cool": { "type": "number", "minimum": 0.5, "maximum": 10.0, "default": 3.5 },
+                        "months": { "type": "array", "minItems": 1, "maxItems": 12, "items": month_item }
+                    }
+                })
+            },
+        },
+        McpToolSpec {
+            name: "revcraft_calculate_duct_equivalence",
+            description: "Calculate ASHRAE Fundamentals Huebscher rectangular-to-round equivalent duct diameter, hydraulic diameter, 4:1 aspect ratio compliance, area, perimeter, and optional air velocity for 1..=64 ducts (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["ducts"],
+                "properties": {
+                    "ducts": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "width_mm", "height_mm"],
+                            "properties": {
+                                "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "width_mm": { "type": "number", "minimum": 25.0, "maximum": 5000.0 },
+                                "height_mm": { "type": "number", "minimum": 25.0, "maximum": 5000.0 },
+                                "airflow_m3_s": { "type": "number", "minimum": 0.0, "maximum": 500.0 }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_resolve_arc_3pt",
+            description: "Resolve exact 2D 3-point circular arc geometry (center, radius, sweep, arc length, chord, DXF bulge, CCW orientation) with optional curved wall left/right plan face sampling (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["start", "mid", "end"],
+                "properties": {
+                    "start": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number", "minimum": -1000000.0, "maximum": 1000000.0 } },
+                    "mid": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number", "minimum": -1000000.0, "maximum": 1000000.0 } },
+                    "end": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number", "minimum": -1000000.0, "maximum": 1000000.0 } },
+                    "thickness_m": { "type": "number", "minimum": 0.01, "maximum": 5.0 },
+                    "max_chord_err_m": { "type": "number", "minimum": 0.001, "maximum": 1.0, "default": 0.02 }
+                }
+            }),
+        },
     ]
 }
 
@@ -7958,6 +8095,179 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 )
             })?;
             Ok((structured, format!("Analyzed envelope heat transfer: H_tot={h_tot:.2} W/K, compliance_pass={pass}."), None))
+        })
+        .await,
+
+        "revcraft_downsample_point_cloud" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["voxel_size_m", "points", "ascii_xyz"])?;
+            let req: crate::phase39::DownsamplePointCloudRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| {
+                    let msg = e.to_string();
+                    let code = if msg.contains("unknown field") { "UNKNOWN_FIELD" } else { "INVALID_PARAMS" };
+                    McpToolError {
+                        code,
+                        tool: tool_name.to_string(),
+                        field: None,
+                        message: format!("invalid point cloud downsample arguments: {msg}"),
+                        suggestion: "Pass voxel_size_m and either points ([[x,y,z], ...]) or ascii_xyz text.".to_string(),
+                    }
+                })?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase39::downsample_studio_point_cloud_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "point cloud downsample task panicked".to_string(),
+                    )
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let in_n = resp.input_point_count;
+            let out_n = resp.output_point_count;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize point cloud downsample response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Downsampled point cloud from {in_n} to {out_n} voxel centroids."), None))
+        })
+        .await,
+
+        "revcraft_simulate_monthly_energy" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "climate_preset",
+                    "floor_area_m2",
+                    "volume_m3",
+                    "roof",
+                    "ground_floor",
+                    "net_walls",
+                    "glazing",
+                    "bridges",
+                    "ach_mech",
+                    "eta_hr",
+                    "ach_inf",
+                    "c_m_j_k",
+                    "phi_int_w_m2",
+                    "t_set_heat_c",
+                    "t_set_cool_c",
+                    "cop_heat",
+                    "cop_cool",
+                    "months",
+                ],
+            )?;
+            let req: crate::phase39::MonthlyEnergyRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| {
+                    let msg = e.to_string();
+                    let code = if msg.contains("unknown field") { "UNKNOWN_FIELD" } else { "INVALID_PARAMS" };
+                    McpToolError {
+                        code,
+                        tool: tool_name.to_string(),
+                        field: None,
+                        message: format!("invalid monthly energy simulation arguments: {msg}"),
+                        suggestion: "Pass floor_area_m2, volume_m3, roof, ground_floor, net_walls, glazing, and optional climate_preset or months."
+                            .to_string(),
+                    }
+                })?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase39::simulate_studio_monthly_energy_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "monthly energy simulation task panicked".to_string(),
+                    )
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let n_months = resp.months.len();
+            let eui = resp.eui_kwh_m2_yr;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize monthly energy response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Simulated {n_months} months of EN ISO 52016 energy demand: EUI={eui:.2} kWh/m2·yr."), None))
+        })
+        .await,
+
+        "revcraft_calculate_duct_equivalence" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["ducts"])?;
+            let req: crate::phase39::DuctEquivalenceRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| {
+                    let msg = e.to_string();
+                    let code = if msg.contains("unknown field") { "UNKNOWN_FIELD" } else { "INVALID_PARAMS" };
+                    McpToolError {
+                        code,
+                        tool: tool_name.to_string(),
+                        field: None,
+                        message: format!("invalid duct equivalence arguments: {msg}"),
+                        suggestion: "Pass ducts[{id, width_mm, height_mm, airflow_m3_s?}].".to_string(),
+                    }
+                })?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase39::calculate_studio_duct_equivalence_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "duct equivalence calculation task panicked".to_string(),
+                    )
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let count = resp.duct_count;
+            let all_ok = resp.all_aspect_ratios_ok;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize duct equivalence response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Calculated Huebscher equivalence for {count} ducts (all_aspect_ratios_ok={all_ok})."), None))
+        })
+        .await,
+
+        "revcraft_resolve_arc_3pt" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["start", "mid", "end", "thickness_m", "max_chord_err_m"])?;
+            let req: crate::phase39::ResolveArc3PtRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| {
+                    let msg = e.to_string();
+                    let code = if msg.contains("unknown field") { "UNKNOWN_FIELD" } else { "INVALID_PARAMS" };
+                    McpToolError {
+                        code,
+                        tool: tool_name.to_string(),
+                        field: None,
+                        message: format!("invalid 3-point arc arguments: {msg}"),
+                        suggestion: "Pass non-collinear start, mid, end [x,y] points and optional thickness_m/max_chord_err_m."
+                            .to_string(),
+                    }
+                })?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase39::resolve_studio_arc_3pt_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "3-point arc resolution task panicked".to_string(),
+                    )
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let r = resp.radius_m;
+            let sweep = resp.sweep_deg;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize 3-point arc response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Resolved 3-point arc: radius={r:.3} m, sweep={sweep:.2} deg."), None))
         })
         .await,
 

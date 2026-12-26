@@ -68,6 +68,7 @@ mod phase35;
 mod phase36;
 mod phase37;
 mod phase38;
+mod phase39;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -1249,6 +1250,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/structural/rebar-shape", post(phase38::post_studio_calculate_rebar_shape))
         .route("/api/studio/mep/pipe-headloss", post(phase38::post_studio_pipe_headloss))
         .route("/api/studio/energy/envelope-transfer", post(phase38::post_studio_envelope_transfer))
+        .route("/api/studio/pointcloud/downsample", post(phase39::post_studio_downsample_point_cloud))
+        .route("/api/studio/energy/monthly-simulation", post(phase39::post_studio_simulate_monthly_energy))
+        .route("/api/studio/mep/duct-equivalence", post(phase39::post_studio_calculate_duct_equivalence))
+        .route("/api/studio/geometry/arc-3pt", post(phase39::post_studio_resolve_arc_3pt))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -7032,7 +7037,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 112);
+        assert_eq!(tools.len(), 116);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13244,7 +13249,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 112);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 116);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14514,7 +14519,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 112, "expected 112 MCP tools after Phase 38");
+        assert_eq!(tools_arr.len(), 116, "expected 116 MCP tools after Phase 39");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14855,7 +14860,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 112);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 116);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15295,7 +15300,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 112);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 116);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -16582,7 +16587,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 112, "expected 112 MCP tools after Phase 38");
+        assert_eq!(tools_arr.len(), 116, "expected 116 MCP tools after Phase 39");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -16786,7 +16791,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 112, "expected 112 MCP tools");
+        assert_eq!(tools.len(), 116, "expected 116 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -17002,7 +17007,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 112, "expected 112 MCP tools");
+        assert_eq!(tools.len(), 116, "expected 116 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -17297,7 +17302,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 112);
+        assert_eq!(tools.len(), 116);
         for name in [
             "revcraft_design_rc_member",
             "revcraft_calculate_rebar_shape",
@@ -17406,6 +17411,277 @@ mod tests {
             let rpc = serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": 1450 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], true, "MCP {tool} expected error: {j}");
+            assert_eq!(j["result"]["structuredContent"]["error"]["code"], expected_code, "MCP {tool} wrong code: {j}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase39_voxel_downsample_monthly_energy_duct_equiv_arc3pt_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 0. Unauthenticated 401 on all 4 Phase 39 REST routes
+        for path in [
+            "/api/studio/pointcloud/downsample",
+            "/api/studio/energy/monthly-simulation",
+            "/api/studio/mep/duct-equivalence",
+            "/api/studio/geometry/arc-3pt",
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, None, Some("{}")).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "expected 401 on {path}");
+        }
+
+        // 1. #113 Voxel point-cloud downsampling (structured points + ASCII XYZ/PTS)
+        let pc_req = serde_json::json!({
+            "voxel_size_m": 0.5,
+            "points": [
+                [0.1, 0.1, 0.1],
+                [0.2, 0.2, 0.2],
+                [0.3, 0.3, 0.3],
+                [2.1, 2.1, 2.1],
+                [2.3, 2.3, 2.3]
+            ]
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/pointcloud/downsample", Some(&s.viewer_tok), Some(&pc_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let pc_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(pc_j["input_point_count"], 5);
+        assert_eq!(pc_j["output_point_count"], 2);
+        assert!(pc_j["reduction_ratio"].as_f64().unwrap() > 0.5);
+
+        let pc_ascii_req = serde_json::json!({
+            "voxel_size_m": 1.0,
+            "ascii_xyz": "3\n# sample PTS\n0.1 0.1 0.1 100\n0.4 0.4 0.4 120\n5.2 5.2 5.2 200\n"
+        })
+        .to_string();
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/pointcloud/downsample", Some(&s.viewer_tok), Some(&pc_ascii_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let pc_ascii_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(pc_ascii_j["source_format"], "ASCII PTS");
+        assert_eq!(pc_ascii_j["input_point_count"], 3);
+        assert_eq!(pc_ascii_j["output_point_count"], 2);
+
+        // 2. #114 EN ISO 52016 12-month building energy simulation (NYC Zone 4A preset + custom months)
+        let energy_req = serde_json::json!({
+            "climate_preset": "nyc_zone4a",
+            "floor_area_m2": 1000.0,
+            "volume_m3": 3500.0,
+            "roof": { "area_m2": 500.0, "u_w_m2k": 0.16 },
+            "ground_floor": { "area_m2": 500.0, "u_w_m2k": 0.25 },
+            "net_walls": { "area_m2": 600.0, "u_w_m2k": 0.28 },
+            "glazing": { "area_m2": 200.0, "u_w_m2k": 1.50 },
+            "ach_mech": 0.6,
+            "eta_hr": 0.75,
+            "ach_inf": 0.15
+        })
+        .to_string();
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/energy/monthly-simulation", Some(&s.viewer_tok), Some(&energy_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let en_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(en_j["months"].as_array().unwrap().len(), 12);
+        assert_eq!(en_j["is_full_year"], true);
+        assert!(en_j["annual_heating_need_kwh"].as_f64().unwrap() > 0.0);
+        assert!(en_j["annual_cooling_need_kwh"].as_f64().unwrap() > 0.0);
+        assert!(en_j["eui_kwh_m2_yr"].as_f64().unwrap() > 0.0);
+        assert!(en_j["eui_kbtu_ft2_yr"].as_f64().unwrap() > 0.0);
+        assert_eq!(en_j["peak_heating_month"], 1);
+        assert_eq!(en_j["peak_cooling_month"], 7);
+
+        let custom_months_req = serde_json::json!({
+            "floor_area_m2": 200.0,
+            "volume_m3": 600.0,
+            "roof": { "area_m2": 200.0, "u_w_m2k": 0.16 },
+            "ground_floor": { "area_m2": 200.0, "u_w_m2k": 0.25 },
+            "net_walls": { "area_m2": 180.0, "u_w_m2k": 0.30 },
+            "glazing": { "area_m2": 40.0, "u_w_m2k": 1.60 },
+            "months": [
+                { "month": 1, "hours": 744.0, "t_ext_c": -2.0, "q_sol_kwh": 300.0, "q_plug_kwh": 200.0, "q_light_kwh": 150.0 },
+                { "month": 7, "hours": 744.0, "t_ext_c": 28.0, "q_sol_kwh": 1800.0, "q_plug_kwh": 200.0, "q_light_kwh": 150.0 }
+            ]
+        })
+        .to_string();
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/energy/monthly-simulation", Some(&s.viewer_tok), Some(&custom_months_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let en_custom_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(en_custom_j["months"].as_array().unwrap().len(), 2);
+        assert_eq!(en_custom_j["is_full_year"], false);
+
+        // Zero-cooling single cold month -> peak_cooling_month must be null (not 0)
+        let cold_only_req = serde_json::json!({
+            "floor_area_m2": 200.0,
+            "volume_m3": 600.0,
+            "roof": { "area_m2": 200.0, "u_w_m2k": 0.16 },
+            "ground_floor": { "area_m2": 200.0, "u_w_m2k": 0.25 },
+            "net_walls": { "area_m2": 180.0, "u_w_m2k": 0.30 },
+            "glazing": { "area_m2": 40.0, "u_w_m2k": 1.60 },
+            "phi_int_w_m2": 0.0,
+            "months": [
+                { "month": 1, "hours": 744.0, "t_ext_c": -15.0, "q_sol_kwh": 0.0, "q_plug_kwh": 0.0, "q_light_kwh": 0.0 }
+            ]
+        })
+        .to_string();
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/energy/monthly-simulation", Some(&s.viewer_tok), Some(&cold_only_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let en_cold_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(en_cold_j["is_full_year"], false);
+        assert_eq!(en_cold_j["peak_heating_month"], 1);
+        assert!(en_cold_j["peak_cooling_month"].is_null(), "expected null peak_cooling_month: {en_cold_j}");
+
+        // 3. #115 ASHRAE Huebscher rectangular-to-round duct equivalence
+        let duct_req = serde_json::json!({
+            "ducts": [
+                { "id": "D-MAIN", "width_mm": 600.0, "height_mm": 300.0, "airflow_m3_s": 1.2 },
+                { "id": "D-FLAT", "width_mm": 1000.0, "height_mm": 200.0 }
+            ]
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mep/duct-equivalence", Some(&s.viewer_tok), Some(&duct_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let duct_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(duct_j["duct_count"], 2);
+        let d0 = &duct_j["ducts"][0];
+        assert!((d0["aspect_ratio"].as_f64().unwrap() - 2.0).abs() < 1e-6);
+        assert_eq!(d0["aspect_ratio_ok"], true);
+        assert!(d0["huebscher_equiv_diameter_mm"].as_f64().unwrap() > 450.0);
+        assert!(d0["velocity_m_s"].as_f64().unwrap() > 6.0);
+        let d1 = &duct_j["ducts"][1];
+        assert!((d1["aspect_ratio"].as_f64().unwrap() - 5.0).abs() < 1e-6);
+        assert_eq!(d1["aspect_ratio_ok"], false);
+        assert!(d1["velocity_m_s"].is_null());
+
+        // 4. #116 3-point circular arc & curved wall face sampler
+        let arc_req = serde_json::json!({
+            "start": [10.0, 0.0],
+            "mid": [0.0, 10.0],
+            "end": [-10.0, 0.0],
+            "thickness_m": 0.30,
+            "max_chord_err_m": 0.02
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/geometry/arc-3pt", Some(&s.viewer_tok), Some(&arc_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let arc_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!((arc_j["radius_m"].as_f64().unwrap() - 10.0).abs() < 1e-6);
+        assert!((arc_j["sweep_deg"].as_f64().unwrap() - 180.0).abs() < 1e-5);
+        assert!((arc_j["arc_length_m"].as_f64().unwrap() - std::f64::consts::PI * 10.0).abs() < 1e-4);
+        assert_eq!(arc_j["is_ccw"], true);
+        assert!(arc_j["left_face_points"].as_array().unwrap().len() >= 3);
+        assert!(arc_j["right_face_points"].as_array().unwrap().len() >= 3);
+
+        // 5. Authenticated HTTP 400 validation parity on all 4 REST routes
+        for (path, bad_body) in [
+            ("/api/studio/pointcloud/downsample", r#"{"voxel_size_m":0.5}"#),
+            (
+                "/api/studio/energy/monthly-simulation",
+                r#"{"floor_area_m2":100,"volume_m3":300,"roof":{"area_m2":100,"u_w_m2k":0.15},"ground_floor":{"area_m2":100,"u_w_m2k":0.25},"net_walls":{"area_m2":80,"u_w_m2k":0.30},"glazing":{"area_m2":20,"u_w_m2k":1.50},"t_set_heat_c":26.0,"t_set_cool_c":20.0}"#,
+            ),
+            ("/api/studio/mep/duct-equivalence", r#"{"ducts":[]}"#),
+            ("/api/studio/geometry/arc-3pt", r#"{"start":[0,0],"mid":[5,0],"end":[10,0]}"#),
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, Some(&s.viewer_tok), Some(bad_body)).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected 400 on {path}");
+        }
+
+        // 6. MCP tools/list discovers all 116 tools including #113-#116
+        let list_rpc = serde_json::json!({ "jsonrpc": "2.0", "id": 1500, "method": "tools/list", "params": {} }).to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
+        assert_eq!(st, StatusCode::OK);
+        let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let tools = list_j["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 116);
+        for name in [
+            "revcraft_downsample_point_cloud",
+            "revcraft_simulate_monthly_energy",
+            "revcraft_calculate_duct_equivalence",
+            "revcraft_resolve_arc_3pt",
+        ] {
+            assert!(tools.iter().any(|t| t["name"] == name), "missing Phase 39 MCP tool {name}");
+        }
+
+        // 7. MCP tools/call happy paths (all 4 tools)
+        for (idx, (tool, args)) in [
+            (
+                "revcraft_downsample_point_cloud",
+                serde_json::json!({ "voxel_size_m": 0.5, "points": [[0.0, 0.0, 0.0], [0.1, 0.1, 0.1], [2.0, 0.0, 0.0]] }),
+            ),
+            (
+                "revcraft_simulate_monthly_energy",
+                serde_json::json!({
+                    "climate_preset": "nyc_zone4a",
+                    "floor_area_m2": 500.0,
+                    "volume_m3": 1500.0,
+                    "roof": { "area_m2": 500.0, "u_w_m2k": 0.16 },
+                    "ground_floor": { "area_m2": 500.0, "u_w_m2k": 0.25 },
+                    "net_walls": { "area_m2": 320.0, "u_w_m2k": 0.28 },
+                    "glazing": { "area_m2": 80.0, "u_w_m2k": 1.50 }
+                }),
+            ),
+            (
+                "revcraft_calculate_duct_equivalence",
+                serde_json::json!({ "ducts": [{ "id": "D1", "width_mm": 400.0, "height_mm": 250.0, "airflow_m3_s": 0.5 }] }),
+            ),
+            ("revcraft_resolve_arc_3pt", serde_json::json!({ "start": [5.0, 0.0], "mid": [0.0, 5.0], "end": [-5.0, 0.0] })),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1510 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], false, "MCP {tool} failed: {j}");
+            assert!(j["result"]["structuredContent"].is_object());
+        }
+
+        // 8. MCP tools/call negative / boundary cases
+        let too_many_ducts: Vec<_> =
+            (0..65).map(|i| serde_json::json!({ "id": format!("D{i}"), "width_mm": 400.0, "height_mm": 250.0 })).collect();
+        let oversized_ascii = "0 0 0\n".repeat(66_000); // > 384 KiB (393,216 B)
+        for (idx, (tool, args, expected_code)) in [
+            ("revcraft_downsample_point_cloud", serde_json::json!({ "voxel_size_m": 0.5 }), "INVALID_PARAM_VALUE"),
+            ("revcraft_downsample_point_cloud", serde_json::json!({ "voxel_size_m": 0.5, "points": [[0.0, 0.0, 0.0]], "ascii_xyz": "0 0 0" }), "INVALID_PARAM_VALUE"),
+            ("revcraft_downsample_point_cloud", serde_json::json!({ "voxel_size_m": 0.0, "points": [[0.0, 0.0, 0.0]] }), "OUT_OF_RANGE"),
+            ("revcraft_downsample_point_cloud", serde_json::json!({ "voxel_size_m": 0.5, "points": [[1_000_001.0, 0.0, 0.0]] }), "OUT_OF_RANGE"),
+            ("revcraft_downsample_point_cloud", serde_json::json!({ "voxel_size_m": 0.5, "ascii_xyz": oversized_ascii }), "OUT_OF_RANGE"),
+            ("revcraft_downsample_point_cloud", serde_json::json!({ "voxel_size_m": 0.5, "points": [[0.0, 0.0, 0.0]], "extra": 1 }), "UNKNOWN_FIELD"),
+            ("revcraft_simulate_monthly_energy", serde_json::json!({ "climate_preset": "nyc_zone4a", "floor_area_m2": 500.0, "volume_m3": 1500.0, "roof": { "area_m2": 500.0, "u_w_m2k": 0.16 }, "ground_floor": { "area_m2": 500.0, "u_w_m2k": 0.25 }, "net_walls": { "area_m2": 320.0, "u_w_m2k": 0.28 }, "glazing": { "area_m2": 80.0, "u_w_m2k": 1.50 }, "months": [{ "month": 1, "hours": 744.0, "t_ext_c": 0.0 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_simulate_monthly_energy", serde_json::json!({ "floor_area_m2": 500.0, "volume_m3": 1500.0, "roof": { "area_m2": 500.0, "u_w_m2k": 0.16 }, "ground_floor": { "area_m2": 500.0, "u_w_m2k": 0.25 }, "net_walls": { "area_m2": 320.0, "u_w_m2k": 0.28 }, "glazing": { "area_m2": 80.0, "u_w_m2k": 1.50 }, "t_set_heat_c": 26.0, "t_set_cool_c": 20.0 }), "INVALID_PARAM_VALUE"),
+            ("revcraft_simulate_monthly_energy", serde_json::json!({ "floor_area_m2": 500.0, "volume_m3": 1500.0, "roof": { "area_m2": 500.0, "u_w_m2k": 0.16 }, "ground_floor": { "area_m2": 500.0, "u_w_m2k": 0.25 }, "net_walls": { "area_m2": 320.0, "u_w_m2k": 0.28 }, "glazing": { "area_m2": 80.0, "u_w_m2k": 1.50 }, "months": [{ "month": 1, "hours": 744.0, "t_ext_c": 0.0 }, { "month": 1, "hours": 744.0, "t_ext_c": 1.0 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_simulate_monthly_energy", serde_json::json!({ "floor_area_m2": 500.0, "volume_m3": 1500.0, "roof": { "area_m2": 500.0, "u_w_m2k": 0.16 }, "ground_floor": { "area_m2": 500.0, "u_w_m2k": 0.25 }, "net_walls": { "area_m2": 320.0, "u_w_m2k": 0.28 }, "glazing": { "area_m2": 80.0, "u_w_m2k": 1.50 }, "extra": 1 }), "UNKNOWN_FIELD"),
+            ("revcraft_calculate_duct_equivalence", serde_json::json!({ "ducts": [] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_calculate_duct_equivalence", serde_json::json!({ "ducts": too_many_ducts }), "OUT_OF_RANGE"),
+            ("revcraft_calculate_duct_equivalence", serde_json::json!({ "ducts": [{ "id": "D1", "width_mm": 400.0, "height_mm": 250.0 }, { "id": "D1", "width_mm": 300.0, "height_mm": 200.0 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_calculate_duct_equivalence", serde_json::json!({ "ducts": [{ "id": "D1", "width_mm": 400.0, "height_mm": 250.0, "nested_extra": 1 }] }), "UNKNOWN_FIELD"),
+            ("revcraft_resolve_arc_3pt", serde_json::json!({ "start": [0.0, 0.0], "mid": [5.0, 0.0], "end": [10.0, 0.0] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_resolve_arc_3pt", serde_json::json!({ "start": [10.0, 0.0], "mid": [-10.0, 0.0], "end": [9.99847695, -0.17452406] }), "OUT_OF_RANGE"),
+            ("revcraft_resolve_arc_3pt", serde_json::json!({ "start": [1.0, 0.0], "mid": [0.0, 1.0], "end": [-1.0, 0.0], "thickness_m": 2.0 }), "INVALID_PARAM_VALUE"),
+            ("revcraft_resolve_arc_3pt", serde_json::json!({ "start": [1_000_001.0, 0.0], "mid": [0.0, 5.0], "end": [-5.0, 0.0] }), "OUT_OF_RANGE"),
+            ("revcraft_resolve_arc_3pt", serde_json::json!({ "start": [5.0, 0.0], "mid": [0.0, 5.0], "end": [-5.0, 0.0], "extra": 1 }), "UNKNOWN_FIELD"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1550 + idx,
                 "method": "tools/call",
                 "params": { "name": tool, "arguments": args }
             })
