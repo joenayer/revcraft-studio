@@ -1348,6 +1348,126 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 "properties": {}
             }),
         },
+        McpToolSpec {
+            name: "revcraft_create_custom_schedule",
+            description: "Creates and evaluates a custom BIM Schedule (fields, filters, sorting, aggregates, grand totals) with 1-step Undo/Redo (Editor+, Architecture workset).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "category", "fields"],
+                "properties": {
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "category": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "fields": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 32,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["key"],
+                            "properties": {
+                                "key": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "heading": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "aggregate": { "type": "string", "enum": ["None", "Sum", "Count", "Min", "Max"] },
+                                "hidden": { "type": "boolean" },
+                                "column_width_mm": { "type": "number", "minimum": 5.0, "maximum": 500.0 }
+                            }
+                        }
+                    },
+                    "filters": {
+                        "type": "array",
+                        "maxItems": 16,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["field_key", "op", "value"],
+                            "properties": {
+                                "field_key": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "op": { "type": "string", "enum": ["Equals", "NotEquals", "Contains", "GreaterThan", "LessThan", "GreaterOrEqual", "LessOrEqual"] },
+                                "value": { "type": "string", "maxLength": 128 }
+                            }
+                        }
+                    },
+                    "sort_by": {
+                        "type": "array",
+                        "maxItems": 8,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["field_key"],
+                            "properties": {
+                                "field_key": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "ascending": { "type": "boolean" },
+                                "show_header": { "type": "boolean" },
+                                "show_footer": { "type": "boolean" },
+                                "blank_line": { "type": "boolean" }
+                            }
+                        }
+                    },
+                    "itemize_every_instance": { "type": "boolean" },
+                    "show_grand_totals": { "type": "boolean" },
+                    "phase_id": { "type": "integer", "minimum": 1 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_export_custom_schedule",
+            description: "Exports a custom BIM schedule as JSON, RFC-4180 CSV (formula-injection safe), or Markdown table (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["schedule_id"],
+                "properties": {
+                    "schedule_id": { "type": "integer", "minimum": 1 },
+                    "format": { "type": "string", "enum": ["json", "csv", "md", "markdown"], "default": "csv" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_create_view_template",
+            description: "Creates a Revit View Template (scale, detail level, visual style, hidden categories, applied views) with 1-step Undo/Redo (Editor+, Architecture workset).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "scale", "detail_level", "visual_style"],
+                "properties": {
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "scale": { "type": "integer", "minimum": 1, "maximum": 10000 },
+                    "detail_level": { "type": "string", "enum": ["Coarse", "Medium", "Fine"] },
+                    "visual_style": { "type": "string", "enum": ["Wireframe", "HiddenLine", "Shaded", "ConsistentColors", "Realistic"] },
+                    "hidden_categories": { "type": "array", "items": { "type": "string" }, "maxItems": 64 },
+                    "applied_view_ids": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 128 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_configure_shared_coordinates",
+            description: "Configures Project Base Point, Survey Point, Shared Origin (Easting/Northing/Elevation), True North rotation, and EPSG CRS (exported natively as IFC4 IFCPROJECTEDCRS + IFCMAPCONVERSION) with 1-step Undo/Redo (Editor+, Architecture workset).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["site_name"],
+                "properties": {
+                    "site_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "project_base_point_m": { "type": "array", "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 }, "minItems": 3, "maxItems": 3 },
+                    "survey_point_m": { "type": "array", "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 }, "minItems": 3, "maxItems": 3 },
+                    "shared_origin_easting_m": { "type": "number", "minimum": -100000000.0, "maximum": 100000000.0 },
+                    "shared_origin_northing_m": { "type": "number", "minimum": -100000000.0, "maximum": 100000000.0 },
+                    "shared_origin_elevation_m": { "type": "number", "minimum": -100000000.0, "maximum": 100000000.0 },
+                    "angle_to_true_north_deg": { "type": "number", "exclusiveMinimum": -360.0, "exclusiveMaximum": 360.0 },
+                    "crs_epsg": { "type": "integer", "minimum": 1024 }
+                }
+            }),
+        },
     ]
 }
 
@@ -4441,6 +4561,143 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 resp.connection_count, resp.passing_count, resp.failing_count, resp.max_utilization
             );
             Ok((structured, text, None))
+        })(),
+
+        "revcraft_create_custom_schedule" => (|| {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "name",
+                    "category",
+                    "fields",
+                    "filters",
+                    "sort_by",
+                    "itemize_every_instance",
+                    "show_grand_totals",
+                    "phase_id",
+                ],
+            )?;
+            let req: crate::phase27::CreateCustomScheduleRequest = serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| {
+                McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid custom schedule arguments: {e}"),
+                    suggestion: "Pass name, category, and fields (optional filters, sort_by, itemize_every_instance, show_grand_totals, phase_id).".to_string(),
+                }
+            })?;
+            let resp = crate::phase27::create_studio_custom_schedule_inner(state, actor, &req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let sid = resp.schedule_id;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize custom schedule: {e}"))
+            })?;
+            let text = format!(
+                "Created custom schedule '{}' (id={}, {} rows, {} matched elements).",
+                resp.name, sid, resp.rows.len(), resp.matched_element_count
+            );
+            Ok((structured, text, Some(sid)))
+        })(),
+
+        "revcraft_export_custom_schedule" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &["schedule_id", "format"])?;
+            let sid_raw = opt_u64(tool_name, &args_obj, "schedule_id")?.ok_or_else(|| McpToolError {
+                code: "MISSING_REQUIRED_PARAM",
+                tool: tool_name.to_string(),
+                field: Some("schedule_id".to_string()),
+                message: "schedule_id is required".to_string(),
+                suggestion: "Pass the integer schedule_id returned by revcraft_create_custom_schedule.".to_string(),
+            })?;
+            let schedule_id = u32::try_from(sid_raw).map_err(|_| McpToolError {
+                code: "OUT_OF_RANGE",
+                tool: tool_name.to_string(),
+                field: Some("schedule_id".to_string()),
+                message: "schedule_id out of u32 range".to_string(),
+                suggestion: "Pass a valid positive 32-bit integer schedule_id.".to_string(),
+            })?;
+            let fmt = opt_str(tool_name, &args_obj, "format")?.unwrap_or("csv").trim().to_ascii_lowercase();
+            if fmt == "json" {
+                let resp = crate::phase27::get_studio_custom_schedules_inner(state, Some(schedule_id))
+                    .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+                let structured = serde_json::to_value(&resp).map_err(|e| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize custom schedule: {e}"))
+                })?;
+                return Ok((structured, format!("Exported custom schedule {schedule_id} as JSON."), None));
+            }
+            let (raw, ctype) = crate::phase27::export_studio_custom_schedule_inner(state, schedule_id, &fmt)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let byte_len = raw.len();
+            let (content, truncated) = truncate_utf8_chars(&raw, MAX_MCP_EXPORT_TEXT_CHARS);
+            let structured = json!({
+                "schedule_id": schedule_id,
+                "format": fmt,
+                "content_type": ctype,
+                "byte_len": byte_len,
+                "truncated": truncated,
+                "content": content
+            });
+            let text = format!("Exported custom schedule {schedule_id} as {fmt} ({byte_len} bytes, truncated={truncated}).");
+            Ok((structured, text, None))
+        })(),
+
+        "revcraft_create_view_template" => (|| {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["name", "scale", "detail_level", "visual_style", "hidden_categories", "applied_view_ids"],
+            )?;
+            let req: crate::phase27::CreateViewTemplateRequest = serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| {
+                McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid view template arguments: {e}"),
+                    suggestion: "Pass name, scale (1..=10000), detail_level, and visual_style.".to_string(),
+                }
+            })?;
+            let resp = crate::phase27::create_studio_view_template_inner(state, actor, &req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let vid = resp.template.id;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize view template: {e}"))
+            })?;
+            let text = format!("Created view template '{}' (id={}, 1:{}).", resp.template.name, vid, resp.template.scale);
+            Ok((structured, text, Some(vid)))
+        })(),
+
+        "revcraft_configure_shared_coordinates" => (|| {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "site_name",
+                    "project_base_point_m",
+                    "survey_point_m",
+                    "shared_origin_easting_m",
+                    "shared_origin_northing_m",
+                    "shared_origin_elevation_m",
+                    "angle_to_true_north_deg",
+                    "crs_epsg",
+                ],
+            )?;
+            let req: crate::phase27::UpdateCoordinatesRequest = serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| {
+                McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid shared coordinates arguments: {e}"),
+                    suggestion: "Pass site_name (optional shared_origin_{easting,northing,elevation}_m, project_base_point_m, survey_point_m, angle_to_true_north_deg, crs_epsg).".to_string(),
+                }
+            })?;
+            let resp = crate::phase27::update_studio_coordinates_inner(state, actor, &req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let pbp_id = resp.coordinates.as_ref().map(|c| c.project_base_point_id);
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize coordinates: {e}"))
+            })?;
+            let text = format!("Configured shared coordinates for '{}'.", req.site_name);
+            Ok((structured, text, pbp_id))
         })(),
 
         _ => Err(McpToolError {

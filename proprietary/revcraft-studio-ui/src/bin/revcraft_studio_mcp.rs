@@ -5,7 +5,7 @@
 //! - `revcraft-studio-mcp serve-stdio [--data-dir <dir>] [--open-file <path.ifc|.rvt>] [--actor <name>] [--read-only]`
 //!   Runs an MCP `2025-03-26` JSON-RPC 2.0 server over stdin/stdout (logs strictly to stderr).
 //! - `revcraft-studio-mcp cli tools`
-//!   Lists all 60 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
+//!   Lists all 68 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
 //! - `revcraft-studio-mcp cli call <tool_name> [--json <args>] [--data-dir <dir>] [--open-file <path>] [--actor <name>] [--read-only]`
 //!   Executes a single BIM MCP tool directly from the shell and prints structured JSON to stdout.
 
@@ -429,19 +429,24 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
             "{not-valid-json\n",
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_create_element\",\"arguments\":{\"category\":\"Wall\",\"x_m\":0,\"y_m\":0,\"z_m\":0,\"length_x_m\":3,\"width_y_m\":0.2,\"height_z_m\":3}}}\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_create_element\",\"arguments\":{\"category\":\"Wall\",\"x_m\":0,\"y_m\":0,\"z_m\":0,\"length_x_m\":3,\"width_y_m\":0.2,\"height_z_m\":3}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_create_custom_schedule\",\"arguments\":{\"name\":\"RO Check\",\"category\":\"Wall\",\"fields\":[{\"key\":\"ElementId\"}]}}}\n"
         );
         let mut reader = BufReader::new(input.as_bytes());
         let mut out = Vec::new();
         run_stdio_loop(&state, "mcp-test", true, &mut reader, &mut out).await.unwrap();
 
         let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        // Notification produces no output line, so exactly 4 responses (init, -32700 parse err, tools/list, read-only err).
-        assert_eq!(lines.len(), 4);
+        // Notification produces no output line, so exactly 5 responses (init, -32700 parse err, tools/list, 2x read-only err).
+        assert_eq!(lines.len(), 5);
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 64);
+        assert_eq!(tools.len(), 68);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_custom_schedule"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_export_custom_schedule"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_view_template"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_configure_shared_coordinates"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_wall_layout"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_keynote_tag"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_steel_connection"));
@@ -488,6 +493,8 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_4d5d_schedule"));
         assert_eq!(lines[3]["result"]["isError"], true);
         assert_eq!(lines[3]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
+        assert_eq!(lines[4]["result"]["isError"], true);
+        assert_eq!(lines[4]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
     }
 
     #[tokio::test]

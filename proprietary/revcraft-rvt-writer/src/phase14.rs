@@ -620,10 +620,32 @@ impl RvtWriter {
 
         let tn_rad = self.project_coordinates.as_ref().map(|c| c.angle_to_true_north_deg.to_radians()).unwrap_or(0.0);
         let dir_tn = alloc();
-        // True North vector in XY plan: (-sin(a), cos(a)) so 0 deg = +Y.
-        lines.push(format!("#{dir_tn}=IFCDIRECTION(({:.6},{:.6}));", -tn_rad.sin(), tn_rad.cos()));
+        // True North (+Map Y) in Project XY coordinates: (+sin(a), +cos(a)), matching
+        // ProjectCoordinatesSpec::shared_to_internal_m([0, 1, 0]) and IFCMAPCONVERSION(cos(a), sin(a)).
+        lines.push(format!("#{dir_tn}=IFCDIRECTION(({:.6},{:.6}));", tn_rad.sin(), tn_rad.cos()));
         let geom_ctx = alloc();
         lines.push(format!("#{geom_ctx}=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#{world_cs},#{dir_tn});"));
+
+        if let Some(ref pc) = self.project_coordinates {
+            let crs_name = pc.crs_epsg.map_or_else(|| "LOCAL".to_string(), |code| format!("EPSG:{code}"));
+            let crs_id = alloc();
+            lines.push(format!(
+                "#{crs_id}=IFCPROJECTEDCRS('{}','{}',$,$,$,$,#{u_len});",
+                escape_step_str(&crs_name),
+                escape_step_str(&pc.site_name)
+            ));
+            let mc_id = alloc();
+            let a_rad = pc.angle_to_true_north_deg.to_radians();
+            let [map_e, map_n, map_z] = pc.internal_to_shared_m([0.0, 0.0, 0.0]);
+            lines.push(format!(
+                "#{mc_id}=IFCMAPCONVERSION(#{geom_ctx},#{crs_id},{:.4},{:.4},{:.4},{:.6},{:.6},1.0);",
+                map_e,
+                map_n,
+                map_z,
+                a_rad.cos(),
+                a_rad.sin()
+            ));
+        }
 
         let proj_id = alloc();
         lines.push(format!(

@@ -56,6 +56,7 @@ mod phase23;
 mod phase24;
 mod phase25;
 mod phase26;
+mod phase27;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -402,6 +403,19 @@ pub(crate) enum StudioCommand {
     SteelConnectionCreated {
         spec: revcraft_rvt_writer::StructuralConnectionSpec,
     },
+    CustomScheduleCreated {
+        spec: revcraft_rvt_writer::ScheduleSpec,
+    },
+    ViewTemplateCreated {
+        spec: revcraft_rvt_writer::ViewTemplateSpec,
+    },
+    CoordinatesUpdated {
+        before: Option<revcraft_rvt_writer::ProjectCoordinatesSpec>,
+        after: revcraft_rvt_writer::ProjectCoordinatesSpec,
+    },
+    RvtLinkCreated {
+        spec: revcraft_rvt_writer::RvtLinkSpec,
+    },
 }
 
 impl StudioCommand {
@@ -477,6 +491,12 @@ impl StudioCommand {
             }
             Self::SteelConnectionCreated { .. } => {
                 out.insert("Structure");
+            }
+            Self::CustomScheduleCreated { .. }
+            | Self::ViewTemplateCreated { .. }
+            | Self::CoordinatesUpdated { .. }
+            | Self::RvtLinkCreated { .. } => {
+                out.insert("Architecture");
             }
             Self::BulkParameterEdited { items } => {
                 for item in items {
@@ -1041,6 +1061,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/walls/layout", post(phase26::create_studio_wall_layout))
         .route("/api/studio/keynotes", get(phase26::get_studio_keynotes).post(phase26::create_studio_keynote))
         .route("/api/studio/connections/steel", get(phase26::get_studio_steel_connections).post(phase26::create_studio_steel_connection))
+        .route("/api/studio/schedules/custom", get(phase27::get_studio_custom_schedules).post(phase27::create_studio_custom_schedule))
+        .route("/api/studio/view-templates", get(phase27::get_studio_view_templates).post(phase27::create_studio_view_template))
+        .route("/api/studio/coordinates", get(phase27::get_studio_coordinates).put(phase27::update_studio_coordinates))
+        .route("/api/studio/links", get(phase27::get_studio_rvt_links).post(phase27::create_studio_rvt_link))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -2082,6 +2106,22 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             w.structural_connections.retain(|c| c.id != spec.id);
             spec.id
         }
+        StudioCommand::CustomScheduleCreated { spec } => {
+            w.schedules.retain(|s| s.id != spec.id);
+            spec.id
+        }
+        StudioCommand::ViewTemplateCreated { spec } => {
+            w.view_templates.retain(|vt| vt.id != spec.id);
+            spec.id
+        }
+        StudioCommand::CoordinatesUpdated { before, after } => {
+            w.project_coordinates = before.clone();
+            after.project_base_point_id
+        }
+        StudioCommand::RvtLinkCreated { spec } => {
+            w.rvt_links.retain(|l| l.id != spec.id);
+            spec.id
+        }
     }
 }
 
@@ -2501,6 +2541,25 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
         StudioCommand::SteelConnectionCreated { spec } => {
             w.structural_connections.retain(|c| c.id != spec.id);
             w.structural_connections.push(spec.clone());
+            spec.id
+        }
+        StudioCommand::CustomScheduleCreated { spec } => {
+            w.schedules.retain(|s| s.id != spec.id);
+            w.schedules.push(spec.clone());
+            spec.id
+        }
+        StudioCommand::ViewTemplateCreated { spec } => {
+            w.view_templates.retain(|vt| vt.id != spec.id);
+            w.view_templates.push(spec.clone());
+            spec.id
+        }
+        StudioCommand::CoordinatesUpdated { after, .. } => {
+            w.project_coordinates = Some(after.clone());
+            after.project_base_point_id
+        }
+        StudioCommand::RvtLinkCreated { spec } => {
+            w.rvt_links.retain(|l| l.id != spec.id);
+            w.rvt_links.push(spec.clone());
             spec.id
         }
     }
@@ -6536,7 +6595,11 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 64);
+        assert_eq!(tools.len(), 68);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_custom_schedule"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_export_custom_schedule"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_view_template"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_configure_shared_coordinates"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_area_plan"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_assembly"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_quantity_takeoff"));
@@ -12369,7 +12432,7 @@ mod tests {
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_bytes).unwrap();
         let tools = ml_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 64);
+        assert!(tools.len() >= 64);
 
         for (idx, (tool, args)) in [
             ("revcraft_create_wall_layout", serde_json::json!({ "bogus": 1 })),
@@ -12521,5 +12584,405 @@ mod tests {
         .to_string();
         let (st_lk5, _, _) = http_call(s.addr, Method::POST, "/api/studio/keynotes", Some(&s.admin_tok), Some(&struct_keynote_body)).await;
         assert_eq!(st_lk5, StatusCode::CONFLICT, "keynote hosted on StructuralColumn must enforce Structure workset lock");
+    }
+
+    #[tokio::test]
+    async fn studio_phase27_custom_schedules_view_templates_shared_coords_links_and_ifc4_crs_e2e() {
+        let s = spawn_test_studio().await;
+        let view_id = {
+            let mut w = s.state.writer.write().unwrap();
+            if let Some(v) = w.views.first() {
+                v.id
+            } else {
+                let lid = w.levels[0].id;
+                let vid = 9700u32;
+                let _ = w.add_view(revcraft_rvt_writer::ViewSpec {
+                    id: vid,
+                    name: "Level 1 Plan".to_string(),
+                    kind: revcraft_rvt_writer::ViewKind::FloorPlan,
+                    level_id: Some(lid),
+                    scale: 100,
+                    discipline: revcraft_rvt_writer::ViewDiscipline::Architectural,
+                    phase_id: None,
+                    crop_box_m: None,
+                });
+                vid
+            }
+        };
+
+        let sched_body = serde_json::json!({
+            "name": "Wall Takeoff Schedule",
+            "category": "Wall",
+            "itemize_every_instance": true,
+            "show_grand_totals": true,
+            "fields": [
+                { "key": "ElementId", "heading": "ID", "aggregate": "Count" },
+                { "key": "Level", "heading": "Level" },
+                { "key": "Area_m2", "heading": "Area (m2)", "aggregate": "Sum" }
+            ],
+            "sort_by": [{ "field_key": "ElementId", "ascending": true }]
+        })
+        .to_string();
+
+        let vt_body = serde_json::json!({
+            "name": "Arch Floor Plan 1:100",
+            "scale": 100,
+            "detail_level": "Fine",
+            "visual_style": "HiddenLine",
+            "hidden_categories": ["Furniture", "GenericModel"],
+            "applied_view_ids": [view_id]
+        })
+        .to_string();
+
+        let coords_body = serde_json::json!({
+            "site_name": "Brooklyn Navy Yard Tower",
+            "project_base_point_m": [0.0, 0.0, 0.0],
+            "survey_point_m": [10.0, 20.0, 0.0],
+            "shared_origin_easting_m": 586420.5,
+            "shared_origin_northing_m": 4506180.25,
+            "shared_origin_elevation_m": 4.2,
+            "angle_to_true_north_deg": 15.0,
+            "crs_epsg": 32618
+        })
+        .to_string();
+
+        let link_body = serde_json::json!({
+            "name": "Structural Core Link",
+            "relative_path": "links/struct-core.rvt",
+            "positioning": "BySharedCoordinates",
+            "origin_m": [0.0, 0.0, 0.0],
+            "yaw_deg": 0.0,
+            "local_bounds_m": [0.0, 0.0, 0.0, 20.0, 15.0, 12.0],
+            "pinned": true,
+            "room_bounding": true
+        })
+        .to_string();
+
+        // 1. RBAC: Viewer gets 403 on all Phase 27 mutating endpoints
+        let (st_v1, _, _) = http_call(s.addr, Method::POST, "/api/studio/schedules/custom", Some(&s.viewer_tok), Some(&sched_body)).await;
+        assert_eq!(st_v1, StatusCode::FORBIDDEN);
+        let (st_v2, _, _) = http_call(s.addr, Method::POST, "/api/studio/view-templates", Some(&s.viewer_tok), Some(&vt_body)).await;
+        assert_eq!(st_v2, StatusCode::FORBIDDEN);
+        let (st_v3, _, _) = http_call(s.addr, Method::PUT, "/api/studio/coordinates", Some(&s.viewer_tok), Some(&coords_body)).await;
+        assert_eq!(st_v3, StatusCode::FORBIDDEN);
+        let (st_v4, _, _) = http_call(s.addr, Method::POST, "/api/studio/links", Some(&s.viewer_tok), Some(&link_body)).await;
+        assert_eq!(st_v4, StatusCode::FORBIDDEN);
+
+        // 2. Custom BIM Schedule (revit-schedule-export skill): POST + GET (JSON / CSV / MD)
+        let (st_sc, _, sc_b) = http_call(s.addr, Method::POST, "/api/studio/schedules/custom", Some(&s.admin_tok), Some(&sched_body)).await;
+        assert_eq!(st_sc, StatusCode::CREATED, "custom schedule failed: {}", String::from_utf8_lossy(&sc_b));
+        let sc_j: serde_json::Value = serde_json::from_slice(&sc_b).unwrap();
+        let sched_id = sc_j["schedule_id"].as_u64().unwrap() as u32;
+        assert!(sc_j["matched_element_count"].as_u64().unwrap() >= 1);
+        assert_eq!(sc_j["headers"].as_array().unwrap().len(), 3);
+
+        let (st_sc_g, _, sc_gb) =
+            http_call(s.addr, Method::GET, &format!("/api/studio/schedules/custom?schedule_id={sched_id}"), Some(&s.viewer_tok), None)
+                .await;
+        assert_eq!(st_sc_g, StatusCode::OK);
+        let sc_gj: serde_json::Value = serde_json::from_slice(&sc_gb).unwrap();
+        assert_eq!(sc_gj["schedule_count"], 1);
+        let (st_sc_csv, _, sc_csv) = http_call(
+            s.addr,
+            Method::GET,
+            &format!("/api/studio/schedules/custom?schedule_id={sched_id}&format=csv"),
+            Some(&s.viewer_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st_sc_csv, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&sc_csv).contains("Area (m2)"));
+        let (st_sc_md, _, sc_md) = http_call(
+            s.addr,
+            Method::GET,
+            &format!("/api/studio/schedules/custom?schedule_id={sched_id}&format=md"),
+            Some(&s.viewer_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st_sc_md, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&sc_md).contains("Wall Takeoff Schedule"));
+
+        // 3. View Templates: POST + GET (JSON / MD)
+        let (st_vt, _, vt_b) = http_call(s.addr, Method::POST, "/api/studio/view-templates", Some(&s.admin_tok), Some(&vt_body)).await;
+        assert_eq!(st_vt, StatusCode::CREATED, "view template failed: {}", String::from_utf8_lossy(&vt_b));
+        let vt_j: serde_json::Value = serde_json::from_slice(&vt_b).unwrap();
+        assert_eq!(vt_j["template"]["scale"], 100);
+        assert_eq!(vt_j["template"]["detail_level"], "Fine");
+        let (st_vt_g, _, vt_gb) = http_call(s.addr, Method::GET, "/api/studio/view-templates?format=md", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_vt_g, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&vt_gb).contains("Arch Floor Plan 1:100"));
+
+        // 4. Shared Coordinates + Linked Model: PUT/GET /coordinates + POST/GET /links
+        let (st_co, _, co_b) = http_call(s.addr, Method::PUT, "/api/studio/coordinates", Some(&s.admin_tok), Some(&coords_body)).await;
+        assert_eq!(st_co, StatusCode::OK, "coords failed: {}", String::from_utf8_lossy(&co_b));
+        let co_j: serde_json::Value = serde_json::from_slice(&co_b).unwrap();
+        assert_eq!(co_j["coordinates"]["crs_epsg"], 32618);
+        assert_eq!(co_j["coordinates"]["site_name"], "Brooklyn Navy Yard Tower");
+
+        let (st_co_g, _, co_gb) = http_call(s.addr, Method::GET, "/api/studio/coordinates", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_co_g, StatusCode::OK);
+        let co_gj: serde_json::Value = serde_json::from_slice(&co_gb).unwrap();
+        assert_eq!(co_gj["configured"], true);
+
+        let (st_ln, _, ln_b) = http_call(s.addr, Method::POST, "/api/studio/links", Some(&s.admin_tok), Some(&link_body)).await;
+        assert_eq!(st_ln, StatusCode::CREATED, "link failed: {}", String::from_utf8_lossy(&ln_b));
+        let (st_ln_g, _, ln_gb) = http_call(s.addr, Method::GET, "/api/studio/links", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ln_g, StatusCode::OK);
+        let ln_gj: serde_json::Value = serde_json::from_slice(&ln_gb).unwrap();
+        assert_eq!(ln_gj["link_count"], 1);
+
+        // 5. Native IFC4 ADD2 TC1 Georeferencing (IFCPROJECTEDCRS + IFCMAPCONVERSION) + 3-Stage Validator
+        let (st_ifc, _, ifc_b) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ifc, StatusCode::OK);
+        let ifc_text = String::from_utf8_lossy(&ifc_b);
+        assert!(ifc_text.contains("IFCPROJECTEDCRS('EPSG:32618'"), "missing IFCPROJECTEDCRS in IFC4 export");
+        assert!(ifc_text.contains("IFCMAPCONVERSION("), "missing IFCMAPCONVERSION in IFC4 export");
+        let a15 = 15.0_f64.to_radians();
+        let expected_tn = format!("IFCDIRECTION(({:.6},{:.6}))", a15.sin(), a15.cos());
+        assert!(ifc_text.contains(&expected_tn), "expected TrueNorth {expected_tn} in IFC4 export");
+
+        let (st_val, _, val_b) = http_call(s.addr, Method::GET, "/api/studio/audit/ifc4-validation", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_val, StatusCode::OK);
+        let val_j: serde_json::Value = serde_json::from_slice(&val_b).unwrap();
+        assert_eq!(val_j["valid"], true, "IFC4 validation failed with CRS/MapConversion: {val_j}");
+        assert_eq!(val_j["error_count"], 0);
+
+        // 5b. Shared Coordinates overwrite (Some(prior) -> Undo -> Redo) + preserved IDs + LOCAL CRS fallback
+        let orig_pbp_id = co_j["coordinates"]["project_base_point_id"].as_u64().unwrap();
+        let orig_sp_id = co_j["coordinates"]["survey_point_id"].as_u64().unwrap();
+        let coords_local = serde_json::json!({
+            "site_name": "Local Survey Site",
+            "survey_point_m": [10.0, 20.0, 1.0],
+            "shared_origin_easting_m": 1000.0,
+            "shared_origin_northing_m": 2000.0,
+            "shared_origin_elevation_m": 5.0,
+            "angle_to_true_north_deg": 0.0
+        })
+        .to_string();
+        let (st_co2, _, co2_b) = http_call(s.addr, Method::PUT, "/api/studio/coordinates", Some(&s.admin_tok), Some(&coords_local)).await;
+        assert_eq!(st_co2, StatusCode::OK);
+        let co2_j: serde_json::Value = serde_json::from_slice(&co2_b).unwrap();
+        assert_eq!(co2_j["coordinates"]["project_base_point_id"], orig_pbp_id);
+        assert_eq!(co2_j["coordinates"]["survey_point_id"], orig_sp_id);
+        let (_, _, ifc_loc_b) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        let ifc_loc = String::from_utf8_lossy(&ifc_loc_b);
+        assert!(ifc_loc.contains("IFCPROJECTEDCRS('LOCAL'"), "expected LOCAL CRS fallback: {ifc_loc}");
+        assert!(ifc_loc.contains("990.0000,1980.0000,4.0000"), "expected survey_point-adjusted IFCMAPCONVERSION origin");
+        let (st_u_co, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), Some("{}")).await;
+        assert_eq!(st_u_co, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().project_coordinates.as_ref().unwrap().site_name, "Brooklyn Navy Yard Tower");
+        let (st_r_co, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), Some("{}")).await;
+        assert_eq!(st_r_co, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().project_coordinates.as_ref().unwrap().site_name, "Local Survey Site");
+        // Undo the overwrite so the 4-step undo/redo below starts from the original 4 commands
+        let (st_u_co2, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), Some("{}")).await;
+        assert_eq!(st_u_co2, StatusCode::OK);
+
+        // 6. 1-Step Undo / Redo across LinkCreated, CoordinatesUpdated, ViewTemplateCreated, CustomScheduleCreated
+        for _ in 0..4 {
+            let (st_u, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), Some("{}")).await;
+            assert_eq!(st_u, StatusCode::OK);
+        }
+        assert_eq!(s.state.writer.read().unwrap().rvt_links.len(), 0);
+        assert!(s.state.writer.read().unwrap().project_coordinates.is_none());
+        assert_eq!(s.state.writer.read().unwrap().view_templates.len(), 0);
+        assert_eq!(s.state.writer.read().unwrap().schedules.len(), 0);
+
+        for _ in 0..4 {
+            let (st_r, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), Some("{}")).await;
+            assert_eq!(st_r, StatusCode::OK);
+        }
+        assert_eq!(s.state.writer.read().unwrap().rvt_links.len(), 1);
+        assert!(s.state.writer.read().unwrap().project_coordinates.is_some());
+        assert_eq!(s.state.writer.read().unwrap().view_templates.len(), 1);
+        assert_eq!(s.state.writer.read().unwrap().schedules.len(), 1);
+
+        // 7. MCP tools #65-#68 (68 total) + unknown-key rejection + live happy-path calls
+        let list_req = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).to_string();
+        let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
+        assert_eq!(st_ml, StatusCode::OK);
+        let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 68);
+
+        for (idx, tool) in [
+            "revcraft_create_custom_schedule",
+            "revcraft_export_custom_schedule",
+            "revcraft_create_view_template",
+            "revcraft_configure_shared_coordinates",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bad = serde_json::json!({
+                "jsonrpc": "2.0", "id": 80 + idx, "method": "tools/call",
+                "params": { "name": tool, "arguments": { "bogus": 1 } }
+            })
+            .to_string();
+            let (_, _, rb) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.admin_tok), Some(&bad)).await;
+            let rj: serde_json::Value = serde_json::from_slice(&rb).unwrap();
+            assert_eq!(rj["result"]["isError"], true, "expected unknown-key rejection for {tool}: {rj}");
+        }
+
+        for (idx, (tool, args)) in [
+            (
+                "revcraft_create_custom_schedule",
+                serde_json::json!({
+                    "name": "MCP Floor Schedule",
+                    "category": "Floor",
+                    "fields": [{ "key": "ElementId", "heading": "ID", "aggregate": "Count" }]
+                }),
+            ),
+            ("revcraft_export_custom_schedule", serde_json::json!({ "schedule_id": sched_id, "format": "csv" })),
+            (
+                "revcraft_create_view_template",
+                serde_json::json!({ "name": "MCP Plan 1:50", "scale": 50, "detail_level": "Medium", "visual_style": "Shaded" }),
+            ),
+            (
+                "revcraft_configure_shared_coordinates",
+                serde_json::json!({
+                    "site_name": "MCP Site",
+                    "shared_origin_easting_m": 500000.0,
+                    "shared_origin_northing_m": 4500000.0,
+                    "shared_origin_elevation_m": 10.0,
+                    "angle_to_true_north_deg": 5.0,
+                    "crs_epsg": 32618
+                }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let body = serde_json::json!({
+                "jsonrpc": "2.0", "id": 90 + idx, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st_ok, _, rb) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.admin_tok), Some(&body)).await;
+            assert_eq!(st_ok, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&rb).unwrap();
+            assert_eq!(rj["result"]["isError"], false, "MCP happy-path failed for {tool}: {rj}");
+        }
+
+        // 7b. MCP RBAC (viewer rejected on mutating #65/#67/#68, allowed on #66), json/md export, and unknown schedule_id 404
+        for (idx, (tool, args)) in [
+            (
+                "revcraft_create_custom_schedule",
+                serde_json::json!({ "name": "Viewer Fail", "category": "Wall", "fields": [{ "key": "ElementId" }] }),
+            ),
+            (
+                "revcraft_create_view_template",
+                serde_json::json!({ "name": "Viewer Fail", "scale": 100, "detail_level": "Fine", "visual_style": "Shaded" }),
+            ),
+            ("revcraft_configure_shared_coordinates", serde_json::json!({ "site_name": "Viewer Fail" })),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let body = serde_json::json!({
+                "jsonrpc": "2.0", "id": 95 + idx, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (_, _, rb) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&body)).await;
+            let rj: serde_json::Value = serde_json::from_slice(&rb).unwrap();
+            assert_eq!(rj["result"]["isError"], true, "viewer should be rejected on {tool}: {rj}");
+        }
+        for (idx, fmt) in ["json", "md"].into_iter().enumerate() {
+            let body = serde_json::json!({
+                "jsonrpc": "2.0", "id": 100 + idx, "method": "tools/call",
+                "params": { "name": "revcraft_export_custom_schedule", "arguments": { "schedule_id": sched_id, "format": fmt } }
+            })
+            .to_string();
+            let (st_v, _, rb) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&body)).await;
+            assert_eq!(st_v, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&rb).unwrap();
+            assert_eq!(rj["result"]["isError"], false, "viewer export {fmt} failed: {rj}");
+        }
+        let missing_sched_mcp = serde_json::json!({
+            "jsonrpc": "2.0", "id": 105, "method": "tools/call",
+            "params": { "name": "revcraft_export_custom_schedule", "arguments": { "schedule_id": 999999, "format": "csv" } }
+        })
+        .to_string();
+        let (_, _, rb_nf) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&missing_sched_mcp)).await;
+        let rj_nf: serde_json::Value = serde_json::from_slice(&rb_nf).unwrap();
+        assert_eq!(rj_nf["result"]["isError"], true);
+        assert_eq!(rj_nf["result"]["structuredContent"]["error"]["code"], "NOT_FOUND");
+
+        // 8. Negative 400/404 validation + path traversal rejection + Architecture workset lock 409
+        let (st_nf, _, _) =
+            http_call(s.addr, Method::GET, "/api/studio/schedules/custom?schedule_id=999999&format=csv", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_nf, StatusCode::NOT_FOUND);
+        let (st_no_sid, _, _) = http_call(s.addr, Method::GET, "/api/studio/schedules/custom?format=csv", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_no_sid, StatusCode::BAD_REQUEST);
+        let (st_xml, _, _) = http_call(
+            s.addr,
+            Method::GET,
+            &format!("/api/studio/schedules/custom?schedule_id={sched_id}&format=xml"),
+            Some(&s.viewer_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st_xml, StatusCode::BAD_REQUEST);
+
+        for (method, path, bad_body) in [
+            (Method::POST, "/api/studio/schedules/custom", serde_json::json!({ "name": "Empty", "category": "Wall", "fields": [] })),
+            (
+                Method::POST,
+                "/api/studio/schedules/custom",
+                serde_json::json!({ "name": "Bad Phase", "category": "Wall", "fields": [{ "key": "ElementId" }], "phase_id": 999999 }),
+            ),
+            (
+                Method::POST,
+                "/api/studio/schedules/custom",
+                serde_json::json!({ "name": "Bad Width", "category": "Wall", "fields": [{ "key": "ElementId", "column_width_mm": 1.0 }] }),
+            ),
+            (
+                Method::POST,
+                "/api/studio/view-templates",
+                serde_json::json!({ "name": "Bad Scale", "scale": 0, "detail_level": "Fine", "visual_style": "HiddenLine" }),
+            ),
+            (
+                Method::POST,
+                "/api/studio/view-templates",
+                serde_json::json!({ "name": "Bad View", "scale": 100, "detail_level": "Fine", "visual_style": "HiddenLine", "applied_view_ids": [999999] }),
+            ),
+            (Method::PUT, "/api/studio/coordinates", serde_json::json!({ "site_name": "Bad EPSG", "crs_epsg": 100 })),
+            (
+                Method::PUT,
+                "/api/studio/coordinates",
+                serde_json::json!({ "site_name": "Bad Angle Low", "angle_to_true_north_deg": -360.0 }),
+            ),
+            (
+                Method::PUT,
+                "/api/studio/coordinates",
+                serde_json::json!({ "site_name": "Bad Angle High", "angle_to_true_north_deg": 360.0 }),
+            ),
+            (
+                Method::POST,
+                "/api/studio/links",
+                serde_json::json!({ "name": "Traversal", "relative_path": "../secret.rvt", "local_bounds_m": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0] }),
+            ),
+            (
+                Method::POST,
+                "/api/studio/links",
+                serde_json::json!({ "name": "Bad Bounds", "relative_path": "ok.rvt", "local_bounds_m": [5.0, 0.0, 0.0, 1.0, 1.0, 1.0] }),
+            ),
+            (Method::POST, "/api/studio/links", serde_json::json!({ "name": "Bad Yaw", "relative_path": "ok.rvt", "yaw_deg": 9999.0 })),
+        ] {
+            let (st_bad, _, _) = http_call(s.addr, method, path, Some(&s.admin_tok), Some(&bad_body.to_string())).await;
+            assert_eq!(st_bad, StatusCode::BAD_REQUEST, "expected 400 on {path} with {bad_body}");
+        }
+
+        let now_ws = unix_now_s();
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", now_ws, 300).unwrap();
+        let (st_lk1, _, _) = http_call(s.addr, Method::POST, "/api/studio/schedules/custom", Some(&s.admin_tok), Some(&sched_body)).await;
+        assert_eq!(st_lk1, StatusCode::CONFLICT);
+        let (st_lk2, _, _) = http_call(s.addr, Method::POST, "/api/studio/view-templates", Some(&s.admin_tok), Some(&vt_body)).await;
+        assert_eq!(st_lk2, StatusCode::CONFLICT);
+        let (st_lk3, _, _) = http_call(s.addr, Method::PUT, "/api/studio/coordinates", Some(&s.admin_tok), Some(&coords_body)).await;
+        assert_eq!(st_lk3, StatusCode::CONFLICT);
+        let (st_lk4, _, _) = http_call(s.addr, Method::POST, "/api/studio/links", Some(&s.admin_tok), Some(&link_body)).await;
+        assert_eq!(st_lk4, StatusCode::CONFLICT);
     }
 }

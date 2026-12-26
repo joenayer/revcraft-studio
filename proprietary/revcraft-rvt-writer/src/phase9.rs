@@ -329,8 +329,10 @@ impl EvaluatedSchedule {
     pub fn to_csv(&self) -> String {
         let mut out = String::new();
         let sanitize_cell = |c: &str| -> String {
-            let needs_formula_guard =
-                c.starts_with(['=', '+', '@', '\t', '\r']) || (c.starts_with('-') && !c.parse::<f64>().is_ok_and(f64::is_finite));
+            let trimmed = c.trim_start();
+            let needs_formula_guard = trimmed.starts_with(['=', '+', '@', '\t', '\r'])
+                || c.starts_with(['\t', '\r'])
+                || (trimmed.starts_with('-') && !trimmed.parse::<f64>().is_ok_and(f64::is_finite));
             if needs_formula_guard { format!("'{c}") } else { c.to_string() }
         };
         let push_row = |buf: &mut String, cols: &[String]| {
@@ -367,7 +369,7 @@ impl EvaluatedSchedule {
 
     /// Export the evaluated schedule as a pipe- and newline-escaped Markdown table.
     pub fn to_markdown(&self) -> String {
-        let esc = |s: &str| s.replace('|', "\\|").replace(['\r', '\n'], " ");
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('|', "\\|").replace(['\r', '\n'], " ");
         let mut out = format!("### {}\n\n", esc(&self.name));
         out.push('|');
         for h in &self.headers {
