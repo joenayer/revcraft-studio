@@ -51,6 +51,7 @@ mod phase18;
 mod phase19;
 mod phase20;
 mod phase21;
+mod phase22;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -341,6 +342,14 @@ pub(crate) enum StudioCommand {
         record: phase5::StudioCostRateRecord,
         spec: revcraft_rvt_writer::CostRateSpec,
     },
+    EnergySpaceCreated {
+        record: phase5::StudioEnergySpaceRecord,
+        spec: revcraft_rvt_writer::EnergySpaceSpec,
+    },
+    HvacZoneCreated {
+        record: phase5::StudioHvacZoneRecord,
+        spec: revcraft_rvt_writer::HvacZoneSpec,
+    },
 }
 
 impl StudioCommand {
@@ -399,7 +408,7 @@ impl StudioCommand {
             Self::RoofCreated { .. } => {
                 out.insert("Architecture");
             }
-            Self::MepRunCreated { .. } => {
+            Self::MepRunCreated { .. } | Self::EnergySpaceCreated { .. } | Self::HvacZoneCreated { .. } => {
                 out.insert("MEP");
             }
             Self::SheetCreated { record, .. } => {
@@ -935,6 +944,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/schedule4d/tasks", post(phase21::create_studio_schedule_task_4d))
         .route("/api/studio/schedule4d/cost-rates", post(phase21::create_studio_cost_rate))
         .route("/api/studio/schedules/4d5d", get(phase21::get_studio_4d5d_schedule))
+        .route("/api/studio/energy/spaces", post(phase22::create_studio_energy_space))
+        .route("/api/studio/energy/zones", post(phase22::create_studio_hvac_zone))
+        .route("/api/studio/schedules/energy", get(phase22::get_studio_energy_schedule))
+        .route("/api/studio/export/gbxml", get(phase22::export_studio_gbxml))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -1880,6 +1893,16 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             cat.cost_rates.remove(&record.id);
             spec.id
         }
+        StudioCommand::EnergySpaceCreated { record, spec } => {
+            w.energy_spaces.retain(|s| s.id != spec.id);
+            cat.energy_spaces.remove(&record.id);
+            spec.id
+        }
+        StudioCommand::HvacZoneCreated { record, spec } => {
+            w.hvac_zones.retain(|z| z.id != spec.id);
+            cat.hvac_zones.remove(&record.id);
+            spec.id
+        }
     }
 }
 
@@ -2191,6 +2214,18 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             w.cost_rates.retain(|c| c.id != spec.id);
             w.cost_rates.push(spec.clone());
             cat.cost_rates.insert(record.id, record.clone());
+            spec.id
+        }
+        StudioCommand::EnergySpaceCreated { record, spec } => {
+            w.energy_spaces.retain(|s| s.id != spec.id);
+            w.energy_spaces.push(spec.clone());
+            cat.energy_spaces.insert(record.id, record.clone());
+            spec.id
+        }
+        StudioCommand::HvacZoneCreated { record, spec } => {
+            w.hvac_zones.retain(|z| z.id != spec.id);
+            w.hvac_zones.push(spec.clone());
+            cat.hvac_zones.insert(record.id, record.clone());
             spec.id
         }
     }
@@ -6226,7 +6261,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 45);
+        assert_eq!(tools.len(), 48);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_datums"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_level"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_place_hosted_opening"));
@@ -10314,5 +10349,375 @@ mod tests {
         let (st_blk_cr, _, _) =
             http_call(s.addr, Method::POST, "/api/studio/schedule4d/cost-rates", Some(&s.admin_tok), Some(&blk_cr)).await;
         assert_eq!(st_blk_cr, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn studio_phase22_bem_energy_spaces_hvac_zones_daylight_gbxml_and_ifc4_e2e() {
+        let s = spawn_test_studio().await;
+
+        let sp1_req = serde_json::json!({
+            "name": "Office 101",
+            "number": "SP-101",
+            "condition": "conditioned",
+            "floor_area_m2": 100.0,
+            "volume_m3": 320.0,
+            "occupant_count": 8.0,
+            "lighting_w_m2": 7.5,
+            "equipment_w_m2": 10.0,
+            "outdoor_air_l_s_person": 8.5,
+            "heating_setpoint_c": 20.0,
+            "cooling_setpoint_c": 24.0,
+            "infiltration_ach": 0.25,
+            "interior_reflectance": 0.55,
+            "sky_angle_deg": 80.0,
+            "maintenance_factor": 0.85,
+            "bbox_min_m": [0.0, 0.0, 0.0],
+            "bbox_max_m": [10.0, 10.0, 3.2],
+            "envelope_surfaces": [
+                { "kind": "exterior_wall", "area_m2": 48.0, "u_value_w_m2k": 0.28, "azimuth_deg": 180.0, "tilt_deg": 90.0 },
+                { "kind": "glazing", "area_m2": 12.0, "u_value_w_m2k": 1.80, "shgc": 0.32, "visible_transmittance": 0.68, "azimuth_deg": 180.0, "tilt_deg": 90.0 },
+                { "kind": "roof", "area_m2": 100.0, "u_value_w_m2k": 0.16, "azimuth_deg": 0.0, "tilt_deg": 0.0 }
+            ]
+        })
+        .to_string();
+
+        // 1. Viewer denied on POST /api/studio/energy/spaces (403) and POST /api/studio/energy/zones (403)
+        let (st_v1, _, _) = http_call(s.addr, Method::POST, "/api/studio/energy/spaces", Some(&s.viewer_tok), Some(&sp1_req)).await;
+        assert_eq!(st_v1, StatusCode::FORBIDDEN);
+        let z_v_req = serde_json::json!({
+            "name": "Viewer Zone",
+            "service_kind": "vav",
+            "space_ids": [1],
+            "design_supply_airflow_l_s": 250.0,
+            "cooling_capacity_w": 5000.0,
+            "heating_capacity_w": 5000.0
+        })
+        .to_string();
+        let (st_v2, _, _) = http_call(s.addr, Method::POST, "/api/studio/energy/zones", Some(&s.viewer_tok), Some(&z_v_req)).await;
+        assert_eq!(st_v2, StatusCode::FORBIDDEN);
+
+        // 2. Validation guards (400): bad setpoints, glazing missing shgc, unknown field, bad level_id
+        let bad_sp = serde_json::json!({
+            "name": "Bad Setpoint",
+            "number": "SP-BAD1",
+            "floor_area_m2": 50.0,
+            "volume_m3": 150.0,
+            "heating_setpoint_c": 24.0,
+            "cooling_setpoint_c": 22.0,
+            "bbox_min_m": [0.0, 0.0, 0.0],
+            "bbox_max_m": [5.0, 10.0, 3.0],
+            "envelope_surfaces": []
+        })
+        .to_string();
+        let (st_bs, _, _) = http_call(s.addr, Method::POST, "/api/studio/energy/spaces", Some(&s.admin_tok), Some(&bad_sp)).await;
+        assert_eq!(st_bs, StatusCode::BAD_REQUEST);
+
+        let no_shgc = serde_json::json!({
+            "name": "No SHGC",
+            "number": "SP-BAD2",
+            "floor_area_m2": 50.0,
+            "volume_m3": 150.0,
+            "bbox_min_m": [0.0, 0.0, 0.0],
+            "bbox_max_m": [5.0, 10.0, 3.0],
+            "envelope_surfaces": [
+                { "kind": "glazing", "area_m2": 8.0, "u_value_w_m2k": 1.9, "azimuth_deg": 180.0, "tilt_deg": 90.0 }
+            ]
+        })
+        .to_string();
+        let (st_ns, _, _) = http_call(s.addr, Method::POST, "/api/studio/energy/spaces", Some(&s.admin_tok), Some(&no_shgc)).await;
+        assert_eq!(st_ns, StatusCode::BAD_REQUEST);
+
+        let extra_f = serde_json::json!({
+            "name": "Extra",
+            "number": "SP-EXT",
+            "floor_area_m2": 50.0,
+            "volume_m3": 150.0,
+            "bbox_min_m": [0.0, 0.0, 0.0],
+            "bbox_max_m": [5.0, 10.0, 3.0],
+            "envelope_surfaces": [],
+            "rogue": true
+        })
+        .to_string();
+        let (st_ef, _, _) = http_call(s.addr, Method::POST, "/api/studio/energy/spaces", Some(&s.admin_tok), Some(&extra_f)).await;
+        assert_eq!(st_ef, StatusCode::UNPROCESSABLE_ENTITY);
+
+        let bad_lvl = serde_json::json!({
+            "name": "Bad Level",
+            "number": "SP-BLV",
+            "level_id": 999_999,
+            "floor_area_m2": 50.0,
+            "volume_m3": 150.0,
+            "bbox_min_m": [0.0, 0.0, 0.0],
+            "bbox_max_m": [5.0, 10.0, 3.0],
+            "envelope_surfaces": []
+        })
+        .to_string();
+        let (st_bl, _, _) = http_call(s.addr, Method::POST, "/api/studio/energy/spaces", Some(&s.admin_tok), Some(&bad_lvl)).await;
+        assert_eq!(st_bl, StatusCode::BAD_REQUEST);
+
+        // 3. Author Space #1 (NYCECC-2020 compliant) & reject duplicate number (409)
+        let (st_sp1, _, b_sp1) = http_call(s.addr, Method::POST, "/api/studio/energy/spaces", Some(&s.admin_tok), Some(&sp1_req)).await;
+        assert_eq!(st_sp1, StatusCode::CREATED, "sp1 failed: {}", String::from_utf8_lossy(&b_sp1));
+        let j_sp1: serde_json::Value = serde_json::from_slice(&b_sp1).unwrap();
+        let sp1_id = j_sp1["space_id"].as_u64().unwrap() as u32;
+        assert_eq!(j_sp1["envelope_compliant"], true);
+
+        let (st_dup, _, _) = http_call(s.addr, Method::POST, "/api/studio/energy/spaces", Some(&s.admin_tok), Some(&sp1_req)).await;
+        assert_eq!(st_dup, StatusCode::CONFLICT);
+
+        // 4. Author Space #2 (non-compliant envelope + LPD violation)
+        let sp2_req = serde_json::json!({
+            "name": "Lobby 102",
+            "number": "SP-102",
+            "condition": "conditioned",
+            "floor_area_m2": 80.0,
+            "volume_m3": 280.0,
+            "occupant_count": 12.0,
+            "lighting_w_m2": 12.0,
+            "equipment_w_m2": 8.0,
+            "outdoor_air_l_s_person": 10.0,
+            "heating_setpoint_c": 20.0,
+            "cooling_setpoint_c": 24.0,
+            "infiltration_ach": 0.4,
+            "bbox_min_m": [10.0, 0.0, 0.0],
+            "bbox_max_m": [18.0, 10.0, 3.5],
+            "envelope_surfaces": [
+                { "kind": "exterior_wall", "area_m2": 30.0, "u_value_w_m2k": 0.40, "azimuth_deg": 90.0, "tilt_deg": 90.0 },
+                { "kind": "glazing", "area_m2": 18.0, "u_value_w_m2k": 2.60, "shgc": 0.45, "visible_transmittance": 0.72, "azimuth_deg": 90.0, "tilt_deg": 90.0 }
+            ]
+        })
+        .to_string();
+        let (st_sp2, _, b_sp2) = http_call(s.addr, Method::POST, "/api/studio/energy/spaces", Some(&s.admin_tok), Some(&sp2_req)).await;
+        assert_eq!(st_sp2, StatusCode::CREATED, "sp2 failed: {}", String::from_utf8_lossy(&b_sp2));
+        let j_sp2: serde_json::Value = serde_json::from_slice(&b_sp2).unwrap();
+        let sp2_id = j_sp2["space_id"].as_u64().unwrap() as u32;
+
+        // 5. Author HVAC Zone #1 (deliberately undersized cooling) & reject duplicate name (409) & bad space_id (400)
+        let bad_z = serde_json::json!({
+            "name": "Ghost Zone",
+            "service_kind": "vav",
+            "space_ids": [888_888],
+            "design_supply_airflow_l_s": 200.0,
+            "cooling_capacity_w": 5000.0,
+            "heating_capacity_w": 5000.0
+        })
+        .to_string();
+        let (st_bz, _, _) = http_call(s.addr, Method::POST, "/api/studio/energy/zones", Some(&s.admin_tok), Some(&bad_z)).await;
+        assert_eq!(st_bz, StatusCode::BAD_REQUEST);
+
+        let z1_req = serde_json::json!({
+            "name": "North VAV Zone",
+            "service_kind": "vav",
+            "space_ids": [sp1_id, sp2_id],
+            "design_supply_airflow_l_s": 600.0,
+            "cooling_capacity_w": 2000.0,
+            "heating_capacity_w": 30000.0
+        })
+        .to_string();
+        let (st_z1, _, b_z1) = http_call(s.addr, Method::POST, "/api/studio/energy/zones", Some(&s.admin_tok), Some(&z1_req)).await;
+        assert_eq!(st_z1, StatusCode::CREATED, "z1 failed: {}", String::from_utf8_lossy(&b_z1));
+        let (st_zdup, _, _) = http_call(s.addr, Method::POST, "/api/studio/energy/zones", Some(&s.admin_tok), Some(&z1_req)).await;
+        assert_eq!(st_zdup, StatusCode::CONFLICT);
+
+        // 6. Live Energy & Daylight Schedule (NYCECC-2020 + ASHRAE 90.1 + invalid code 400)
+        let (st_bc, _, _) = http_call(s.addr, Method::GET, "/api/studio/schedules/energy?code=bogus", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_bc, StatusCode::BAD_REQUEST);
+
+        let (st_sc, _, b_sc) = http_call(s.addr, Method::GET, "/api/studio/schedules/energy", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_sc, StatusCode::OK, "energy schedule failed: {}", String::from_utf8_lossy(&b_sc));
+        let sc: serde_json::Value = serde_json::from_slice(&b_sc).unwrap();
+        assert_eq!(sc["code_preset"], "NYCECC-2020-4A");
+        assert_eq!(sc["space_count"], 2);
+        assert_eq!(sc["zone_count"], 1);
+        assert_eq!(sc["lpd_violations"], 1);
+        assert_eq!(sc["envelope_compliant"], false);
+        assert!(sc["envelope_violations"].as_u64().unwrap() >= 3);
+        assert!(sc["annual_heating_kwh"].as_f64().unwrap() > 0.0);
+        assert!(sc["annual_cooling_kwh"].as_f64().unwrap() > 0.0);
+        let eui_si = sc["eui_kwh_m2_yr"].as_f64().unwrap();
+        let eui_ip = sc["eui_kbtu_ft2_yr"].as_f64().unwrap();
+        assert!(eui_si > 0.0);
+        assert!((eui_ip - eui_si * 0.316_998).abs() < 0.05, "EUI IP/SI mismatch: {eui_ip} vs {eui_si}");
+        assert_eq!(sc["zones"][0]["undersized_cooling"], true);
+        assert_eq!(sc["zones"][0]["undersized_heating"], false);
+        assert!(sc["spaces"][0]["daylight_factor_pct"].as_f64().unwrap() > 0.0);
+
+        let (st_ash, _, b_ash) =
+            http_call(s.addr, Method::GET, "/api/studio/schedules/energy?code=ashrae901", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ash, StatusCode::OK);
+        let ash: serde_json::Value = serde_json::from_slice(&b_ash).unwrap();
+        assert_eq!(ash["code_preset"], "ASHRAE-90.1-2022-4A");
+
+        // 7. gbXML 6.01 Export
+        let (st_gb, _, b_gb) = http_call(s.addr, Method::GET, "/api/studio/export/gbxml", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_gb, StatusCode::OK);
+        let gb_text = String::from_utf8(b_gb).unwrap();
+        assert!(gb_text.contains("<gbXML version=\"6.01\""));
+        assert!(gb_text.contains("Office 101"));
+        assert!(gb_text.contains("<Zone id=\"zone-"));
+
+        // 8. Native IFC4 ADD2 TC1 Export (IFCSPACE, 6-attr IFCZONE, IFCRELASSIGNSTOGROUP, Pset_SpaceThermalRequirements)
+        let (st_ifc, _, b_ifc) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ifc, StatusCode::OK);
+        let ifc_text = String::from_utf8(b_ifc).unwrap();
+        assert!(ifc_text.contains("IFCSPACE("));
+        assert!(ifc_text.contains("IFCZONE(") && ifc_text.contains(",'North VAV Zone',$,'VAV',$);"), "IFCZONE 6-attr check failed");
+        assert!(ifc_text.contains("IFCRELASSIGNSTOGROUP("));
+        assert!(ifc_text.contains("'Pset_SpaceThermalRequirements'"));
+        assert!(ifc_text.contains("'SpaceTemperatureMin'"));
+        assert!(ifc_text.contains("'SpaceTemperatureMax'"));
+        assert!(ifc_text.contains("'AirConditioning'"));
+        assert!(!ifc_text.contains("NaturalVentilationRate"), "NaturalVentilationRate should not be emitted for infiltration_ach");
+        assert!(ifc_text.contains("IFCTHERMODYNAMICTEMPERATUREMEASURE("));
+        assert!(ifc_text.contains("IFCRELDEFINESBYPROPERTIES("));
+
+        // 8b. Verify ISO 13790 hot-outdoor-air cooling gain when t_ext > cooling_setpoint_c (zero internal/solar gains still has positive July/Aug cooling load)
+        let zero_gain_sp = serde_json::json!({
+            "name": "Zero Gain Vault", "number": "SP-104",
+            "floor_area_m2": 50.0, "volume_m3": 150.0,
+            "occupant_count": 0.0, "lighting_w_m2": 0.0, "equipment_w_m2": 0.0,
+            "heating_setpoint_c": 20.0, "cooling_setpoint_c": 24.0, "infiltration_ach": 0.5,
+            "bbox_min_m": [40.0, 0.0, 0.0], "bbox_max_m": [45.0, 10.0, 3.0],
+            "envelope_surfaces": [
+                { "kind": "exterior_wall", "area_m2": 30.0, "u_value_w_m2k": 0.30, "azimuth_deg": 0.0, "tilt_deg": 90.0 }
+            ]
+        })
+        .to_string();
+        let (st_zg, _, _) = http_call(s.addr, Method::POST, "/api/studio/energy/spaces", Some(&s.admin_tok), Some(&zero_gain_sp)).await;
+        assert_eq!(st_zg, StatusCode::CREATED);
+        let (_, _, b_sc_zg) = http_call(s.addr, Method::GET, "/api/studio/schedules/energy", Some(&s.viewer_tok), None).await;
+        let sc_zg: serde_json::Value = serde_json::from_slice(&b_sc_zg).unwrap();
+        let zg_row = sc_zg["spaces"].as_array().unwrap().iter().find(|r| r["number"] == "SP-104").unwrap();
+        assert!(
+            zg_row["annual_cooling_kwh"].as_f64().unwrap() > 0.0,
+            "July/Aug t_ext (25.6C/24.9C) > 24.0C must yield positive cooling load even with zero internal/solar gains"
+        );
+        let (st_uzg, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_uzg, StatusCode::OK);
+
+        // 8c. Verify revcraft_create_energy_space MCP schema integrity (no silent fallback)
+        let mcp_tools_req = serde_json::json!({"jsonrpc": "2.0", "id": 99, "method": "tools/list", "params": {}}).to_string();
+        let (_, _, b_tl) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&mcp_tools_req)).await;
+        let tl: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
+        let sp_tool = tl["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "revcraft_create_energy_space").unwrap();
+        assert_eq!(sp_tool["inputSchema"]["additionalProperties"], false);
+        assert_eq!(sp_tool["inputSchema"]["required"].as_array().unwrap().len(), 6);
+        assert_eq!(sp_tool["inputSchema"]["properties"].as_object().unwrap().len(), 20);
+
+        // 9. 1-Step Undo / Redo across HvacZoneCreated and EnergySpaceCreated
+        let (st_u1, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_u1, StatusCode::OK);
+        let (st_u2, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_u2, StatusCode::OK);
+        let (_, _, b_sc_u) = http_call(s.addr, Method::GET, "/api/studio/schedules/energy", Some(&s.viewer_tok), None).await;
+        let sc_u: serde_json::Value = serde_json::from_slice(&b_sc_u).unwrap();
+        assert_eq!(sc_u["zone_count"], 0);
+        assert_eq!(sc_u["space_count"], 1);
+        assert_eq!(sc_u["lpd_violations"], 0);
+        assert_eq!(sc_u["envelope_compliant"], true);
+
+        let (st_r1, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_r1, StatusCode::OK);
+        let (st_r2, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_r2, StatusCode::OK);
+        let (_, _, b_sc_r) = http_call(s.addr, Method::GET, "/api/studio/schedules/energy", Some(&s.viewer_tok), None).await;
+        let sc_r: serde_json::Value = serde_json::from_slice(&b_sc_r).unwrap();
+        assert_eq!(sc_r["zone_count"], 1);
+        assert_eq!(sc_r["space_count"], 2);
+
+        // 10. MCP tools #46-#48: Viewer allowed on #48, denied on #46 & #47, unknown-key rejected, Admin creates Space #3 & Zone #2
+        let mcp_list = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "revcraft_list_energy_schedule", "arguments": { "code": "ashrae901" } }
+        })
+        .to_string();
+        let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&mcp_list)).await;
+        assert_eq!(st_ml, StatusCode::OK);
+        let ml: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
+        assert_eq!(ml["result"]["isError"], false);
+        assert_eq!(ml["result"]["structuredContent"]["code_preset"], "ASHRAE-90.1-2022-4A");
+
+        let mcp_v_sp = serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "revcraft_create_energy_space", "arguments": {
+                "name": "Denied Space", "number": "SP-DENY", "floor_area_m2": 20.0, "volume_m3": 60.0,
+                "bbox_min_m": [0.0, 0.0, 0.0], "bbox_max_m": [4.0, 5.0, 3.0], "envelope_surfaces": []
+            } }
+        })
+        .to_string();
+        let (_, _, b_mv1) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&mcp_v_sp)).await;
+        let mv1: serde_json::Value = serde_json::from_slice(&b_mv1).unwrap();
+        assert_eq!(mv1["result"]["isError"], true);
+
+        let mcp_v_z = serde_json::json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "revcraft_create_hvac_zone", "arguments": {
+                "name": "Denied Zone", "service_kind": "fcu", "space_ids": [sp1_id],
+                "design_supply_airflow_l_s": 100.0, "cooling_capacity_w": 2000.0, "heating_capacity_w": 2000.0
+            } }
+        })
+        .to_string();
+        let (_, _, b_mv2) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&mcp_v_z)).await;
+        let mv2: serde_json::Value = serde_json::from_slice(&b_mv2).unwrap();
+        assert_eq!(mv2["result"]["isError"], true);
+
+        let mcp_unk = serde_json::json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": { "name": "revcraft_create_energy_space", "arguments": {
+                "name": "Bad Key", "number": "SP-UNK", "floor_area_m2": 20.0, "volume_m3": 60.0,
+                "bbox_min_m": [0.0, 0.0, 0.0], "bbox_max_m": [4.0, 5.0, 3.0], "envelope_surfaces": [], "rogue": true
+            } }
+        })
+        .to_string();
+        let (_, _, b_mu) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.admin_tok), Some(&mcp_unk)).await;
+        let mu: serde_json::Value = serde_json::from_slice(&b_mu).unwrap();
+        assert_eq!(mu["result"]["isError"], true);
+
+        let mcp_sp3 = serde_json::json!({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": { "name": "revcraft_create_energy_space", "arguments": {
+                "name": "Conference 103", "number": "SP-103", "floor_area_m2": 60.0, "volume_m3": 192.0,
+                "bbox_min_m": [20.0, 0.0, 0.0], "bbox_max_m": [26.0, 10.0, 3.2],
+                "envelope_surfaces": [
+                    { "kind": "exterior_wall", "area_m2": 24.0, "u_value_w_m2k": 0.28, "azimuth_deg": 270.0, "tilt_deg": 90.0 },
+                    { "kind": "glazing", "area_m2": 6.0, "u_value_w_m2k": 1.85, "shgc": 0.30, "azimuth_deg": 270.0, "tilt_deg": 90.0 }
+                ]
+            } }
+        })
+        .to_string();
+        let (_, _, b_msp3) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.admin_tok), Some(&mcp_sp3)).await;
+        let msp3: serde_json::Value = serde_json::from_slice(&b_msp3).unwrap();
+        assert_eq!(msp3["result"]["isError"], false, "MCP create_energy_space failed: {msp3}");
+        let sp3_id = msp3["result"]["structuredContent"]["space_id"].as_u64().unwrap() as u32;
+
+        let mcp_z2 = serde_json::json!({
+            "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+            "params": { "name": "revcraft_create_hvac_zone", "arguments": {
+                "name": "West DOAS Zone", "service_kind": "doas", "space_ids": [sp3_id],
+                "design_supply_airflow_l_s": 180.0, "cooling_capacity_w": 15000.0, "heating_capacity_w": 15000.0
+            } }
+        })
+        .to_string();
+        let (_, _, b_mz2) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.admin_tok), Some(&mcp_z2)).await;
+        let mz2: serde_json::Value = serde_json::from_slice(&b_mz2).unwrap();
+        assert_eq!(mz2["result"]["isError"], false, "MCP create_hvac_zone failed: {mz2}");
+        assert_eq!(mz2["result"]["structuredContent"]["zone_count"], 2);
+
+        // 11. MEP workset lease blocks both energy space and HVAC zone authoring (409)
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "MEP", unix_now_s(), 300).unwrap();
+        let blk_sp = serde_json::json!({
+            "name": "Blocked Space", "number": "SP-BLK", "floor_area_m2": 20.0, "volume_m3": 60.0,
+            "bbox_min_m": [30.0, 0.0, 0.0], "bbox_max_m": [34.0, 5.0, 3.0], "envelope_surfaces": []
+        })
+        .to_string();
+        let (st_blk1, _, _) = http_call(s.addr, Method::POST, "/api/studio/energy/spaces", Some(&s.admin_tok), Some(&blk_sp)).await;
+        assert_eq!(st_blk1, StatusCode::CONFLICT);
+        let blk_z = serde_json::json!({
+            "name": "Blocked Zone", "service_kind": "fcu", "space_ids": [sp3_id],
+            "design_supply_airflow_l_s": 100.0, "cooling_capacity_w": 5000.0, "heating_capacity_w": 5000.0
+        })
+        .to_string();
+        let (st_blk2, _, _) = http_call(s.addr, Method::POST, "/api/studio/energy/zones", Some(&s.admin_tok), Some(&blk_z)).await;
+        assert_eq!(st_blk2, StatusCode::CONFLICT);
     }
 }

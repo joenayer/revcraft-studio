@@ -288,6 +288,20 @@ pub(crate) struct StudioCostRateRecord {
     pub(crate) id: u32,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct StudioEnergySpaceRecord {
+    pub(crate) id: u32,
+    pub(crate) visible_transmittances: Vec<f64>,
+    pub(crate) interior_reflectance: f64,
+    pub(crate) sky_angle_deg: f64,
+    pub(crate) maintenance_factor: f64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StudioHvacZoneRecord {
+    pub(crate) id: u32,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StudioCatalog {
     pub(crate) families: BTreeMap<u32, StudioFamilyType>,
@@ -304,6 +318,8 @@ pub(crate) struct StudioCatalog {
     pub(crate) building_pads: BTreeMap<u32, StudioBuildingPadRecord>,
     pub(crate) schedule_tasks_4d: BTreeMap<u32, StudioScheduleTask4DRecord>,
     pub(crate) cost_rates: BTreeMap<u32, StudioCostRateRecord>,
+    pub(crate) energy_spaces: BTreeMap<u32, StudioEnergySpaceRecord>,
+    pub(crate) hvac_zones: BTreeMap<u32, StudioHvacZoneRecord>,
     pub(crate) next_family_id: u32,
 }
 
@@ -518,6 +534,8 @@ pub(crate) fn seed_default_catalog(writer: &mut RvtWriter) -> StudioCatalog {
         building_pads: BTreeMap::new(),
         schedule_tasks_4d: BTreeMap::new(),
         cost_rates: BTreeMap::new(),
+        energy_spaces: BTreeMap::new(),
+        hvac_zones: BTreeMap::new(),
         next_family_id: 700,
     };
     type SeedFamilyRow<'a> = (u32, &'a str, CategoryId, [f64; 3], f64, &'a str, &'a [(&'a str, &'a str)]);

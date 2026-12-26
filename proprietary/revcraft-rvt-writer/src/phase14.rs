@@ -850,9 +850,10 @@ impl RvtWriter {
         for z in &self.hvac_zones {
             let zid = alloc();
             lines.push(format!(
-                "#{zid}=IFCZONE('{}',$,'{}',$,$);",
+                "#{zid}=IFCZONE('{}',$,'{}',$,'{}',$);",
                 deterministic_ifc_guid(doc_guid, "ZONE", z.id),
-                escape_step_str(&z.name)
+                escape_step_str(&z.name),
+                escape_step_str(z.service_kind.label())
             ));
             let sp_refs: Vec<String> = z.space_ids.iter().filter_map(|id| space_step_map.get(id).map(|s| format!("#{s}"))).collect();
             if !sp_refs.is_empty() {
@@ -1031,6 +1032,38 @@ impl RvtWriter {
             lines.push(format!(
                 "#{rel}=IFCRELDEFINESBYPROPERTIES('{}',$,$,$,(#{target_step}),#{pset});",
                 deterministic_ifc_guid(doc_guid, "REL_PSET", eid)
+            ));
+            property_set_count += 1;
+        }
+
+        // Emit standardized IFC4 ADD2 TC1 Pset_SpaceThermalRequirements for each EnergySpaceSpec occurrence
+        // (SpaceTemperatureMin, SpaceTemperatureMax in Kelvin, and AirConditioning boolean).
+        for sp in &self.energy_spaces {
+            let Some(&sid) = space_step_map.get(&sp.id) else {
+                continue;
+            };
+            let p_tmin = alloc();
+            lines.push(format!(
+                "#{p_tmin}=IFCPROPERTYSINGLEVALUE('SpaceTemperatureMin',$,IFCTHERMODYNAMICTEMPERATUREMEASURE({:.2}),$);",
+                (sp.heating_setpoint_c + 273.15).max(0.0)
+            ));
+            let p_tmax = alloc();
+            lines.push(format!(
+                "#{p_tmax}=IFCPROPERTYSINGLEVALUE('SpaceTemperatureMax',$,IFCTHERMODYNAMICTEMPERATUREMEASURE({:.2}),$);",
+                (sp.cooling_setpoint_c + 273.15).max(0.0)
+            ));
+            let p_ac = alloc();
+            let ac_flag = if sp.condition == crate::SpaceConditionKind::Conditioned { ".T." } else { ".F." };
+            lines.push(format!("#{p_ac}=IFCPROPERTYSINGLEVALUE('AirConditioning',$,IFCBOOLEAN({ac_flag}),$);"));
+            let pset = alloc();
+            lines.push(format!(
+                "#{pset}=IFCPROPERTYSET('{}',$,'Pset_SpaceThermalRequirements',$,(#{p_tmin},#{p_tmax},#{p_ac}));",
+                deterministic_ifc_guid(doc_guid, "PSET_THERM", sp.id)
+            ));
+            let rel = alloc();
+            lines.push(format!(
+                "#{rel}=IFCRELDEFINESBYPROPERTIES('{}',$,$,$,(#{sid}),#{pset});",
+                deterministic_ifc_guid(doc_guid, "REL_THERM", sp.id)
             ));
             property_set_count += 1;
         }

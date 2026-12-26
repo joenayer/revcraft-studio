@@ -910,6 +910,107 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 "properties": {}
             }),
         },
+        McpToolSpec {
+            name: "revcraft_create_energy_space",
+            description: "Authors an analytical MEP Energy Space (OST_MEPSpaces) with thermal envelope surfaces, NYCECC 2020 / ASHRAE 90.1-2022 Zone 4A compliance, BRE split-flux daylight factor, gbXML 6.01, IFC4 IFCSPACE + Pset_SpaceThermalRequirements, and 1-step Undo/Redo (Editor+, MEP workset).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: {
+                let mut props = serde_json::Map::new();
+                props.insert("name".into(), json!({ "type": "string", "minLength": 1, "maxLength": 64 }));
+                props.insert("number".into(), json!({ "type": "string", "minLength": 1, "maxLength": 32 }));
+                props.insert("level_id".into(), json!({ "type": "integer", "minimum": 1 }));
+                props.insert("room_id".into(), json!({ "type": "integer", "minimum": 1 }));
+                props.insert(
+                    "condition".into(),
+                    json!({ "type": "string", "enum": ["conditioned", "unconditioned", "plenum", "vented"], "default": "conditioned" }),
+                );
+                props.insert("floor_area_m2".into(), json!({ "type": "number", "exclusiveMinimum": 0.0, "maximum": 1000000.0 }));
+                props.insert("volume_m3".into(), json!({ "type": "number", "exclusiveMinimum": 0.0, "maximum": 50000000.0 }));
+                props.insert("occupant_count".into(), json!({ "type": "number", "minimum": 0.0, "default": 0.0 }));
+                props.insert("lighting_w_m2".into(), json!({ "type": "number", "minimum": 0.0, "default": 8.0 }));
+                props.insert("equipment_w_m2".into(), json!({ "type": "number", "minimum": 0.0, "default": 10.0 }));
+                props.insert("outdoor_air_l_s_person".into(), json!({ "type": "number", "minimum": 0.0, "default": 8.5 }));
+                props.insert("heating_setpoint_c".into(), json!({ "type": "number", "minimum": -20.0, "maximum": 40.0, "default": 20.0 }));
+                props.insert("cooling_setpoint_c".into(), json!({ "type": "number", "minimum": -20.0, "maximum": 50.0, "default": 24.0 }));
+                props.insert("infiltration_ach".into(), json!({ "type": "number", "minimum": 0.0, "maximum": 20.0, "default": 0.3 }));
+                props.insert(
+                    "interior_reflectance".into(),
+                    json!({ "type": "number", "exclusiveMinimum": 0.0, "maximum": 0.95, "default": 0.5 }),
+                );
+                props
+                    .insert("sky_angle_deg".into(), json!({ "type": "number", "exclusiveMinimum": 0.0, "maximum": 90.0, "default": 80.0 }));
+                props.insert(
+                    "maintenance_factor".into(),
+                    json!({ "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0, "default": 0.85 }),
+                );
+                props.insert("bbox_min_m".into(), json!({ "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }));
+                props.insert("bbox_max_m".into(), json!({ "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }));
+                props.insert(
+                    "envelope_surfaces".into(),
+                    json!({
+                        "type": "array",
+                        "maxItems": 64,
+                        "default": [],
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["kind", "area_m2", "u_value_w_m2k", "azimuth_deg", "tilt_deg"],
+                            "properties": {
+                                "kind": { "type": "string", "enum": ["exterior_wall", "roof", "slab_on_grade", "exposed_floor", "glazing", "skylight"] },
+                                "area_m2": { "type": "number", "exclusiveMinimum": 0.0 },
+                                "u_value_w_m2k": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 20.0 },
+                                "shgc": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0 },
+                                "visible_transmittance": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0, "default": 0.65 },
+                                "azimuth_deg": { "type": "number", "minimum": 0.0, "exclusiveMaximum": 360.0 },
+                                "tilt_deg": { "type": "number", "minimum": 0.0, "maximum": 180.0 }
+                            }
+                        }
+                    }),
+                );
+                json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "number", "floor_area_m2", "volume_m3", "bbox_min_m", "bbox_max_m"],
+                    "properties": Value::Object(props)
+                })
+            },
+        },
+        McpToolSpec {
+            name: "revcraft_create_hvac_zone",
+            description: "Authors an HVAC Thermal Zone (OST_HVAC_Zones) binding one or more Energy Spaces with design airflow and heating/cooling capacities, undersizing diagnostics, gbXML 6.01, IFC4 IFCZONE, and 1-step Undo/Redo (Editor+, MEP workset).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "service_kind", "space_ids", "design_supply_airflow_l_s", "cooling_capacity_w", "heating_capacity_w"],
+                "properties": {
+                    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "service_kind": { "type": "string", "enum": ["vav", "fcu", "radiant", "heat_pump", "doas", "natural_ventilation"] },
+                    "space_ids": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1, "maxItems": 256, "uniqueItems": true },
+                    "design_supply_airflow_l_s": { "type": "number", "minimum": 0.0, "maximum": 1000000.0 },
+                    "cooling_capacity_w": { "type": "number", "minimum": 0.0, "maximum": 100000000.0 },
+                    "heating_capacity_w": { "type": "number", "minimum": 0.0, "maximum": 100000000.0 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_list_energy_schedule",
+            description: "Returns the live ISO 13790 Building Energy Model (peak loads, annual kWh, EUI SI/IP), NYCECC 2020 / ASHRAE 90.1-2022 Zone 4A envelope compliance, BRE/CIBSE split-flux Daylight Factor, and HVAC zone sizing report (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "winter_c": { "type": "number", "default": -10.0 },
+                    "summer_c": { "type": "number", "default": 33.5 },
+                    "lpd_limit_w_m2": { "type": "number", "exclusiveMinimum": 0.0, "default": 9.0 },
+                    "code": { "type": "string", "enum": ["nycecc2020", "ashrae901"], "default": "nycecc2020" }
+                }
+            }),
+        },
     ]
 }
 
@@ -3397,6 +3498,136 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 resp.project_duration_days,
                 resp.weighted_percent_complete,
                 resp.cost_rate_count
+            );
+            Ok((structured, text, None))
+        })(),
+
+        "revcraft_create_energy_space" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "name",
+                    "number",
+                    "level_id",
+                    "room_id",
+                    "condition",
+                    "floor_area_m2",
+                    "volume_m3",
+                    "occupant_count",
+                    "lighting_w_m2",
+                    "equipment_w_m2",
+                    "outdoor_air_l_s_person",
+                    "heating_setpoint_c",
+                    "cooling_setpoint_c",
+                    "infiltration_ach",
+                    "envelope_surfaces",
+                    "bbox_min_m",
+                    "bbox_max_m",
+                    "interior_reflectance",
+                    "sky_angle_deg",
+                    "maintenance_factor",
+                ],
+            )?;
+            let req: crate::phase22::CreateEnergySpaceRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid energy space payload: {e}"),
+                    suggestion: "Provide valid name, number, floor_area_m2, volume_m3, bbox_min_m, bbox_max_m, and envelope_surfaces."
+                        .to_string(),
+                })?;
+            let resp = crate::phase22::create_studio_energy_space_inner(state, actor, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize energy space response: {e}"),
+                )
+            })?;
+            let text = format!(
+                "Created energy space #{} '{}' ({}): {} surfaces, DF={:.2}% ({}), NYCECC-2020 compliant={}.",
+                resp.space_id,
+                resp.name,
+                resp.number,
+                resp.surface_count,
+                resp.daylight_factor_pct,
+                resp.daylight_band,
+                resp.envelope_compliant
+            );
+            Ok((structured, text, Some(resp.space_id)))
+        })
+        .await,
+
+        "revcraft_create_hvac_zone" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "name",
+                    "service_kind",
+                    "space_ids",
+                    "design_supply_airflow_l_s",
+                    "cooling_capacity_w",
+                    "heating_capacity_w",
+                ],
+            )?;
+            let req: crate::phase22::CreateHvacZoneRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid HVAC zone payload: {e}"),
+                    suggestion: "Provide valid name, service_kind, space_ids, design_supply_airflow_l_s, cooling_capacity_w, and heating_capacity_w."
+                        .to_string(),
+                })?;
+            let resp = crate::phase22::create_studio_hvac_zone_inner(state, actor, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize HVAC zone response: {e}"),
+                )
+            })?;
+            let text = format!(
+                "Created HVAC zone #{} '{}' ({}, {} spaces): undersized_heating={}, undersized_cooling={}.",
+                resp.zone_id, resp.name, resp.service_kind, resp.space_count, resp.undersized_heating, resp.undersized_cooling
+            );
+            Ok((structured, text, Some(resp.zone_id)))
+        })
+        .await,
+
+        "revcraft_list_energy_schedule" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &["winter_c", "summer_c", "lpd_limit_w_m2", "code"])?;
+            let q: crate::phase22::EnergyScheduleQuery =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid energy schedule query: {e}"),
+                    suggestion: "Provide optional winter_c, summer_c, lpd_limit_w_m2, and code (nycecc2020 or ashrae901).".to_string(),
+                })?;
+            let resp = crate::phase22::get_studio_energy_schedule_inner(state, q)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize energy schedule: {e}"),
+                )
+            })?;
+            let text = format!(
+                "Energy schedule ({}): {} spaces, {} zones, EUI={:.1} kWh/(m^2*yr) ({:.1} kBtu/(ft^2*yr)), envelope_compliant={}, lpd_violations={}.",
+                resp.code_preset,
+                resp.space_count,
+                resp.zone_count,
+                resp.eui_kwh_m2_yr,
+                resp.eui_kbtu_ft2_yr,
+                resp.envelope_compliant,
+                resp.lpd_violations
             );
             Ok((structured, text, None))
         })(),
