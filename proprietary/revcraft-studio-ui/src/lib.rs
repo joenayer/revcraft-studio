@@ -54,6 +54,7 @@ mod phase21;
 mod phase22;
 mod phase23;
 mod phase24;
+mod phase25;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -379,6 +380,14 @@ pub(crate) enum StudioCommand {
     BulkParameterEdited {
         items: Vec<phase24::BulkParamUndoItem>,
     },
+    AreaCreated {
+        scheme_spec: Option<revcraft_rvt_writer::AreaSchemeSpec>,
+        area_spec: revcraft_rvt_writer::AreaSpec,
+    },
+    AssemblyCreated {
+        spec: revcraft_rvt_writer::AssemblySpec,
+        worksets: Vec<&'static str>,
+    },
 }
 
 impl StudioCommand {
@@ -443,8 +452,14 @@ impl StudioCommand {
             Self::PointCloudCreated { .. }
             | Self::CoordinationViewCreated { .. }
             | Self::DesignOptionCreated { .. }
-            | Self::RevisionCreated { .. } => {
+            | Self::RevisionCreated { .. }
+            | Self::AreaCreated { .. } => {
                 out.insert("Architecture");
+            }
+            Self::AssemblyCreated { worksets, .. } => {
+                for &ws in worksets {
+                    out.insert(ws);
+                }
             }
             Self::BulkParameterEdited { items } => {
                 for item in items {
@@ -1002,6 +1017,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/schedules/revisions", get(phase24::get_studio_revision_schedule))
         .route("/api/studio/audit/model-health", get(phase24::get_studio_model_health_audit))
         .route("/api/studio/parameters/bulk-edit", post(phase24::bulk_edit_studio_parameters))
+        .route("/api/studio/areas", get(phase25::get_studio_areas).post(phase25::create_studio_area_plan))
+        .route("/api/studio/assemblies", get(phase25::get_studio_assemblies).post(phase25::create_studio_assembly))
+        .route("/api/studio/takeoff/quantities", get(phase25::get_studio_quantity_takeoff))
+        .route("/api/studio/audit/ifc4-validation", get(phase25::get_studio_ifc4_validation))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -2011,6 +2030,17 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             }
             items.first().map_or(0, |i| i.element_id)
         }
+        StudioCommand::AreaCreated { scheme_spec, area_spec } => {
+            w.areas.retain(|a| a.id != area_spec.id);
+            if let Some(ss) = scheme_spec {
+                w.area_schemes.retain(|s| s.id != ss.id);
+            }
+            area_spec.id
+        }
+        StudioCommand::AssemblyCreated { spec, .. } => {
+            w.assemblies.retain(|a| a.id != spec.id);
+            spec.id
+        }
     }
 }
 
@@ -2392,6 +2422,20 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
                 }
             }
             items.first().map_or(0, |i| i.element_id)
+        }
+        StudioCommand::AreaCreated { scheme_spec, area_spec } => {
+            if let Some(ss) = scheme_spec {
+                w.area_schemes.retain(|s| s.id != ss.id);
+                w.area_schemes.push(ss.clone());
+            }
+            w.areas.retain(|a| a.id != area_spec.id);
+            w.areas.push(area_spec.clone());
+            area_spec.id
+        }
+        StudioCommand::AssemblyCreated { spec, .. } => {
+            w.assemblies.retain(|a| a.id != spec.id);
+            w.assemblies.push(spec.clone());
+            spec.id
         }
     }
 }
@@ -6426,7 +6470,11 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 56);
+        assert_eq!(tools.len(), 60);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_area_plan"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_assembly"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_quantity_takeoff"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_validate_ifc4"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_datums"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_level"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_place_hosted_opening"));
@@ -11668,5 +11716,354 @@ mod tests {
         let (st_lk3, _, _) =
             http_call(s.addr, Method::POST, "/api/studio/parameters/bulk-edit", Some(&s.admin_tok), Some(&bulk_apply)).await;
         assert_eq!(st_lk3, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn studio_phase25_areas_assemblies_qto_takeoff_and_ifc4_validator_e2e() {
+        let s = spawn_test_studio().await;
+
+        let (base_areas, base_asms, level_id, el_a, el_b) = {
+            let w = s.state.writer.read().unwrap();
+            let lid = w.levels.first().map(|l| l.id).unwrap_or(1001);
+            let placed: Vec<u32> = w.elements.iter().filter(|e| e.placed).map(|e| e.id).collect();
+            (w.areas.len(), w.assemblies.len(), lid, placed[0], placed[1])
+        };
+
+        // 1. Viewer RBAC (403) on Editor+ Phase 25 endpoints
+        let area_body = serde_json::json!({
+            "scheme_name": "BOMA Rentable 2026",
+            "scheme_kind": "rentable_boma",
+            "level_id": level_id,
+            "name": "North Office Suite",
+            "number": "A-101",
+            "occupancy": "business",
+            "boundary_m": [[0.0, 0.0], [20.0, 0.0], [20.0, 15.0], [0.0, 15.0]]
+        })
+        .to_string();
+        let (st_v1, _, _) = http_call(s.addr, Method::POST, "/api/studio/areas", Some(&s.viewer_tok), Some(&area_body)).await;
+        assert_eq!(st_v1, StatusCode::FORBIDDEN);
+
+        let asm_body = serde_json::json!({
+            "name": "Precast Wall Panel Assembly",
+            "assembly_code": "ASM-101",
+            "member_element_ids": [el_a, el_b],
+            "estimated_mass_kg": 2450.0
+        })
+        .to_string();
+        let (st_v2, _, _) = http_call(s.addr, Method::POST, "/api/studio/assemblies", Some(&s.viewer_tok), Some(&asm_body)).await;
+        assert_eq!(st_v2, StatusCode::FORBIDDEN);
+
+        // 2. Validation guards: bad level_id (400), bad member_element_id (400), unknown scheme_id (404)
+        let bad_area = serde_json::json!({
+            "scheme_name": "Bad Scheme",
+            "level_id": 999_999,
+            "name": "Bad",
+            "number": "B-1",
+            "occupancy": "business",
+            "boundary_m": [[0.0, 0.0], [5.0, 0.0], [5.0, 5.0]]
+        })
+        .to_string();
+        let (st_ba, _, _) = http_call(s.addr, Method::POST, "/api/studio/areas", Some(&s.admin_tok), Some(&bad_area)).await;
+        assert_eq!(st_ba, StatusCode::BAD_REQUEST);
+
+        let bad_asm = serde_json::json!({
+            "name": "Bad Assembly",
+            "assembly_code": "ASM-BAD",
+            "member_element_ids": [el_a, 999_999],
+            "estimated_mass_kg": 100.0
+        })
+        .to_string();
+        let (st_basm, _, _) = http_call(s.addr, Method::POST, "/api/studio/assemblies", Some(&s.admin_tok), Some(&bad_asm)).await;
+        assert_eq!(st_basm, StatusCode::BAD_REQUEST);
+
+        let (st_a404, _, _) = http_call(s.addr, Method::GET, "/api/studio/areas?scheme_id=999999", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_a404, StatusCode::NOT_FOUND);
+
+        // 3. Create Area Plan (300 m2 Business -> ceil(300 / 13.94) = 22 occupants, 1 exit) + duplicate number 409 + GET JSON/CSV/MD
+        let (st_a1, _, b_a1) = http_call(s.addr, Method::POST, "/api/studio/areas", Some(&s.admin_tok), Some(&area_body)).await;
+        assert_eq!(st_a1, StatusCode::CREATED, "create area failed: {}", String::from_utf8_lossy(&b_a1));
+        let a1: serde_json::Value = serde_json::from_slice(&b_a1).unwrap();
+        let scheme_id = a1["scheme_id"].as_u64().unwrap() as u32;
+        assert_eq!(a1["area_count"], base_areas + 1);
+        assert!((a1["net_area_m2"].as_f64().unwrap() - 300.0).abs() < 0.01);
+        assert_eq!(a1["occupant_load"], 22);
+        assert_eq!(a1["min_exits_required"], 1);
+
+        let dup_area = serde_json::json!({
+            "scheme_id": scheme_id,
+            "level_id": level_id,
+            "name": "Duplicate Number",
+            "number": "A-101",
+            "occupancy": "business",
+            "boundary_m": [[0.0, 0.0], [5.0, 0.0], [5.0, 5.0]]
+        })
+        .to_string();
+        let (st_adup, _, _) = http_call(s.addr, Method::POST, "/api/studio/areas", Some(&s.admin_tok), Some(&dup_area)).await;
+        assert_eq!(st_adup, StatusCode::CONFLICT);
+
+        for fmt in ["json", "csv", "md"] {
+            let (st_g, _, b_g) =
+                http_call(s.addr, Method::GET, &format!("/api/studio/areas?scheme_id={scheme_id}&format={fmt}"), Some(&s.viewer_tok), None)
+                    .await;
+            assert_eq!(st_g, StatusCode::OK);
+            assert!(String::from_utf8_lossy(&b_g).contains("North Office Suite"));
+        }
+
+        // 4. Create Prefabrication Assembly + duplicate assembly_code 409 + GET JSON/CSV/MD
+        let (st_asm1, _, b_asm1) = http_call(s.addr, Method::POST, "/api/studio/assemblies", Some(&s.admin_tok), Some(&asm_body)).await;
+        assert_eq!(st_asm1, StatusCode::CREATED, "create assembly failed: {}", String::from_utf8_lossy(&b_asm1));
+        let asm1: serde_json::Value = serde_json::from_slice(&b_asm1).unwrap();
+        assert_eq!(asm1["assembly_count"], base_asms + 1);
+        assert_eq!(asm1["member_count"], 2);
+
+        let (st_asm_dup, _, _) = http_call(s.addr, Method::POST, "/api/studio/assemblies", Some(&s.admin_tok), Some(&asm_body)).await;
+        assert_eq!(st_asm_dup, StatusCode::CONFLICT);
+
+        for fmt in ["json", "csv", "md"] {
+            let (st_g, _, b_g) =
+                http_call(s.addr, Method::GET, &format!("/api/studio/assemblies?format={fmt}"), Some(&s.viewer_tok), None).await;
+            assert_eq!(st_g, StatusCode::OK);
+            assert!(String::from_utf8_lossy(&b_g).contains("ASM-101"));
+        }
+
+        // 5. Built-In Quantity Takeoff (category / level / type / material + JSON/CSV/MD + exclusions + 400 guards)
+        let (qto_base_counted, qto_base_unplaced, qto_base_demolished, qto_base_non_primary) = {
+            let (st_q0, _, b_q0) =
+                http_call(s.addr, Method::GET, "/api/studio/takeoff/quantities?group_by=category", Some(&s.viewer_tok), None).await;
+            assert_eq!(st_q0, StatusCode::OK);
+            let q0: serde_json::Value = serde_json::from_slice(&b_q0).unwrap();
+            (
+                q0["total_counted_elements"].as_u64().unwrap(),
+                q0["excluded"]["unplaced"].as_u64().unwrap(),
+                q0["excluded"]["demolished"].as_u64().unwrap(),
+                q0["excluded"]["non_primary_design_options"].as_u64().unwrap(),
+            )
+        };
+        {
+            // Add one unplaced element, one demolished element, one non-primary design-option element,
+            // plus Structural Material + Material parameters to verify clean formatting and Material precedence.
+            let mut w = s.state.writer.write().unwrap();
+            let base_id = 9100u32;
+            let bbox = FeetBox { min: [0.0, 0.0, 0.0], max: [10.0, 1.0, 10.0] };
+            w.add_element(ElementSpec { id: base_id, category: CategoryId::Wall, placed: false, bbox, refs: vec![u64::from(level_id)] });
+            w.add_element(ElementSpec { id: base_id + 1, category: CategoryId::Wall, placed: true, bbox, refs: vec![u64::from(level_id)] });
+            w.element_phases.push(ElementPhaseSpec { element_id: base_id + 1, created_phase_id: 1, demolished_phase_id: Some(2) });
+            w.add_element(ElementSpec { id: base_id + 2, category: CategoryId::Wall, placed: true, bbox, refs: vec![u64::from(level_id)] });
+            w.design_options.push(revcraft_rvt_writer::DesignOptionSpec {
+                id: 9200,
+                set_id: 1,
+                name: "Alt Facade".to_string(),
+                is_primary: false,
+            });
+            w.element_design_options.push(revcraft_rvt_writer::ElementDesignOptionSpec { element_id: base_id + 2, design_option_id: 9200 });
+            w.add_parameter(revcraft_rvt_writer::ParameterEntry {
+                element_id: el_a,
+                name: "Structural Material".to_string(),
+                group: revcraft_rvt_writer::ParameterGroup::MaterialsAndFinishes,
+                value: revcraft_rvt_writer::ParameterValue::Text("Steel A992".to_string()),
+                is_shared: false,
+                shared_guid: None,
+            });
+            w.add_parameter(revcraft_rvt_writer::ParameterEntry {
+                element_id: el_a,
+                name: "Material".to_string(),
+                group: revcraft_rvt_writer::ParameterGroup::MaterialsAndFinishes,
+                value: revcraft_rvt_writer::ParameterValue::Text("Concrete C30".to_string()),
+                is_shared: false,
+                shared_guid: None,
+            });
+        }
+        for gb in ["category", "level", "type", "material"] {
+            let (st_q, _, b_q) =
+                http_call(s.addr, Method::GET, &format!("/api/studio/takeoff/quantities?group_by={gb}"), Some(&s.viewer_tok), None).await;
+            assert_eq!(st_q, StatusCode::OK);
+            let qj: serde_json::Value = serde_json::from_slice(&b_q).unwrap();
+            assert_eq!(qj["group_by"], gb);
+            assert_eq!(qj["total_counted_elements"].as_u64().unwrap(), qto_base_counted);
+            assert_eq!(qj["excluded"]["unplaced"].as_u64().unwrap(), qto_base_unplaced + 1);
+            assert_eq!(qj["excluded"]["demolished"].as_u64().unwrap(), qto_base_demolished + 1);
+            assert_eq!(qj["excluded"]["non_primary_design_options"].as_u64().unwrap(), qto_base_non_primary + 1);
+            if gb == "material" {
+                let groups_str = qj["groups"].to_string();
+                assert!(groups_str.contains("Concrete C30"), "expected clean Material value: {groups_str}");
+                assert!(!groups_str.contains("Text("), "must not Debug-format ParameterValue: {groups_str}");
+            }
+        }
+        let (st_qcsv, _, b_qcsv) = http_call(
+            s.addr,
+            Method::GET,
+            "/api/studio/takeoff/quantities?group_by=category&category=Wall&format=csv",
+            Some(&s.viewer_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st_qcsv, StatusCode::OK);
+        let qcsv_text = String::from_utf8_lossy(&b_qcsv);
+        assert!(qcsv_text.starts_with("Group,Count,Length_m,Area_m2,Volume_m3\n"));
+        assert!(qcsv_text.contains("Wall,"));
+
+        let (st_qmd, _, b_qmd) =
+            http_call(s.addr, Method::GET, "/api/studio/takeoff/quantities?group_by=category&format=md", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_qmd, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&b_qmd).contains("### Revit Quantity Takeoff"));
+
+        let (st_qbad_gb, _, _) =
+            http_call(s.addr, Method::GET, "/api/studio/takeoff/quantities?group_by=bogus", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_qbad_gb, StatusCode::BAD_REQUEST);
+        let (st_qbad_fmt, _, _) =
+            http_call(s.addr, Method::GET, "/api/studio/takeoff/quantities?format=xml", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_qbad_fmt, StatusCode::BAD_REQUEST);
+
+        // 6. Native IFC4 export tokens + Live 3-Stage Normative IFC4 Validator (JSON & MD)
+        let (st_ifc, _, b_ifc) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ifc, StatusCode::OK);
+        let ifc_text = String::from_utf8_lossy(&b_ifc);
+        assert!(ifc_text.contains("'Pset_RevCraftArea'"));
+        assert!(ifc_text.contains("'Pset_RevCraftAssembly'"));
+        assert!(ifc_text.contains("IFCELEMENTASSEMBLY("));
+
+        let (st_val, _, b_val) = http_call(s.addr, Method::GET, "/api/studio/audit/ifc4-validation", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_val, StatusCode::OK);
+        let vj: serde_json::Value = serde_json::from_slice(&b_val).unwrap();
+        assert_eq!(vj["valid"], true, "IFC4 normative validation failed: {vj}");
+        assert_eq!(vj["error_count"], 0);
+        assert!(vj["entity_count"].as_u64().unwrap() > 20);
+
+        let (st_val_md, _, b_val_md) =
+            http_call(s.addr, Method::GET, "/api/studio/audit/ifc4-validation?format=md", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_val_md, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&b_val_md).contains("### IFC4 ADD2 TC1 Normative Validation"));
+
+        // 7. 1-Step Undo / Redo across AssemblyCreated & AreaCreated
+        for _ in 0..2 {
+            let (st_u, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+            assert_eq!(st_u, StatusCode::OK);
+        }
+        let (_, _, b_au) = http_call(s.addr, Method::GET, "/api/studio/areas", Some(&s.viewer_tok), None).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_au).unwrap()["area_count"], base_areas);
+        let (_, _, b_asmu) = http_call(s.addr, Method::GET, "/api/studio/assemblies", Some(&s.viewer_tok), None).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_asmu).unwrap()["assembly_count"], base_asms);
+
+        for _ in 0..2 {
+            let (st_r, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+            assert_eq!(st_r, StatusCode::OK);
+        }
+        let (_, _, b_ar) = http_call(s.addr, Method::GET, "/api/studio/areas", Some(&s.viewer_tok), None).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_ar).unwrap()["area_count"], base_areas + 1);
+        let (_, _, b_asmr) = http_call(s.addr, Method::GET, "/api/studio/assemblies", Some(&s.viewer_tok), None).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_asmr).unwrap()["assembly_count"], base_asms + 1);
+
+        // 8. MCP tools #57-#60 (60 total): Viewer allowed #59/#60, denied #57/#58; Admin succeeds; unknown keys rejected
+        for (idx, (tool, args)) in [
+            ("revcraft_quantity_takeoff", serde_json::json!({ "group_by": "category" })),
+            ("revcraft_validate_ifc4", serde_json::json!({})),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let body = serde_json::json!({
+                "jsonrpc": "2.0", "id": 1 + idx, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (_, _, bv) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&body)).await;
+            let jv: serde_json::Value = serde_json::from_slice(&bv).unwrap();
+            assert_eq!(jv["result"]["isError"], false, "viewer MCP {tool} failed: {jv}");
+        }
+
+        for (idx, (tool, args)) in [
+            (
+                "revcraft_create_area_plan",
+                serde_json::json!({
+                    "scheme_id": scheme_id,
+                    "level_id": level_id,
+                    "name": "South Conference",
+                    "number": "A-102",
+                    "occupancy": "assembly_unconcentrated",
+                    "boundary_m": [[0.0, 20.0], [10.0, 20.0], [10.0, 30.0], [0.0, 30.0]]
+                }),
+            ),
+            (
+                "revcraft_create_assembly",
+                serde_json::json!({
+                    "name": "Facade Module B",
+                    "assembly_code": "ASM-102",
+                    "member_element_ids": [el_a],
+                    "estimated_mass_kg": 900.0
+                }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let body = serde_json::json!({
+                "jsonrpc": "2.0", "id": 10 + idx, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (_, _, bv) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&body)).await;
+            assert_eq!(serde_json::from_slice::<serde_json::Value>(&bv).unwrap()["result"]["isError"], true);
+            let (_, _, ba_mcp) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.admin_tok), Some(&body)).await;
+            let ja: serde_json::Value = serde_json::from_slice(&ba_mcp).unwrap();
+            assert_eq!(ja["result"]["isError"], false, "admin MCP {tool} failed: {ja}");
+        }
+
+        for (idx, (tool, args)) in [
+            (
+                "revcraft_create_area_plan",
+                serde_json::json!({ "scheme_name": "X", "level_id": level_id, "name": "N", "number": "1", "occupancy": "business", "boundary_m": [[0.0,0.0],[1.0,0.0],[1.0,1.0]], "bogus": 1 }),
+            ),
+            (
+                "revcraft_create_assembly",
+                serde_json::json!({ "name": "X", "assembly_code": "C", "member_element_ids": [el_a], "estimated_mass_kg": 1.0, "bogus": 1 }),
+            ),
+            ("revcraft_quantity_takeoff", serde_json::json!({ "bogus": 1 })),
+            ("revcraft_validate_ifc4", serde_json::json!({ "bogus": 1 })),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let body = serde_json::json!({
+                "jsonrpc": "2.0", "id": 50 + idx, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (_, _, rb) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.admin_tok), Some(&body)).await;
+            let rj: serde_json::Value = serde_json::from_slice(&rb).unwrap();
+            assert_eq!(rj["result"]["isError"], true, "expected unknown-key rejection for {tool}: {rj}");
+        }
+
+        // 9. Workset lease conflict (409): non-Architecture member workset ("Structure") with Architecture unlocked,
+        // then Architecture locked.
+        let struct_elem_id = {
+            let mut w = s.state.writer.write().unwrap();
+            let sid = 9300u32;
+            w.add_element(ElementSpec {
+                id: sid,
+                category: CategoryId::StructuralColumn,
+                placed: true,
+                bbox: FeetBox { min: [0.0, 0.0, 0.0], max: [1.5, 1.5, 10.0] },
+                refs: vec![u64::from(level_id)],
+            });
+            sid
+        };
+        let struct_asm_body = serde_json::json!({
+            "name": "Steel Column Assembly",
+            "assembly_code": "ASM-STR-1",
+            "member_element_ids": [struct_elem_id],
+            "estimated_mass_kg": 1200.0
+        })
+        .to_string();
+        let now_ws = unix_now_s();
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Structure", now_ws, 300).unwrap();
+        let (st_lk_str, _, _) = http_call(s.addr, Method::POST, "/api/studio/assemblies", Some(&s.admin_tok), Some(&struct_asm_body)).await;
+        assert_eq!(st_lk_str, StatusCode::CONFLICT, "expected 409 when member's Structure workset is locked");
+        s.state.workshare.store.release_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Structure", false, now_ws).unwrap();
+
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", now_ws, 300).unwrap();
+        let (st_lk1, _, _) = http_call(s.addr, Method::POST, "/api/studio/areas", Some(&s.admin_tok), Some(&area_body)).await;
+        assert_eq!(st_lk1, StatusCode::CONFLICT);
+        let (st_lk2, _, _) = http_call(s.addr, Method::POST, "/api/studio/assemblies", Some(&s.admin_tok), Some(&asm_body)).await;
+        assert_eq!(st_lk2, StatusCode::CONFLICT);
     }
 }

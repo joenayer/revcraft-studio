@@ -1251,6 +1251,80 @@ impl RvtWriter {
             property_set_count += 1;
         }
 
+        // Emit Phase 13 / Studio Phase 25 Area Plans as IFCGROUP + Pset_RevCraftArea (WR31-safe)
+        for area in &self.areas {
+            let scheme_name = self.area_schemes.iter().find(|s| s.id == area.scheme_id).map_or("AreaScheme", |s| s.name.as_str());
+            let gid = alloc();
+            lines.push(format!(
+                "#{gid}=IFCGROUP('{}',$,'{}','{}','AreaPlan');",
+                deterministic_ifc_guid(doc_guid, "AREA", area.id),
+                escape_step_str(&area.name),
+                escape_step_str(scheme_name)
+            ));
+            let net_area = area.net_area_m2();
+            let safe_area = if net_area.is_finite() { net_area } else { 0.0 };
+            let lf = area.custom_load_factor_m2_per_person.unwrap_or_else(|| area.occupancy.default_load_factor_m2_per_person());
+            let occ_load = if lf > 0.0 && safe_area.is_finite() { (safe_area / lf).ceil().max(1.0) as u32 } else { 1 };
+            let min_exits: u32 = match occ_load {
+                0..=49 => 1,
+                50..=500 => 2,
+                501..=1000 => 3,
+                _ => 4,
+            };
+            let p_sch = alloc();
+            lines.push(format!("#{p_sch}=IFCPROPERTYSINGLEVALUE('SchemeName',$,IFCLABEL('{}'),$);", escape_step_str(scheme_name)));
+            let p_num = alloc();
+            lines.push(format!("#{p_num}=IFCPROPERTYSINGLEVALUE('AreaNumber',$,IFCLABEL('{}'),$);", escape_step_str(&area.number)));
+            let p_occ = alloc();
+            lines.push(format!(
+                "#{p_occ}=IFCPROPERTYSINGLEVALUE('OccupancyGroup',$,IFCLABEL('{}'),$);",
+                escape_step_str(area.occupancy.label())
+            ));
+            let p_area = alloc();
+            lines.push(format!("#{p_area}=IFCPROPERTYSINGLEVALUE('NetAreaM2',$,IFCREAL({safe_area:.3}),$);"));
+            let p_ol = alloc();
+            lines.push(format!("#{p_ol}=IFCPROPERTYSINGLEVALUE('OccupantLoad',$,IFCINTEGER({occ_load}),$);"));
+            let p_ex = alloc();
+            lines.push(format!("#{p_ex}=IFCPROPERTYSINGLEVALUE('MinExitsRequired',$,IFCINTEGER({min_exits}),$);"));
+            let pset = alloc();
+            lines.push(format!(
+                "#{pset}=IFCPROPERTYSET('{}',$,'Pset_RevCraftArea',$,(#{p_sch},#{p_num},#{p_occ},#{p_area},#{p_ol},#{p_ex}));",
+                deterministic_ifc_guid(doc_guid, "PSET_AREA", area.id)
+            ));
+            let rel_p = alloc();
+            lines.push(format!(
+                "#{rel_p}=IFCRELDEFINESBYPROPERTIES('{}',$,$,$,(#{gid}),#{pset});",
+                deterministic_ifc_guid(doc_guid, "REL_PSET_AREA", area.id)
+            ));
+            property_set_count += 1;
+        }
+
+        // Emit Phase 13 / Studio Phase 25 Pset_RevCraftAssembly attached to IFCELEMENTASSEMBLY
+        for asm in &self.assemblies {
+            let Some(&sid) = elem_id_to_step.get(&asm.id) else {
+                continue;
+            };
+            let p_code = alloc();
+            lines
+                .push(format!("#{p_code}=IFCPROPERTYSINGLEVALUE('AssemblyCode',$,IFCLABEL('{}'),$);", escape_step_str(&asm.assembly_code)));
+            let p_cnt = alloc();
+            lines.push(format!("#{p_cnt}=IFCPROPERTYSINGLEVALUE('MemberCount',$,IFCINTEGER({}),$);", asm.member_ids.len()));
+            let p_mass = alloc();
+            let safe_mass = if asm.estimated_mass_kg.is_finite() { asm.estimated_mass_kg } else { 0.0 };
+            lines.push(format!("#{p_mass}=IFCPROPERTYSINGLEVALUE('EstimatedMassKg',$,IFCREAL({safe_mass:.3}),$);"));
+            let pset = alloc();
+            lines.push(format!(
+                "#{pset}=IFCPROPERTYSET('{}',$,'Pset_RevCraftAssembly',$,(#{p_code},#{p_cnt},#{p_mass}));",
+                deterministic_ifc_guid(doc_guid, "PSET_ASM", asm.id)
+            ));
+            let rel_p = alloc();
+            lines.push(format!(
+                "#{rel_p}=IFCRELDEFINESBYPROPERTIES('{}',$,$,$,(#{sid}),#{pset});",
+                deterministic_ifc_guid(doc_guid, "REL_PSET_ASM", asm.id)
+            ));
+            property_set_count += 1;
+        }
+
         // Emit native IFC4 4D Construction Schedule (IFCWORKSCHEDULE, IFCTASK, IFCRELSEQUENCE, IFCRELASSIGNSTOPROCESS)
         if !self.schedule_tasks_4d.is_empty() {
             let ws_step = alloc();

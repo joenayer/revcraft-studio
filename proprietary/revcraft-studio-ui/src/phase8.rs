@@ -1183,6 +1183,78 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_create_area_plan",
+            description: "Creates a placed Revit Area element inside a BOMA/Gross/Usable Area Scheme, computing net area, IBC Table 1004.5 occupant load, and IBC minimum exits with 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["level_id", "name", "number", "occupancy", "boundary_m"],
+                "properties": {
+                    "scheme_id": { "type": "integer", "minimum": 1 },
+                    "scheme_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "scheme_kind": { "type": "string", "enum": ["gross_building", "rentable_boma", "usable", "custom"], "default": "rentable_boma" },
+                    "scheme_description": { "type": "string", "maxLength": 256 },
+                    "level_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "number": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "occupancy": { "type": "string", "enum": ["business", "assembly_concentrated", "assembly_unconcentrated", "mercantile", "residential", "educational", "storage", "industrial"] },
+                    "custom_load_factor_m2_per_person": { "type": "number", "exclusiveMinimum": 0 },
+                    "boundary_m": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 64,
+                        "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_create_assembly",
+            description: "Creates a shop-drawing/prefabrication Assembly grouping placed BIM elements with pre-lock discipline workset verification, centroid origin, estimated mass, and 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "assembly_code", "member_element_ids", "estimated_mass_kg"],
+                "properties": {
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "assembly_code": { "type": "string", "minLength": 1, "maxLength": 48 },
+                    "member_element_ids": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1, "maxItems": 64, "uniqueItems": true },
+                    "estimated_mass_kg": { "type": "number", "minimum": 0 },
+                    "origin_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "sheet_id": { "type": "integer", "minimum": 1 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_quantity_takeoff",
+            description: "Computes a clean Revit Quantity Takeoff (count, length, area, volume) grouped by category, level, type, or material, excluding unplaced, demolished, non-primary design-option, and linked elements (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "group_by": { "type": "string", "enum": ["category", "level", "type", "material"], "default": "category" },
+                    "category": { "type": "string", "minLength": 1, "maxLength": 64 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_validate_ifc4",
+            description: "Runs a live 3-stage IFC4 ADD2 TC1 normative validator (ISO 10303-21 STEP syntax, referential integrity, and PJS/SPS/WR31/PSE rules) against the current Studio model (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
     ]
 }
 
@@ -4058,6 +4130,108 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             Ok((structured, text, None))
         })
         .await,
+
+        "revcraft_create_area_plan" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "scheme_id",
+                    "scheme_name",
+                    "scheme_kind",
+                    "scheme_description",
+                    "level_id",
+                    "name",
+                    "number",
+                    "occupancy",
+                    "custom_load_factor_m2_per_person",
+                    "boundary_m",
+                ],
+            )?;
+            let req: crate::phase25::CreateAreaPlanRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid area plan payload: {e}"),
+                    suggestion: "Provide level_id, name, number, occupancy, boundary_m, and scheme_id or scheme_name.".to_string(),
+                })?;
+            let resp = crate::phase25::create_studio_area_plan_inner(state, actor, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize area plan: {e}"))
+            })?;
+            let text = format!(
+                "Created area '{}' (#{}) in scheme '{}': {:.2} m², {} occupants, {} min exits.",
+                resp.name, resp.number, resp.scheme_name, resp.net_area_m2, resp.occupant_load, resp.min_exits_required
+            );
+            Ok((structured, text, None))
+        })
+        .await,
+
+        "revcraft_create_assembly" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["name", "assembly_code", "member_element_ids", "estimated_mass_kg", "origin_m", "sheet_id"],
+            )?;
+            let req: crate::phase25::CreateAssemblyRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid assembly payload: {e}"),
+                    suggestion: "Provide name, assembly_code, member_element_ids, and estimated_mass_kg.".to_string(),
+                })?;
+            let resp = crate::phase25::create_studio_assembly_inner(state, actor, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize assembly: {e}"))
+            })?;
+            let text = format!(
+                "Created assembly '{}' ({}) with {} members ({:.1} kg).",
+                resp.name, resp.assembly_code, resp.member_count, resp.estimated_mass_kg
+            );
+            Ok((structured, text, None))
+        })
+        .await,
+
+        "revcraft_quantity_takeoff" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &["group_by", "category"])?;
+            let group_by = opt_str(tool_name, &args_obj, "group_by")?;
+            let category = opt_str(tool_name, &args_obj, "category")?;
+            let resp = crate::phase25::get_studio_quantity_takeoff_inner(state, group_by, category)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize quantity takeoff: {e}"))
+            })?;
+            let text = format!(
+                "Quantity takeoff (by {}): {} elements across {} groups, {:.2} m² area, {:.2} m³ volume.",
+                resp.group_by,
+                resp.total_counted_elements,
+                resp.groups.len(),
+                resp.total_area_m2,
+                resp.total_volume_m3
+            );
+            Ok((structured, text, None))
+        })(),
+
+        "revcraft_validate_ifc4" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &[])?;
+            let resp = crate::phase25::get_studio_ifc4_validation_inner(state)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize IFC4 validation: {e}"))
+            })?;
+            let text = format!(
+                "IFC4 ADD2 TC1 validation: {} ({} entities, {} errors, {} warnings).",
+                if resp.valid { "PASS" } else { "FAIL" },
+                resp.entity_count,
+                resp.error_count,
+                resp.warning_count
+            );
+            Ok((structured, text, None))
+        })(),
 
         _ => Err(McpToolError {
             code: "UNKNOWN_TOOL",
