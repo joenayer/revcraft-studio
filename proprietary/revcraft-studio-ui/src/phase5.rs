@@ -249,6 +249,35 @@ pub(crate) struct StudioRebarCageRecord {
     pub(crate) items: Vec<StudioRebarCageItemRecord>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct StudioToposurfaceRecord {
+    pub(crate) id: u32,
+    pub(crate) toposurface_id: u32,
+    pub(crate) name: String,
+    pub(crate) point_count: usize,
+    pub(crate) triangle_count: usize,
+    pub(crate) min_elevation_m: f64,
+    pub(crate) max_elevation_m: f64,
+    pub(crate) projected_area_m2: f64,
+    pub(crate) surface_area_m2: f64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StudioBuildingPadRecord {
+    pub(crate) id: u32,
+    pub(crate) pad_id: u32,
+    pub(crate) name: String,
+    pub(crate) toposurface_id: u32,
+    pub(crate) level_id: u32,
+    pub(crate) elevation_offset_m: f64,
+    pub(crate) thickness_m: f64,
+    pub(crate) pad_top_z_m: f64,
+    pub(crate) pad_underside_z_m: f64,
+    pub(crate) area_m2: f64,
+    pub(crate) cut_m3: f64,
+    pub(crate) fill_m3: f64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StudioCatalog {
     pub(crate) families: BTreeMap<u32, StudioFamilyType>,
@@ -261,6 +290,8 @@ pub(crate) struct StudioCatalog {
     pub(crate) mep_runs: BTreeMap<u32, StudioMepRunRecord>,
     pub(crate) sheets: BTreeMap<u32, StudioSheetRecord>,
     pub(crate) rebar_cages: BTreeMap<u32, StudioRebarCageRecord>,
+    pub(crate) toposurfaces: BTreeMap<u32, StudioToposurfaceRecord>,
+    pub(crate) building_pads: BTreeMap<u32, StudioBuildingPadRecord>,
     pub(crate) next_family_id: u32,
 }
 
@@ -471,6 +502,8 @@ pub(crate) fn seed_default_catalog(writer: &mut RvtWriter) -> StudioCatalog {
         mep_runs: BTreeMap::new(),
         sheets: BTreeMap::new(),
         rebar_cages: BTreeMap::new(),
+        toposurfaces: BTreeMap::new(),
+        building_pads: BTreeMap::new(),
         next_family_id: 700,
     };
     type SeedFamilyRow<'a> = (u32, &'a str, CategoryId, [f64; 3], f64, &'a str, &'a [(&'a str, &'a str)]);

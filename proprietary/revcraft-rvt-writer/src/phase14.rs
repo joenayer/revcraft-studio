@@ -927,6 +927,47 @@ impl RvtWriter {
             elem_id_to_step.insert(sc.id, sid);
             element_count += 1;
         }
+        let level_elev_map: BTreeMap<u32, f64> = self.levels.iter().map(|l| (l.id, l.elevation_feet * METERS_PER_FOOT)).collect();
+        for topo in &self.toposurfaces {
+            let bb = topo.bounds_ft()?;
+            let (lp, pds) = emit_bbox_shape(
+                [bb.min[0] * METERS_PER_FOOT, bb.min[1] * METERS_PER_FOOT, bb.min[2] * METERS_PER_FOOT],
+                [bb.max[0] * METERS_PER_FOOT, bb.max[1] * METERS_PER_FOOT, bb.max[2] * METERS_PER_FOOT],
+                &mut lines,
+                &mut alloc,
+            );
+            let sid = alloc();
+            lines.push(format!(
+                "#{sid}=IFCGEOGRAPHICELEMENT('{}',$,'{}',$,$,#{lp},#{pds},'RVT-{}',.TERRAIN.);",
+                deterministic_ifc_guid(doc_guid, "TOPO", topo.id),
+                escape_step_str(&topo.name),
+                topo.id
+            ));
+            container_members.entry(site_id).or_default().push(sid);
+            elem_id_to_step.insert(topo.id, sid);
+            element_count += 1;
+        }
+        for pad in &self.building_pads {
+            let lv_elev_m = level_elev_map.get(&pad.level_id).copied().unwrap_or(0.0);
+            let bb = pad.bounds_ft(lv_elev_m)?;
+            let (lp, pds) = emit_bbox_shape(
+                [bb.min[0] * METERS_PER_FOOT, bb.min[1] * METERS_PER_FOOT, bb.min[2] * METERS_PER_FOOT],
+                [bb.max[0] * METERS_PER_FOOT, bb.max[1] * METERS_PER_FOOT, bb.max[2] * METERS_PER_FOOT],
+                &mut lines,
+                &mut alloc,
+            );
+            let sid = alloc();
+            lines.push(format!(
+                "#{sid}=IFCSLAB('{}',$,'{}',$,$,#{lp},#{pds},'RVT-{}',.BASESLAB.);",
+                deterministic_ifc_guid(doc_guid, "PAD", pad.id),
+                escape_step_str(&pad.name),
+                pad.id
+            ));
+            let pad_container = level_to_storey.get(&pad.level_id).copied().unwrap_or(site_id);
+            container_members.entry(pad_container).or_default().push(sid);
+            elem_id_to_step.insert(pad.id, sid);
+            element_count += 1;
+        }
 
         // Emit IFCRELAGGREGATES for IFCSPACE children per storey/building (IFC4 WR31)
         for (idx, (&container, spaces)) in storey_spaces.iter().enumerate() {

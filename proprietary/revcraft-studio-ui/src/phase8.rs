@@ -800,6 +800,65 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 "properties": {}
             }),
         },
+        McpToolSpec {
+            name: "revcraft_create_toposurface",
+            description: "Authors a parametric Site Toposurface (2D Bowyer-Watson Delaunay TIN, OST_Topography) with 3D sloped surface area, projected plan area, relief, native IFC4 IFCGEOGRAPHICELEMENT(.TERRAIN.) export, and 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "points_m"],
+                "properties": {
+                    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "points_m": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 256,
+                        "items": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } }
+                    },
+                    "triangles": {
+                        "type": "array",
+                        "items": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "integer", "minimum": 0 } }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_create_building_pad",
+            description: "Authors a Site Building Pad (OST_BuildingPad) cut into an existing Toposurface, computing exact earthworks cut/fill volume (m3), net export/import balance, native IFC4 IFCSLAB(.BASESLAB.) export, and 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "toposurface_id", "boundary_xy_m"],
+                "properties": {
+                    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "toposurface_id": { "type": "integer", "minimum": 1 },
+                    "level_id": { "type": "integer", "minimum": 1 },
+                    "elevation_offset_m": { "type": "number", "minimum": -500.0, "maximum": 500.0 },
+                    "thickness_m": { "type": "number", "minimum": 0.05, "maximum": 10.0 },
+                    "boundary_xy_m": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 64,
+                        "items": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_list_site_schedule",
+            description: "Returns the live Site Topography & Earthworks Cut/Fill Schedule reconciled against active toposurfaces and building pads (projected/sloped areas, cut/fill volumes m3, net earthwork balance) (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
     ]
 }
 
@@ -3109,6 +3168,95 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let text = format!(
                 "Rebar schedule (BBS): {}/{} active cages, {} bars, {:.2} kg ({:.3} t).",
                 resp.active_cages, resp.total_cages, resp.total_bar_count, resp.total_steel_mass_kg, resp.total_steel_tonnes
+            );
+            Ok((structured, text, None))
+        })(),
+
+        "revcraft_create_toposurface" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["name", "points_m", "triangles"])?;
+            let req: crate::phase20::CreateToposurfaceRequest = serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| {
+                McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid toposurface arguments: {e}"),
+                    suggestion: "Pass name, points_m (3..=256 [x,y,z] m), and optional triangles.".to_string(),
+                }
+            })?;
+            let resp = crate::phase20::create_studio_toposurface_inner(state, actor, req)
+                .await
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize toposurface: {e}"))
+            })?;
+            let text = format!(
+                "Created toposurface '{}' #{} ({} pts, {} tris, {:.1} m2 projected, {:.1} m2 sloped).",
+                resp.toposurface.name,
+                resp.toposurface.toposurface_id,
+                resp.toposurface.point_count,
+                resp.toposurface.triangle_count,
+                resp.toposurface.projected_area_m2,
+                resp.toposurface.surface_area_m2
+            );
+            Ok((structured, text, Some(resp.toposurface.toposurface_id)))
+        })
+        .await,
+
+        "revcraft_create_building_pad" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["name", "toposurface_id", "level_id", "elevation_offset_m", "thickness_m", "boundary_xy_m"],
+            )?;
+            let req: crate::phase20::CreateBuildingPadRequest = serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| {
+                McpToolError {
+                    code: "INVALID_PARAM_VALUE",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid building pad arguments: {e}"),
+                    suggestion: "Pass name, toposurface_id, boundary_xy_m (3..=64 [x,y] m), and optional level_id, elevation_offset_m, thickness_m.".to_string(),
+                }
+            })?;
+            let resp = crate::phase20::create_studio_building_pad_inner(state, actor, req)
+                .await
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize building pad: {e}"))
+            })?;
+            let text = format!(
+                "Created building pad '{}' #{} ({:.1} m2, cut {:.1} m3, fill {:.1} m3, {}).",
+                resp.pad.name,
+                resp.pad.pad_id,
+                resp.pad.area_m2,
+                resp.pad.cut_m3,
+                resp.pad.fill_m3,
+                resp.pad.balance_status
+            );
+            Ok((structured, text, Some(resp.pad.pad_id)))
+        })
+        .await,
+
+        "revcraft_list_site_schedule" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &[])?;
+            let resp = crate::phase20::get_studio_site_schedule_inner(state)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize site schedule: {e}"),
+                )
+            })?;
+            let text = format!(
+                "Site schedule: {}/{} toposurfaces, {}/{} pads, cut {:.1} m3, fill {:.1} m3 (net {:.1} m3, {}).",
+                resp.active_toposurfaces,
+                resp.total_toposurfaces,
+                resp.active_building_pads,
+                resp.total_building_pads,
+                resp.total_cut_m3,
+                resp.total_fill_m3,
+                resp.net_earthwork_m3,
+                resp.overall_balance_status
             );
             Ok((structured, text, None))
         })(),

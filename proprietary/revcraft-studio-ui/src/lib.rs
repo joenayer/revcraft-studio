@@ -49,6 +49,7 @@ mod phase16;
 mod phase17;
 mod phase18;
 mod phase19;
+mod phase20;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -321,6 +322,16 @@ pub(crate) enum StudioCommand {
         added_rebars: Vec<revcraft_rvt_writer::RebarSpec>,
         added_phases: Vec<ElementPhaseSpec>,
     },
+    ToposurfaceCreated {
+        record: phase5::StudioToposurfaceRecord,
+        spec: revcraft_rvt_writer::ToposurfaceSpec,
+        added_phase: ElementPhaseSpec,
+    },
+    BuildingPadCreated {
+        record: phase5::StudioBuildingPadRecord,
+        spec: revcraft_rvt_writer::BuildingPadSpec,
+        added_phase: ElementPhaseSpec,
+    },
 }
 
 impl StudioCommand {
@@ -393,6 +404,9 @@ impl StudioCommand {
             }
             Self::RebarCageCreated { .. } => {
                 out.insert("Structure");
+            }
+            Self::ToposurfaceCreated { .. } | Self::BuildingPadCreated { .. } => {
+                out.insert("Architecture");
             }
         }
         out
@@ -903,6 +917,9 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/schedules/sheets", get(phase18::get_studio_sheet_schedule))
         .route("/api/studio/rebar/cages", post(phase19::create_studio_rebar_cage))
         .route("/api/studio/schedules/rebar", get(phase19::get_studio_rebar_schedule))
+        .route("/api/studio/site/toposurfaces", post(phase20::create_studio_toposurface))
+        .route("/api/studio/site/pads", post(phase20::create_studio_building_pad))
+        .route("/api/studio/schedules/site", get(phase20::get_studio_site_schedule))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -1826,6 +1843,18 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             cat.rebar_cages.remove(&record.id);
             record.items.first().map(|it| it.rebar_id).unwrap_or(0)
         }
+        StudioCommand::ToposurfaceCreated { record, spec, added_phase } => {
+            w.toposurfaces.retain(|t| t.id != spec.id);
+            w.element_phases.retain(|p| p.element_id != added_phase.element_id);
+            cat.toposurfaces.remove(&record.id);
+            spec.id
+        }
+        StudioCommand::BuildingPadCreated { record, spec, added_phase } => {
+            w.building_pads.retain(|p| p.id != spec.id);
+            w.element_phases.retain(|p| p.element_id != added_phase.element_id);
+            cat.building_pads.remove(&record.id);
+            spec.id
+        }
     }
 }
 
@@ -2110,6 +2139,22 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             w.element_phases.extend(added_phases.iter().copied());
             cat.rebar_cages.insert(record.id, record.clone());
             record.items.first().map(|it| it.rebar_id).unwrap_or(0)
+        }
+        StudioCommand::ToposurfaceCreated { record, spec, added_phase } => {
+            w.toposurfaces.retain(|t| t.id != spec.id);
+            w.toposurfaces.push(spec.clone());
+            w.element_phases.retain(|p| p.element_id != added_phase.element_id);
+            w.element_phases.push(*added_phase);
+            cat.toposurfaces.insert(record.id, record.clone());
+            spec.id
+        }
+        StudioCommand::BuildingPadCreated { record, spec, added_phase } => {
+            w.building_pads.retain(|p| p.id != spec.id);
+            w.building_pads.push(spec.clone());
+            w.element_phases.retain(|p| p.element_id != added_phase.element_id);
+            w.element_phases.push(*added_phase);
+            cat.building_pads.insert(record.id, record.clone());
+            spec.id
         }
     }
 }
@@ -6144,7 +6189,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 39);
+        assert_eq!(tools.len(), 42);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_datums"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_level"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_place_hosted_opening"));
@@ -6165,6 +6210,9 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_sheet_schedule"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_rebar_cage"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_list_rebar_schedule"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_toposurface"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_create_building_pad"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_list_site_schedule"));
         assert!(tools.iter().all(|t| t["inputSchema"].is_object() && t["annotations"].is_object()));
 
         // 3. Resources list & read
@@ -9613,5 +9661,227 @@ mod tests {
         .await;
         let mblk: serde_json::Value = serde_json::from_slice(&b_mblk).unwrap();
         assert_eq!(mblk["result"]["isError"], true);
+    }
+
+    #[tokio::test]
+    async fn studio_phase20_site_toposurface_building_pad_cut_fill_and_ifc4_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 1. Viewer cannot author toposurfaces or pads (403), can read site schedule (200)
+        let topo_req_v = serde_json::json!({
+            "name": "Existing Grade",
+            "points_m": [[0.0, 0.0, 0.0], [20.0, 0.0, 2.0], [20.0, 20.0, 2.0], [0.0, 20.0, 0.0]]
+        })
+        .to_string();
+        let (st_v, _, _) = http_call(s.addr, Method::POST, "/api/studio/site/toposurfaces", Some(&s.viewer_tok), Some(&topo_req_v)).await;
+        assert_eq!(st_v, StatusCode::FORBIDDEN);
+
+        let (st_s0, _, b_s0) = http_call(s.addr, Method::GET, "/api/studio/schedules/site", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_s0, StatusCode::OK);
+        let s0: serde_json::Value = serde_json::from_slice(&b_s0).unwrap();
+        assert_eq!(s0["active_toposurfaces"], 0);
+        assert_eq!(s0["active_building_pads"], 0);
+
+        // 2. Rejections: collinear points (400), control char in name (400), unknown field (422)
+        let collinear = serde_json::json!({
+            "name": "Bad Topo",
+            "points_m": [[0.0, 0.0, 0.0], [10.0, 0.0, 1.0], [20.0, 0.0, 2.0]]
+        })
+        .to_string();
+        let (st_col, _, _) = http_call(s.addr, Method::POST, "/api/studio/site/toposurfaces", Some(&s.admin_tok), Some(&collinear)).await;
+        assert_eq!(st_col, StatusCode::BAD_REQUEST);
+
+        let ctrl_name = serde_json::json!({
+            "name": "Bad\nGrade",
+            "points_m": [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]]
+        })
+        .to_string();
+        let (st_cn, _, _) = http_call(s.addr, Method::POST, "/api/studio/site/toposurfaces", Some(&s.admin_tok), Some(&ctrl_name)).await;
+        assert_eq!(st_cn, StatusCode::BAD_REQUEST);
+
+        let extra_f = serde_json::json!({
+            "name": "Bad Extra",
+            "points_m": [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
+            "bogus": 1
+        })
+        .to_string();
+        let (st_ef, _, _) = http_call(s.addr, Method::POST, "/api/studio/site/toposurfaces", Some(&s.admin_tok), Some(&extra_f)).await;
+        assert_eq!(st_ef, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 3. Create sloped 20m x 20m TIN toposurface (z = 0.0 at x=0 -> z = 2.0 at x=20)
+        let (st_t, _, b_t) = http_call(s.addr, Method::POST, "/api/studio/site/toposurfaces", Some(&s.admin_tok), Some(&topo_req_v)).await;
+        assert_eq!(st_t, StatusCode::CREATED, "topo create failed: {}", String::from_utf8_lossy(&b_t));
+        let topo_resp: serde_json::Value = serde_json::from_slice(&b_t).unwrap();
+        let topo_id = topo_resp["toposurface"]["toposurface_id"].as_u64().unwrap() as u32;
+        assert_eq!(topo_resp["toposurface"]["triangle_count"], 2);
+        assert!((topo_resp["toposurface"]["projected_area_m2"].as_f64().unwrap() - 400.0).abs() < 0.1);
+        assert!(topo_resp["toposurface"]["surface_area_m2"].as_f64().unwrap() > 401.5);
+        assert!((topo_resp["toposurface"]["relief_m"].as_f64().unwrap() - 2.0).abs() < 0.01);
+
+        // Duplicate active name rejected (409)
+        let (st_dup, _, _) = http_call(s.addr, Method::POST, "/api/studio/site/toposurfaces", Some(&s.admin_tok), Some(&topo_req_v)).await;
+        assert_eq!(st_dup, StatusCode::CONFLICT);
+
+        // 4. Pad rejections: unknown topo (404), self-intersecting bowtie (400), pad outside TIN hull (400)
+        let bad_topo_pad = serde_json::json!({
+            "name": "Missing Topo Pad",
+            "toposurface_id": 999999,
+            "boundary_xy_m": [[2.0, 2.0], [12.0, 2.0], [12.0, 12.0], [2.0, 12.0]]
+        })
+        .to_string();
+        let (st_btp, _, _) = http_call(s.addr, Method::POST, "/api/studio/site/pads", Some(&s.admin_tok), Some(&bad_topo_pad)).await;
+        assert_eq!(st_btp, StatusCode::NOT_FOUND);
+
+        let bowtie_pad = serde_json::json!({
+            "name": "Bowtie Pad",
+            "toposurface_id": topo_id,
+            "boundary_xy_m": [[2.0, 2.0], [12.0, 12.0], [12.0, 2.0], [2.0, 12.0]]
+        })
+        .to_string();
+        let (st_bow, _, _) = http_call(s.addr, Method::POST, "/api/studio/site/pads", Some(&s.admin_tok), Some(&bowtie_pad)).await;
+        assert_eq!(st_bow, StatusCode::BAD_REQUEST);
+
+        let outside_pad = serde_json::json!({
+            "name": "Offsite Pad",
+            "toposurface_id": topo_id,
+            "boundary_xy_m": [[50.0, 50.0], [60.0, 50.0], [60.0, 60.0], [50.0, 60.0]]
+        })
+        .to_string();
+        let (st_out, _, _) = http_call(s.addr, Method::POST, "/api/studio/site/pads", Some(&s.admin_tok), Some(&outside_pad)).await;
+        assert_eq!(st_out, StatusCode::BAD_REQUEST);
+
+        // 5. Create 10m x 10m Building Pad at elevation_offset_m = 1.30, thickness_m = 0.30 -> underside_z = 1.00m
+        // Across x in [5, 15], terrain varies linearly from z=0.5m to z=1.5m (mean 1.0m) -> balanced cut & fill!
+        let pad_req = serde_json::json!({
+            "name": "Main Building Pad",
+            "toposurface_id": topo_id,
+            "elevation_offset_m": 1.30,
+            "thickness_m": 0.30,
+            "boundary_xy_m": [[5.0, 5.0], [15.0, 5.0], [15.0, 15.0], [5.0, 15.0]]
+        })
+        .to_string();
+        let (st_p, _, b_p) = http_call(s.addr, Method::POST, "/api/studio/site/pads", Some(&s.admin_tok), Some(&pad_req)).await;
+        assert_eq!(st_p, StatusCode::CREATED, "pad create failed: {}", String::from_utf8_lossy(&b_p));
+        let pad_resp: serde_json::Value = serde_json::from_slice(&b_p).unwrap();
+        assert!((pad_resp["pad"]["area_m2"].as_f64().unwrap() - 100.0).abs() < 0.1);
+        let cut = pad_resp["pad"]["cut_m3"].as_f64().unwrap();
+        let fill = pad_resp["pad"]["fill_m3"].as_f64().unwrap();
+        assert!(cut > 10.0 && fill > 10.0, "expected both cut ({cut}) and fill ({fill}) > 10 m3");
+        assert!((cut - fill).abs() < 1.0, "expected balanced cut/fill, got cut={cut}, fill={fill}");
+        assert_eq!(pad_resp["pad"]["balance_status"], "balanced");
+
+        // 6. Live Site & Earthworks Schedule
+        let (st_sch, _, b_sch) = http_call(s.addr, Method::GET, "/api/studio/schedules/site", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_sch, StatusCode::OK);
+        let sch: serde_json::Value = serde_json::from_slice(&b_sch).unwrap();
+        assert_eq!(sch["active_toposurfaces"], 1);
+        assert_eq!(sch["active_building_pads"], 1);
+        assert!(sch["total_cut_m3"].as_f64().unwrap() > 10.0);
+        assert!(sch["total_fill_m3"].as_f64().unwrap() > 10.0);
+
+        // 7. Native IFC4 export emits IFCGEOGRAPHICELEMENT (.TERRAIN.) + IFCSLAB (.BASESLAB.) & .rvt export succeeds
+        let (st_ifc, _, b_ifc) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ifc, StatusCode::OK);
+        let ifc_text = String::from_utf8(b_ifc).unwrap();
+        assert!(ifc_text.contains("IFCGEOGRAPHICELEMENT("), "expected IFCGEOGRAPHICELEMENT in IFC4 export");
+        assert!(ifc_text.contains(".TERRAIN."), "expected .TERRAIN. predefined type in IFC4 export");
+        assert!(ifc_text.contains(".BASESLAB."), "expected .BASESLAB. predefined type in IFC4 export");
+
+        let (st_rvt, _, b_rvt) = http_call(s.addr, Method::GET, "/api/studio/export/rvt", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_rvt, StatusCode::OK);
+        assert!(b_rvt.len() > 2048);
+
+        // 8. 1-step Undo removes pad, second Undo removes topo; Redo restores both
+        let (st_u1, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_u1, StatusCode::OK);
+        let (_, _, b_su1) = http_call(s.addr, Method::GET, "/api/studio/schedules/site", Some(&s.viewer_tok), None).await;
+        let su1: serde_json::Value = serde_json::from_slice(&b_su1).unwrap();
+        assert_eq!(su1["active_toposurfaces"], 1);
+        assert_eq!(su1["active_building_pads"], 0);
+
+        let (st_u2, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_u2, StatusCode::OK);
+        let (_, _, b_su2) = http_call(s.addr, Method::GET, "/api/studio/schedules/site", Some(&s.viewer_tok), None).await;
+        let su2: serde_json::Value = serde_json::from_slice(&b_su2).unwrap();
+        assert_eq!(su2["active_toposurfaces"], 0);
+
+        let (st_r1, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_r1, StatusCode::OK);
+        let (st_r2, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_r2, StatusCode::OK);
+        let (_, _, b_sr2) = http_call(s.addr, Method::GET, "/api/studio/schedules/site", Some(&s.viewer_tok), None).await;
+        let sr2: serde_json::Value = serde_json::from_slice(&b_sr2).unwrap();
+        assert_eq!(sr2["active_toposurfaces"], 1);
+        assert_eq!(sr2["active_building_pads"], 1);
+
+        // 9. MCP tools #40-#42: list site schedule, create topo + pad via MCP, viewer denied
+        let (_, _, b_mlist) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 960,
+                "method": "tools/call",
+                "params": { "name": "revcraft_list_site_schedule", "arguments": {} }
+            }),
+        )
+        .await;
+        let mlist: serde_json::Value = serde_json::from_slice(&b_mlist).unwrap();
+        assert_eq!(mlist["result"]["isError"], false);
+        assert_eq!(mlist["result"]["structuredContent"]["active_building_pads"], 1);
+
+        let (_, _, b_mview) = mcp_post(
+            s.addr,
+            Some(&s.viewer_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 961,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_toposurface",
+                    "arguments": {
+                        "name": "Viewer Topo",
+                        "points_m": [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]]
+                    }
+                }
+            }),
+        )
+        .await;
+        let mview: serde_json::Value = serde_json::from_slice(&b_mview).unwrap();
+        assert_eq!(mview["result"]["isError"], true);
+
+        let (_, _, b_mpad) = mcp_post(
+            s.addr,
+            Some(&s.admin_tok),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 962,
+                "method": "tools/call",
+                "params": {
+                    "name": "revcraft_create_building_pad",
+                    "arguments": {
+                        "name": "North Annex Pad",
+                        "toposurface_id": topo_id,
+                        "elevation_offset_m": 0.50,
+                        "thickness_m": 0.25,
+                        "boundary_xy_m": [[12.0, 2.0], [18.0, 2.0], [18.0, 8.0], [12.0, 8.0]]
+                    }
+                }
+            }),
+        )
+        .await;
+        let mpad: serde_json::Value = serde_json::from_slice(&b_mpad).unwrap();
+        assert_eq!(mpad["result"]["isError"], false, "MCP pad failed: {mpad}");
+        assert_eq!(mpad["result"]["structuredContent"]["pad"]["balance_status"], "net_cut_export");
+
+        // 10. Architecture workset lease blocks topo/pad authoring (409)
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", unix_now_s(), 300).unwrap();
+        let blk_topo = serde_json::json!({
+            "name": "Blocked Topo",
+            "points_m": [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [0.0, 5.0, 0.0]]
+        })
+        .to_string();
+        let (st_blk, _, _) = http_call(s.addr, Method::POST, "/api/studio/site/toposurfaces", Some(&s.admin_tok), Some(&blk_topo)).await;
+        assert_eq!(st_blk, StatusCode::CONFLICT);
     }
 }
