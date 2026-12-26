@@ -2370,6 +2370,102 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_generate_rebar_cage",
+            description: "Generate a 3D structural reinforced-concrete column/beam rebar cage with longitudinal bars, closed stirrups, concrete cover, steel mass & volumetric ratio, and watertight mesh invariants (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["p0", "p1", "width_b", "height_h"],
+                "properties": {
+                    "p0": { "type": "array", "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 }, "minItems": 3, "maxItems": 3 },
+                    "p1": { "type": "array", "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 }, "minItems": 3, "maxItems": 3 },
+                    "width_b": { "type": "number", "minimum": 0.15, "maximum": 5.0 },
+                    "height_h": { "type": "number", "minimum": 0.15, "maximum": 5.0 },
+                    "clear_cover_c": { "type": "number", "minimum": 0.015, "maximum": 0.25, "default": 0.04 },
+                    "long_bar_dia": { "type": "number", "minimum": 0.008, "maximum": 0.060, "default": 0.020 },
+                    "stirrup_dia": { "type": "number", "minimum": 0.006, "maximum": 0.025, "default": 0.010 },
+                    "nx": { "type": "integer", "minimum": 2, "maximum": 20, "default": 3 },
+                    "ny": { "type": "integer", "minimum": 2, "maximum": 20, "default": 3 },
+                    "stirrup_spacing": { "type": "number", "minimum": 0.05, "maximum": 1.0, "default": 0.20 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_check_obb_clash",
+            description: "Run exact 15-axis Separating Axis Theorem (SAT) 3D Oriented Bounding Box (OBB) hard-clash and clearance detection across rotated segments and axis-aligned elements (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["elements"],
+                "properties": {
+                    "clearance_m": { "type": "number", "minimum": 0.0, "maximum": 5.0, "default": 0.0 },
+                    "include_clear_pairs": { "type": "boolean", "default": false },
+                    "elements": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "kind"],
+                            "properties": {
+                                "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+                                "kind": { "type": "string", "enum": ["aabb", "segment"] },
+                                "min": { "type": "array", "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 }, "minItems": 3, "maxItems": 3 },
+                                "max": { "type": "array", "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 }, "minItems": 3, "maxItems": 3 },
+                                "p0": { "type": "array", "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 }, "minItems": 3, "maxItems": 3 },
+                                "p1": { "type": "array", "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 }, "minItems": 3, "maxItems": 3 },
+                                "width_m": { "type": "number", "minimum": 0.005, "maximum": 50.0 },
+                                "height_m": { "type": "number", "minimum": 0.005, "maximum": 50.0 }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_size_mep_segment",
+            description: "Size an air duct or water pipe segment via ASHRAE / Darcy-Weisbach & Swamee-Jain friction factor: computes hydraulic/equivalent diameter, velocity, Reynolds number, flow regime, pressure drop (Pa/m & total Pa), and compliance (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["section_kind", "flow_m3_s"],
+                "properties": {
+                    "section_kind": { "type": "string", "enum": ["round", "rectangular"] },
+                    "diameter_m": { "type": "number", "minimum": 0.01, "maximum": 5.0 },
+                    "width_m": { "type": "number", "minimum": 0.02, "maximum": 5.0 },
+                    "height_m": { "type": "number", "minimum": 0.02, "maximum": 5.0 },
+                    "flow_m3_s": { "type": "number", "minimum": 0.0, "maximum": 500.0 },
+                    "fluid": { "type": "string", "enum": ["air", "water"], "default": "air" },
+                    "roughness_m": { "type": "number", "minimum": 0.0, "maximum": 0.05 },
+                    "max_velocity_m_s": { "type": "number", "minimum": 0.1, "maximum": 100.0 },
+                    "max_dp_pa_per_m": { "type": "number", "minimum": 0.01, "maximum": 50000.0 },
+                    "length_m": { "type": "number", "minimum": 0.1, "maximum": 5000.0, "default": 10.0 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_compute_csi_qto",
+            description: "Compute a deterministic CSI MasterFormat Quantity Takeoff (Divisions 03-23) and AACE Class 5 cost estimate with Construction Cost Index (CCI) scaling and optional CSV/Markdown reports on the live Studio model (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "cci": { "type": "number", "minimum": 0.1, "maximum": 10.0, "default": 1.0 },
+                    "include_csv": { "type": "boolean", "default": false },
+                    "include_markdown": { "type": "boolean", "default": false }
+                }
+            }),
+        },
     ]
 }
 
@@ -7093,6 +7189,132 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize rvt forensics report: {e}"))
             })?;
             Ok((structured, format!("RVT forensics complete: {fb} bytes, {sc} OLE2 streams inspected."), None))
+        })
+        .await,
+
+        "revcraft_generate_rebar_cage" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["p0", "p1", "width_b", "height_h", "clear_cover_c", "long_bar_dia", "stirrup_dia", "nx", "ny", "stirrup_spacing"],
+            )?;
+            let req: crate::phase36::RebarCageRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid rebar cage arguments: {e}"),
+                    suggestion: "Pass p0, p1, width_b, height_h, and optional cover/bar/stirrup parameters.".to_string(),
+                })?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase36::generate_studio_rebar_cage_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "rebar cage task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let bars = resp.longitudinal_bar_count;
+            let stirrups = resp.stirrup_count;
+            let mass = resp.total_steel_mass_kg;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize rebar cage: {e}"))
+            })?;
+            Ok((structured, format!("Rebar cage generated: {bars} longitudinal bars, {stirrups} stirrups, {mass:.1} kg steel."), None))
+        })
+        .await,
+
+        "revcraft_check_obb_clash" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["elements", "clearance_m", "include_clear_pairs"])?;
+            let req: crate::phase36::ObbClashRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid OBB clash arguments: {e}"),
+                    suggestion: "Pass elements (2..=64 items with id, kind='aabb'|'segment'), optional clearance_m, include_clear_pairs."
+                        .to_string(),
+                })?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase36::check_studio_obb_clash_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "OBB clash task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let hc = resp.hard_clash_count;
+            let cc = resp.clearance_clash_count;
+            let pairs = resp.pairs_checked;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize OBB clash report: {e}"))
+            })?;
+            Ok((structured, format!("OBB SAT clash check: {pairs} pairs checked, {hc} hard clashes, {cc} clearance clashes."), None))
+        })
+        .await,
+
+        "revcraft_size_mep_segment" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "section_kind",
+                    "diameter_m",
+                    "width_m",
+                    "height_m",
+                    "flow_m3_s",
+                    "fluid",
+                    "roughness_m",
+                    "max_velocity_m_s",
+                    "max_dp_pa_per_m",
+                    "length_m",
+                ],
+            )?;
+            let req: crate::phase36::MepSizeSegmentRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid MEP sizing arguments: {e}"),
+                    suggestion: "Pass section_kind ('round'|'rectangular'), dimensions, flow_m3_s, and optional fluid/limits.".to_string(),
+                })?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase36::size_studio_mep_segment_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "MEP sizing task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let v = resp.velocity_m_s;
+            let dp = resp.pressure_drop_pa_per_m;
+            let ok = resp.compliant;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize MEP sizing report: {e}"))
+            })?;
+            Ok((structured, format!("MEP segment sized: v={v:.2} m/s, dp={dp:.3} Pa/m, compliant={ok}."), None))
+        })
+        .await,
+
+        "revcraft_compute_csi_qto" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["cci", "include_csv", "include_markdown"])?;
+            let req: crate::phase36::CsiQtoRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid CSI QTO arguments: {e}"),
+                    suggestion: "Pass optional cci (0.1..=10.0), include_csv, include_markdown.".to_string(),
+                })?;
+            let writer_snapshot = state.writer.read().map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("model lock poisoned: {e}"))
+            })?.clone();
+            let resp = tokio::task::spawn_blocking(move || crate::phase36::compute_studio_csi_qto_inner(writer_snapshot, req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "CSI QTO task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let divs = resp.division_count;
+            let total = resp.direct_total_usd;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize CSI QTO report: {e}"))
+            })?;
+            Ok((structured, format!("CSI QTO complete: {divs} divisions, ${total:.2} direct total USD."), None))
         })
         .await,
 

@@ -65,6 +65,7 @@ mod phase32;
 mod phase33;
 mod phase34;
 mod phase35;
+mod phase36;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -1234,6 +1235,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/geometry/wall-joins", post(phase35::post_studio_wall_joins))
         .route("/api/studio/views/sheet-svg", post(phase35::post_studio_sheet_svg))
         .route("/api/studio/audit/rvt-forensics", post(phase35::post_studio_rvt_forensics))
+        .route("/api/studio/structural/rebar-cage", post(phase36::post_studio_rebar_cage))
+        .route("/api/studio/coordination/obb-clash", post(phase36::post_studio_obb_clash))
+        .route("/api/studio/mep/size-segment", post(phase36::post_studio_mep_size_segment))
+        .route("/api/studio/qto/csi-takeoff", post(phase36::post_studio_csi_qto))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -7017,7 +7022,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 100);
+        assert_eq!(tools.len(), 104);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13229,7 +13234,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 100);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 104);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14499,7 +14504,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 100, "expected 100 MCP tools after Phase 35");
+        assert_eq!(tools_arr.len(), 104, "expected 104 MCP tools after Phase 36");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14840,7 +14845,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 100);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 104);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15280,7 +15285,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 100);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 104);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -16567,7 +16572,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 100, "expected 100 MCP tools after Phase 35");
+        assert_eq!(tools_arr.len(), 104, "expected 104 MCP tools after Phase 36");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -16659,6 +16664,194 @@ mod tests {
             let rpc = serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": 1150 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], true, "MCP {tool} expected error: {j}");
+            assert_eq!(j["result"]["structuredContent"]["error"]["code"], expected_code, "MCP {tool} wrong code: {j}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase36_rebar_cage_obb_clash_mep_sizer_csi_qto_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 1. Auth-before-parse: unauthenticated POST returns 401 on all 4 Phase 36 routes even with empty JSON
+        for route in [
+            "/api/studio/structural/rebar-cage",
+            "/api/studio/coordination/obb-clash",
+            "/api/studio/mep/size-segment",
+            "/api/studio/qto/csi-takeoff",
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, route, None, Some("{}")).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "{route} must reject unauthenticated requests with 401");
+        }
+
+        // 2. #101 Rebar Cage Generator (HTTP + analytical invariants)
+        let rebar_req = serde_json::json!({
+            "p0": [0.0, 0.0, 0.0],
+            "p1": [0.0, 0.0, 3.6],
+            "width_b": 0.45,
+            "height_h": 0.45,
+            "clear_cover_c": 0.04,
+            "long_bar_dia": 0.020,
+            "stirrup_dia": 0.010,
+            "nx": 3,
+            "ny": 3,
+            "stirrup_spacing": 0.20
+        })
+        .to_string();
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/rebar-cage", Some(&s.viewer_tok), Some(&rebar_req)).await;
+        assert_eq!(st, StatusCode::OK, "rebar-cage failed: {}", String::from_utf8_lossy(&body));
+        let rebar_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(rebar_j["longitudinal_bar_count"], 8);
+        assert!(rebar_j["stirrup_count"].as_u64().unwrap() >= 18);
+        assert!(rebar_j["total_steel_mass_kg"].as_f64().unwrap() > 80.0);
+        assert_eq!(rebar_j["mesh_watertight"], true);
+        assert!(rebar_j["steel_ratio_pct"].as_f64().unwrap() > 0.5);
+
+        // 3. #102 3D OBB SAT Clash Solver (hard clash + clearance clash + clear)
+        let obb_req = serde_json::json!({
+            "clearance_m": 0.25,
+            "include_clear_pairs": true,
+            "elements": [
+                { "id": "BEAM-1", "kind": "segment", "p0": [0.0, 0.0, 3.0], "p1": [6.0, 0.0, 3.0], "width_m": 0.30, "height_m": 0.50 },
+                { "id": "DUCT-1", "kind": "segment", "p0": [3.0, -2.0, 3.0], "p1": [3.0, 2.0, 3.0], "width_m": 0.40, "height_m": 0.30 },
+                { "id": "PIPE-1", "kind": "aabb", "min": [1.0, 0.20, 2.9], "max": [2.0, 0.35, 3.1] },
+                { "id": "COL-FAR", "kind": "aabb", "min": [20.0, 20.0, 0.0], "max": [20.5, 20.5, 4.0] }
+            ]
+        })
+        .to_string();
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/coordination/obb-clash", Some(&s.viewer_tok), Some(&obb_req)).await;
+        assert_eq!(st, StatusCode::OK, "obb-clash failed: {}", String::from_utf8_lossy(&body));
+        let obb_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(obb_j["element_count"], 4);
+        assert_eq!(obb_j["pairs_checked"], 6);
+        assert!(obb_j["hard_clash_count"].as_u64().unwrap() >= 1);
+        assert!(obb_j["clearance_clash_count"].as_u64().unwrap() >= 1);
+
+        // 4. #103 MEP Segment Sizer (rectangular air duct + round water pipe)
+        let mep_req = serde_json::json!({
+            "section_kind": "rectangular",
+            "width_m": 0.60,
+            "height_m": 0.40,
+            "flow_m3_s": 1.2,
+            "fluid": "air",
+            "length_m": 25.0
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mep/size-segment", Some(&s.viewer_tok), Some(&mep_req)).await;
+        assert_eq!(st, StatusCode::OK, "mep size-segment failed: {}", String::from_utf8_lossy(&body));
+        let mep_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!((mep_j["velocity_m_s"].as_f64().unwrap() - 5.0).abs() < 1e-6);
+        assert_eq!(mep_j["flow_regime"], "turbulent");
+        assert_eq!(mep_j["velocity_ok"], true);
+        assert!(mep_j["total_pressure_drop_pa"].as_f64().unwrap() > 0.0);
+
+        // 5. #104 CSI MasterFormat QTO & Cost Index (default gated + include_csv/include_markdown)
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/qto/csi-takeoff", Some(&s.viewer_tok), Some("{}")).await;
+        assert_eq!(st, StatusCode::OK, "qto default failed: {}", String::from_utf8_lossy(&body));
+        let qto_min: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(qto_min["csv"].is_null());
+        assert!(qto_min["markdown"].is_null());
+        assert_eq!(qto_min["cci"], 1.0);
+
+        let qto_full_req = serde_json::json!({ "cci": 1.25, "include_csv": true, "include_markdown": true }).to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/qto/csi-takeoff", Some(&s.viewer_tok), Some(&qto_full_req)).await;
+        assert_eq!(st, StatusCode::OK, "qto full failed: {}", String::from_utf8_lossy(&body));
+        let qto_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(qto_j["cci"], 1.25);
+        assert!(qto_j["csv"].as_str().unwrap().contains("CSI,Division,Description"));
+        assert!(qto_j["markdown"].as_str().unwrap().contains("CSI"));
+
+        // 6. MCP tools/list reports 104 tools including all 4 Phase 36 tools
+        let list_rpc = serde_json::json!({ "jsonrpc": "2.0", "id": 1200, "method": "tools/list", "params": {} }).to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
+        assert_eq!(st, StatusCode::OK);
+        let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let tools = list_j["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 104, "expected 104 MCP tools");
+        for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
+            assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
+        }
+
+        // 7. MCP positive calls across all 4 Phase 36 tools
+        for (idx, (tool, args)) in [
+            (
+                "revcraft_generate_rebar_cage",
+                serde_json::json!({ "p0": [0.0, 0.0, 0.0], "p1": [0.0, 0.0, 3.0], "width_b": 0.4, "height_h": 0.4 }),
+            ),
+            (
+                "revcraft_check_obb_clash",
+                serde_json::json!({
+                    "elements": [
+                        { "id": "A", "kind": "aabb", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0] },
+                        { "id": "B", "kind": "aabb", "min": [0.5, 0.5, 0.5], "max": [1.5, 1.5, 1.5] }
+                    ]
+                }),
+            ),
+            (
+                "revcraft_size_mep_segment",
+                serde_json::json!({ "section_kind": "round", "diameter_m": 0.10, "flow_m3_s": 0.015, "fluid": "water" }),
+            ),
+            ("revcraft_compute_csi_qto", serde_json::json!({ "cci": 1.1 })),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1210 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_ne!(j["result"]["isError"], true, "MCP {tool} failed: {j}");
+        }
+
+        // 8. Negative & boundary tests (unknown fields, duplicate IDs, DoS caps, invalid params)
+        for (idx, (tool, args, expected_code)) in [
+            ("revcraft_generate_rebar_cage", serde_json::json!({ "p0": [0.0, 0.0, 0.0], "p1": [0.0, 0.0, 3.0], "width_b": 0.4, "height_h": 0.4, "extra": 1 }), "UNKNOWN_FIELD"),
+            ("revcraft_generate_rebar_cage", serde_json::json!({ "p0": [0.0, 0.0, 0.0], "p1": [0.0, 0.0, 40.0], "width_b": 0.4, "height_h": 0.4, "stirrup_spacing": 0.05 }), "OUT_OF_RANGE"),
+            (
+                "revcraft_check_obb_clash",
+                serde_json::json!({
+                    "elements": [
+                        { "id": "DUP", "kind": "aabb", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0] },
+                        { "id": "DUP", "kind": "aabb", "min": [2.0, 0.0, 0.0], "max": [3.0, 1.0, 1.0] }
+                    ]
+                }),
+                "INVALID_PARAM_VALUE",
+            ),
+            (
+                "revcraft_check_obb_clash",
+                serde_json::json!({
+                    "elements": [
+                        { "id": "A", "kind": "aabb", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0], "extra": 1 },
+                        { "id": "B", "kind": "aabb", "min": [2.0, 0.0, 0.0], "max": [3.0, 1.0, 1.0] }
+                    ]
+                }),
+                "INVALID_PARAMS",
+            ),
+            ("revcraft_size_mep_segment", serde_json::json!({ "section_kind": "round", "flow_m3_s": 0.5 }), "INVALID_PARAM_VALUE"),
+            ("revcraft_compute_csi_qto", serde_json::json!({ "cci": 0.0 }), "OUT_OF_RANGE"),
+            ("revcraft_compute_csi_qto", serde_json::json!({ "unknown": true }), "UNKNOWN_FIELD"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1250 + idx,
                 "method": "tools/call",
                 "params": { "name": tool, "arguments": args }
             })
