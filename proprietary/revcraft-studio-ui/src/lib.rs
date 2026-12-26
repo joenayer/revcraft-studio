@@ -67,6 +67,7 @@ mod phase34;
 mod phase35;
 mod phase36;
 mod phase37;
+mod phase38;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -1244,6 +1245,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/structural/saf-model", post(phase37::post_studio_saf_model))
         .route("/api/studio/geometry/polygon-analysis", post(phase37::post_studio_polygon_analysis))
         .route("/api/studio/coordination/map-conversion", post(phase37::post_studio_map_conversion))
+        .route("/api/studio/structural/member-design", post(phase38::post_studio_design_rc_member))
+        .route("/api/studio/structural/rebar-shape", post(phase38::post_studio_calculate_rebar_shape))
+        .route("/api/studio/mep/pipe-headloss", post(phase38::post_studio_pipe_headloss))
+        .route("/api/studio/energy/envelope-transfer", post(phase38::post_studio_envelope_transfer))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -7027,7 +7032,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 108);
+        assert_eq!(tools.len(), 112);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13239,7 +13244,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 108);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 112);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14509,7 +14514,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 108, "expected 108 MCP tools after Phase 37");
+        assert_eq!(tools_arr.len(), 112, "expected 112 MCP tools after Phase 38");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14850,7 +14855,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 108);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 112);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15290,7 +15295,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 108);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 112);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -16577,7 +16582,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 108, "expected 108 MCP tools after Phase 37");
+        assert_eq!(tools_arr.len(), 112, "expected 112 MCP tools after Phase 38");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -16781,7 +16786,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 108, "expected 108 MCP tools");
+        assert_eq!(tools.len(), 112, "expected 112 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -16997,7 +17002,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 108, "expected 108 MCP tools");
+        assert_eq!(tools.len(), 112, "expected 112 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -17086,6 +17091,321 @@ mod tests {
             let rpc = serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": 1350 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], true, "MCP {tool} expected error: {j}");
+            assert_eq!(j["result"]["structuredContent"]["error"]["code"], expected_code, "MCP {tool} wrong code: {j}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase38_rc_design_rebar_shape_pipe_loss_envelope_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 1. Auth-before-parse: unauthenticated POST "{}" and malformed JSON "{bad" return 401 on all 4 Phase 38 routes
+        for route in [
+            "/api/studio/structural/member-design",
+            "/api/studio/structural/rebar-shape",
+            "/api/studio/mep/pipe-headloss",
+            "/api/studio/energy/envelope-transfer",
+        ] {
+            for payload in ["{}", "{bad"] {
+                let (st, _, _) = http_call(s.addr, Method::POST, route, None, Some(payload)).await;
+                assert_eq!(st, StatusCode::UNAUTHORIZED, "{route} must reject unauthenticated requests ({payload}) with 401");
+            }
+        }
+
+        // 2. #109 Standalone RC Beam & Tied Column Structural Code Designer (EC2 + ACI 318-19)
+        let beam_req = serde_json::json!({
+            "member_kind": "beam",
+            "design_code": "both",
+            "id": "B-101",
+            "b_mm": 300.0,
+            "h_mm": 600.0,
+            "span_mm": 6000.0,
+            "cover_mm": 35.0,
+            "f_ck_mpa": 30.0,
+            "f_yk_mpa": 500.0,
+            "main_bar_dia_mm": 20.0,
+            "main_bar_count": 4,
+            "stirrup_dia_mm": 10.0,
+            "stirrup_legs": 2,
+            "stirrup_spacing_mm": 150.0,
+            "m_ed_knm": 180.0,
+            "v_ed_kn": 120.0
+        })
+        .to_string();
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/member-design", Some(&s.viewer_tok), Some(&beam_req)).await;
+        assert_eq!(st, StatusCode::OK, "beam design failed: {}", String::from_utf8_lossy(&body));
+        let bj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(bj["member_kind"], "beam");
+        assert!(bj["ec2_beam"]["m_rd_knm"].as_f64().unwrap() > 180.0);
+        assert!(bj["aci_beam"]["phi_mn_knm"].as_f64().unwrap() > 180.0);
+        assert!(bj["column"].is_null());
+
+        let col_req = serde_json::json!({
+            "member_kind": "column",
+            "id": "C-101",
+            "b_mm": 400.0,
+            "h_mm": 400.0,
+            "height_mm": 3600.0,
+            "f_ck_mpa": 35.0,
+            "f_yk_mpa": 500.0,
+            "main_bar_dia_mm": 20.0,
+            "main_bar_count": 8
+        })
+        .to_string();
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/member-design", Some(&s.viewer_tok), Some(&col_req)).await;
+        assert_eq!(st, StatusCode::OK, "column design failed: {}", String::from_utf8_lossy(&body));
+        let cj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(cj["member_kind"], "column");
+        assert!(cj["column"]["ec2_n_rd_kn"].as_f64().unwrap() > 1000.0);
+        assert!(cj["column"]["aci_phi_pn_max_kn"].as_f64().unwrap() > 1000.0);
+        assert!(cj["ec2_beam"].is_null());
+
+        // 3. #110 BS 8666:2020 Parametric Rebar Shape & Cut-Length Calculator (all 7 shape codes)
+        for (shape_code, extra_args) in [
+            ("00", serde_json::json!({ "a_mm": 2400.0 })),
+            ("11", serde_json::json!({ "a_mm": 2400.0, "b_mm": 450.0 })),
+            ("21", serde_json::json!({ "a_mm": 400.0, "b_mm": 1200.0, "c_mm": 400.0 })),
+            ("51", serde_json::json!({ "a_mm": 250.0, "b_mm": 450.0 })),
+            ("63", serde_json::json!({ "a_mm": 250.0, "b_mm": 450.0 })),
+            ("custom_seismic_135", serde_json::json!({ "a_mm": 250.0, "b_mm": 450.0, "seismic_hook_ext_mm": 120.0 })),
+            ("99", serde_json::json!({ "a_mm": 0.0, "custom_length_mm": 1850.0 })),
+        ] {
+            let mut rebar_obj = serde_json::json!({
+                "member": "Beam B1",
+                "bar_mark": "01",
+                "steel_grade": "B500B",
+                "bar_dia_mm": 16.0,
+                "no_of_members": 4,
+                "no_in_each": 2,
+                "shape_code": shape_code,
+                "rounding": "ceil25",
+                "strict_bs8666": true
+            });
+            for (k, v) in extra_args.as_object().unwrap() {
+                rebar_obj[k] = v.clone();
+            }
+            let (st, _, body) =
+                http_call(s.addr, Method::POST, "/api/studio/structural/rebar-shape", Some(&s.viewer_tok), Some(&rebar_obj.to_string()))
+                    .await;
+            assert_eq!(st, StatusCode::OK, "rebar shape {shape_code} failed: {}", String::from_utf8_lossy(&body));
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(rj["row"]["total_no"], 8);
+            assert!((rj["mandrel"]["min_mandrel_diameter_mm"].as_f64().unwrap() - 64.0).abs() < 1e-6);
+            assert!(rj["row"]["cut_length_mm"].as_f64().unwrap() >= rj["row"]["raw_length_mm"].as_f64().unwrap());
+            assert!(rj["row"]["total_mass_kg"].as_f64().unwrap() > 0.0);
+        }
+
+        // 4. #111 Darcy-Weisbach / Swamee-Jain Hydraulic Pipe Headloss Calculator (turbulent, transitional, laminar, zero, negative)
+        let pipe_req = serde_json::json!({
+            "segments": [
+                { "id": "P-TURB", "flow_l_s": 12.0, "length_m": 40.0, "diameter_mm": 100.0, "roughness_mm": 0.045, "minor_loss_k": 1.5 },
+                { "id": "P-TRANS", "flow_l_s": 0.12, "length_m": 15.0, "diameter_mm": 50.0, "roughness_mm": 0.0015, "minor_loss_k": 0.0 },
+                { "id": "P-LAM", "flow_l_s": 0.05, "length_m": 10.0, "diameter_mm": 50.0, "roughness_mm": 0.0015, "minor_loss_k": 0.0 },
+                { "id": "P-ZERO", "flow_l_s": 0.0, "length_m": 10.0, "diameter_mm": 50.0, "roughness_mm": 0.0015, "minor_loss_k": 0.0 },
+                { "id": "P-NEG", "flow_l_s": -8.0, "length_m": 20.0, "diameter_mm": 100.0, "roughness_mm": 0.045, "minor_loss_k": 0.5 }
+            ]
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mep/pipe-headloss", Some(&s.viewer_tok), Some(&pipe_req)).await;
+        assert_eq!(st, StatusCode::OK, "pipe headloss failed: {}", String::from_utf8_lossy(&body));
+        let pj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(pj["segment_count"], 5);
+        assert_eq!(pj["segments"][0]["flow_regime"], "turbulent");
+        assert_eq!(pj["segments"][1]["flow_regime"], "transitional");
+        assert_eq!(pj["segments"][2]["flow_regime"], "laminar");
+        assert_eq!(pj["segments"][3]["headloss_m"], 0.0);
+        assert!(pj["segments"][4]["headloss_m"].as_f64().unwrap() < 0.0);
+        assert!(pj["total_headloss_m"].as_f64().unwrap() > pj["net_signed_headloss_m"].as_f64().unwrap());
+
+        // 5. #112 EN ISO 52016 Building Envelope Heat Transfer & NYCECC/ASHRAE Compliance Analyzer (pass, fail, zero-wall WWR)
+        let env_req = serde_json::json!({
+            "preset": "nycecc2020_zone4a",
+            "floor_area_m2": 200.0,
+            "volume_m3": 600.0,
+            "roof": { "area_m2": 200.0, "u_w_m2k": 0.15 },
+            "ground_floor": { "area_m2": 200.0, "u_w_m2k": 0.25 },
+            "net_walls": { "area_m2": 140.0, "u_w_m2k": 0.30 },
+            "glazing": { "area_m2": 40.0, "u_w_m2k": 1.50 },
+            "bridges": [{ "length_m": 60.0, "psi_w_mk": 0.08 }],
+            "ach_mech": 0.6,
+            "eta_hr": 0.75,
+            "ach_inf": 0.15,
+            "c_m_j_k": 33000000.0
+        })
+        .to_string();
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/energy/envelope-transfer", Some(&s.viewer_tok), Some(&env_req)).await;
+        assert_eq!(st, StatusCode::OK, "envelope transfer failed: {}", String::from_utf8_lossy(&body));
+        let ej: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        // H_tr = 200*0.15 + 200*0.25 + 140*0.30 + 40*1.50 + 60*0.08 = 30 + 50 + 42 + 60 + 4.8 = 186.8 W/K
+        assert!((ej["h_tr_w_k"].as_f64().unwrap() - 186.8).abs() < 1e-6);
+        // H_ve = 1200 * (600 * (0.6*(1-0.75) + 0.15) / 3600) = 1200 * (600 * 0.30 / 3600) = 60.0 W/K
+        assert!((ej["h_ve_w_k"].as_f64().unwrap() - 60.0).abs() < 1e-6);
+        assert_eq!(ej["compliance"]["all_pass"], true);
+
+        // Failing compliance + zero-wall WWR edge case
+        let env_fail_req = serde_json::json!({
+            "preset": "ashrae901_zone4a",
+            "floor_area_m2": 100.0,
+            "volume_m3": 300.0,
+            "roof": { "area_m2": 100.0, "u_w_m2k": 0.90 },
+            "ground_floor": { "area_m2": 100.0, "u_w_m2k": 0.80 },
+            "net_walls": { "area_m2": 0.0, "u_w_m2k": 0.90 },
+            "glazing": { "area_m2": 0.0, "u_w_m2k": 3.50 }
+        })
+        .to_string();
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/energy/envelope-transfer", Some(&s.viewer_tok), Some(&env_fail_req)).await;
+        assert_eq!(st, StatusCode::OK, "envelope fail-compliance check failed: {}", String::from_utf8_lossy(&body));
+        let efj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(efj["wwr_pct"], 0.0);
+        assert_eq!(efj["compliance"]["all_pass"], false);
+
+        // Authenticated HTTP 400 validation parity on all 4 REST routes
+        for (route, bad_body) in [
+            ("/api/studio/structural/member-design", serde_json::json!({ "member_kind": "column", "m_ed_knm": 100.0 })),
+            (
+                "/api/studio/structural/rebar-shape",
+                serde_json::json!({ "shape_code": "11", "bar_dia_mm": 16.0, "a_mm": 1000.0, "b_mm": 300.0, "r_override_mm": 0.0 }),
+            ),
+            (
+                "/api/studio/mep/pipe-headloss",
+                serde_json::json!({ "segments": [{ "id": "P1", "flow_l_s": 5.0, "length_m": 10.0, "diameter_mm": 50.0, "roughness_mm": 5.0 }] }),
+            ),
+            (
+                "/api/studio/energy/envelope-transfer",
+                serde_json::json!({ "floor_area_m2": 100.0, "volume_m3": 300.0, "roof": { "area_m2": 0.0, "u_w_m2k": 0.2 }, "ground_floor": { "area_m2": 0.0, "u_w_m2k": 0.2 }, "net_walls": { "area_m2": 0.0, "u_w_m2k": 0.3 }, "glazing": { "area_m2": 0.0, "u_w_m2k": 1.5 } }),
+            ),
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, route, Some(&s.viewer_tok), Some(&bad_body.to_string())).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{route} must return 400 on invalid input");
+        }
+
+        // 6. MCP tools/list exposes all 112 tools including Phase 38
+        let list_rpc = serde_json::json!({ "jsonrpc": "2.0", "id": 1400, "method": "tools/list", "params": {} }).to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
+        assert_eq!(st, StatusCode::OK);
+        let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let tools = lj["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 112);
+        for name in [
+            "revcraft_design_rc_member",
+            "revcraft_calculate_rebar_shape",
+            "revcraft_calculate_pipe_headloss",
+            "revcraft_analyze_envelope_transfer",
+        ] {
+            assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
+        }
+
+        // 7. MCP positive calls across all 4 Phase 38 tools with canonical structuredContent assertions
+        for (idx, (tool, args)) in [
+            (
+                "revcraft_design_rc_member",
+                serde_json::json!({ "member_kind": "beam", "design_code": "aci318", "b_mm": 300.0, "h_mm": 500.0, "span_mm": 5000.0 }),
+            ),
+            (
+                "revcraft_calculate_rebar_shape",
+                serde_json::json!({ "shape_code": "00", "bar_dia_mm": 12.0, "a_mm": 3000.0, "no_of_members": 2, "no_in_each": 5 }),
+            ),
+            (
+                "revcraft_calculate_pipe_headloss",
+                serde_json::json!({ "segments": [{ "id": "S1", "flow_l_s": 5.0, "length_m": 25.0, "diameter_mm": 80.0 }] }),
+            ),
+            (
+                "revcraft_analyze_envelope_transfer",
+                serde_json::json!({
+                    "preset": "ashrae901_zone4a",
+                    "floor_area_m2": 100.0,
+                    "volume_m3": 300.0,
+                    "roof": { "area_m2": 100.0, "u_w_m2k": 0.16 },
+                    "ground_floor": { "area_m2": 100.0, "u_w_m2k": 0.28 },
+                    "net_walls": { "area_m2": 80.0, "u_w_m2k": 0.32 },
+                    "glazing": { "area_m2": 20.0, "u_w_m2k": 1.80 }
+                }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1410 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_ne!(j["result"]["isError"], true, "MCP {tool} failed: {j}");
+            let sc = &j["result"]["structuredContent"];
+            match tool {
+                "revcraft_design_rc_member" => {
+                    assert_eq!(sc["member_kind"], "beam");
+                    assert!(sc["aci_beam"]["phi_mn_knm"].as_f64().unwrap() > 0.0);
+                    assert!(sc["ec2_beam"].is_null());
+                }
+                "revcraft_calculate_rebar_shape" => {
+                    assert_eq!(sc["row"]["shape_code"], "00");
+                    assert_eq!(sc["row"]["total_no"], 10);
+                    assert!((sc["row"]["cut_length_mm"].as_f64().unwrap() - 3000.0).abs() < 1e-6);
+                }
+                "revcraft_calculate_pipe_headloss" => {
+                    assert_eq!(sc["segment_count"], 1);
+                    assert!(sc["total_headloss_m"].as_f64().unwrap() > 0.0);
+                }
+                "revcraft_analyze_envelope_transfer" => {
+                    assert_eq!(sc["compliance"]["all_pass"], true);
+                    assert!(sc["h_tot_w_k"].as_f64().unwrap() > 0.0);
+                }
+                _ => unreachable!(),
+            }
+        }
+
+        // 8. Negative & boundary MCP tests (invalid enum/ranges, caps, dup IDs, narrow beam, column loads, top-level & nested UNKNOWN_FIELD)
+        let too_many_pipes: Vec<serde_json::Value> =
+            (0..65).map(|i| serde_json::json!({ "id": format!("P{i}"), "flow_l_s": 1.0, "length_m": 10.0, "diameter_mm": 50.0 })).collect();
+        let too_many_bridges: Vec<serde_json::Value> = (0..129).map(|_| serde_json::json!({ "length_m": 5.0, "psi_w_mk": 0.05 })).collect();
+        for (idx, (tool, args, expected_code)) in [
+            ("revcraft_design_rc_member", serde_json::json!({ "member_kind": "slab" }), "INVALID_PARAM_VALUE"),
+            ("revcraft_design_rc_member", serde_json::json!({ "member_kind": "beam", "cover_mm": 500.0, "h_mm": 400.0 }), "OUT_OF_RANGE"),
+            ("revcraft_design_rc_member", serde_json::json!({ "member_kind": "beam", "cover_mm": 140.0, "h_mm": 180.0 }), "INVALID_PARAM_VALUE"),
+            ("revcraft_design_rc_member", serde_json::json!({ "member_kind": "beam", "b_mm": 100.0, "cover_mm": 50.0 }), "INVALID_PARAM_VALUE"),
+            ("revcraft_design_rc_member", serde_json::json!({ "member_kind": "column", "design_code": "aci318" }), "INVALID_PARAM_VALUE"),
+            ("revcraft_design_rc_member", serde_json::json!({ "member_kind": "column", "m_ed_knm": 100.0 }), "INVALID_PARAM_VALUE"),
+            ("revcraft_design_rc_member", serde_json::json!({ "member_kind": "beam", "extra": 1 }), "UNKNOWN_FIELD"),
+            ("revcraft_calculate_rebar_shape", serde_json::json!({ "shape_code": "77", "bar_dia_mm": 16.0, "a_mm": 1000.0 }), "INVALID_PARAM_VALUE"),
+            ("revcraft_calculate_rebar_shape", serde_json::json!({ "shape_code": "11", "bar_dia_mm": 16.0, "a_mm": 1000.0 }), "INVALID_PARAM_VALUE"),
+            ("revcraft_calculate_rebar_shape", serde_json::json!({ "shape_code": "11", "bar_dia_mm": 16.0, "a_mm": 1000.0, "b_mm": 300.0, "r_override_mm": 0.0 }), "OUT_OF_RANGE"),
+            ("revcraft_calculate_rebar_shape", serde_json::json!({ "shape_code": "00", "bar_dia_mm": 16.0, "a_mm": 1000.0, "extra": 1 }), "UNKNOWN_FIELD"),
+            ("revcraft_calculate_pipe_headloss", serde_json::json!({ "segments": [] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_calculate_pipe_headloss", serde_json::json!({ "segments": too_many_pipes }), "OUT_OF_RANGE"),
+            ("revcraft_calculate_pipe_headloss", serde_json::json!({ "segments": [{ "id": "P1", "flow_l_s": 5.0, "length_m": 10.0, "diameter_mm": 0.0 }] }), "OUT_OF_RANGE"),
+            ("revcraft_calculate_pipe_headloss", serde_json::json!({ "segments": [{ "id": "P1", "flow_l_s": 5.0, "length_m": 10.0, "diameter_mm": 50.0, "roughness_mm": 5.0 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_calculate_pipe_headloss", serde_json::json!({ "segments": [{ "id": "P1", "flow_l_s": 5.0, "length_m": 10.0, "diameter_mm": 50.0 }, { "id": "P1", "flow_l_s": 3.0, "length_m": 5.0, "diameter_mm": 50.0 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_calculate_pipe_headloss", serde_json::json!({ "segments": [{ "id": "P1", "flow_l_s": 5.0, "length_m": 10.0, "diameter_mm": 50.0 }], "extra": 1 }), "UNKNOWN_FIELD"),
+            ("revcraft_calculate_pipe_headloss", serde_json::json!({ "segments": [{ "id": "P1", "flow_l_s": 5.0, "length_m": 10.0, "diameter_mm": 50.0, "nested_extra": 1 }] }), "UNKNOWN_FIELD"),
+            ("revcraft_analyze_envelope_transfer", serde_json::json!({ "preset": "invalid_code", "floor_area_m2": 100.0, "volume_m3": 300.0, "roof": { "area_m2": 100.0, "u_w_m2k": 0.15 }, "ground_floor": { "area_m2": 100.0, "u_w_m2k": 0.25 }, "net_walls": { "area_m2": 80.0, "u_w_m2k": 0.30 }, "glazing": { "area_m2": 20.0, "u_w_m2k": 1.50 } }), "INVALID_PARAM_VALUE"),
+            ("revcraft_analyze_envelope_transfer", serde_json::json!({ "preset": "nycecc2020_zone4a", "floor_area_m2": 100.0, "volume_m3": 300.0, "roof": { "area_m2": 100.0, "u_w_m2k": 0.15 }, "ground_floor": { "area_m2": 100.0, "u_w_m2k": 0.25 }, "net_walls": { "area_m2": 80.0, "u_w_m2k": 0.30 }, "glazing": { "area_m2": 20.0, "u_w_m2k": 1.50 }, "bridges": too_many_bridges }), "OUT_OF_RANGE"),
+            ("revcraft_analyze_envelope_transfer", serde_json::json!({ "preset": "nycecc2020_zone4a", "floor_area_m2": 100.0, "volume_m3": 300.0, "roof": { "area_m2": 100.0, "u_w_m2k": 0.15 }, "ground_floor": { "area_m2": 100.0, "u_w_m2k": 0.25 }, "net_walls": { "area_m2": 80.0, "u_w_m2k": 0.30 }, "glazing": { "area_m2": 20.0, "u_w_m2k": 1.50 }, "extra": true }), "UNKNOWN_FIELD"),
+            ("revcraft_analyze_envelope_transfer", serde_json::json!({ "preset": "nycecc2020_zone4a", "floor_area_m2": 100.0, "volume_m3": 300.0, "roof": { "area_m2": 100.0, "u_w_m2k": 0.15, "nested_extra": true }, "ground_floor": { "area_m2": 100.0, "u_w_m2k": 0.25 }, "net_walls": { "area_m2": 80.0, "u_w_m2k": 0.30 }, "glazing": { "area_m2": 20.0, "u_w_m2k": 1.50 } }), "UNKNOWN_FIELD"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1450 + idx,
                 "method": "tools/call",
                 "params": { "name": tool, "arguments": args }
             })

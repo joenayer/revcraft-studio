@@ -5,7 +5,7 @@
 //! - `revcraft-studio-mcp serve-stdio [--data-dir <dir>] [--open-file <path.ifc|.rvt>] [--actor <name>] [--read-only]`
 //!   Runs an MCP `2025-03-26` JSON-RPC 2.0 server over stdin/stdout (logs strictly to stderr).
 //! - `revcraft-studio-mcp cli tools`
-//!   Lists all 108 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
+//!   Lists all 112 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
 //! - `revcraft-studio-mcp cli call <tool_name> [--json <args>] [--data-dir <dir>] [--open-file <path>] [--actor <name>] [--read-only]`
 //!   Executes a single BIM MCP tool directly from the shell and prints structured JSON to stdout.
 
@@ -467,11 +467,15 @@ mod tests {
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 108);
+        assert_eq!(tools.len(), 112);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_solve_family_formulas"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_extract_saf_model"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_analyze_polygon_2d"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_transform_map_coordinates"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_design_rc_member"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_calculate_rebar_shape"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_calculate_pipe_headloss"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_analyze_envelope_transfer"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_generate_rebar_cage"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_check_obb_clash"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_size_mep_segment"));

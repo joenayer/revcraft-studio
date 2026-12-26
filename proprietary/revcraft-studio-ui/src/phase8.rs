@@ -2573,6 +2573,166 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_design_rc_member",
+            description: "Run standalone Eurocode 2 (EN 1992-1-1:2004) and/or ACI 318-19 structural code design checks on a custom rectangular RC beam or short tied column (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["member_kind"],
+                "properties": {
+                    "member_kind": { "type": "string", "enum": ["beam", "column"] },
+                    "design_code": { "type": "string", "enum": ["eurocode2", "aci318", "both"], "default": "both" },
+                    "id": { "type": "string", "minLength": 1, "maxLength": 64, "default": "M-1" },
+                    "b_mm": { "type": "number", "minimum": 100.0, "maximum": 5000.0, "default": 300.0 },
+                    "h_mm": { "type": "number", "minimum": 150.0, "maximum": 5000.0, "default": 500.0 },
+                    "span_mm": { "type": "number", "minimum": 500.0, "maximum": 40000.0, "default": 6000.0 },
+                    "height_mm": { "type": "number", "minimum": 500.0, "maximum": 30000.0, "default": 3600.0 },
+                    "cover_mm": { "type": "number", "minimum": 15.0, "maximum": 150.0, "default": 35.0 },
+                    "f_ck_mpa": { "type": "number", "minimum": 12.0, "maximum": 100.0, "default": 30.0 },
+                    "f_yk_mpa": { "type": "number", "minimum": 250.0, "maximum": 700.0, "default": 500.0 },
+                    "main_bar_dia_mm": { "type": "number", "minimum": 6.0, "maximum": 50.0, "default": 20.0 },
+                    "main_bar_count": { "type": "integer", "minimum": 1, "maximum": 64, "default": 4 },
+                    "stirrup_dia_mm": { "type": "number", "minimum": 6.0, "maximum": 25.0, "default": 10.0 },
+                    "stirrup_legs": { "type": "integer", "minimum": 1, "maximum": 8, "default": 2 },
+                    "stirrup_spacing_mm": { "type": "number", "minimum": 50.0, "maximum": 600.0, "default": 150.0 },
+                    "m_ed_knm": { "type": "number", "minimum": 0.0, "maximum": 50000.0 },
+                    "v_ed_kn": { "type": "number", "minimum": 0.0, "maximum": 50000.0 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_calculate_rebar_shape",
+            description: "Calculate BS 8666:2020 minimum mandrel diameter, scheduling radius, rounded cut length, and total steel mass for a parametric reinforcement shape code ('00': a_mm; '11'/'51'/'63'/'custom_seismic_135': a_mm+b_mm; '21': a_mm+b_mm+c_mm; '99': custom_length_mm or a_mm) (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["bar_dia_mm", "shape_code", "a_mm"],
+                "properties": {
+                    "member": { "type": "string", "minLength": 1, "maxLength": 64, "default": "Member-1" },
+                    "bar_mark": { "type": "string", "minLength": 1, "maxLength": 32, "default": "01" },
+                    "steel_grade": { "type": "string", "enum": ["B500A", "B500B", "B500C"], "default": "B500B" },
+                    "bar_dia_mm": { "type": "number", "minimum": 6.0, "maximum": 50.0 },
+                    "no_of_members": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 1 },
+                    "no_in_each": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 1 },
+                    "shape_code": { "type": "string", "enum": ["00", "11", "21", "51", "63", "99", "custom_seismic_135"] },
+                    "a_mm": { "type": "number", "minimum": 0.0, "maximum": 20000.0 },
+                    "b_mm": { "type": "number", "minimum": 0.0, "maximum": 20000.0 },
+                    "c_mm": { "type": "number", "minimum": 0.0, "maximum": 20000.0 },
+                    "d_mm": { "type": "number", "minimum": 0.0, "maximum": 20000.0 },
+                    "e_mm": { "type": "number", "minimum": 0.0, "maximum": 20000.0 },
+                    "r_override_mm": { "type": "number", "minimum": 1.0, "maximum": 20000.0 },
+                    "custom_length_mm": { "type": "number", "minimum": 0.0, "maximum": 20000.0 },
+                    "seismic_hook_ext_mm": { "type": "number", "minimum": 0.0, "maximum": 20000.0 },
+                    "rounding": { "type": "string", "enum": ["ceil25", "nearest25"], "default": "ceil25" },
+                    "strict_bs8666": { "type": "boolean", "default": true }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_calculate_pipe_headloss",
+            description: "Compute Darcy-Weisbach / Swamee-Jain / Hagen-Poiseuille hydraulic headloss, Reynolds number, flow regime, velocity, friction factor, and dh/dQ derivative across 1..=64 pipe segments (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["segments"],
+                "properties": {
+                    "segments": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "flow_l_s", "length_m", "diameter_mm"],
+                            "properties": {
+                                "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "flow_l_s": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 },
+                                "length_m": { "type": "number", "minimum": 0.01, "maximum": 50000.0 },
+                                "diameter_mm": { "type": "number", "minimum": 5.0, "maximum": 5000.0 },
+                                "roughness_mm": { "type": "number", "minimum": 0.0, "maximum": 50.0, "default": 0.045 },
+                                "minor_loss_k": { "type": "number", "minimum": 0.0, "maximum": 1000.0, "default": 0.0 }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_analyze_envelope_transfer",
+            description: "Compute EN ISO 52016-1 / ISO 13790 building envelope transmission (H_tr), ventilation (H_ve), thermal time constant, WWR, and NYCECC 2020 / ASHRAE 90.1 Zone 4A compliance (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["floor_area_m2", "volume_m3", "roof", "ground_floor", "net_walls", "glazing"],
+                "properties": {
+                    "preset": { "type": "string", "enum": ["nycecc2020_zone4a", "ashrae901_zone4a"], "default": "nycecc2020_zone4a" },
+                    "floor_area_m2": { "type": "number", "minimum": 1.0, "maximum": 1000000.0 },
+                    "volume_m3": { "type": "number", "minimum": 1.0, "maximum": 10000000.0 },
+                    "roof": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["area_m2", "u_w_m2k"],
+                        "properties": {
+                            "area_m2": { "type": "number", "minimum": 0.0, "maximum": 1000000.0 },
+                            "u_w_m2k": { "type": "number", "minimum": 0.01, "maximum": 15.0 }
+                        }
+                    },
+                    "ground_floor": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["area_m2", "u_w_m2k"],
+                        "properties": {
+                            "area_m2": { "type": "number", "minimum": 0.0, "maximum": 1000000.0 },
+                            "u_w_m2k": { "type": "number", "minimum": 0.01, "maximum": 15.0 }
+                        }
+                    },
+                    "net_walls": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["area_m2", "u_w_m2k"],
+                        "properties": {
+                            "area_m2": { "type": "number", "minimum": 0.0, "maximum": 1000000.0 },
+                            "u_w_m2k": { "type": "number", "minimum": 0.01, "maximum": 15.0 }
+                        }
+                    },
+                    "glazing": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["area_m2", "u_w_m2k"],
+                        "properties": {
+                            "area_m2": { "type": "number", "minimum": 0.0, "maximum": 1000000.0 },
+                            "u_w_m2k": { "type": "number", "minimum": 0.01, "maximum": 15.0 }
+                        }
+                    },
+                    "bridges": {
+                        "type": "array",
+                        "maxItems": 128,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["length_m", "psi_w_mk"],
+                            "properties": {
+                                "length_m": { "type": "number", "minimum": 0.0, "maximum": 100000.0 },
+                                "psi_w_mk": { "type": "number", "minimum": 0.0, "maximum": 10.0 }
+                            }
+                        }
+                    },
+                    "ach_mech": { "type": "number", "minimum": 0.0, "maximum": 50.0, "default": 0.5 },
+                    "eta_hr": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.70 },
+                    "ach_inf": { "type": "number", "minimum": 0.0, "maximum": 20.0, "default": 0.15 },
+                    "c_m_j_k": { "type": "number", "minimum": 1000.0, "maximum": 10000000000000.0 }
+                }
+            }),
+        },
     ]
 }
 
@@ -7590,6 +7750,214 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 )
             })?;
             Ok((structured, format!("Transformed {cnt} coordinates ({dir}, {crs})."), None))
+        })
+        .await,
+
+        "revcraft_design_rc_member" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "member_kind",
+                    "design_code",
+                    "id",
+                    "b_mm",
+                    "h_mm",
+                    "span_mm",
+                    "height_mm",
+                    "cover_mm",
+                    "f_ck_mpa",
+                    "f_yk_mpa",
+                    "main_bar_dia_mm",
+                    "main_bar_count",
+                    "stirrup_dia_mm",
+                    "stirrup_legs",
+                    "stirrup_spacing_mm",
+                    "m_ed_knm",
+                    "v_ed_kn",
+                ],
+            )?;
+            let req: crate::phase38::DesignRcMemberRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid RC member design arguments: {e}"),
+                    suggestion: "Pass member_kind ('beam'|'column') and valid section/rebar dimensions.".to_string(),
+                })?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase38::design_studio_rc_member_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "RC member design task panicked".to_string(),
+                    )
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let id = resp.id.clone();
+            let kind = resp.member_kind.clone();
+            let pass = resp.overall_pass;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize RC member design response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Designed RC {kind} '{id}' (overall_pass={pass})."), None))
+        })
+        .await,
+
+        "revcraft_calculate_rebar_shape" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "member",
+                    "bar_mark",
+                    "steel_grade",
+                    "bar_dia_mm",
+                    "no_of_members",
+                    "no_in_each",
+                    "shape_code",
+                    "a_mm",
+                    "b_mm",
+                    "c_mm",
+                    "d_mm",
+                    "e_mm",
+                    "r_override_mm",
+                    "custom_length_mm",
+                    "seismic_hook_ext_mm",
+                    "rounding",
+                    "strict_bs8666",
+                ],
+            )?;
+            let req: crate::phase38::CalculateRebarShapeRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid rebar shape arguments: {e}"),
+                    suggestion: "Pass bar_dia_mm, shape_code, a_mm, and required shape leg dimensions.".to_string(),
+                })?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase38::calculate_studio_rebar_shape_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "rebar shape calculation task panicked".to_string(),
+                    )
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let shape_code = resp.row.shape_code.clone();
+            let cut_mm = resp.row.cut_length_mm;
+            let mass_kg = resp.row.total_mass_kg;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize rebar shape response: {e}"),
+                )
+            })?;
+            Ok((
+                structured,
+                format!("Calculated BS 8666 shape {shape_code}: cut_length={cut_mm:.0} mm, total_mass={mass_kg:.2} kg."),
+                None,
+            ))
+        })
+        .await,
+
+        "revcraft_calculate_pipe_headloss" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["segments"])?;
+            let req: crate::phase38::PipeHeadlossRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| {
+                    let msg = e.to_string();
+                    let code = if msg.contains("unknown field") { "UNKNOWN_FIELD" } else { "INVALID_PARAMS" };
+                    McpToolError {
+                        code,
+                        tool: tool_name.to_string(),
+                        field: Some("segments".to_string()),
+                        message: format!("invalid pipe headloss arguments: {msg}"),
+                        suggestion: "Pass segments array (1..=64) with id, flow_l_s, length_m, and diameter_mm.".to_string(),
+                    }
+                })?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase38::calculate_studio_pipe_headloss_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "pipe headloss calculation task panicked".to_string(),
+                    )
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let segs = resp.segment_count;
+            let hl = resp.total_headloss_m;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize pipe headloss response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Computed hydraulic headloss across {segs} pipe segment(s): total={hl:.4} m."), None))
+        })
+        .await,
+
+        "revcraft_analyze_envelope_transfer" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "preset",
+                    "floor_area_m2",
+                    "volume_m3",
+                    "roof",
+                    "ground_floor",
+                    "net_walls",
+                    "glazing",
+                    "bridges",
+                    "ach_mech",
+                    "eta_hr",
+                    "ach_inf",
+                    "c_m_j_k",
+                ],
+            )?;
+            let req: crate::phase38::EnvelopeTransferRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| {
+                    let msg = e.to_string();
+                    let code = if msg.contains("unknown field") { "UNKNOWN_FIELD" } else { "INVALID_PARAMS" };
+                    McpToolError {
+                        code,
+                        tool: tool_name.to_string(),
+                        field: None,
+                        message: format!("invalid envelope transfer arguments: {msg}"),
+                        suggestion: "Pass floor_area_m2, volume_m3, roof, ground_floor, net_walls, glazing, and optional bridges/ACH."
+                            .to_string(),
+                    }
+                })?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase38::analyze_studio_envelope_transfer_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "envelope transfer analysis task panicked".to_string(),
+                    )
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let h_tot = resp.h_tot_w_k;
+            let pass = resp.compliance.all_pass;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize envelope transfer response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Analyzed envelope heat transfer: H_tot={h_tot:.2} W/K, compliance_pass={pass}."), None))
         })
         .await,
 
