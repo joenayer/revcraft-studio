@@ -2123,6 +2123,147 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_analyze_iso6946_thermal",
+            description: "Compute ISO 6946 compound wall/roof/floor assembly thermal resistance (R_si, R_se, R-total SI/IP, U-value) and NYCECC 2020 / ASHRAE 90.1 Zone 4A compliance with optional Markdown report (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: {
+                let layer_item = json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "thickness_m"],
+                    "properties": {
+                        "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                        "thickness_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 2.0 },
+                        "conductivity_w_mk": { "type": "number", "exclusiveMinimum": 0.005, "maximum": 500.0 },
+                        "r_value_m2kw": { "type": "number", "minimum": 0.0, "maximum": 50.0 }
+                    }
+                });
+                json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["assembly_name", "layers"],
+                    "properties": {
+                        "assembly_name": { "type": "string", "minLength": 1, "maxLength": 256 },
+                        "element_type": { "type": "string", "enum": ["wall", "roof", "floor"], "default": "wall" },
+                        "heat_flow": { "type": "string", "enum": ["horizontal", "upward", "downward"], "default": "horizontal" },
+                        "layers": { "type": "array", "minItems": 1, "maxItems": 64, "items": layer_item },
+                        "include_markdown": { "type": "boolean", "default": false }
+                    }
+                })
+            },
+        },
+        McpToolSpec {
+            name: "revcraft_generate_hlr_section",
+            description: "Generate ISO 128 orthographic Hidden-Line Removal (HLR) 2D elevation or section SVG 1.1 and Vector PDF 1.7 sheets from the live Studio BIM model (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "preset": { "type": "string", "enum": ["north", "south", "east", "west", "section-aa"], "default": "section-aa" },
+                    "sheet_size": { "type": "string", "enum": ["ansi-d", "arch-d", "a1", "a3"], "default": "arch-d" },
+                    "show_hidden": { "type": "boolean", "default": true },
+                    "include_svg": { "type": "boolean", "default": true },
+                    "include_pdf_base64": { "type": "boolean", "default": false }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_generate_ifc43_alignment",
+            description: "Evaluate ISO 16739-1:2024 (IFC4X3_ADD2) horizontal/vertical infrastructure alignments with Gauss-Legendre Fresnel clothoids, parabolic profiles, linear placements, and optional IFC4X3 STEP export (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: {
+                let hseg = json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind", "length_m"],
+                    "properties": {
+                        "kind": { "type": "string", "enum": ["line", "circular_arc", "clothoid"] },
+                        "length_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 100000.0 },
+                        "start_radius_m": { "type": "number", "minimum": -100000000.0, "maximum": 100000000.0 },
+                        "end_radius_m": { "type": "number", "minimum": -100000000.0, "maximum": 100000000.0 }
+                    }
+                });
+                let vseg = json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind", "horizontal_length_m", "start_height_m", "start_gradient"],
+                    "properties": {
+                        "kind": { "type": "string", "enum": ["constant_gradient", "parabolic_arc"] },
+                        "horizontal_length_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 100000.0 },
+                        "start_height_m": { "type": "number", "minimum": -100000.0, "maximum": 100000.0 },
+                        "start_gradient": { "type": "number", "minimum": -1.0, "maximum": 1.0 },
+                        "end_gradient": { "type": "number", "minimum": -1.0, "maximum": 1.0 }
+                    }
+                });
+                let lp = json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "station_m"],
+                    "properties": {
+                        "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                        "station_m": { "type": "number", "minimum": -10000000.0, "maximum": 10000000.0 },
+                        "offset_lateral_m": { "type": "number", "minimum": -1000.0, "maximum": 1000.0 },
+                        "offset_vertical_m": { "type": "number", "minimum": -1000.0, "maximum": 1000.0 }
+                    }
+                });
+                json!({
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "horizontal_segments"],
+                    "properties": {
+                        "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+                        "crs_epsg": { "type": "string", "minLength": 1, "maxLength": 64, "default": "EPSG:32618" },
+                        "eastings": { "type": "number", "minimum": -1000000000.0, "maximum": 1000000000.0 },
+                        "northings": { "type": "number", "minimum": -1000000000.0, "maximum": 1000000000.0 },
+                        "orthogonal_height": { "type": "number", "minimum": -100000.0, "maximum": 100000.0 },
+                        "start_station_m": { "type": "number", "minimum": -10000000.0, "maximum": 10000000.0 },
+                        "start_azimuth_rad": { "type": "number", "minimum": -100.0, "maximum": 100.0 },
+                        "sample_interval_m": { "type": "number", "exclusiveMinimum": 0.1, "maximum": 10000.0 },
+                        "horizontal_segments": { "type": "array", "minItems": 1, "maxItems": 256, "items": hseg },
+                        "vertical_segments": { "type": "array", "maxItems": 256, "items": vseg },
+                        "linear_placements": { "type": "array", "maxItems": 512, "items": lp },
+                        "include_ifc43_step": { "type": "boolean", "default": false },
+                        "include_markdown": { "type": "boolean", "default": false }
+                    }
+                })
+            },
+        },
+        McpToolSpec {
+            name: "revcraft_analyze_parametric_solids",
+            description: "Build and verify watertight parametric B-Rep solids for AISC W-shape steel members (with SectionProperties), sloped glazing curtain systems, or IBC 2024 multi-story stairs with railings (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["w_shape", "sloped_glazing", "multi_story_stair"] },
+                    "preset": { "type": "string", "enum": ["W14X90", "W18X50"] },
+                    "length_m": { "type": "number", "exclusiveMinimum": 0.05, "maximum": 100.0 },
+                    "depth_d_m": { "type": "number", "exclusiveMinimum": 0.05, "maximum": 3.0 },
+                    "flange_width_bf_m": { "type": "number", "exclusiveMinimum": 0.05, "maximum": 2.0 },
+                    "flange_thickness_tf_m": { "type": "number", "exclusiveMinimum": 0.002, "maximum": 0.2 },
+                    "web_thickness_tw_m": { "type": "number", "exclusiveMinimum": 0.002, "maximum": 0.2 },
+                    "span_u_m": { "type": "number", "exclusiveMinimum": 0.3, "maximum": 100.0 },
+                    "slant_v_m": { "type": "number", "exclusiveMinimum": 0.3, "maximum": 100.0 },
+                    "slope_deg": { "type": "number", "minimum": 0.0, "maximum": 85.0 },
+                    "max_spacing_u_m": { "type": "number", "exclusiveMinimum": 0.2, "maximum": 10.0 },
+                    "max_spacing_v_m": { "type": "number", "exclusiveMinimum": 0.2, "maximum": 10.0 },
+                    "topology": { "type": "string", "enum": ["straight", "l_shape", "u_shape"] },
+                    "width_m": { "type": "number", "exclusiveMinimum": 0.6, "maximum": 6.0 },
+                    "story_heights_m": { "type": "array", "minItems": 1, "maxItems": 40, "items": { "type": "number", "exclusiveMinimum": 1.0, "maximum": 12.0 } },
+                    "max_riser_m": { "type": "number", "exclusiveMinimum": 0.10, "maximum": 0.25 },
+                    "tread_depth_m": { "type": "number", "exclusiveMinimum": 0.20, "maximum": 0.50 },
+                    "include_railings": { "type": "boolean", "default": true }
+                }
+            }),
+        },
     ]
 }
 
@@ -6540,6 +6681,173 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 )
             })?;
             Ok((structured, format!("SAF v2.1.0 8-sheet XLSX export complete: {nodes} nodes, {bytes} bytes."), None))
+        })
+        .await,
+
+        "revcraft_analyze_iso6946_thermal" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["assembly_name", "element_type", "heat_flow", "layers", "include_markdown"],
+            )?;
+            let req: crate::phase34::Iso6946ThermalRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid ISO 6946 thermal arguments: {e}"),
+                    suggestion: "Pass assembly_name, layers[{name, thickness_m, conductivity_w_mk|r_value_m2kw}], and optional element_type/heat_flow.".to_string(),
+                })?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase34::analyze_studio_iso6946_thermal_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "ISO 6946 thermal task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let u = resp.report.u_value_w_m2k;
+            let ok = resp.nycecc_compliant;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize ISO 6946 report: {e}"),
+                )
+            })?;
+            Ok((structured, format!("ISO 6946 thermal analysis complete: U={u:.3} W/(m2*K), NYCECC compliant={ok}."), None))
+        })
+        .await,
+
+        "revcraft_generate_hlr_section" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["preset", "sheet_size", "show_hidden", "include_svg", "include_pdf_base64"],
+            )?;
+            let req: crate::phase34::HlrSectionRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid HLR section arguments: {e}"),
+                    suggestion: "Pass optional preset (north|south|east|west|section-aa), sheet_size (ansi-d|arch-d|a1|a3), show_hidden, include_svg, include_pdf_base64.".to_string(),
+                })?;
+            let st_owned = state.clone();
+            let resp = tokio::task::spawn_blocking(move || crate::phase34::generate_studio_hlr_section_inner(&st_owned, req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "HLR section task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let preset = resp.preset.clone();
+            let pdf_len = resp.pdf_byte_len;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize HLR section report: {e}"),
+                )
+            })?;
+            Ok((structured, format!("ISO 128 HLR {preset} generated ({pdf_len} B PDF)."), None))
+        })
+        .await,
+
+        "revcraft_generate_ifc43_alignment" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "name",
+                    "crs_epsg",
+                    "eastings",
+                    "northings",
+                    "orthogonal_height",
+                    "start_station_m",
+                    "start_azimuth_rad",
+                    "sample_interval_m",
+                    "horizontal_segments",
+                    "vertical_segments",
+                    "linear_placements",
+                    "include_ifc43_step",
+                    "include_markdown",
+                ],
+            )?;
+            let req: crate::phase34::Ifc43AlignmentRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid IFC4X3 alignment arguments: {e}"),
+                    suggestion: "Pass name and horizontal_segments[{kind, length_m, ...}] with optional vertical_segments, linear_placements, include_ifc43_step.".to_string(),
+                })?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase34::generate_studio_ifc43_alignment_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "IFC4X3 alignment task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let len = resp.total_length_m;
+            let n_st = resp.stations.len();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize IFC4X3 alignment report: {e}"),
+                )
+            })?;
+            Ok((structured, format!("IFC4X3 alignment complete: {len:.2} m, {n_st} sampled stations."), None))
+        })
+        .await,
+
+        "revcraft_analyze_parametric_solids" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "kind",
+                    "preset",
+                    "length_m",
+                    "depth_d_m",
+                    "flange_width_bf_m",
+                    "flange_thickness_tf_m",
+                    "web_thickness_tw_m",
+                    "span_u_m",
+                    "slant_v_m",
+                    "slope_deg",
+                    "max_spacing_u_m",
+                    "max_spacing_v_m",
+                    "topology",
+                    "width_m",
+                    "story_heights_m",
+                    "max_riser_m",
+                    "tread_depth_m",
+                    "include_railings",
+                ],
+            )?;
+            let req: crate::phase34::ParametricSolidsRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid parametric solids arguments: {e}"),
+                    suggestion: "Pass kind ('w_shape'|'sloped_glazing'|'multi_story_stair') and its geometry parameters.".to_string(),
+                })?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase34::analyze_studio_parametric_solids_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "parametric solids task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let kind = resp.kind.clone();
+            let tris = resp.triangle_count;
+            let wt = resp.watertight;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize parametric solids report: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Parametric solid ({kind}) complete: {tris} triangles, watertight={wt}."), None))
         })
         .await,
 

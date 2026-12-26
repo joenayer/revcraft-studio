@@ -63,6 +63,7 @@ mod phase30;
 mod phase31;
 mod phase32;
 mod phase33;
+mod phase34;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -1224,6 +1225,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/acoustics/rt60", post(phase33::post_studio_room_acoustics))
         .route("/api/studio/structural/bbs", post(phase33::post_studio_rebar_bbs))
         .route("/api/studio/structural/saf-export", post(phase33::post_studio_saf_export))
+        .route("/api/studio/thermal/iso6946", post(phase34::post_studio_iso6946_thermal))
+        .route("/api/studio/views/hlr-section", post(phase34::post_studio_hlr_section))
+        .route("/api/studio/infra/ifc43-alignment", post(phase34::post_studio_ifc43_alignment))
+        .route("/api/studio/geometry/parametric-solids", post(phase34::post_studio_parametric_solids))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -7007,7 +7012,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 92);
+        assert_eq!(tools.len(), 96);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13219,7 +13224,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 92);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 96);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14489,7 +14494,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 92, "expected 92 MCP tools after Phase 33");
+        assert_eq!(tools_arr.len(), 96, "expected 96 MCP tools after Phase 34");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14830,7 +14835,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 92);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 96);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15270,7 +15275,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 92);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 96);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -15874,6 +15879,500 @@ mod tests {
             let (st, _, body) =
                 http_call(s.addr, Method::POST, "/api/studio/structural/saf-export", Some(&s.viewer_tok), Some(payload)).await;
             assert_eq!(st, expected, "SAF payload {payload} got {st}: {}", String::from_utf8_lossy(&body));
+        }
+    }
+
+    #[tokio::test]
+    async fn phase34_thermal_hlr_alignment_solids_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 1. ISO 6946 Compound Assembly Thermal U-Value & NYCECC 2020 Compliance
+        let th_body = serde_json::json!({
+            "assembly_name": "NYCECC Wall | Type A\nExterior",
+            "element_type": "wall",
+            "heat_flow": "horizontal",
+            "layers": [
+                { "name": "Brick Veneer", "thickness_m": 0.100, "conductivity_w_mk": 0.77 },
+                { "name": "Mineral Wool CI", "thickness_m": 0.120, "conductivity_w_mk": 0.036 },
+                { "name": "CMU Backup", "thickness_m": 0.200, "conductivity_w_mk": 1.11 },
+                { "name": "Gypsum Board", "thickness_m": 0.016, "conductivity_w_mk": 0.16 }
+            ],
+            "include_markdown": true
+        })
+        .to_string();
+        let (st_th, _, b_th) = http_call(s.addr, Method::POST, "/api/studio/thermal/iso6946", Some(&s.viewer_tok), Some(&th_body)).await;
+        assert_eq!(st_th, StatusCode::OK, "ISO 6946 failed: {}", String::from_utf8_lossy(&b_th));
+        let th_j: serde_json::Value = serde_json::from_slice(&b_th).unwrap();
+        let u_val = th_j["report"]["u_value_w_m2k"].as_f64().unwrap();
+        let r_tot = th_j["report"]["r_total_m2kw"].as_f64().unwrap();
+        // Analytical ISO 6946 check: R_si(0.13) + 0.10/0.77 + 0.12/0.036 + 0.20/1.11 + 0.016/0.16 + R_se(0.04)
+        let expected_r = 0.13 + (0.10 / 0.77) + (0.12 / 0.036) + (0.20 / 1.11) + (0.016 / 0.16) + 0.04;
+        assert!((r_tot - expected_r).abs() < 1e-4, "expected R={expected_r}, got {r_tot}");
+        assert!((u_val - 1.0 / expected_r).abs() < 1e-4);
+        assert_eq!(th_j["nycecc_compliant"], true);
+        assert!(th_j["markdown"].as_str().unwrap().contains(r"NYCECC Wall \| Type A Exterior"));
+
+        // Non-compliant bare concrete wall fails NYCECC 2020
+        let th_fail = serde_json::json!({
+            "assembly_name": "Bare Concrete Wall",
+            "element_type": "wall",
+            "heat_flow": "horizontal",
+            "layers": [{ "name": "Concrete", "thickness_m": 0.200, "conductivity_w_mk": 1.65 }]
+        })
+        .to_string();
+        let (st_thf, _, b_thf) = http_call(s.addr, Method::POST, "/api/studio/thermal/iso6946", Some(&s.viewer_tok), Some(&th_fail)).await;
+        assert_eq!(st_thf, StatusCode::OK);
+        let thf_j: serde_json::Value = serde_json::from_slice(&b_thf).unwrap();
+        assert_eq!(thf_j["nycecc_compliant"], false);
+
+        // ISO 6946 upward vs downward heat flow distinct R_si (0.17 - 0.10 = 0.07)
+        let th_up = serde_json::json!({
+            "assembly_name": "Roof Slab",
+            "element_type": "roof",
+            "heat_flow": "upward",
+            "layers": [{ "name": "Polyiso", "thickness_m": 0.15, "conductivity_w_mk": 0.024 }]
+        })
+        .to_string();
+        let th_dn = serde_json::json!({
+            "assembly_name": "Floor Slab",
+            "element_type": "floor",
+            "heat_flow": "downward",
+            "layers": [{ "name": "Polyiso", "thickness_m": 0.15, "conductivity_w_mk": 0.024 }]
+        })
+        .to_string();
+        let (st_up, _, b_up) = http_call(s.addr, Method::POST, "/api/studio/thermal/iso6946", Some(&s.viewer_tok), Some(&th_up)).await;
+        let (st_dn, _, b_dn) = http_call(s.addr, Method::POST, "/api/studio/thermal/iso6946", Some(&s.viewer_tok), Some(&th_dn)).await;
+        assert_eq!(st_up, StatusCode::OK);
+        assert_eq!(st_dn, StatusCode::OK);
+        let r_up = serde_json::from_slice::<serde_json::Value>(&b_up).unwrap()["report"]["r_total_m2kw"].as_f64().unwrap();
+        let r_dn = serde_json::from_slice::<serde_json::Value>(&b_dn).unwrap()["report"]["r_total_m2kw"].as_f64().unwrap();
+        assert!(((r_dn - r_up) - 0.07).abs() < 1e-4, "expected R_si delta 0.07, got {}", r_dn - r_up);
+
+        // ISO 6946 negative validation: XOR conductivity/r_value + invalid element_type + nested unknown field
+        for bad_th in [
+            r#"{"assembly_name":"X","element_type":"wall","heat_flow":"horizontal","layers":[{"name":"L","thickness_m":0.1,"conductivity_w_mk":0.5,"r_value_m2kw":0.2}]}"#,
+            r#"{"assembly_name":"X","element_type":"wall","heat_flow":"horizontal","layers":[{"name":"L","thickness_m":0.1}]}"#,
+            r#"{"assembly_name":"X","element_type":"spaceship","heat_flow":"horizontal","layers":[{"name":"L","thickness_m":0.1,"conductivity_w_mk":0.5}]}"#,
+        ] {
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/thermal/iso6946", Some(&s.viewer_tok), Some(bad_th)).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "ISO 6946 bad payload {bad_th} got {st}: {}", String::from_utf8_lossy(&body));
+        }
+        let (st_th_422, _, _) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/thermal/iso6946",
+            Some(&s.viewer_tok),
+            Some(r#"{"assembly_name":"X","element_type":"wall","layers":[{"name":"L","thickness_m":0.1,"conductivity_w_mk":0.5,"extra":1}]}"#),
+        )
+        .await;
+        assert_eq!(st_th_422, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 2. ISO 128 Vector HLR 2D Section / Elevation SVG & PDF 1.7 Sheet Generator
+        let hlr_body = serde_json::json!({
+            "preset": "section-aa",
+            "sheet_size": "arch-d",
+            "show_hidden": true,
+            "include_svg": true,
+            "include_pdf_base64": true
+        })
+        .to_string();
+        let (st_hlr, _, b_hlr) =
+            http_call(s.addr, Method::POST, "/api/studio/views/hlr-section", Some(&s.viewer_tok), Some(&hlr_body)).await;
+        assert_eq!(st_hlr, StatusCode::OK, "HLR section failed: {}", String::from_utf8_lossy(&b_hlr));
+        let hlr_j: serde_json::Value = serde_json::from_slice(&b_hlr).unwrap();
+        assert_eq!(hlr_j["preset"], "SECTION A-A");
+        assert!(hlr_j["svg"].as_str().unwrap().contains("<svg"));
+        let pdf_b64 = hlr_j["pdf_base64"].as_str().unwrap();
+        assert!(
+            pdf_b64.starts_with("JVBERi0xLjc"),
+            "Vector PDF must start with %PDF-1.7 (JVBERi0xLjc), got {}",
+            &pdf_b64[..pdf_b64.len().min(12)]
+        );
+        assert!(hlr_j["pdf_byte_len"].as_u64().unwrap() > 400);
+
+        // HLR gated output (include_svg=false, include_pdf_base64=false) + show_hidden=false + invalid preset/sheet_size
+        let hlr_gated = serde_json::json!({
+            "preset": "section-aa",
+            "sheet_size": "arch-d",
+            "show_hidden": false,
+            "include_svg": false,
+            "include_pdf_base64": false
+        })
+        .to_string();
+        let (st_hg, _, b_hg) =
+            http_call(s.addr, Method::POST, "/api/studio/views/hlr-section", Some(&s.viewer_tok), Some(&hlr_gated)).await;
+        assert_eq!(st_hg, StatusCode::OK);
+        let hg_j: serde_json::Value = serde_json::from_slice(&b_hg).unwrap();
+        assert_eq!(hg_j["svg_byte_len"].as_u64().unwrap(), 0);
+        assert_eq!(hg_j["pdf_byte_len"].as_u64().unwrap(), 0);
+        assert!(hg_j["svg"].is_null());
+        assert!(hg_j["pdf_base64"].is_null());
+        assert_eq!(hg_j["show_hidden"], false);
+        let hlr_no_hidden = serde_json::json!({
+            "preset": "section-aa",
+            "sheet_size": "arch-d",
+            "show_hidden": false,
+            "include_svg": true,
+            "include_pdf_base64": false
+        })
+        .to_string();
+        let (st_hnh, _, b_hnh) =
+            http_call(s.addr, Method::POST, "/api/studio/views/hlr-section", Some(&s.viewer_tok), Some(&hlr_no_hidden)).await;
+        assert_eq!(st_hnh, StatusCode::OK);
+        let hnh_j: serde_json::Value = serde_json::from_slice(&b_hnh).unwrap();
+        assert_eq!(hnh_j["show_hidden"], false);
+        assert!(hnh_j["svg_byte_len"].as_u64().unwrap() <= hlr_j["svg_byte_len"].as_u64().unwrap());
+        for bad_hlr in [r#"{"preset":"isometric-mars"}"#, r#"{"sheet_size":"billboard-99"}"#] {
+            let (st, _, _) = http_call(s.addr, Method::POST, "/api/studio/views/hlr-section", Some(&s.viewer_tok), Some(bad_hlr)).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "HLR bad payload {bad_hlr} should 400");
+        }
+
+        // 3. IFC4X3 (ISO 16739-1:2024) Infrastructure Alignment with Fresnel Clothoid & Linear Placement
+        let align_body = serde_json::json!({
+            "name": "I-95 Viaduct Centerline",
+            "crs_epsg": "EPSG:32618",
+            "eastings": 583960.0,
+            "northings": 4507523.0,
+            "orthogonal_height": 12.5,
+            "start_station_m": 0.0,
+            "sample_interval_m": 20.0,
+            "horizontal_segments": [
+                { "kind": "line", "length_m": 100.0 },
+                { "kind": "clothoid", "length_m": 60.0, "start_radius_m": 0.0, "end_radius_m": 300.0 },
+                { "kind": "circular_arc", "length_m": 80.0, "start_radius_m": 300.0 }
+            ],
+            "vertical_segments": [
+                { "kind": "constant_gradient", "horizontal_length_m": 120.0, "start_height_m": 10.0, "start_gradient": 0.02 },
+                { "kind": "parabolic_arc", "horizontal_length_m": 120.0, "start_height_m": 12.4, "start_gradient": 0.02, "end_gradient": -0.01 }
+            ],
+            "linear_placements": [
+                { "name": "Pier-01 */ #999=IFCWALL(); /*", "station_m": 160.0, "offset_lateral_m": 0.0, "offset_vertical_m": -1.5 }
+            ],
+            "include_ifc43_step": true,
+            "include_markdown": true
+        })
+        .to_string();
+        let (st_al, _, b_al) =
+            http_call(s.addr, Method::POST, "/api/studio/infra/ifc43-alignment", Some(&s.viewer_tok), Some(&align_body)).await;
+        assert_eq!(st_al, StatusCode::OK, "IFC4X3 alignment failed: {}", String::from_utf8_lossy(&b_al));
+        let al_j: serde_json::Value = serde_json::from_slice(&b_al).unwrap();
+        assert!((al_j["total_length_m"].as_f64().unwrap() - 240.0).abs() < 1e-6);
+        assert_eq!(al_j["linear_placements"].as_array().unwrap().len(), 1);
+        // Analytical Fresnel clothoid check at station 160.0 (end of 100m line + 60m clothoid to R=300m, theta=0.1 rad):
+        let lp0 = &al_j["linear_placements"][0];
+        let theta = 0.1_f64;
+        let expected_dx = 60.0 * (1.0 - theta.powi(2) / 10.0 + theta.powi(4) / 216.0);
+        let expected_dy = 60.0 * (theta / 3.0 - theta.powi(3) / 42.0);
+        let expected_e = 583960.0 + 100.0 + expected_dx;
+        let expected_n = 4507523.0 + expected_dy;
+        assert!((lp0["easting_m"].as_f64().unwrap() - expected_e).abs() < 1e-3, "clothoid E mismatch: {lp0}");
+        assert!((lp0["northing_m"].as_f64().unwrap() - expected_n).abs() < 1e-3, "clothoid N mismatch: {lp0}");
+        let st160 = al_j["stations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|st| (st["station_m"].as_f64().unwrap() - 160.0).abs() < 1e-6)
+            .expect("station 160.0 present");
+        assert!((st160["azimuth_rad"].as_f64().unwrap() - theta).abs() < 1e-5, "clothoid azimuth mismatch: {st160}");
+        let step = al_j["ifc43_step"].as_str().unwrap();
+        assert!(step.contains("IFC4X3_ADD2"));
+        assert!(step.contains("IFCPROJECTEDCRS('EPSG:32618','EPSG:32618',$,$,$,$,$);"));
+        assert!(step.contains("IFCMAPCONVERSION"));
+        assert!(step.contains("IFCALIGNMENT"));
+        assert!(step.contains("IFCRELNESTS"));
+        assert!(step.contains("IFCLINE(#10,#12)"));
+        assert!(step.contains("IFCCLOTHOID(#13,"));
+        assert!(step.contains(".DISCONTINUOUS."));
+        assert!(step.contains("IFCLINEARPLACEMENT"));
+        // STEP comment injection neutralized
+        assert!(!step.contains("#999=IFCWALL"));
+        assert!(!step.contains("/* Pier-01"));
+        assert!(al_j["markdown"].as_str().unwrap().contains("I-95 Viaduct Centerline"));
+
+        // IFC4X3 negative validation: small arc radius, degenerate clothoid, out-of-range linear placement, nested unknown field
+        for bad_al in [
+            r#"{"name":"A","horizontal_segments":[{"kind":"circular_arc","length_m":10.0,"start_radius_m":0.2}]}"#,
+            r#"{"name":"A","horizontal_segments":[{"kind":"clothoid","length_m":50.0,"start_radius_m":300.0,"end_radius_m":300.0}]}"#,
+            r#"{"name":"A","horizontal_segments":[{"kind":"line","length_m":50.0}],"linear_placements":[{"name":"P","station_m":-1.0}]}"#,
+            r#"{"name":"A","horizontal_segments":[{"kind":"line","length_m":50.0}],"linear_placements":[{"name":"P","station_m":999.0}]}"#,
+        ] {
+            let (st, _, body) =
+                http_call(s.addr, Method::POST, "/api/studio/infra/ifc43-alignment", Some(&s.viewer_tok), Some(bad_al)).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "IFC4X3 bad payload {bad_al} got {st}: {}", String::from_utf8_lossy(&body));
+        }
+        let (st_al_422, _, _) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/infra/ifc43-alignment",
+            Some(&s.viewer_tok),
+            Some(r#"{"name":"A","horizontal_segments":[{"kind":"line","length_m":50.0,"extra":1}]}"#),
+        )
+        .await;
+        assert_eq!(st_al_422, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 4. Parametric Solid Geometry Engine (W-Shape, Sloped Glazing, Multi-Story IBC Stair)
+        let wshape_body = serde_json::json!({
+            "kind": "w_shape",
+            "preset": "W14X90",
+            "length_m": 6.0
+        })
+        .to_string();
+        let (st_ws, _, b_ws) =
+            http_call(s.addr, Method::POST, "/api/studio/geometry/parametric-solids", Some(&s.viewer_tok), Some(&wshape_body)).await;
+        assert_eq!(st_ws, StatusCode::OK, "W-shape failed: {}", String::from_utf8_lossy(&b_ws));
+        let ws_j: serde_json::Value = serde_json::from_slice(&b_ws).unwrap();
+        assert_eq!(ws_j["watertight"], true);
+        let mass = ws_j["section_properties"]["mass_kg_per_m"].as_f64().unwrap();
+        assert!((mass - 133.9).abs() < 6.0, "W14X90 mass expected ~133.9 kg/m, got {mass}");
+
+        // Custom W-shape happy path + invalid 2*tf >= d rejection
+        let ws_custom = serde_json::json!({
+            "kind": "w_shape",
+            "depth_d_m": 0.400,
+            "flange_width_bf_m": 0.200,
+            "web_thickness_tw_m": 0.012,
+            "flange_thickness_tf_m": 0.020,
+            "length_m": 5.0
+        })
+        .to_string();
+        let (st_wsc, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/geometry/parametric-solids", Some(&s.viewer_tok), Some(&ws_custom)).await;
+        assert_eq!(st_wsc, StatusCode::OK);
+        let ws_bad = serde_json::json!({
+            "kind": "w_shape",
+            "depth_d_m": 0.040,
+            "flange_width_bf_m": 0.200,
+            "web_thickness_tw_m": 0.012,
+            "flange_thickness_tf_m": 0.025,
+            "length_m": 5.0
+        })
+        .to_string();
+        let (st_wsb, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/geometry/parametric-solids", Some(&s.viewer_tok), Some(&ws_bad)).await;
+        assert_eq!(st_wsb, StatusCode::BAD_REQUEST);
+
+        let cg_body = serde_json::json!({
+            "kind": "sloped_glazing",
+            "span_u_m": 6.0,
+            "slant_v_m": 3.6,
+            "slope_deg": 25.0,
+            "max_spacing_u_m": 1.5,
+            "max_spacing_v_m": 1.2
+        })
+        .to_string();
+        let (st_cg, _, b_cg) =
+            http_call(s.addr, Method::POST, "/api/studio/geometry/parametric-solids", Some(&s.viewer_tok), Some(&cg_body)).await;
+        assert_eq!(st_cg, StatusCode::OK, "Sloped glazing failed: {}", String::from_utf8_lossy(&b_cg));
+        let cg_j: serde_json::Value = serde_json::from_slice(&b_cg).unwrap();
+        assert_eq!(cg_j["watertight"], true);
+        assert!(cg_j["panel_count"].as_u64().unwrap() >= 12);
+
+        // Sloped glazing flat (0 deg) vs sloped (25 deg) + MAX_CURTAIN_PANELS DoS cap -> 400
+        let cg_flat = serde_json::json!({
+            "kind": "sloped_glazing",
+            "span_u_m": 6.0,
+            "slant_v_m": 3.6,
+            "slope_deg": 0.0,
+            "max_spacing_u_m": 1.5,
+            "max_spacing_v_m": 1.2
+        })
+        .to_string();
+        let (st_cgf, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/geometry/parametric-solids", Some(&s.viewer_tok), Some(&cg_flat)).await;
+        assert_eq!(st_cgf, StatusCode::OK);
+        let cg_dos = serde_json::json!({
+            "kind": "sloped_glazing",
+            "span_u_m": 100.0,
+            "slant_v_m": 100.0,
+            "slope_deg": 15.0,
+            "max_spacing_u_m": 1.0,
+            "max_spacing_v_m": 1.0
+        })
+        .to_string();
+        let (st_cgd, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/geometry/parametric-solids", Some(&s.viewer_tok), Some(&cg_dos)).await;
+        assert_eq!(st_cgd, StatusCode::BAD_REQUEST);
+
+        let stair_body = serde_json::json!({
+            "kind": "multi_story_stair",
+            "topology": "u_shape",
+            "width_m": 1.2,
+            "story_heights_m": [3.2, 3.2],
+            "max_riser_m": 0.178,
+            "tread_depth_m": 0.28,
+            "include_railings": true
+        })
+        .to_string();
+        let (st_st, _, b_st) =
+            http_call(s.addr, Method::POST, "/api/studio/geometry/parametric-solids", Some(&s.viewer_tok), Some(&stair_body)).await;
+        assert_eq!(st_st, StatusCode::OK, "Multi-story stair failed: {}", String::from_utf8_lossy(&b_st));
+        let st_j: serde_json::Value = serde_json::from_slice(&b_st).unwrap();
+        assert_eq!(st_j["watertight"], true);
+        assert_eq!(st_j["ibc_compliant"], true);
+
+        // Non-compliant narrow stair (width_m=0.9 < 1.118m IBC) -> ibc_compliant=false + MAX_TOTAL_STAIR_RISERS DoS cap -> 400
+        let stair_nc = serde_json::json!({
+            "kind": "multi_story_stair",
+            "topology": "straight",
+            "width_m": 0.9,
+            "story_heights_m": [3.2],
+            "max_riser_m": 0.178,
+            "tread_depth_m": 0.28
+        })
+        .to_string();
+        let (st_snc, _, b_snc) =
+            http_call(s.addr, Method::POST, "/api/studio/geometry/parametric-solids", Some(&s.viewer_tok), Some(&stair_nc)).await;
+        assert_eq!(st_snc, StatusCode::OK);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&b_snc).unwrap()["ibc_compliant"], false);
+        let stair_dos = serde_json::json!({
+            "kind": "multi_story_stair",
+            "topology": "u_shape",
+            "width_m": 1.2,
+            "story_heights_m": [11.0, 11.0, 11.0, 11.0, 11.0, 11.0, 11.0, 11.0, 11.0, 11.0],
+            "max_riser_m": 0.105,
+            "tread_depth_m": 0.28
+        })
+        .to_string();
+        let (st_sdos, _, b_sdos) =
+            http_call(s.addr, Method::POST, "/api/studio/geometry/parametric-solids", Some(&s.viewer_tok), Some(&stair_dos)).await;
+        assert_eq!(st_sdos, StatusCode::BAD_REQUEST);
+        assert!(String::from_utf8_lossy(&b_sdos).contains("1000 total risers"));
+
+        // 5. MCP tools #93-#96 end-to-end (tools/list + tools/call + UNKNOWN_FIELD + invalid params)
+        let list_rpc = serde_json::json!({ "jsonrpc": "2.0", "id": 990, "method": "tools/list", "params": {} }).to_string();
+        let (st_tl, _, b_tl) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
+        assert_eq!(st_tl, StatusCode::OK);
+        let tl_j: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
+        let tools_arr = tl_j["result"]["tools"].as_array().unwrap();
+        for name in [
+            "revcraft_analyze_iso6946_thermal",
+            "revcraft_generate_hlr_section",
+            "revcraft_generate_ifc43_alignment",
+            "revcraft_analyze_parametric_solids",
+        ] {
+            assert!(tools_arr.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
+        }
+
+        for (idx, (tool, args)) in [
+            (
+                "revcraft_analyze_iso6946_thermal",
+                serde_json::json!({
+                    "assembly_name": "Roof R-38",
+                    "element_type": "roof",
+                    "heat_flow": "upward",
+                    "layers": [{ "name": "Polyiso", "thickness_m": 0.15, "conductivity_w_mk": 0.024 }]
+                }),
+            ),
+            ("revcraft_generate_hlr_section", serde_json::json!({ "preset": "north", "include_svg": false, "include_pdf_base64": false })),
+            (
+                "revcraft_generate_ifc43_alignment",
+                serde_json::json!({ "name": "Track-1", "horizontal_segments": [{ "kind": "line", "length_m": 50.0 }] }),
+            ),
+            ("revcraft_analyze_parametric_solids", serde_json::json!({ "kind": "w_shape", "preset": "W18X50", "length_m": 4.0 })),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1000 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], false, "MCP {tool} failed: {j}");
+        }
+
+        // 6. Auth (401/403) + deny_unknown_fields (422) + MCP UNKNOWN_FIELD + invalid params
+        for route in [
+            "/api/studio/thermal/iso6946",
+            "/api/studio/views/hlr-section",
+            "/api/studio/infra/ifc43-alignment",
+            "/api/studio/geometry/parametric-solids",
+        ] {
+            let (st401, _, _) = http_call(s.addr, Method::POST, route, None, Some("{}")).await;
+            assert_eq!(st401, StatusCode::UNAUTHORIZED);
+            let (st403_out, _, _) = http_call(s.addr, Method::POST, route, Some(&s.outsider_tok), Some("{}")).await;
+            assert_eq!(st403_out, StatusCode::FORBIDDEN);
+            let (st403_sc, _, _) = http_call(s.addr, Method::POST, route, Some(&s.wrong_scope_tok), Some("{}")).await;
+            assert_eq!(st403_sc, StatusCode::FORBIDDEN);
+            let (st422, _, _) = http_call(s.addr, Method::POST, route, Some(&s.viewer_tok), Some(r#"{"bogus":1}"#)).await;
+            assert_eq!(st422, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        for (idx, tool) in [
+            "revcraft_analyze_iso6946_thermal",
+            "revcraft_generate_hlr_section",
+            "revcraft_generate_ifc43_alignment",
+            "revcraft_analyze_parametric_solids",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1050 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": { "bogus": true } }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], true);
+            assert_eq!(j["result"]["structuredContent"]["error"]["code"], "UNKNOWN_FIELD");
+        }
+
+        // MCP INVALID_PARAM_VALUE negative tests across all 4 Phase 34 tools + nested UNKNOWN_FIELD
+        for (idx, (tool, args, expected_code)) in [
+            (
+                "revcraft_analyze_iso6946_thermal",
+                serde_json::json!({ "assembly_name": "Bad", "element_type": "wall", "layers": [] }),
+                "INVALID_PARAM_VALUE",
+            ),
+            (
+                "revcraft_analyze_iso6946_thermal",
+                serde_json::json!({
+                    "assembly_name": "BadNested",
+                    "element_type": "wall",
+                    "layers": [{ "name": "L", "thickness_m": 0.1, "conductivity_w_mk": 0.5, "extra": 1 }]
+                }),
+                "INVALID_PARAMS",
+            ),
+            ("revcraft_generate_hlr_section", serde_json::json!({ "preset": "bogus-view" }), "INVALID_PARAM_VALUE"),
+            (
+                "revcraft_generate_ifc43_alignment",
+                serde_json::json!({ "name": "BadAlign", "horizontal_segments": [{ "kind": "clothoid", "length_m": 50.0, "start_radius_m": 300.0, "end_radius_m": 300.0 }] }),
+                "INVALID_PARAM_VALUE",
+            ),
+            (
+                "revcraft_generate_ifc43_alignment",
+                serde_json::json!({ "name": "BadNested", "horizontal_segments": [{ "kind": "line", "length_m": 50.0, "extra": 1 }] }),
+                "INVALID_PARAMS",
+            ),
+            (
+                "revcraft_analyze_parametric_solids",
+                serde_json::json!({ "kind": "w_shape", "preset": "W99X999", "length_m": 4.0 }),
+                "INVALID_PARAM_VALUE",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1070 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], true, "MCP {tool} expected error: {j}");
+            assert_eq!(j["result"]["structuredContent"]["error"]["code"], expected_code, "MCP {tool} wrong code: {j}");
         }
     }
 }
