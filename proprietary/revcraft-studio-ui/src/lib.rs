@@ -70,6 +70,7 @@ mod phase37;
 mod phase38;
 mod phase39;
 mod phase40;
+mod phase41;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -1259,6 +1260,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/geometry/grid-stations", post(phase40::post_studio_compute_grid_stations))
         .route("/api/studio/mep/system-topology", post(phase40::post_studio_analyze_mep_topology))
         .route("/api/studio/geometry/dimension-chain", post(phase40::post_studio_compute_dimension_chain))
+        .route("/api/studio/energy/daylight-factor", post(phase41::post_studio_daylight_factor))
+        .route("/api/studio/schedule4d/pdm-evm", post(phase41::post_studio_pdm_evm))
+        .route("/api/studio/geometry/line-intersect", post(phase41::post_studio_line_intersect_2d))
+        .route("/api/studio/ifc/quantity-set", post(phase41::post_studio_ifc_quantity_set))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -7042,7 +7047,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 120);
+        assert_eq!(tools.len(), 124);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13254,7 +13259,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 120);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 124);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14524,7 +14529,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 120, "expected 120 MCP tools after Phase 40");
+        assert_eq!(tools_arr.len(), 124, "expected 124 MCP tools after Phase 41");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14865,7 +14870,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 120);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 124);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15305,7 +15310,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 120);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 124);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -16592,7 +16597,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 120, "expected 120 MCP tools after Phase 40");
+        assert_eq!(tools_arr.len(), 124, "expected 124 MCP tools after Phase 41");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -16796,7 +16801,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 120, "expected 120 MCP tools");
+        assert_eq!(tools.len(), 124, "expected 124 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -17012,7 +17017,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 120, "expected 120 MCP tools");
+        assert_eq!(tools.len(), 124, "expected 124 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -17307,7 +17312,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 120);
+        assert_eq!(tools.len(), 124);
         for name in [
             "revcraft_design_rc_member",
             "revcraft_calculate_rebar_shape",
@@ -17605,7 +17610,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 120);
+        assert_eq!(tools.len(), 124);
         for name in [
             "revcraft_downsample_point_cloud",
             "revcraft_simulate_monthly_energy",
@@ -17886,7 +17891,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 120);
+        assert_eq!(tools.len(), 124);
         for name in [
             "revcraft_generate_ifc_guid",
             "revcraft_compute_grid_stations",
@@ -17975,6 +17980,331 @@ mod tests {
             let rpc = serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": 1650 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], true, "MCP {tool} expected error: {j}");
+            assert_eq!(j["result"]["structuredContent"]["error"]["code"], expected_code, "MCP {tool} wrong code: {j}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase41_daylight_pdm_evm_line_intersect_ifc_qto_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 0. Auth-before-parse 401 on all 4 Phase 41 REST routes
+        for path in [
+            "/api/studio/energy/daylight-factor",
+            "/api/studio/schedule4d/pdm-evm",
+            "/api/studio/geometry/line-intersect",
+            "/api/studio/ifc/quantity-set",
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, None, Some("{}")).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "expected 401 on {path}");
+        }
+
+        // 1. #121 BRE / CIBSE Split-Flux Average Daylight Factor Calculator
+        let df_req = serde_json::json!({
+            "rooms": [
+                {
+                    "room_name": "South Office",
+                    "width_m": 6.0,
+                    "depth_m": 5.0,
+                    "height_m": 3.0,
+                    "r_ceiling": 0.80,
+                    "r_wall": 0.50,
+                    "r_floor": 0.25,
+                    "windows": [
+                        { "net_area_m2": 6.0, "t_vis": 0.72, "sky_angle_deg": 80.0, "maintenance_factor": 0.85, "reflectance": 0.10 }
+                    ]
+                },
+                {
+                    "room_name": "Interior Storage",
+                    "width_m": 4.0,
+                    "depth_m": 4.0,
+                    "height_m": 3.0,
+                    "windows": []
+                },
+                {
+                    "room_name": "Corner Studio",
+                    "width_m": 6.0,
+                    "depth_m": 6.0,
+                    "height_m": 3.0,
+                    "r_ceiling": 0.99,
+                    "r_wall": 0.70,
+                    "r_floor": 0.30,
+                    "windows": [
+                        { "net_area_m2": 4.0, "t_vis": 0.75, "sky_angle_deg": 90.0, "maintenance_factor": 0.90, "reflectance": 0.10 },
+                        { "net_area_m2": 3.0, "t_vis": 0.70, "sky_angle_deg": 60.0, "maintenance_factor": 0.85, "reflectance": 0.10 }
+                    ]
+                }
+            ]
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/energy/daylight-factor", Some(&s.viewer_tok), Some(&df_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let dfj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(dfj["room_count"], 3);
+        assert_eq!(dfj["rooms"][0]["passes_cibse_office_2pct"], true);
+        assert!(dfj["rooms"][0]["df_avg_pct"].as_f64().unwrap() >= 2.0);
+        assert_eq!(dfj["rooms"][1]["passes_cibse_office_2pct"], false);
+        assert!((dfj["rooms"][1]["df_avg_pct"].as_f64().unwrap() - 0.0).abs() < 1e-9);
+        assert_eq!(dfj["rooms"][2]["passes_cibse_office_2pct"], true);
+        assert_eq!(dfj["passing_office_2pct_count"], 2);
+
+        // 2. #122 4D/5D PDM Critical Path & ANSI/EIA-748 EVM Simulator
+        let pdm_req = serde_json::json!({
+            "project_name": "Tower-Phase41",
+            "activities": [
+                { "id": "A1", "name": "Excavation", "csi_code": "31-23-00", "duration_days": 10.0, "budget_cost": 100000.0 },
+                { "id": "A2", "name": "Foundations", "csi_code": "03-30-00", "duration_days": 15.0, "budget_cost": 200000.0 },
+                { "id": "A3", "name": "Site Utilities", "csi_code": "33-10-00", "duration_days": 8.0, "budget_cost": 80000.0 },
+                { "id": "M1", "name": "Substantial Completion", "csi_code": "01-77-00", "duration_days": 0.0, "budget_cost": 0.0, "is_milestone": true }
+            ],
+            "dependencies": [
+                { "predecessor": "A1", "successor": "A2", "dep_type": "FS", "lag_days": 0.0 },
+                { "predecessor": "A1", "successor": "A3", "dep_type": "SS", "lag_days": 2.0 },
+                { "predecessor": "A2", "successor": "M1", "dep_type": "FS", "lag_days": 0.0 },
+                { "predecessor": "A3", "successor": "M1", "dep_type": "FS", "lag_days": 0.0 }
+            ],
+            "data_date": 15.0,
+            "progress": [
+                { "id": "A1", "actual_pct": 1.0, "actual_cost": 95000.0 },
+                { "id": "A2", "actual_pct": 0.4, "actual_cost": 85000.0 },
+                { "id": "A3", "actual_pct": 1.0, "actual_cost": 80000.0 }
+            ]
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/schedule4d/pdm-evm", Some(&s.viewer_tok), Some(&pdm_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let pj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!((pj["project_duration_days"].as_f64().unwrap() - 25.0).abs() < 1e-6);
+        assert!((pj["total_budget_cost"].as_f64().unwrap() - 380000.0).abs() < 1e-6);
+        assert_eq!(pj["critical_path_ids"], serde_json::json!(["A1", "A2", "M1"]));
+        assert!(pj["evm"]["spi"].as_f64().unwrap() > 1.0);
+        assert!(pj["evm"]["cpi"].as_f64().unwrap() > 0.99);
+
+        // 2b. #122 FF/SF dependencies with negative lag_days happy path
+        let pdm_ffsf = serde_json::json!({
+            "project_name": "FF-SF-Lag",
+            "activities": [
+                { "id": "A1", "name": "Rough-In", "duration_days": 10.0, "budget_cost": 50000.0 },
+                { "id": "A2", "name": "Drywall", "duration_days": 6.0, "budget_cost": 30000.0 },
+                { "id": "A3", "name": "Commissioning", "duration_days": 4.0, "budget_cost": 20000.0 }
+            ],
+            "dependencies": [
+                { "predecessor": "A1", "successor": "A2", "dep_type": "FF", "lag_days": -2.0 },
+                { "predecessor": "A2", "successor": "A3", "dep_type": "SF", "lag_days": 1.0 }
+            ]
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/schedule4d/pdm-evm", Some(&s.viewer_tok), Some(&pdm_ffsf)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let pj2: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(pj2["dependency_count"], 2);
+        assert!(pj2["evm"].is_null());
+
+        // 3. #123 2D Line-Line & Segment Intersection Calculator (including collinear, endpoint-touch, custom tol)
+        let li_req = serde_json::json!({
+            "parallel_eps": 1e-8,
+            "segment_tol": 1e-6,
+            "pairs": [
+                { "id": "X-Cross", "a_start": [0.0, 0.0], "a_end": [10.0, 10.0], "b_start": [0.0, 10.0], "b_end": [10.0, 0.0] },
+                { "id": "Extension", "a_start": [0.0, 0.0], "a_end": [2.0, 0.0], "b_start": [5.0, -1.0], "b_end": [5.0, 1.0] },
+                { "id": "Parallel", "a_start": [0.0, 0.0], "a_end": [10.0, 0.0], "b_start": [0.0, 5.0], "b_end": [10.0, 5.0] },
+                { "id": "CollinearOverlap", "a_start": [0.0, 0.0], "a_end": [5.0, 0.0], "b_start": [2.0, 0.0], "b_end": [8.0, 0.0] },
+                { "id": "EndpointTouch", "a_start": [0.0, 0.0], "a_end": [4.0, 0.0], "b_start": [4.0, 0.0], "b_end": [4.0, 4.0] }
+            ]
+        })
+        .to_string();
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/geometry/line-intersect", Some(&s.viewer_tok), Some(&li_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(lj["pair_count"], 5);
+        assert_eq!(lj["intersecting_line_count"], 3);
+        assert_eq!(lj["intersecting_segment_count"], 2);
+        assert_eq!(lj["parallel_count"], 2);
+        assert_eq!(lj["results"][0]["status"], "segment_intersect");
+        assert!((lj["results"][0]["point"][0].as_f64().unwrap() - 5.0).abs() < 1e-6);
+        assert_eq!(lj["results"][1]["status"], "line_intersect_only");
+        assert_eq!(lj["results"][2]["status"], "parallel");
+        assert_eq!(lj["results"][3]["status"], "parallel");
+        assert_eq!(lj["results"][4]["status"], "segment_intersect");
+
+        // 4. #124 IFC4 / IFC4X3 IfcElementQuantity (Qto_*BaseQuantities) STEP Generator & Validator
+        let qto_req = serde_json::json!({
+            "ifc_schema": "IFC4X3",
+            "doc_guid": "550e8400-e29b-41d4-a716-446655440000",
+            "element_id": 1001,
+            "element_step_ref": "#42",
+            "qto_name": "Qto_WallBaseQuantities",
+            "method_of_measurement": "ISO 16739-1",
+            "quantities": [
+                { "name": "Length", "kind": "length", "value": 6.0 },
+                { "name": "GrossSideArea", "kind": "area", "value": 18.0 },
+                { "name": "NetVolume", "kind": "volume", "value": 3.6 },
+                { "name": "LayerCount", "kind": "count", "value": 3.0 },
+                { "name": "ThermalIndex", "kind": "number", "value": 1.25 }
+            ]
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/ifc/quantity-set", Some(&s.viewer_tok), Some(&qto_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let qj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(qj["quantity_count"], 5);
+        assert_eq!(qj["is_standard_qto_prefix"], true);
+        let step = qj["step_fragment"].as_str().unwrap();
+        assert!(step.contains("IFCQUANTITYLENGTH('Length',$,$,6.000000,$);"));
+        assert!(step.contains("IFCQUANTITYAREA('GrossSideArea',$,$,18.000000,$);"));
+        assert!(step.contains("IFCQUANTITYVOLUME('NetVolume',$,$,3.600000,$);"));
+        assert!(step.contains("IFCQUANTITYCOUNT('LayerCount',$,$,3.000000,$);"));
+        assert!(step.contains("IFCQUANTITYNUMBER('ThermalIndex',$,$,1.250000,$);"));
+        assert!(step.contains("IFCELEMENTQUANTITY("));
+        assert!(step.contains("IFCRELDEFINESBYPROPERTIES("));
+
+        // 4b. #124 IFC4 happy path: weight/time kinds, non-standard qto_name, u32::MAX element_id, STEP escaping (single-quote + non-ASCII BMP & supplementary)
+        let qto_ifc4 = serde_json::json!({
+            "ifc_schema": "IFC4",
+            "doc_guid": "doc-ifc4-esc",
+            "element_id": u32::MAX,
+            "element_step_ref": "#4294967295",
+            "qto_name": "Custom_BeamTakeoff",
+            "method_of_measurement": "O'Connor m² 📐",
+            "quantities": [
+                { "name": "GrossWeight", "kind": "weight", "value": 1250.5, "description": "Steel's mass (kg)" },
+                { "name": "InstallTime", "kind": "time", "value": 4.25, "formula": "L*0.5" }
+            ]
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/ifc/quantity-set", Some(&s.viewer_tok), Some(&qto_ifc4)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let qj4: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(qj4["is_standard_qto_prefix"], false);
+        let step4 = qj4["step_fragment"].as_str().unwrap();
+        assert!(step4.contains("IFCQUANTITYWEIGHT('GrossWeight','Steel''s mass (kg)',$,1250.500000,$);"));
+        assert!(step4.contains("IFCQUANTITYTIME('InstallTime',$,$,4.250000,'L*0.5');"));
+        assert!(step4.contains("'O''Connor m\\X2\\00B2\\X0\\ \\X4\\0001F4D0\\X0\\'"));
+        assert!(step4.is_ascii(), "STEP output must be pure ASCII per ISO 10303-21");
+
+        // 5. Authenticated HTTP 400 parity across all 4 REST routes
+        for (path, bad_body) in [
+            ("/api/studio/energy/daylight-factor", r#"{"rooms":[]}"#),
+            ("/api/studio/schedule4d/pdm-evm", r#"{"project_name":"P","activities":[]}"#),
+            ("/api/studio/geometry/line-intersect", r#"{"pairs":[]}"#),
+            (
+                "/api/studio/ifc/quantity-set",
+                r##"{"ifc_schema":"IFC4","doc_guid":"d","element_id":1,"element_step_ref":"#1","qto_name":"Qto_WallBaseQuantities","quantities":[{"name":"N","kind":"number","value":1.0}]}"##,
+            ),
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, Some(&s.viewer_tok), Some(bad_body)).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected 400 on {path}");
+        }
+
+        // 6. MCP tools/list discovers all 124 tools including #121-#124
+        let list_rpc = serde_json::json!({ "jsonrpc": "2.0", "id": 1700, "method": "tools/list", "params": {} }).to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
+        assert_eq!(st, StatusCode::OK);
+        let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let tools = list_j["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 124);
+        for name in [
+            "revcraft_calculate_daylight_factor",
+            "revcraft_solve_pdm_evm",
+            "revcraft_intersect_lines_2d",
+            "revcraft_generate_ifc_quantity_set",
+        ] {
+            assert!(tools.iter().any(|t| t["name"] == name), "missing Phase 41 MCP tool {name}");
+        }
+
+        // 7. MCP tools/call happy paths (all 4 tools)
+        for (idx, (tool, args)) in [
+            (
+                "revcraft_calculate_daylight_factor",
+                serde_json::json!({ "rooms": [{ "room_name": "Lab", "width_m": 5.0, "depth_m": 4.0, "height_m": 3.0, "windows": [{ "net_area_m2": 4.0 }] }] }),
+            ),
+            (
+                "revcraft_solve_pdm_evm",
+                serde_json::json!({ "project_name": "Mini", "activities": [{ "id": "A1", "name": "Work", "duration_days": 5.0, "budget_cost": 1000.0 }] }),
+            ),
+            (
+                "revcraft_intersect_lines_2d",
+                serde_json::json!({ "pairs": [{ "id": "P1", "a_start": [0.0, 0.0], "a_end": [2.0, 0.0], "b_start": [1.0, -1.0], "b_end": [1.0, 1.0] }] }),
+            ),
+            (
+                "revcraft_generate_ifc_quantity_set",
+                serde_json::json!({
+                    "ifc_schema": "IFC4",
+                    "doc_guid": "doc-41",
+                    "element_id": 7,
+                    "element_step_ref": "#100",
+                    "qto_name": "Qto_SlabBaseQuantities",
+                    "quantities": [{ "name": "GrossArea", "kind": "area", "value": 42.5 }]
+                }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1710 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], false, "MCP {tool} failed: {j}");
+            assert!(j["result"]["structuredContent"].is_object());
+        }
+
+        // 8. MCP tools/call negative / boundary cases across #121-#124
+        for (idx, (tool, args, expected_code)) in [
+            // #121
+            ("revcraft_calculate_daylight_factor", serde_json::json!({ "rooms": [] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_calculate_daylight_factor", serde_json::json!({ "rooms": [{ "room_name": "R", "width_m": 0.0, "depth_m": 4.0, "height_m": 3.0, "windows": [] }] }), "OUT_OF_RANGE"),
+            ("revcraft_calculate_daylight_factor", serde_json::json!({ "rooms": [{ "room_name": "R", "width_m": 4.0, "depth_m": 4.0, "height_m": 3.0, "windows": [{ "net_area_m2": 60.0 }] }] }), "OUT_OF_RANGE"),
+            ("revcraft_calculate_daylight_factor", serde_json::json!({ "rooms": [{ "room_name": "R", "width_m": 4.0, "depth_m": 4.0, "height_m": 3.0, "windows": [{ "net_area_m2": 2.0, "sky_angle_deg": 90.1 }] }] }), "OUT_OF_RANGE"),
+            ("revcraft_calculate_daylight_factor", serde_json::json!({ "rooms": [{ "room_name": "R", "width_m": 4.0, "depth_m": 4.0, "height_m": 3.0, "r_wall": 1.0, "windows": [] }] }), "OUT_OF_RANGE"),
+            ("revcraft_calculate_daylight_factor", serde_json::json!({ "rooms": [{ "room_name": "R", "width_m": 4.0, "depth_m": 4.0, "height_m": 3.0, "windows": [{ "net_area_m2": 2.0, "nested_extra": 1 }] }] }), "UNKNOWN_FIELD"),
+            ("revcraft_calculate_daylight_factor", serde_json::json!({ "rooms": [{ "room_name": "R", "width_m": 4.0, "depth_m": 4.0, "height_m": 3.0, "windows": [] }], "extra": 1 }), "UNKNOWN_FIELD"),
+            // #122
+            ("revcraft_solve_pdm_evm", serde_json::json!({ "project_name": "P", "activities": [{ "id": "A1", "name": "X", "duration_days": 5.0 }, { "id": "A1", "name": "Y", "duration_days": 5.0 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_pdm_evm", serde_json::json!({ "project_name": "P", "activities": [{ "id": "A1", "name": "X", "duration_days": 5.0 }, { "id": "A2", "name": "Y", "duration_days": 5.0 }], "dependencies": [{ "predecessor": "A1", "successor": "A2", "dep_type": "FS" }, { "predecessor": "A2", "successor": "A1", "dep_type": "FS" }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_pdm_evm", serde_json::json!({ "project_name": "P", "activities": [{ "id": "A1", "name": "X", "duration_days": 5.0 }], "dependencies": [{ "predecessor": "A1", "successor": "A1", "dep_type": "FS" }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_pdm_evm", serde_json::json!({ "project_name": "P", "activities": [{ "id": "M1", "name": "Mile", "duration_days": 2.0, "is_milestone": true }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_pdm_evm", serde_json::json!({ "project_name": "P", "activities": [{ "id": "A1", "name": "X", "csi_code": "", "duration_days": 5.0 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_pdm_evm", serde_json::json!({ "project_name": "P", "activities": [{ "id": "A1", "name": "X", "duration_days": 5.0 }], "progress": [] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_pdm_evm", serde_json::json!({ "project_name": "P", "activities": [{ "id": "A1", "name": "X", "duration_days": 5.0 }], "progress": [{ "id": "A1", "actual_pct": 0.5, "actual_cost": 10.0 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_pdm_evm", serde_json::json!({ "project_name": "P", "activities": [{ "id": "A1", "name": "X", "duration_days": 5.0 }], "data_date": 2.0, "progress": [{ "id": "A1", "actual_pct": 1.5, "actual_cost": 10.0 }] }), "OUT_OF_RANGE"),
+            ("revcraft_solve_pdm_evm", serde_json::json!({ "project_name": "P", "activities": [{ "id": "A1", "name": "X", "duration_days": 5.0 }], "data_date": 2.0, "progress": [{ "id": "NOPE", "actual_pct": 0.5, "actual_cost": 10.0 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_pdm_evm", serde_json::json!({ "project_name": "P", "activities": [{ "id": "A1", "name": "X", "duration_days": 5.0 }], "extra": 1 }), "UNKNOWN_FIELD"),
+            // #123
+            ("revcraft_intersect_lines_2d", serde_json::json!({ "pairs": [{ "id": "Zero", "a_start": [0.0, 0.0], "a_end": [0.0, 0.0], "b_start": [0.0, 0.0], "b_end": [1.0, 0.0] }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_intersect_lines_2d", serde_json::json!({ "pairs": [{ "id": "P", "a_start": [0.0, 0.0], "a_end": [1.0, 0.0], "b_start": [0.0, 1.0], "b_end": [1.0, 1.0], "nested_extra": 1 }] }), "UNKNOWN_FIELD"),
+            ("revcraft_intersect_lines_2d", serde_json::json!({ "pairs": [{ "id": "P", "a_start": [0.0, 0.0], "a_end": [1.0, 0.0], "b_start": [0.0, 1.0], "b_end": [1.0, 1.0] }], "extra": 1 }), "UNKNOWN_FIELD"),
+            // #124
+            ("revcraft_generate_ifc_quantity_set", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 1, "element_step_ref": "#10", "qto_name": "Qto_WallBaseQuantities", "quantities": [{ "name": "Idx", "kind": "number", "value": 1.0 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_quantity_set", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 0, "element_step_ref": "#10", "qto_name": "Qto_WallBaseQuantities", "quantities": [{ "name": "Length", "kind": "length", "value": 1.0 }] }), "OUT_OF_RANGE"),
+            ("revcraft_generate_ifc_quantity_set", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 1, "element_step_ref": "#1000", "qto_name": "Qto_WallBaseQuantities", "quantities": [{ "name": "Length", "kind": "length", "value": 1.0 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_quantity_set", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 1, "element_step_ref": "#5000000000", "qto_name": "Qto_WallBaseQuantities", "quantities": [{ "name": "Length", "kind": "length", "value": 1.0 }] }), "OUT_OF_RANGE"),
+            ("revcraft_generate_ifc_quantity_set", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 1, "element_step_ref": "#10", "qto_name": "Qto_WallBaseQuantities", "quantities": [{ "name": "Length", "kind": "length", "value": -1.0 }] }), "OUT_OF_RANGE"),
+            ("revcraft_generate_ifc_quantity_set", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 1, "element_step_ref": "#10", "qto_name": "Qto_WallBaseQuantities", "quantities": [{ "name": "Length", "kind": "length", "value": 1.0 }, { "name": "Length", "kind": "length", "value": 2.0 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_quantity_set", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 1, "element_step_ref": "bad-ref", "qto_name": "Qto_WallBaseQuantities", "quantities": [{ "name": "Length", "kind": "length", "value": 1.0 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_quantity_set", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 1, "element_step_ref": "#10", "qto_name": "Qto_WallBaseQuantities", "quantities": [{ "name": "Length", "kind": "length", "value": 1.0 }], "extra": 1 }), "UNKNOWN_FIELD"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1750 + idx,
                 "method": "tools/call",
                 "params": { "name": tool, "arguments": args }
             })

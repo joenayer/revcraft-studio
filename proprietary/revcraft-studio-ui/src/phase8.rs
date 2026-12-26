@@ -3003,6 +3003,212 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_calculate_daylight_factor",
+            description: "Calculate BRE / CIBSE LG10 / BS 8206-2 split-flux Average Daylight Factor (DF_avg %), mean surface reflectance, daylight band, and CIBSE 2% office compliance across 1..=64 rooms (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["rooms"],
+                "properties": {
+                    "rooms": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["room_name", "width_m", "depth_m", "height_m"],
+                            "properties": {
+                                "room_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "width_m": { "type": "number", "minimum": 0.1, "maximum": 500.0 },
+                                "depth_m": { "type": "number", "minimum": 0.1, "maximum": 500.0 },
+                                "height_m": { "type": "number", "minimum": 0.1, "maximum": 100.0 },
+                                "r_ceiling": { "type": "number", "minimum": 0.0, "maximum": 0.99, "default": 0.70 },
+                                "r_wall": { "type": "number", "minimum": 0.0, "maximum": 0.99, "default": 0.50 },
+                                "r_floor": { "type": "number", "minimum": 0.0, "maximum": 0.99, "default": 0.20 },
+                                "windows": {
+                                    "type": "array",
+                                    "maxItems": 64,
+                                    "items": {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": ["net_area_m2"],
+                                        "properties": {
+                                            "net_area_m2": { "type": "number", "minimum": 0.0, "maximum": 5000.0 },
+                                            "t_vis": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.70 },
+                                            "sky_angle_deg": { "type": "number", "minimum": 0.0, "maximum": 90.0, "default": 70.0 },
+                                            "maintenance_factor": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.85 },
+                                            "reflectance": { "type": "number", "minimum": 0.0, "maximum": 0.99, "default": 0.10 }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_solve_pdm_evm",
+            description: "Solve a 4D/5D Precedence Diagram Method (PDM) Critical Path schedule (FS/SS/FF/SF + lags, Total/Free Float, cycle detection) and optional PMI PMBOK / ANSI EIA-748 Earned Value Management (EVM) snapshot (PV, EV, AC, SPI, CPI, EAC, ETC, VAC, TCPI) (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["project_name", "activities"],
+                "dependentRequired": { "progress": ["data_date"] },
+                "properties": {
+                    "project_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "activities": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 256,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "name", "duration_days"],
+                            "allOf": [{
+                                "if": { "properties": { "is_milestone": { "const": true } }, "required": ["is_milestone"] },
+                                "then": { "properties": { "duration_days": { "const": 0.0 } } }
+                            }],
+                            "properties": {
+                                "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                                "csi_code": { "type": "string", "minLength": 1, "maxLength": 32 },
+                                "duration_days": { "type": "number", "minimum": 0.0, "maximum": 3650.0 },
+                                "budget_cost": { "type": "number", "minimum": 0.0, "maximum": 1000000000000.0, "default": 0.0 },
+                                "is_milestone": { "type": "boolean", "default": false },
+                                "assigned_element_ids": {
+                                    "type": "array",
+                                    "maxItems": 64,
+                                    "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+                                }
+                            }
+                        }
+                    },
+                    "dependencies": {
+                        "type": "array",
+                        "maxItems": 1024,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["predecessor", "successor", "dep_type"],
+                            "properties": {
+                                "predecessor": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "successor": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "dep_type": { "type": "string", "enum": ["FS", "SS", "FF", "SF", "FINISH_START", "START_START", "FINISH_FINISH", "START_FINISH"] },
+                                "lag_days": { "type": "number", "minimum": -365.0, "maximum": 3650.0, "default": 0.0 }
+                            }
+                        }
+                    },
+                    "data_date": { "type": "number", "minimum": 0.0, "maximum": 36500.0 },
+                    "progress": {
+                        "type": "array",
+                        "maxItems": 256,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "actual_pct", "actual_cost"],
+                            "properties": {
+                                "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "actual_pct": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                                "actual_cost": { "type": "number", "minimum": 0.0, "maximum": 1000000000000.0 }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_intersect_lines_2d",
+            description: "Batch-compute exact 2D infinite-line and segment intersections for 1..=128 segment pairs, returning intersection coordinates (x, y), parametric coordinates (t, u), and segment_intersect / line_intersect_only / parallel classifications (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["pairs"],
+                "properties": {
+                    "pairs": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 128,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "a_start", "a_end", "b_start", "b_end"],
+                            "properties": {
+                                "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "a_start": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number", "minimum": -1000000.0, "maximum": 1000000.0 } },
+                                "a_end": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number", "minimum": -1000000.0, "maximum": 1000000.0 } },
+                                "b_start": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number", "minimum": -1000000.0, "maximum": 1000000.0 } },
+                                "b_end": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number", "minimum": -1000000.0, "maximum": 1000000.0 } }
+                            }
+                        }
+                    },
+                    "parallel_eps": { "type": "number", "minimum": 1e-12, "maximum": 0.01, "default": 1e-9 },
+                    "segment_tol": { "type": "number", "minimum": 0.0, "maximum": 0.01, "default": 1e-9 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_generate_ifc_quantity_set",
+            description: "Generate ISO 10303-21 STEP entities for an IFC4 / IFC4X3 IfcElementQuantity (Qto_*BaseQuantities) and IfcRelDefinesByProperties with deterministic 22-char IFC GlobalIds, enforcing UniqueQuantityNames, WR22 >= 0.0, and IFC4X3-only IFCQUANTITYNUMBER (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["ifc_schema", "doc_guid", "element_id", "element_step_ref", "qto_name", "quantities"],
+                "allOf": [{
+                    "if": { "properties": { "ifc_schema": { "const": "IFC4" } } },
+                    "then": {
+                        "properties": {
+                            "quantities": {
+                                "items": {
+                                    "properties": {
+                                        "kind": { "enum": ["length", "area", "volume", "weight", "time", "count"] }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }],
+                "properties": {
+                    "ifc_schema": { "type": "string", "enum": ["IFC4", "IFC4X3"] },
+                    "doc_guid": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "element_id": { "type": "integer", "minimum": 1, "maximum": 4_294_967_295_u64 },
+                    "element_step_ref": {
+                        "type": "string",
+                        "pattern": "^#([1-9][0-9]{0,8}|[1-3][0-9]{9}|4[01][0-9]{8}|42[0-8][0-9]{7}|429[0-3][0-9]{6}|4294[0-8][0-9]{5}|42949[0-5][0-9]{4}|429496[0-6][0-9]{3}|4294967[01][0-9]{2}|42949672[0-8][0-9]|429496729[0-5])$"
+                    },
+                    "qto_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "method_of_measurement": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "base_step_id": { "type": "integer", "minimum": 1, "maximum": 1000000000, "default": 1000 },
+                    "quantities": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["name", "kind", "value"],
+                            "properties": {
+                                "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "kind": { "type": "string", "enum": ["length", "area", "volume", "weight", "time", "count", "number"] },
+                                "value": { "type": "number", "minimum": 0.0, "maximum": 1000000000000.0 },
+                                "description": { "type": "string", "minLength": 1, "maxLength": 128 },
+                                "formula": { "type": "string", "minLength": 1, "maxLength": 128 }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
     ]
 }
 
@@ -8510,6 +8716,128 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 )
             })?;
             Ok((structured, format!("Computed {segs} chain dimension segment(s): total={tot:.3} m, EQ={eq}."), None))
+        })
+        .await,
+
+        "revcraft_calculate_daylight_factor" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["rooms"])?;
+            let req: crate::phase41::DaylightFactorRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "daylight factor",
+                "Pass 1..=64 rooms with room_name, width_m, depth_m, height_m, and optional windows.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase41::calculate_studio_daylight_factor_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "daylight factor task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let n = resp.room_count;
+            let pass = resp.passing_office_2pct_count;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize daylight factor response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Calculated split-flux daylight factor for {n} room(s): {pass}/{n} pass CIBSE 2% office."), None))
+        })
+        .await,
+
+        "revcraft_solve_pdm_evm" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["project_name", "activities", "dependencies", "data_date", "progress"])?;
+            let req: crate::phase41::PdmEvmRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "PDM/EVM schedule",
+                "Pass project_name, 1..=256 activities, optional acyclic dependencies, and optional data_date + progress.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase41::solve_studio_pdm_evm_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "PDM/EVM task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let dur = resp.project_duration_days;
+            let cp = resp.critical_path_ids.len();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize PDM/EVM response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Solved 4D/5D PDM schedule: duration={dur:.2} days, critical_path={cp} activities."), None))
+        })
+        .await,
+
+        "revcraft_intersect_lines_2d" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["pairs", "parallel_eps", "segment_tol"])?;
+            let req: crate::phase41::LineIntersect2dRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "2D line intersection",
+                "Pass 1..=128 non-degenerate segment pairs (id, a_start, a_end, b_start, b_end).",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase41::intersect_studio_lines_2d_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "2D line intersection task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let n = resp.pair_count;
+            let segs = resp.intersecting_segment_count;
+            let lines = resp.intersecting_line_count;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize line intersection response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Evaluated {n} 2D line pair(s): {segs} segment intersections, {lines} line intersections."), None))
+        })
+        .await,
+
+        "revcraft_generate_ifc_quantity_set" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "ifc_schema",
+                    "doc_guid",
+                    "element_id",
+                    "element_step_ref",
+                    "qto_name",
+                    "method_of_measurement",
+                    "base_step_id",
+                    "quantities",
+                ],
+            )?;
+            let req: crate::phase41::GenerateIfcQuantitySetRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "IFC quantity set",
+                "Pass ifc_schema ('IFC4'|'IFC4X3'), doc_guid, element_id >= 1, element_step_ref ('#42'), qto_name, and 1..=64 unique non-negative quantities.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase41::generate_studio_ifc_quantity_set_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "IFC quantity set task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let qn = resp.quantity_count;
+            let qname = resp.qto_name.clone();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize IFC quantity set response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Generated {qname} ({qn} quantities) STEP fragment."), None))
         })
         .await,
 

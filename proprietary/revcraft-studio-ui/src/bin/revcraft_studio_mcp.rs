@@ -467,7 +467,11 @@ mod tests {
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 120);
+        assert_eq!(tools.len(), 124);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_calculate_daylight_factor"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_solve_pdm_evm"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_intersect_lines_2d"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_generate_ifc_quantity_set"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_generate_ifc_guid"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_compute_grid_stations"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_analyze_mep_topology"));
