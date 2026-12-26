@@ -25,6 +25,7 @@ const AIR_NU_M2_S: f64 = 1.516e-5;
 const DEFAULT_DUCT_ROUGHNESS_M: f64 = 0.000_09;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum HydraulicNodeKind {
     Junction {
         /// Outflow demand in m³/s (positive = consumption).
@@ -39,12 +40,14 @@ pub enum HydraulicNodeKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HydraulicNode {
     pub id: String,
     pub kind: HydraulicNodeKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum HydraulicLinkKind {
     Pipe {
         length_m: f64,
@@ -65,6 +68,7 @@ pub enum HydraulicLinkKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HydraulicLink {
     pub id: String,
     pub from: String,
@@ -73,6 +77,7 @@ pub struct HydraulicLink {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipeNetwork {
     pub nodes: Vec<HydraulicNode>,
     pub links: Vec<HydraulicLink>,
@@ -742,6 +747,7 @@ pub fn extract_pipe_network_from_model(model: &BimModel, reservoir_head_m: f64) 
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DuctSegmentInput {
     pub id: String,
     pub parent: Option<String>,
@@ -755,6 +761,7 @@ pub struct DuctSegmentInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DuctSizingOptions {
     /// Target equal-friction pressure drop per meter (Pa/m, default `0.8`).
     pub target_friction_pa_m: f64,

@@ -45,6 +45,7 @@ impl DepType {
 
 /// Input 4D/5D schedule activity.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ScheduleActivity {
     pub id: String,
     pub name: String,
@@ -57,6 +58,7 @@ pub struct ScheduleActivity {
 
 /// Directed PDM precedence relationship with signed lag in working days.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ScheduleDependency {
     pub predecessor: String,
     pub successor: String,
@@ -66,6 +68,7 @@ pub struct ScheduleDependency {
 
 /// Actual progress & cost input for Earned Value Management (EVM).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ActivityProgress {
     pub id: String,
     /// Actual percent complete in `[0.0, 1.0]`.

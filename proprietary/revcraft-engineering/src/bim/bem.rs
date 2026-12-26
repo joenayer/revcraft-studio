@@ -101,6 +101,7 @@ pub struct EnvelopeComplianceReport {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DaylightWindow {
     pub net_area_m2: f64,
     pub t_vis: f64,
@@ -110,6 +111,7 @@ pub struct DaylightWindow {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DaylightRoomInput {
     pub room_name: String,
     pub width_m: f64,

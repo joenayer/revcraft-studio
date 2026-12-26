@@ -1925,6 +1925,86 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_solve_mep_network",
+            description: "Run pressurized pipe network hydraulics (EPANET 2.2 Todini-Pilati GGA) and ASHRAE Ch. 21 equal-friction HVAC duct tree sizing on the live Studio model or custom network inputs (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "mode": { "type": "string", "enum": ["model", "custom"], "default": "model" },
+                    "reservoir_head_m": { "type": "number", "default": 35.0 },
+                    "target_friction_pa_m": { "type": "number", "default": 0.8 },
+                    "pipe_network": { "type": "object" },
+                    "duct_segments": { "type": "array" },
+                    "duct_options": { "type": "object" },
+                    "include_markdown": { "type": "boolean", "default": false }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_run_4d_evm_schedule",
+            description: "Run 4D/5D Critical Path Method (PDM) scheduling, daily cashflow S-curve generation, and PMI/EIA-748 Earned Value Management (PV/EV/AC/SPI/CPI/EAC) on the live Studio model or custom schedule activities (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "project_name": { "type": "string" },
+                    "cci": { "type": "number", "default": 1.0 },
+                    "activities": { "type": "array" },
+                    "dependencies": { "type": "array" },
+                    "data_date": { "type": "number" },
+                    "progress": { "type": "array" },
+                    "include_markdown": { "type": "boolean", "default": false }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_run_structural_fea",
+            description: "Run 3D direct-stiffness structural FEA (portal frames + flat shells, RCM + skyline LDL^T, optional geometric-stiffness P-Delta and subspace modal eigenvalues) on the live Studio model (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "saf_snap_tol_m": { "type": "number", "default": 0.25 },
+                    "saf_support_type": { "type": "string", "enum": ["Rigid", "Pinned", "Hinged"], "default": "Rigid" },
+                    "beam_udl_kn_m": { "type": "number", "default": 12.0 },
+                    "self_weight_factor": { "type": "number", "default": 1.35 },
+                    "slab_pressure_kpa": { "type": "number", "default": 0.0 },
+                    "nodal_loads": { "type": "array" },
+                    "p_delta": { "type": "boolean", "default": false },
+                    "p_delta_max_iters": { "type": "integer", "default": 20 },
+                    "p_delta_tol": { "type": "number", "default": 0.00001 },
+                    "modal_modes": { "type": "integer", "default": 0 },
+                    "lateral_x_kn": { "type": "number", "default": 0.0 },
+                    "story_drift_limit": { "type": "number", "default": 0.02 },
+                    "element_ids": { "type": "array", "items": { "type": "integer" } },
+                    "include_surface_members": { "type": "boolean", "default": true },
+                    "include_markdown": { "type": "boolean", "default": false }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_run_bem_daylight",
+            description: "Run ISO 13790 / NYCECC 2020 / ASHRAE 90.1-2022 monthly thermal balance BEM and BRE/CIBSE split-flux Daylight Factor analysis on the live Studio model and optional custom rooms (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "preset": { "type": "string", "enum": ["nycecc_2020_zone4a", "ashrae_90_1_zone4a"], "default": "nycecc_2020_zone4a" },
+                    "daylight_rooms": { "type": "array" },
+                    "include_markdown": { "type": "boolean", "default": false }
+                }
+            }),
+        },
     ]
 }
 
@@ -6049,6 +6129,135 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 )
             })?;
             Ok((structured, format!("Structural code check complete: {passed} passed, {failed} failed."), None))
+        })(),
+
+        "revcraft_solve_mep_network" => (|| {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "mode",
+                    "reservoir_head_m",
+                    "target_friction_pa_m",
+                    "pipe_network",
+                    "duct_segments",
+                    "duct_options",
+                    "include_markdown",
+                ],
+            )?;
+            let req: crate::phase32::MepNetworkSolveRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid MEP network arguments: {e}"),
+                    suggestion: "Pass mode ('model'|'custom') and optional reservoir_head_m, pipe_network, or duct_segments.".to_string(),
+                })?;
+            let resp = crate::phase32::solve_studio_mep_network_inner(state, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let mode = resp.mode.clone();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize MEP network report: {e}"),
+                )
+            })?;
+            Ok((structured, format!("MEP network analysis complete (mode={mode})."), None))
+        })(),
+
+        "revcraft_run_4d_evm_schedule" => (|| {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["project_name", "cci", "activities", "dependencies", "data_date", "progress", "include_markdown"],
+            )?;
+            let req: crate::phase32::ScheduleEvmRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid 4D/5D EVM schedule arguments: {e}"),
+                    suggestion: "Pass optional cci, activities/dependencies, data_date, and progress.".to_string(),
+                })?;
+            let resp = crate::phase32::run_studio_4d_evm_schedule_inner(state, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let dur = resp.report.project_duration_days;
+            let n_act = resp.report.activities.len();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize 4D/5D EVM report: {e}"),
+                )
+            })?;
+            Ok((structured, format!("4D/5D schedule complete: {n_act} activities, duration {dur:.1} days."), None))
+        })(),
+
+        "revcraft_run_structural_fea" => (|| {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "saf_snap_tol_m",
+                    "saf_support_type",
+                    "beam_udl_kn_m",
+                    "self_weight_factor",
+                    "slab_pressure_kpa",
+                    "nodal_loads",
+                    "p_delta",
+                    "p_delta_max_iters",
+                    "p_delta_tol",
+                    "modal_modes",
+                    "lateral_x_kn",
+                    "story_drift_limit",
+                    "element_ids",
+                    "include_surface_members",
+                    "include_markdown",
+                ],
+            )?;
+            let req: crate::phase32::StructuralFeaRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid structural FEA arguments: {e}"),
+                    suggestion: "Pass optional saf_snap_tol_m, saf_support_type, beam_udl_kn_m, p_delta, modal_modes.".to_string(),
+                })?;
+            let resp = crate::phase32::run_studio_structural_fea_inner(state, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let n_mem = resp.report.members.len();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize structural FEA report: {e}"),
+                )
+            })?;
+            Ok((structured, format!("3D structural FEA complete across {n_mem} members."), None))
+        })(),
+
+        "revcraft_run_bem_daylight" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &["preset", "daylight_rooms", "include_markdown"])?;
+            let req: crate::phase32::BemDaylightRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid BEM/daylight arguments: {e}"),
+                    suggestion: "Pass optional preset ('nycecc_2020_zone4a'|'ashrae_90_1_zone4a') and daylight_rooms.".to_string(),
+                })?;
+            let resp = crate::phase32::run_studio_bem_daylight_inner(state, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let eui = resp.report.site_eui_kwh_m2_yr;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize BEM/daylight report: {e}"),
+                )
+            })?;
+            Ok((structured, format!("ISO 13790 BEM & daylight analysis complete: site EUI {eui:.1} kWh/m2/yr."), None))
         })(),
 
         _ => Err(McpToolError {

@@ -61,6 +61,7 @@ mod phase28;
 mod phase29;
 mod phase30;
 mod phase31;
+mod phase32;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -1214,6 +1215,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
             "/api/studio/structural-code-check",
             get(phase31::get_studio_structural_code_check).post(phase31::post_studio_structural_code_check),
         )
+        .route("/api/studio/mep/network-solve", post(phase32::post_studio_mep_network_solve))
+        .route("/api/studio/schedule/evm", post(phase32::post_studio_4d_evm_schedule))
+        .route("/api/studio/structural/fea", post(phase32::post_studio_structural_fea))
+        .route("/api/studio/energy/bem", post(phase32::post_studio_bem_daylight))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -6997,7 +7002,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 84);
+        assert_eq!(tools.len(), 88);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13209,7 +13214,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 84);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 88);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14479,7 +14484,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 84, "expected 84 MCP tools after Phase 31");
+        assert_eq!(tools_arr.len(), 88, "expected 88 MCP tools after Phase 32");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14820,7 +14825,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 84);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 88);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15030,5 +15035,406 @@ mod tests {
             assert_eq!(st_409, StatusCode::CONFLICT, "expected 409 workset conflict on {path}");
         }
         let _ = col_id;
+    }
+
+    #[tokio::test]
+    async fn phase32_mep_network_evm_fea_bem_e2e() {
+        let s = spawn_test_studio().await;
+
+        // Unauthenticated requests must fail with 401
+        for path in ["/api/studio/mep/network-solve", "/api/studio/schedule/evm", "/api/studio/structural/fea", "/api/studio/energy/bem"] {
+            let (st_401, _, _) = http_call(s.addr, Method::POST, path, None, Some("{}")).await;
+            assert_eq!(st_401, StatusCode::UNAUTHORIZED, "expected 401 on {path}");
+        }
+
+        // 1. MEP Hydraulic (Todini-Pilati GGA) + ASHRAE Ch. 21 Duct Network Solver
+        let mep_custom = serde_json::json!({
+            "mode": "custom",
+            "include_markdown": true,
+            "pipe_network": {
+                "nodes": [
+                    { "id": "R1", "kind": { "Reservoir": { "fixed_head_m": 40.0 } } },
+                    { "id": "J1", "kind": { "Junction": { "demand_m3_s": 0.005, "elevation_m": 5.0 } } },
+                    { "id": "J2", "kind": { "Junction": { "demand_m3_s": 0.004, "elevation_m": 5.0 } } }
+                ],
+                "links": [
+                    { "id": "P1", "from": "R1", "to": "J1", "kind": { "Pipe": { "length_m": 50.0, "diameter_m": 0.15, "roughness_m": 0.00015, "minor_loss_k": 1.0 } } },
+                    { "id": "P2", "from": "J1", "to": "J2", "kind": { "Pipe": { "length_m": 40.0, "diameter_m": 0.10, "roughness_m": 0.00015, "minor_loss_k": 0.5 } } }
+                ]
+            },
+            "duct_segments": [
+                { "id": "MAIN-1", "parent": null, "is_main": true, "airflow_m3_s": 1.2, "length_m": 12.0, "sum_c": 0.5, "aspect_ratio": 1.5 },
+                { "id": "BR-1", "parent": "MAIN-1", "is_main": false, "airflow_m3_s": 0.6, "length_m": 8.0, "sum_c": 1.2, "aspect_ratio": 1.5 },
+                { "id": "BR-2", "parent": "MAIN-1", "is_main": false, "airflow_m3_s": 0.6, "length_m": 10.0, "sum_c": 1.5, "aspect_ratio": 1.5 }
+            ]
+        })
+        .to_string();
+        let (st_mep, _, b_mep) =
+            http_call(s.addr, Method::POST, "/api/studio/mep/network-solve", Some(&s.viewer_tok), Some(&mep_custom)).await;
+        assert_eq!(st_mep, StatusCode::OK, "expected 200 on MEP network solve: {}", String::from_utf8_lossy(&b_mep));
+        let mep_j: serde_json::Value = serde_json::from_slice(&b_mep).unwrap();
+        assert_eq!(mep_j["bundle"]["pipe_network"]["converged"], true);
+        assert_eq!(mep_j["bundle"]["duct_sizing"]["segments"].as_array().unwrap().len(), 3);
+        assert!(mep_j["bundle"]["duct_sizing"]["fan_static_pressure_pa"].as_f64().unwrap() > 25.0);
+        assert!(mep_j["markdown"].as_str().unwrap().contains("MEP"));
+
+        // Negative MEP validation: zero-reservoir -> 400, negative head -> 400, unknown field -> 422
+        let bad_no_res = serde_json::json!({
+            "mode": "custom",
+            "pipe_network": {
+                "nodes": [
+                    { "id": "J1", "kind": { "Junction": { "demand_m3_s": 0.005, "elevation_m": 0.0 } } },
+                    { "id": "J2", "kind": { "Junction": { "demand_m3_s": 0.005, "elevation_m": 0.0 } } }
+                ],
+                "links": [
+                    { "id": "P1", "from": "J1", "to": "J2", "kind": { "Pipe": { "length_m": 10.0, "diameter_m": 0.1, "roughness_m": 0.00015, "minor_loss_k": 0.0 } } }
+                ]
+            }
+        })
+        .to_string();
+        let (st_mep_400, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/mep/network-solve", Some(&s.viewer_tok), Some(&bad_no_res)).await;
+        assert_eq!(st_mep_400, StatusCode::BAD_REQUEST);
+        let (st_mep_head, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/mep/network-solve", Some(&s.viewer_tok), Some(r#"{"reservoir_head_m": -5.0}"#))
+                .await;
+        assert_eq!(st_mep_head, StatusCode::BAD_REQUEST);
+        let (st_mep_422, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/mep/network-solve", Some(&s.viewer_tok), Some(r#"{"unknown_field": 1}"#)).await;
+        assert_eq!(st_mep_422, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 2. 4D/5D Earned Value Management (EVM) & Cashflow S-Curve
+        let evm_custom = serde_json::json!({
+            "project_name": "Phase32 Tower",
+            "include_markdown": true,
+            "data_date": 10.0,
+            "activities": [
+                { "id": "A1", "name": "Foundations", "csi_code": "03", "duration_days": 10.0, "budget_cost": 100000.0, "is_milestone": false, "assigned_element_ids": [] },
+                { "id": "A2", "name": "Superstructure", "csi_code": "03", "duration_days": 20.0, "budget_cost": 300000.0, "is_milestone": false, "assigned_element_ids": [] },
+                { "id": "A3", "name": "Envelope", "csi_code": "07", "duration_days": 10.0, "budget_cost": 100000.0, "is_milestone": false, "assigned_element_ids": [] }
+            ],
+            "dependencies": [
+                { "predecessor": "A1", "successor": "A2", "dep_type": "FinishStart", "lag_days": 0.0 },
+                { "predecessor": "A2", "successor": "A3", "dep_type": "FinishStart", "lag_days": 0.0 }
+            ],
+            "progress": [
+                { "id": "A1", "actual_pct": 0.8, "actual_cost": 90000.0 }
+            ]
+        })
+        .to_string();
+        let (st_evm, _, b_evm) = http_call(s.addr, Method::POST, "/api/studio/schedule/evm", Some(&s.viewer_tok), Some(&evm_custom)).await;
+        assert_eq!(st_evm, StatusCode::OK, "expected 200 on EVM schedule: {}", String::from_utf8_lossy(&b_evm));
+        let evm_j: serde_json::Value = serde_json::from_slice(&b_evm).unwrap();
+        assert!((evm_j["report"]["project_duration_days"].as_f64().unwrap() - 40.0).abs() < 1e-6);
+        assert!((evm_j["report"]["evm"]["bac"].as_f64().unwrap() - 500000.0).abs() < 1e-3);
+        assert!((evm_j["report"]["evm"]["ev"].as_f64().unwrap() - 80000.0).abs() < 1e-3);
+        assert!((evm_j["report"]["evm"]["spi"].as_f64().unwrap() - 0.8).abs() < 1e-3);
+        assert!(evm_j["markdown"].as_str().unwrap().contains("Phase32 Tower"));
+
+        // Negative EVM: cycle -> 400, bad cci -> 400, bad actual_pct -> 400, unknown field -> 422
+        let evm_cycle = serde_json::json!({
+            "activities": [
+                { "id": "A1", "name": "One", "csi_code": "03", "duration_days": 5.0, "budget_cost": 1000.0, "is_milestone": false, "assigned_element_ids": [] },
+                { "id": "A2", "name": "Two", "csi_code": "03", "duration_days": 5.0, "budget_cost": 1000.0, "is_milestone": false, "assigned_element_ids": [] }
+            ],
+            "dependencies": [
+                { "predecessor": "A1", "successor": "A2", "dep_type": "FinishStart", "lag_days": 0.0 },
+                { "predecessor": "A2", "successor": "A1", "dep_type": "FinishStart", "lag_days": 0.0 }
+            ]
+        })
+        .to_string();
+        let (st_cyc, _, _) = http_call(s.addr, Method::POST, "/api/studio/schedule/evm", Some(&s.viewer_tok), Some(&evm_cycle)).await;
+        assert_eq!(st_cyc, StatusCode::BAD_REQUEST);
+        let (st_cci, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/schedule/evm", Some(&s.viewer_tok), Some(r#"{"cci": 0.0}"#)).await;
+        assert_eq!(st_cci, StatusCode::BAD_REQUEST);
+        let (st_evm_422, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/schedule/evm", Some(&s.viewer_tok), Some(r#"{"bad_key": true}"#)).await;
+        assert_eq!(st_evm_422, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 3. Structural FEA Portal Frame / P-Delta / Modal Solver
+        // Author a grounded 1x1x1 structural framing bay (columns + beams + foundations)
+        let bay_req = serde_json::json!({
+            "origin_m": [0.0, 0.0],
+            "bays_x": 1,
+            "bays_y": 1,
+            "bay_spacing_x_m": 6.0,
+            "bay_spacing_y_m": 6.0,
+            "story_count": 1,
+            "story_height_m": 3.6,
+            "column_width_m": 0.45,
+            "column_depth_m": 0.45,
+            "beam_width_m": 0.30,
+            "beam_depth_m": 0.55,
+            "include_slabs": false,
+            "include_foundations": true,
+            "name": "Phase32 Portal Frame"
+        })
+        .to_string();
+        let (st_bay, _, b_bay) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/framing-bays", Some(&s.admin_tok), Some(&bay_req)).await;
+        assert_eq!(st_bay, StatusCode::CREATED, "framing bay failed: {}", String::from_utf8_lossy(&b_bay));
+        let bay_j: serde_json::Value = serde_json::from_slice(&b_bay).unwrap();
+        let mut frame_ids: Vec<u32> = Vec::new();
+        for key in ["column_ids", "beam_ids", "foundation_ids"] {
+            if let Some(arr) = bay_j[key].as_array() {
+                for v in arr {
+                    frame_ids.push(v.as_u64().unwrap() as u32);
+                }
+            }
+        }
+        assert!(!frame_ids.is_empty());
+
+        let fea_req = serde_json::json!({
+            "element_ids": frame_ids,
+            "saf_snap_tol_m": 0.6,
+            "saf_support_type": "Rigid",
+            "beam_udl_kn_m": 20.0,
+            "self_weight_factor": 1.2,
+            "p_delta": true,
+            "modal_modes": 2,
+            "lateral_x_kn": 25.0,
+            "include_surface_members": false,
+            "include_markdown": true
+        })
+        .to_string();
+        let (st_fea, _, b_fea) = http_call(s.addr, Method::POST, "/api/studio/structural/fea", Some(&s.viewer_tok), Some(&fea_req)).await;
+        assert_eq!(st_fea, StatusCode::OK, "expected 200 on structural FEA: {}", String::from_utf8_lossy(&b_fea));
+        let fea_j: serde_json::Value = serde_json::from_slice(&b_fea).unwrap();
+        assert!(!fea_j["report"]["members"].as_array().unwrap().is_empty());
+        assert!(fea_j["report"]["p_delta"]["converged"].as_bool().unwrap());
+        assert!(!fea_j["report"]["modes"].as_array().unwrap().is_empty());
+        assert!(fea_j["markdown"].as_str().unwrap().contains("FEA"));
+
+        // Negative FEA: invalid support type -> 400, modal_modes > 16 -> 400, empty element_ids -> 400, missing element_id -> 404, unknown field -> 422
+        let (st_fea_empty, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/fea", Some(&s.viewer_tok), Some(r#"{"element_ids": []}"#)).await;
+        assert_eq!(st_fea_empty, StatusCode::BAD_REQUEST);
+        let (st_fea_404, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/fea", Some(&s.viewer_tok), Some(r#"{"element_ids": [9999999]}"#)).await;
+        assert_eq!(st_fea_404, StatusCode::NOT_FOUND);
+        let (st_fea_sup, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/fea", Some(&s.viewer_tok), Some(r#"{"saf_support_type": "Floating"}"#))
+                .await;
+        assert_eq!(st_fea_sup, StatusCode::BAD_REQUEST);
+        let (st_fea_mod, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/fea", Some(&s.viewer_tok), Some(r#"{"modal_modes": 99}"#)).await;
+        assert_eq!(st_fea_mod, StatusCode::BAD_REQUEST);
+        let (st_fea_422, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/fea", Some(&s.viewer_tok), Some(r#"{"unknown_fea": 1}"#)).await;
+        assert_eq!(st_fea_422, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 4. Daylight (BRE Split-Flux) & ISO 13790 / NYCECC 2020 Thermal Balance BEM
+        let bem_req = serde_json::json!({
+            "preset": "nycecc_2020_zone4a",
+            "include_markdown": true,
+            "daylight_rooms": [
+                {
+                    "room_name": "Studio Office 101",
+                    "width_m": 6.0,
+                    "depth_m": 4.0,
+                    "height_m": 3.0,
+                    "r_ceiling": 0.70,
+                    "r_wall": 0.50,
+                    "r_floor": 0.20,
+                    "windows": [
+                        { "net_area_m2": 3.6, "t_vis": 0.72, "sky_angle_deg": 85.0, "maintenance_factor": 0.85, "reflectance": 0.15 }
+                    ]
+                }
+            ]
+        })
+        .to_string();
+        let (st_bem, _, b_bem) = http_call(s.addr, Method::POST, "/api/studio/energy/bem", Some(&s.viewer_tok), Some(&bem_req)).await;
+        assert_eq!(st_bem, StatusCode::OK, "expected 200 on BEM & daylight: {}", String::from_utf8_lossy(&b_bem));
+        let bem_j: serde_json::Value = serde_json::from_slice(&b_bem).unwrap();
+        assert_eq!(bem_j["report"]["monthly"].as_array().unwrap().len(), 12);
+        assert_eq!(bem_j["custom_daylight_rooms"].as_array().unwrap().len(), 1);
+        assert!(bem_j["custom_daylight_rooms"][0]["df_avg_pct"].as_f64().unwrap() > 1.5);
+        assert!(bem_j["markdown"].as_str().unwrap().contains("ISO 13790"));
+
+        // Negative BEM: unsupported preset -> 400, bad t_vis -> 400, unknown field -> 422
+        let (st_bem_pre, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/energy/bem", Some(&s.viewer_tok), Some(r#"{"preset": "mars_zone99"}"#)).await;
+        assert_eq!(st_bem_pre, StatusCode::BAD_REQUEST);
+        let (st_bem_422, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/energy/bem", Some(&s.viewer_tok), Some(r#"{"unknown_bem": 1}"#)).await;
+        assert_eq!(st_bem_422, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 5. MCP tools #85-#88 (88 total) accessible to Viewer (read-only analysis tools)
+        let list_rpc = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }).to_string();
+        let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
+        assert_eq!(st_list, StatusCode::OK);
+        let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 88);
+
+        for (id, tool_name, args) in [
+            (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
+            (3, "revcraft_run_4d_evm_schedule", serde_json::json!({ "cci": 1.0 })),
+            (
+                4,
+                "revcraft_run_structural_fea",
+                serde_json::json!({ "element_ids": frame_ids, "saf_snap_tol_m": 0.6, "beam_udl_kn_m": 15.0, "include_surface_members": false }),
+            ),
+            (5, "revcraft_run_bem_daylight", serde_json::json!({ "preset": "ashrae_90_1_zone4a" })),
+        ] {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": tool_name, "arguments": args }
+            })
+            .to_string();
+            let (st_t, _, b_t) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st_t, StatusCode::OK, "MCP {tool_name} failed: {}", String::from_utf8_lossy(&b_t));
+            let tj: serde_json::Value = serde_json::from_slice(&b_t).unwrap();
+            assert!(tj["result"]["isError"].is_null() || tj["result"]["isError"] == false, "MCP {tool_name} error: {tj}");
+        }
+
+        // 6. Round 2 RBAC (403 outsider + wrong-scope) across all 4 REST routes & 4 MCP tools
+        for path in ["/api/studio/mep/network-solve", "/api/studio/schedule/evm", "/api/studio/structural/fea", "/api/studio/energy/bem"] {
+            for bad_tok in [&s.outsider_tok, &s.wrong_scope_tok] {
+                let (st_forb, _, b_forb) = http_call(s.addr, Method::POST, path, Some(bad_tok), Some("{}")).await;
+                assert_eq!(st_forb, StatusCode::FORBIDDEN, "expected 403 on {path}");
+                assert!(!b_forb.is_empty(), "expected non-empty 403 body on {path}");
+            }
+        }
+        for (id, tool_name) in [
+            (10, "revcraft_solve_mep_network"),
+            (11, "revcraft_run_4d_evm_schedule"),
+            (12, "revcraft_run_structural_fea"),
+            (13, "revcraft_run_bem_daylight"),
+        ] {
+            // Outsider -> 403 on MCP
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": tool_name, "arguments": {} }
+            })
+            .to_string();
+            let (st_forb, _, _) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.outsider_tok), Some(&rpc)).await;
+            assert_eq!(st_forb, StatusCode::FORBIDDEN, "expected 403 on MCP {tool_name} for outsider");
+
+            // Unknown argument -> structured UNKNOWN_FIELD MCP error
+            let bad_rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id + 100,
+                "method": "tools/call",
+                "params": { "name": tool_name, "arguments": { "bogus_key": 123 } }
+            })
+            .to_string();
+            let (st_unk, _, b_unk) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&bad_rpc)).await;
+            assert_eq!(st_unk, StatusCode::OK);
+            let unk_j: serde_json::Value = serde_json::from_slice(&b_unk).unwrap();
+            assert_eq!(unk_j["result"]["isError"], serde_json::json!(true), "expected isError on {tool_name}: {unk_j}");
+            assert_eq!(unk_j["result"]["structuredContent"]["error"]["code"], "UNKNOWN_FIELD");
+        }
+
+        // 7. Round 2 symmetric HTTP modes, physics assertions, and negative boundary matrix
+        // 7a. MEP: model mode over HTTP, conflicting mode='model' + custom -> 400, invalid mode -> 400, nested unknown field -> 422, negative length -> 400
+        let (st_mep_mod, _, b_mep_mod) =
+            http_call(s.addr, Method::POST, "/api/studio/mep/network-solve", Some(&s.viewer_tok), Some(r#"{"mode": "model"}"#)).await;
+        assert_eq!(st_mep_mod, StatusCode::OK);
+        let mep_mod_j: serde_json::Value = serde_json::from_slice(&b_mep_mod).unwrap();
+        assert_eq!(mep_mod_j["mode"], "model");
+        assert!(mep_mod_j["markdown"].is_null());
+
+        for (payload, expected) in [
+            (r#"{"mode": "bogus"}"#, StatusCode::BAD_REQUEST),
+            (
+                r#"{"mode": "model", "duct_segments": [{"id":"D1","parent":null,"is_main":true,"airflow_m3_s":0.5,"length_m":5.0,"sum_c":0.5,"aspect_ratio":1.5}]}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                r#"{"mode": "custom", "duct_segments": [{"id":"D1","parent":null,"is_main":true,"airflow_m3_s":-0.5,"length_m":5.0,"sum_c":0.5,"aspect_ratio":1.5}]}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                r#"{"mode": "custom", "duct_segments": [{"id":"D1","parent":null,"is_main":true,"airflow_m3_s":0.5,"length_m":5.0,"sum_c":0.5,"aspect_ratio":1.5,"extra_nested":1}]}"#,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+        ] {
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mep/network-solve", Some(&s.viewer_tok), Some(payload)).await;
+            assert_eq!(st, expected, "MEP payload {payload} got {st}: {}", String::from_utf8_lossy(&body));
+            assert!(!body.is_empty());
+        }
+
+        // 7b. EVM: model-synthesized mode over HTTP, stronger CPI/AC/EAC checks, conflicting deps without activities -> 400, duplicate & unknown progress.id -> 400, bad bounds -> 400
+        let (st_evm_mod, _, b_evm_mod) =
+            http_call(s.addr, Method::POST, "/api/studio/schedule/evm", Some(&s.viewer_tok), Some(r#"{"cci": 1.1}"#)).await;
+        assert_eq!(st_evm_mod, StatusCode::OK);
+        let evm_mod_j: serde_json::Value = serde_json::from_slice(&b_evm_mod).unwrap();
+        assert_eq!(evm_mod_j["source"], "model_synthesized");
+        assert!(evm_mod_j["markdown"].is_null());
+        assert!(evm_j["report"]["evm"]["ac"].as_f64().unwrap() > 89_999.0);
+        assert!(evm_j["report"]["evm"]["cpi"].as_f64().unwrap().is_finite());
+        assert!(evm_j["report"]["evm"]["eac_cpi"].as_f64().unwrap().is_finite());
+
+        for payload in [
+            r#"{"dependencies": [{"predecessor":"A1","successor":"A2","dep_type":"FinishStart","lag_days":0.0}]}"#,
+            r#"{"data_date": -1.0}"#,
+            r#"{"progress": [{"id":"A1","actual_pct":1.5,"actual_cost":100.0}]}"#,
+            r#"{"progress": [{"id":"A1","actual_pct":0.5,"actual_cost":-10.0}]}"#,
+            r#"{"progress": [{"id":"A1","actual_pct":0.5,"actual_cost":10.0},{"id":"A1","actual_pct":0.6,"actual_cost":20.0}]}"#,
+            r#"{"progress": [{"id":"DOES_NOT_EXIST","actual_pct":0.5,"actual_cost":10.0}]}"#,
+        ] {
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/schedule/evm", Some(&s.viewer_tok), Some(payload)).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "EVM payload {payload} got {st}: {}", String::from_utf8_lossy(&body));
+            assert!(!body.is_empty());
+        }
+
+        // 7c. FEA: Pinned support mode, stronger modal/equilibrium assertions, singular full showcase -> 400, bad bounds -> 400
+        assert!(fea_j["report"]["total_vertical_reaction_kn"].as_f64().unwrap() > 0.0);
+        assert!(fea_j["report"]["modes"][0]["freq_hz"].as_f64().unwrap() > 0.0);
+        let fea_pinned = serde_json::json!({
+            "element_ids": frame_ids,
+            "saf_snap_tol_m": 0.6,
+            "saf_support_type": "Pinned",
+            "beam_udl_kn_m": 15.0,
+            "include_surface_members": false,
+            "include_markdown": false
+        })
+        .to_string();
+        let (st_pin, _, b_pin) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/fea", Some(&s.viewer_tok), Some(&fea_pinned)).await;
+        assert_eq!(st_pin, StatusCode::OK, "FEA Pinned failed: {}", String::from_utf8_lossy(&b_pin));
+        let pin_j: serde_json::Value = serde_json::from_slice(&b_pin).unwrap();
+        assert!(pin_j["markdown"].is_null());
+        // Full showcase has floating clash-demo beam #2010 -> singular mechanism -> 400
+        let (st_sing, _, b_sing) = http_call(s.addr, Method::POST, "/api/studio/structural/fea", Some(&s.viewer_tok), Some("{}")).await;
+        assert_eq!(st_sing, StatusCode::BAD_REQUEST);
+        assert!(!b_sing.is_empty());
+        for payload in [
+            r#"{"beam_udl_kn_m": -5.0}"#,
+            r#"{"story_drift_limit": 0.0}"#,
+            r#"{"nodal_loads": [{"node":"","force_kn":[0,0,0],"moment_kn_m":[0,0,0]}]}"#,
+        ] {
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/structural/fea", Some(&s.viewer_tok), Some(payload)).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "FEA payload {payload} got {st}: {}", String::from_utf8_lossy(&body));
+            assert!(!body.is_empty());
+        }
+
+        // 7d. BEM & Daylight: ASHRAE 90.1 HTTP preset, physical upper bound on DF, empty preset -> 400, bad t_vis / sky_angle / oversized window -> 400
+        let df_val = bem_j["custom_daylight_rooms"][0]["df_avg_pct"].as_f64().unwrap();
+        assert!(df_val > 1.5 && df_val <= 100.0);
+        let (st_ash, _, b_ash) =
+            http_call(s.addr, Method::POST, "/api/studio/energy/bem", Some(&s.viewer_tok), Some(r#"{"preset": "ashrae_90_1_zone4a"}"#))
+                .await;
+        assert_eq!(st_ash, StatusCode::OK);
+        let ash_j: serde_json::Value = serde_json::from_slice(&b_ash).unwrap();
+        assert_eq!(ash_j["preset"], "Ashrae901Zone4A");
+        assert!(ash_j["markdown"].is_null());
+
+        for payload in [
+            r#"{"preset": ""}"#,
+            r#"{"daylight_rooms": [{"room_name":"","width_m":5,"depth_m":4,"height_m":3,"r_ceiling":0.7,"r_wall":0.5,"r_floor":0.2,"windows":[]}]}"#,
+            r#"{"daylight_rooms": [{"room_name":"R1","width_m":5,"depth_m":4,"height_m":3,"r_ceiling":0.7,"r_wall":0.5,"r_floor":0.2,"windows":[{"net_area_m2":2.0,"t_vis":1.5,"sky_angle_deg":80,"maintenance_factor":0.8,"reflectance":0.1}]}]}"#,
+            r#"{"daylight_rooms": [{"room_name":"R1","width_m":5,"depth_m":4,"height_m":3,"r_ceiling":0.7,"r_wall":0.5,"r_floor":0.2,"windows":[{"net_area_m2":2.0,"t_vis":0.7,"sky_angle_deg":95,"maintenance_factor":0.8,"reflectance":0.1}]}]}"#,
+            r#"{"daylight_rooms": [{"room_name":"Tiny","width_m":2,"depth_m":2,"height_m":2,"r_ceiling":0.7,"r_wall":0.5,"r_floor":0.2,"windows":[{"net_area_m2":20.0,"t_vis":0.7,"sky_angle_deg":80,"maintenance_factor":0.8,"reflectance":0.1}]}]}"#,
+        ] {
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/energy/bem", Some(&s.viewer_tok), Some(payload)).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "BEM payload {payload} got {st}: {}", String::from_utf8_lossy(&body));
+            assert!(!body.is_empty());
+        }
     }
 }

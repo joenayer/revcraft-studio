@@ -28,6 +28,7 @@ const MAX_SKYLINE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SKYLINE_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NodalLoad {
     pub node: String,
     /// Global force components in kN `[Fx, Fy, Fz]`.

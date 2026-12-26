@@ -467,7 +467,7 @@ mod tests {
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 84);
+        assert_eq!(tools.len(), 88);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_phase_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_materials"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_warnings"));
