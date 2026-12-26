@@ -1246,7 +1246,100 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
         },
         McpToolSpec {
             name: "revcraft_validate_ifc4",
-            description: "Runs a live 3-stage IFC4 ADD2 TC1 normative validator (ISO 10303-21 STEP syntax, referential integrity, and PJS/SPS/WR31/PSE rules) against the current Studio model (Viewer+).",
+            description: "Runs a live 3-stage IFC4 ADD2 TC1 normative validator (ISO 10303-21 STEP syntax, referential integrity, and PJS/SPS/WR31/PSE/QTO rules) against the current Studio model (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_create_wall_layout",
+            description: "Creates or previews (dry_run) a multi-segment wall layout atomically in one call with closed-loop detection, workset lease checks, and 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["segments"],
+                "properties": {
+                    "level_id": { "type": "integer", "minimum": 1 },
+                    "height_m": { "type": "number" },
+                    "thickness_m": { "type": "number" },
+                    "type_id": { "type": "integer", "minimum": 1 },
+                    "structural": { "type": "boolean" },
+                    "dry_run": { "type": "boolean" },
+                    "segments": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["start_m", "end_m"],
+                            "properties": {
+                                "start_m": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                                "end_m": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                                "name": { "type": "string" }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_create_keynote_tag",
+            description: "Creates/reuses a CSI MasterFormat keynote entry and places a Keynote Tag on a view with 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["key", "text", "view_id", "leader_x_m", "leader_y_m"],
+                "properties": {
+                    "key": { "type": "string" },
+                    "text": { "type": "string" },
+                    "parent_key": { "type": "string" },
+                    "view_id": { "type": "integer", "minimum": 1 },
+                    "host_element_id": { "type": "integer", "minimum": 1 },
+                    "leader_x_m": { "type": "number" },
+                    "leader_y_m": { "type": "number" },
+                    "leader_end_x_m": { "type": "number" },
+                    "leader_end_y_m": { "type": "number" },
+                    "numbering": { "type": "string", "enum": ["ByKeynote", "BySheet"] }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_create_steel_connection",
+            description: "Creates a structural steel connection with live AISC 360-22 Section J3.7 LRFD bolt-group shear/tension capacity and combined interaction check (Editor+).",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "kind", "primary_member_id", "bolt_count"],
+                "properties": {
+                    "name": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["ShearTab", "MomentEndPlate", "BasePlate", "GussetBrace", "SplicePlate"] },
+                    "primary_member_id": { "type": "integer", "minimum": 1 },
+                    "secondary_member_id": { "type": "integer", "minimum": 1 },
+                    "origin_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "bolt_grade": { "type": "string", "enum": ["A325", "A490", "Iso8_8", "Iso10_9"] },
+                    "bolt_diameter_mm": { "type": "number" },
+                    "bolt_count": { "type": "integer", "minimum": 1, "maximum": 64 },
+                    "plate_thickness_mm": { "type": "number" },
+                    "weld_size_mm": { "type": "number" },
+                    "design_shear_kn": { "type": "number" },
+                    "design_tension_kn": { "type": "number" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_list_steel_connections",
+            description: "Lists all structural steel connections in the Studio model with live AISC 360-22 J3.7 LRFD utilization ratios and pass/fail status (Viewer+).",
             min_role: Role::Viewer,
             annotations: ro_annotations(),
             input_schema: json!({
@@ -4229,6 +4322,123 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 resp.entity_count,
                 resp.error_count,
                 resp.warning_count
+            );
+            Ok((structured, text, None))
+        })(),
+
+        "revcraft_create_wall_layout" => (|| {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["level_id", "height_m", "thickness_m", "type_id", "structural", "dry_run", "segments"],
+            )?;
+            let req: crate::phase26::CreateWallLayoutRequest = serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, format!("invalid wall layout arguments: {e}"))
+            })?;
+            let resp = crate::phase26::create_studio_wall_layout_inner(state, actor, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize wall layout: {e}"))
+            })?;
+            let first_id = resp.created_wall_ids.first().copied();
+            let text = if resp.dry_run {
+                format!(
+                    "Wall layout preview: {} segments, total {:.2} m, closed_loop={} (no elements created).",
+                    resp.segment_count, resp.total_length_m, resp.closed_loop
+                )
+            } else {
+                format!(
+                    "Created {} walls (total {:.2} m, closed_loop={}) on {}.",
+                    resp.created_wall_ids.len(),
+                    resp.total_length_m,
+                    resp.closed_loop,
+                    resp.level_name
+                )
+            };
+            Ok((structured, text, first_id))
+        })(),
+
+        "revcraft_create_keynote_tag" => (|| {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "key",
+                    "text",
+                    "parent_key",
+                    "view_id",
+                    "host_element_id",
+                    "leader_x_m",
+                    "leader_y_m",
+                    "leader_end_x_m",
+                    "leader_end_y_m",
+                    "numbering",
+                ],
+            )?;
+            let req: crate::phase26::CreateKeynoteRequest = serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, format!("invalid keynote arguments: {e}"))
+            })?;
+            let resp = crate::phase26::create_studio_keynote_inner(state, actor, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize keynote: {e}"))
+            })?;
+            let text = format!(
+                "Created keynote tag #{} for CSI key '{}' on view #{}.",
+                resp.tag.id, resp.entry.key, resp.tag.view_id
+            );
+            Ok((structured, text, Some(resp.tag.id)))
+        })(),
+
+        "revcraft_create_steel_connection" => (|| {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "name",
+                    "kind",
+                    "primary_member_id",
+                    "secondary_member_id",
+                    "origin_m",
+                    "bolt_grade",
+                    "bolt_diameter_mm",
+                    "bolt_count",
+                    "plate_thickness_mm",
+                    "weld_size_mm",
+                    "design_shear_kn",
+                    "design_tension_kn",
+                ],
+            )?;
+            let req: crate::phase26::CreateSteelConnectionRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| {
+                    map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, format!("invalid steel connection arguments: {e}"))
+                })?;
+            let resp = crate::phase26::create_studio_steel_connection_inner(state, actor, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize steel connection: {e}"))
+            })?;
+            let text = format!(
+                "Created {} connection '{}' (#{}, AISC J3.7 D/C={:.3}, {}).",
+                resp.connection.kind,
+                resp.connection.name,
+                resp.connection.id,
+                resp.connection.combined_utilization,
+                if resp.connection.passes_aisc_j37 { "PASS" } else { "OVERSTRESSED" }
+            );
+            Ok((structured, text, Some(resp.connection.id)))
+        })(),
+
+        "revcraft_list_steel_connections" => (|| {
+            reject_unknown_keys(tool_name, &args_obj, &[])?;
+            let resp = crate::phase26::get_studio_steel_connections_inner(state)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize steel connections: {e}"))
+            })?;
+            let text = format!(
+                "Steel connections: {} total ({} pass, {} fail, max D/C {:.3}).",
+                resp.connection_count, resp.passing_count, resp.failing_count, resp.max_utilization
             );
             Ok((structured, text, None))
         })(),

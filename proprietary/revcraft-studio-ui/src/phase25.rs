@@ -1224,6 +1224,44 @@ fn validate_ifc4_step_text(ifc: &str) -> Ifc4ValidationResponse {
         if etype == "IFCPROPERTYSET" && !pset_refs_used.contains(&pset_id) {
             warnings.push(format!("Stage 3 [PSE]: unattached IFCPROPERTYSET #{pset_id}"));
         }
+        if etype == "IFCELEMENTQUANTITY" && !pset_refs_used.contains(&pset_id) {
+            warnings.push(format!("Stage 3 [QTO]: unattached IFCELEMENTQUANTITY #{pset_id}"));
+        }
+    }
+
+    // QTO / WR22: every IFCQUANTITYLENGTH / IFCQUANTITYAREA / IFCQUANTITYVOLUME must carry a non-negative value.
+    for (&qid, &(etype, rhs)) in &entities {
+        if matches!(etype, "IFCQUANTITYLENGTH" | "IFCQUANTITYAREA" | "IFCQUANTITYVOLUME")
+            && let Some(inner) = rhs.split_once('(').map(|(_, rest)| rest.trim_end_matches(");"))
+        {
+            // Quote-aware split for (Name, Description, Unit, Value, Formula) -> 4th field (index 3)
+            let mut parts: Vec<&str> = Vec::new();
+            let mut in_str = false;
+            let mut start = 0usize;
+            let bytes = inner.as_bytes();
+            let mut i = 0usize;
+            while i < bytes.len() {
+                if bytes[i] == b'\'' {
+                    if in_str && i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                        i += 2;
+                        continue;
+                    }
+                    in_str = !in_str;
+                } else if bytes[i] == b',' && !in_str {
+                    parts.push(&inner[start..i]);
+                    start = i + 1;
+                }
+                i += 1;
+            }
+            parts.push(&inner[start..]);
+            if let Some(val_str) = parts.get(3).map(|s| s.trim())
+                && let Ok(v) = val_str.parse::<f64>()
+                && v < 0.0
+            {
+                errors.push(format!("Stage 3 [QTO/WR22]: {etype} #{qid} has negative value {v}"));
+                s3_err += 1;
+            }
+        }
     }
 
     let stages = vec![
@@ -1243,9 +1281,9 @@ fn validate_ifc4_step_text(ifc: &str) -> Ifc4ValidationResponse {
         },
         Ifc4StageReport {
             stage: 3,
-            name: "Normative Rules (PJS / SPS / WR31 / PSE)".to_string(),
+            name: "Normative Rules (PJS / SPS / WR31 / PSE / QTO)".to_string(),
             passed: s3_err == 0,
-            checks_run: 4,
+            checks_run: 5,
             error_count: s3_err,
         },
     ];
@@ -1402,5 +1440,31 @@ mod tests {
         assert!(r.errors.iter().any(|e| e.contains("[WR31]: IFCSPACE #11")));
         assert!(r.errors.iter().any(|e| e.contains("[WR31]: product #11 contained in multiple")));
         assert!(r.warnings.iter().any(|w| w.contains("[PSE]: unattached IFCPROPERTYSET #14")));
+    }
+
+    #[test]
+    fn ifc4_validator_stage3_catches_negative_qto_wr22_and_orphan_qto() {
+        let bad_qto = [
+            "ISO-10303-21;",
+            "HEADER;",
+            "FILE_SCHEMA(('IFC4'));",
+            "ENDSEC;",
+            "DATA;",
+            "#1=IFCUNITASSIGNMENT(());",
+            "#2=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,$,#1);",
+            "#3=IFCSITE('0000000000000000000002',$,'S',$,$,$,$,$,.ELEMENT.,$,$,$,$,$);",
+            "#4=IFCBUILDING('0000000000000000000003',$,'B',$,$,$,$,$,.ELEMENT.,$,$,$);",
+            "#5=IFCRELAGGREGATES('0000000000000000000004',$,$,$,#2,(#3));",
+            "#20=IFCQUANTITYLENGTH('Length',$,$,-3.5000,$);",
+            "#21=IFCELEMENTQUANTITY('0000000000000000000020',$,'Qto_WallBaseQuantities',$,'RevCraft',(#20));",
+            "ENDSEC;",
+            "END-ISO-10303-21;",
+        ]
+        .join("\n");
+        let r = validate_ifc4_step_text(&bad_qto);
+        assert!(!r.valid);
+        assert!(!r.stages[2].passed);
+        assert!(r.errors.iter().any(|e| e.contains("[QTO/WR22]") && e.contains("#20")));
+        assert!(r.warnings.iter().any(|w| w.contains("[QTO]: unattached IFCELEMENTQUANTITY #21")));
     }
 }

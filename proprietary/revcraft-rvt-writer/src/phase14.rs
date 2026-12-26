@@ -1325,6 +1325,113 @@ impl RvtWriter {
             property_set_count += 1;
         }
 
+        // Emit native IFC4 ADD2 TC1 Qto_*BaseQuantities (IFCELEMENTQUANTITY + IFCQUANTITY*)
+        // per ifc-syntax-quantities (unit `$` inheriting IFCUNITASSIGNMENT, WR22 >= 0.0,
+        // unique quantity names, attached strictly to element occurrences via IFCRELDEFINESBYPROPERTIES).
+        for el in &self.elements {
+            if !el.placed {
+                continue;
+            }
+            let Some(&step_id) = elem_id_to_step.get(&el.id) else {
+                continue;
+            };
+            let dx = ((el.bbox.max[0] - el.bbox.min[0]).abs() * METERS_PER_FOOT).max(0.0);
+            let dy = ((el.bbox.max[1] - el.bbox.min[1]).abs() * METERS_PER_FOOT).max(0.0);
+            let dz = ((el.bbox.max[2] - el.bbox.min[2]).abs() * METERS_PER_FOOT).max(0.0);
+            match el.category {
+                CategoryId::Wall => {
+                    let length = dx.max(dy);
+                    let width = dx.min(dy);
+                    let height = dz;
+                    let gross_side_area = length * height;
+                    let gross_vol = length * width * height;
+                    let q_len = alloc();
+                    lines.push(format!("#{q_len}=IFCQUANTITYLENGTH('Length',$,$,{length:.4},$);"));
+                    let q_h = alloc();
+                    lines.push(format!("#{q_h}=IFCQUANTITYLENGTH('Height',$,$,{height:.4},$);"));
+                    let q_w = alloc();
+                    lines.push(format!("#{q_w}=IFCQUANTITYLENGTH('Width',$,$,{width:.4},$);"));
+                    let q_area = alloc();
+                    lines.push(format!("#{q_area}=IFCQUANTITYAREA('GrossSideArea',$,$,{gross_side_area:.4},$);"));
+                    let q_vol = alloc();
+                    lines.push(format!("#{q_vol}=IFCQUANTITYVOLUME('GrossVolume',$,$,{gross_vol:.4},$);"));
+                    let qto = alloc();
+                    lines.push(format!(
+                        "#{qto}=IFCELEMENTQUANTITY('{}',$,'Qto_WallBaseQuantities',$,'RevCraft Studio',(#{q_len},#{q_h},#{q_w},#{q_area},#{q_vol}));",
+                        deterministic_ifc_guid(doc_guid, "QTO_WALL", el.id)
+                    ));
+                    let rel = alloc();
+                    lines.push(format!(
+                        "#{rel}=IFCRELDEFINESBYPROPERTIES('{}',$,$,$,(#{step_id}),#{qto});",
+                        deterministic_ifc_guid(doc_guid, "REL_QTO", el.id)
+                    ));
+                }
+                CategoryId::Floor => {
+                    let gross_area = dx * dy;
+                    let gross_vol = gross_area * dz;
+                    let q_d = alloc();
+                    lines.push(format!("#{q_d}=IFCQUANTITYLENGTH('Depth',$,$,{dz:.4},$);"));
+                    let q_area = alloc();
+                    lines.push(format!("#{q_area}=IFCQUANTITYAREA('GrossArea',$,$,{gross_area:.4},$);"));
+                    let q_vol = alloc();
+                    lines.push(format!("#{q_vol}=IFCQUANTITYVOLUME('GrossVolume',$,$,{gross_vol:.4},$);"));
+                    let qto = alloc();
+                    lines.push(format!(
+                        "#{qto}=IFCELEMENTQUANTITY('{}',$,'Qto_SlabBaseQuantities',$,'RevCraft Studio',(#{q_d},#{q_area},#{q_vol}));",
+                        deterministic_ifc_guid(doc_guid, "QTO_SLAB", el.id)
+                    ));
+                    let rel = alloc();
+                    lines.push(format!(
+                        "#{rel}=IFCRELDEFINESBYPROPERTIES('{}',$,$,$,(#{step_id}),#{qto});",
+                        deterministic_ifc_guid(doc_guid, "REL_QTO", el.id)
+                    ));
+                }
+                CategoryId::Column | CategoryId::StructuralColumn => {
+                    let xs_area = dx * dy;
+                    let gross_vol = xs_area * dz;
+                    let q_len = alloc();
+                    lines.push(format!("#{q_len}=IFCQUANTITYLENGTH('Length',$,$,{dz:.4},$);"));
+                    let q_area = alloc();
+                    lines.push(format!("#{q_area}=IFCQUANTITYAREA('CrossSectionArea',$,$,{xs_area:.4},$);"));
+                    let q_vol = alloc();
+                    lines.push(format!("#{q_vol}=IFCQUANTITYVOLUME('GrossVolume',$,$,{gross_vol:.4},$);"));
+                    let qto = alloc();
+                    lines.push(format!(
+                        "#{qto}=IFCELEMENTQUANTITY('{}',$,'Qto_ColumnBaseQuantities',$,'RevCraft Studio',(#{q_len},#{q_area},#{q_vol}));",
+                        deterministic_ifc_guid(doc_guid, "QTO_COL", el.id)
+                    ));
+                    let rel = alloc();
+                    lines.push(format!(
+                        "#{rel}=IFCRELDEFINESBYPROPERTIES('{}',$,$,$,(#{step_id}),#{qto});",
+                        deterministic_ifc_guid(doc_guid, "REL_QTO", el.id)
+                    ));
+                }
+                CategoryId::Beam => {
+                    let length = dx.max(dy);
+                    let width = dx.min(dy);
+                    let xs_area = width * dz;
+                    let gross_vol = xs_area * length;
+                    let q_len = alloc();
+                    lines.push(format!("#{q_len}=IFCQUANTITYLENGTH('Length',$,$,{length:.4},$);"));
+                    let q_area = alloc();
+                    lines.push(format!("#{q_area}=IFCQUANTITYAREA('CrossSectionArea',$,$,{xs_area:.4},$);"));
+                    let q_vol = alloc();
+                    lines.push(format!("#{q_vol}=IFCQUANTITYVOLUME('GrossVolume',$,$,{gross_vol:.4},$);"));
+                    let qto = alloc();
+                    lines.push(format!(
+                        "#{qto}=IFCELEMENTQUANTITY('{}',$,'Qto_BeamBaseQuantities',$,'RevCraft Studio',(#{q_len},#{q_area},#{q_vol}));",
+                        deterministic_ifc_guid(doc_guid, "QTO_BEAM", el.id)
+                    ));
+                    let rel = alloc();
+                    lines.push(format!(
+                        "#{rel}=IFCRELDEFINESBYPROPERTIES('{}',$,$,$,(#{step_id}),#{qto});",
+                        deterministic_ifc_guid(doc_guid, "REL_QTO", el.id)
+                    ));
+                }
+                _ => {}
+            }
+        }
+
         // Emit native IFC4 4D Construction Schedule (IFCWORKSCHEDULE, IFCTASK, IFCRELSEQUENCE, IFCRELASSIGNSTOPROCESS)
         if !self.schedule_tasks_4d.is_empty() {
             let ws_step = alloc();

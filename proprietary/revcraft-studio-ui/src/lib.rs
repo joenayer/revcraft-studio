@@ -55,6 +55,7 @@ mod phase22;
 mod phase23;
 mod phase24;
 mod phase25;
+mod phase26;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -72,7 +73,7 @@ const M_PER_FT: f64 = 0.3048;
 pub const MAX_STUDIO_BODY_BYTES: usize = 512 * 1024;
 pub const MAX_IMPORT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_IMPORT_SKIPPED_NOTES: usize = 25;
-const MAX_STUDIO_ELEMENTS: usize = 10_000;
+pub(crate) const MAX_STUDIO_ELEMENTS: usize = 10_000;
 const MAX_COORD_M: f64 = 10_000.0;
 pub(crate) const MIN_DIM_M: f64 = 0.01;
 pub(crate) const MAX_DIM_M: f64 = 500.0;
@@ -388,6 +389,19 @@ pub(crate) enum StudioCommand {
         spec: revcraft_rvt_writer::AssemblySpec,
         worksets: Vec<&'static str>,
     },
+    WallLayoutCreated {
+        elements: Vec<ElementSpec>,
+        metas: Vec<(u32, StudioElementMetadata)>,
+        worksets: Vec<&'static str>,
+    },
+    KeynoteCreated {
+        entry_spec: Option<revcraft_rvt_writer::KeynoteEntrySpec>,
+        tag_spec: revcraft_rvt_writer::KeynoteTagSpec,
+        worksets: Vec<&'static str>,
+    },
+    SteelConnectionCreated {
+        spec: revcraft_rvt_writer::StructuralConnectionSpec,
+    },
 }
 
 impl StudioCommand {
@@ -456,10 +470,13 @@ impl StudioCommand {
             | Self::AreaCreated { .. } => {
                 out.insert("Architecture");
             }
-            Self::AssemblyCreated { worksets, .. } => {
+            Self::AssemblyCreated { worksets, .. } | Self::WallLayoutCreated { worksets, .. } | Self::KeynoteCreated { worksets, .. } => {
                 for &ws in worksets {
                     out.insert(ws);
                 }
+            }
+            Self::SteelConnectionCreated { .. } => {
+                out.insert("Structure");
             }
             Self::BulkParameterEdited { items } => {
                 for item in items {
@@ -1021,6 +1038,9 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/assemblies", get(phase25::get_studio_assemblies).post(phase25::create_studio_assembly))
         .route("/api/studio/takeoff/quantities", get(phase25::get_studio_quantity_takeoff))
         .route("/api/studio/audit/ifc4-validation", get(phase25::get_studio_ifc4_validation))
+        .route("/api/studio/walls/layout", post(phase26::create_studio_wall_layout))
+        .route("/api/studio/keynotes", get(phase26::get_studio_keynotes).post(phase26::create_studio_keynote))
+        .route("/api/studio/connections/steel", get(phase26::get_studio_steel_connections).post(phase26::create_studio_steel_connection))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -2041,6 +2061,27 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             w.assemblies.retain(|a| a.id != spec.id);
             spec.id
         }
+        StudioCommand::WallLayoutCreated { elements, .. } => {
+            let ids: BTreeSet<u32> = elements.iter().map(|e| e.id).collect();
+            w.elements.retain(|e| !ids.contains(&e.id));
+            for id in &ids {
+                cat.element_meta.remove(id);
+            }
+            elements.first().map_or(0, |e| e.id)
+        }
+        StudioCommand::KeynoteCreated { entry_spec, tag_spec, .. } => {
+            w.keynote_tags.retain(|t| t.id != tag_spec.id);
+            if let Some(es) = entry_spec
+                && !w.keynote_tags.iter().any(|t| t.keynote_key == es.key)
+            {
+                w.keynote_entries.retain(|e| e.key != es.key);
+            }
+            tag_spec.id
+        }
+        StudioCommand::SteelConnectionCreated { spec } => {
+            w.structural_connections.retain(|c| c.id != spec.id);
+            spec.id
+        }
     }
 }
 
@@ -2435,6 +2476,31 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
         StudioCommand::AssemblyCreated { spec, .. } => {
             w.assemblies.retain(|a| a.id != spec.id);
             w.assemblies.push(spec.clone());
+            spec.id
+        }
+        StudioCommand::WallLayoutCreated { elements, metas, .. } => {
+            let ids: BTreeSet<u32> = elements.iter().map(|e| e.id).collect();
+            w.elements.retain(|e| !ids.contains(&e.id));
+            for e in elements {
+                w.elements.push(e.clone());
+            }
+            for (id, m) in metas {
+                cat.element_meta.insert(*id, m.clone());
+            }
+            elements.first().map_or(0, |e| e.id)
+        }
+        StudioCommand::KeynoteCreated { entry_spec, tag_spec, .. } => {
+            if let Some(es) = entry_spec {
+                w.keynote_entries.retain(|e| e.key != es.key);
+                w.keynote_entries.push(es.clone());
+            }
+            w.keynote_tags.retain(|t| t.id != tag_spec.id);
+            w.keynote_tags.push(tag_spec.clone());
+            tag_spec.id
+        }
+        StudioCommand::SteelConnectionCreated { spec } => {
+            w.structural_connections.retain(|c| c.id != spec.id);
+            w.structural_connections.push(spec.clone());
             spec.id
         }
     }
@@ -6470,7 +6536,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 60);
+        assert_eq!(tools.len(), 64);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_area_plan"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_create_assembly"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_quantity_takeoff"));
@@ -12065,5 +12131,395 @@ mod tests {
         assert_eq!(st_lk1, StatusCode::CONFLICT);
         let (st_lk2, _, _) = http_call(s.addr, Method::POST, "/api/studio/assemblies", Some(&s.admin_tok), Some(&asm_body)).await;
         assert_eq!(st_lk2, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn studio_phase26_wall_layout_keynotes_steel_connections_and_ifc4_qto_e2e() {
+        let s = spawn_test_studio().await;
+        let level_id = {
+            let w = s.state.writer.read().unwrap();
+            w.levels[0].id
+        };
+        let view_id = {
+            let mut w = s.state.writer.write().unwrap();
+            if let Some(v) = w.views.first() {
+                v.id
+            } else {
+                let vid = 9600u32;
+                let _ = w.add_view(revcraft_rvt_writer::ViewSpec {
+                    id: vid,
+                    name: "Level 1 Keynote Plan".to_string(),
+                    kind: revcraft_rvt_writer::ViewKind::FloorPlan,
+                    level_id: Some(level_id),
+                    scale: 100,
+                    discipline: revcraft_rvt_writer::ViewDiscipline::Architectural,
+                    phase_id: None,
+                    crop_box_m: None,
+                });
+                vid
+            }
+        };
+        let (col_id, beam_id) = {
+            let mut w = s.state.writer.write().unwrap();
+            let cid = 9610u32;
+            let bid = 9611u32;
+            let sid = 9612u32;
+            w.add_element(ElementSpec {
+                id: cid,
+                category: CategoryId::StructuralColumn,
+                placed: true,
+                bbox: FeetBox { min: [0.0, 0.0, 0.0], max: [1.0, 1.0, 12.0] },
+                refs: vec![u64::from(level_id)],
+            });
+            w.add_element(ElementSpec {
+                id: bid,
+                category: CategoryId::Beam,
+                placed: true,
+                bbox: FeetBox { min: [1.0, 0.0, 11.0], max: [15.0, 1.0, 12.0] },
+                refs: vec![u64::from(level_id)],
+            });
+            w.add_element(ElementSpec {
+                id: sid,
+                category: CategoryId::Floor,
+                placed: true,
+                bbox: FeetBox { min: [0.0, 0.0, -0.5], max: [20.0, 15.0, 0.0] },
+                refs: vec![u64::from(level_id)],
+            });
+            (cid, bid)
+        };
+
+        let layout_dry_body = serde_json::json!({
+            "level_id": level_id,
+            "height_m": 3.0,
+            "thickness_m": 0.2,
+            "dry_run": true,
+            "segments": [
+                { "start_m": [0.0, 0.0], "end_m": [6.0, 0.0], "name": "South Wall" },
+                { "start_m": [6.0, 0.0], "end_m": [6.0, 4.0], "name": "East Wall" },
+                { "start_m": [6.0, 4.0], "end_m": [0.0, 4.0], "name": "North Wall" },
+                { "start_m": [0.0, 4.0], "end_m": [0.0, 0.0], "name": "West Wall" }
+            ]
+        })
+        .to_string();
+
+        let layout_live_body = serde_json::json!({
+            "level_id": level_id,
+            "height_m": 3.0,
+            "thickness_m": 0.2,
+            "dry_run": false,
+            "segments": [
+                { "start_m": [0.0, 0.0], "end_m": [6.0, 0.0], "name": "South Wall" },
+                { "start_m": [6.0, 0.0], "end_m": [6.0, 4.0], "name": "East Wall" },
+                { "start_m": [6.0, 4.0], "end_m": [0.0, 4.0], "name": "North Wall" },
+                { "start_m": [0.0, 4.0], "end_m": [0.0, 0.0], "name": "West Wall" }
+            ]
+        })
+        .to_string();
+
+        let keynote_body = serde_json::json!({
+            "key": "09 29 00",
+            "text": "Gypsum Board Partition, 5/8 in Type X",
+            "view_id": view_id,
+            "leader_x_m": 3.0,
+            "leader_y_m": 0.2
+        })
+        .to_string();
+
+        let conn_body = serde_json::json!({
+            "name": "W14x90 to W18x50 Shear Tab",
+            "kind": "ShearTab",
+            "primary_member_id": col_id,
+            "secondary_member_id": beam_id,
+            "bolt_grade": "A325",
+            "bolt_count": 4,
+            "bolt_diameter_mm": 19.05,
+            "plate_thickness_mm": 12.7,
+            "design_shear_kn": 120.0,
+            "design_tension_kn": 40.0
+        })
+        .to_string();
+
+        // 1. RBAC: Viewer gets 403 on all Phase 26 mutating endpoints
+        let (st_v1, _, _) = http_call(s.addr, Method::POST, "/api/studio/walls/layout", Some(&s.viewer_tok), Some(&layout_live_body)).await;
+        assert_eq!(st_v1, StatusCode::FORBIDDEN);
+        let (st_v2, _, _) = http_call(s.addr, Method::POST, "/api/studio/keynotes", Some(&s.viewer_tok), Some(&keynote_body)).await;
+        assert_eq!(st_v2, StatusCode::FORBIDDEN);
+        let (st_v3, _, _) = http_call(s.addr, Method::POST, "/api/studio/connections/steel", Some(&s.viewer_tok), Some(&conn_body)).await;
+        assert_eq!(st_v3, StatusCode::FORBIDDEN);
+
+        // 2. Multi-Wall Layout Generator: dry_run preview -> live 1-call creation
+        let before_elem_count = s.state.writer.read().unwrap().elements.len();
+        let (st_dry, _, dry_bytes) =
+            http_call(s.addr, Method::POST, "/api/studio/walls/layout", Some(&s.admin_tok), Some(&layout_dry_body)).await;
+        assert_eq!(st_dry, StatusCode::OK, "dry_run failed: {}", String::from_utf8_lossy(&dry_bytes));
+        let dry_j: serde_json::Value = serde_json::from_slice(&dry_bytes).unwrap();
+        assert_eq!(dry_j["dry_run"], true);
+        assert_eq!(dry_j["closed_loop"], true);
+        assert_eq!(dry_j["segment_count"], 4);
+        assert!((dry_j["total_length_m"].as_f64().unwrap() - 20.0).abs() < 1e-6);
+        assert_eq!(dry_j["created_wall_ids"].as_array().unwrap().len(), 0);
+        assert_eq!(s.state.writer.read().unwrap().elements.len(), before_elem_count, "dry_run must not mutate elements");
+
+        let (st_wl, _, wl_bytes) =
+            http_call(s.addr, Method::POST, "/api/studio/walls/layout", Some(&s.admin_tok), Some(&layout_live_body)).await;
+        assert_eq!(st_wl, StatusCode::CREATED, "wall layout failed: {}", String::from_utf8_lossy(&wl_bytes));
+        let wl_j: serde_json::Value = serde_json::from_slice(&wl_bytes).unwrap();
+        let wall_ids: Vec<u32> = wl_j["created_wall_ids"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect();
+        assert_eq!(wall_ids.len(), 4);
+        assert_eq!(wl_j["closed_loop"], true);
+        assert_eq!(s.state.writer.read().unwrap().elements.len(), before_elem_count + 4);
+
+        // 3. Keynotes & CSI Spec Legend: POST + GET (JSON / CSV / MD)
+        let keynote_with_host = serde_json::json!({
+            "key": "09 29 00",
+            "text": "Gypsum Board Partition, 5/8 in Type X",
+            "view_id": view_id,
+            "host_element_id": wall_ids[0],
+            "leader_x_m": 3.0,
+            "leader_y_m": 0.2
+        })
+        .to_string();
+        let (st_kn, _, kn_bytes) =
+            http_call(s.addr, Method::POST, "/api/studio/keynotes", Some(&s.admin_tok), Some(&keynote_with_host)).await;
+        assert_eq!(st_kn, StatusCode::CREATED, "keynote failed: {}", String::from_utf8_lossy(&kn_bytes));
+        let kn_j: serde_json::Value = serde_json::from_slice(&kn_bytes).unwrap();
+        assert_eq!(kn_j["entry"]["key"], "09 29 00");
+        assert_eq!(kn_j["tag"]["view_id"], view_id);
+
+        let (st_kn_g, _, kn_gb) = http_call(s.addr, Method::GET, "/api/studio/keynotes", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_kn_g, StatusCode::OK);
+        let kn_gj: serde_json::Value = serde_json::from_slice(&kn_gb).unwrap();
+        assert_eq!(kn_gj["entry_count"], 1);
+        assert_eq!(kn_gj["tag_count"], 1);
+        let (st_kn_csv, _, kn_csv) = http_call(s.addr, Method::GET, "/api/studio/keynotes?format=csv", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_kn_csv, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&kn_csv).contains("09 29 00"));
+        let (st_kn_md, _, kn_md) = http_call(s.addr, Method::GET, "/api/studio/keynotes?format=md", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_kn_md, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&kn_md).contains("Gypsum Board Partition"));
+
+        // 4. Structural Steel Connections & AISC 360-22 J3.7: POST + GET (JSON / CSV / MD)
+        let (st_sc, _, sc_bytes) =
+            http_call(s.addr, Method::POST, "/api/studio/connections/steel", Some(&s.admin_tok), Some(&conn_body)).await;
+        assert_eq!(st_sc, StatusCode::CREATED, "steel conn failed: {}", String::from_utf8_lossy(&sc_bytes));
+        let sc_j: serde_json::Value = serde_json::from_slice(&sc_bytes).unwrap();
+        assert_eq!(sc_j["connection"]["kind"], "ShearTab");
+        assert_eq!(sc_j["connection"]["passes_aisc_j37"], true);
+        assert!(sc_j["connection"]["phi_rn_shear_kn"].as_f64().unwrap() > 120.0);
+        assert!(sc_j["connection"]["phi_rn_tension_kn"].as_f64().unwrap() > 40.0);
+
+        let (st_sc_g, _, sc_gb) = http_call(s.addr, Method::GET, "/api/studio/connections/steel", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_sc_g, StatusCode::OK);
+        let sc_gj: serde_json::Value = serde_json::from_slice(&sc_gb).unwrap();
+        assert_eq!(sc_gj["connection_count"], 1);
+        let (st_sc_csv, _, sc_csv) =
+            http_call(s.addr, Method::GET, "/api/studio/connections/steel?format=csv", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_sc_csv, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&sc_csv).contains("ShearTab"));
+        let (st_sc_md, _, sc_md) =
+            http_call(s.addr, Method::GET, "/api/studio/connections/steel?format=md", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_sc_md, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&sc_md).contains("W14x90 to W18x50 Shear Tab"));
+
+        // 5. Native IFC4 ADD2 TC1 Qto_*BaseQuantities + 3-Stage IFC4 Validator
+        let (st_ifc, _, ifc_bytes) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ifc, StatusCode::OK);
+        let ifc_text = String::from_utf8_lossy(&ifc_bytes);
+        assert!(ifc_text.contains("IFCELEMENTQUANTITY"), "missing IFCELEMENTQUANTITY in IFC4 export");
+        assert!(ifc_text.contains("Qto_WallBaseQuantities"), "missing Qto_WallBaseQuantities");
+        assert!(ifc_text.contains("Qto_SlabBaseQuantities"), "missing Qto_SlabBaseQuantities");
+        assert!(ifc_text.contains("Qto_ColumnBaseQuantities"), "missing Qto_ColumnBaseQuantities");
+        assert!(ifc_text.contains("Qto_BeamBaseQuantities"), "missing Qto_BeamBaseQuantities");
+        assert!(ifc_text.contains("IFCQUANTITYLENGTH"));
+        assert!(ifc_text.contains("IFCQUANTITYAREA"));
+        assert!(ifc_text.contains("IFCQUANTITYVOLUME"));
+
+        let (st_val, _, val_bytes) = http_call(s.addr, Method::GET, "/api/studio/audit/ifc4-validation", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_val, StatusCode::OK);
+        let val_j: serde_json::Value = serde_json::from_slice(&val_bytes).unwrap();
+        assert_eq!(val_j["valid"], true, "IFC4 validation failed with QTO: {val_j}");
+        assert_eq!(val_j["error_count"], 0);
+        assert!(val_j["stages"][2]["checks_run"].as_u64().unwrap() >= 5, "Stage 3 must include QTO check");
+
+        // 6. 1-Step Undo / Redo across SteelConnectionCreated, KeynoteCreated, WallLayoutCreated
+        let (st_u1, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), Some("{}")).await;
+        assert_eq!(st_u1, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().structural_connections.len(), 0);
+
+        let (st_u2, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), Some("{}")).await;
+        assert_eq!(st_u2, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().keynote_tags.len(), 0);
+        assert_eq!(s.state.writer.read().unwrap().keynote_entries.len(), 0);
+
+        let (st_u3, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), Some("{}")).await;
+        assert_eq!(st_u3, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().elements.len(), before_elem_count);
+
+        for _ in 0..3 {
+            let (st_r, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), Some("{}")).await;
+            assert_eq!(st_r, StatusCode::OK);
+        }
+        assert_eq!(s.state.writer.read().unwrap().elements.len(), before_elem_count + 4);
+        assert_eq!(s.state.writer.read().unwrap().keynote_tags.len(), 1);
+        assert_eq!(s.state.writer.read().unwrap().structural_connections.len(), 1);
+
+        // 7. MCP tools #61-#64 (64 total) + strict unknown-key rejection
+        let list_req = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).to_string();
+        let (st_ml, _, ml_bytes) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
+        assert_eq!(st_ml, StatusCode::OK);
+        let ml_j: serde_json::Value = serde_json::from_slice(&ml_bytes).unwrap();
+        let tools = ml_j["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 64);
+
+        for (idx, (tool, args)) in [
+            ("revcraft_create_wall_layout", serde_json::json!({ "bogus": 1 })),
+            ("revcraft_create_keynote_tag", serde_json::json!({ "bogus": 1 })),
+            ("revcraft_create_steel_connection", serde_json::json!({ "bogus": 1 })),
+            ("revcraft_list_steel_connections", serde_json::json!({ "bogus": 1 })),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let body = serde_json::json!({
+                "jsonrpc": "2.0", "id": 60 + idx, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (_, _, rb) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.admin_tok), Some(&body)).await;
+            let rj: serde_json::Value = serde_json::from_slice(&rb).unwrap();
+            assert_eq!(rj["result"]["isError"], true, "expected unknown-key rejection for {tool}: {rj}");
+        }
+
+        // 7b. Live MCP tools/call happy-path execution for #61-#64
+        for (idx, (tool, args)) in [
+            (
+                "revcraft_create_wall_layout",
+                serde_json::json!({
+                    "level_id": level_id,
+                    "dry_run": true,
+                    "segments": [{ "start_m": [0.0, 0.0], "end_m": [3.0, 0.0], "name": "MCP Preview Wall" }]
+                }),
+            ),
+            (
+                "revcraft_create_keynote_tag",
+                serde_json::json!({
+                    "key": "09 29 00",
+                    "text": "Gypsum Board Partition, 5/8 in Type X",
+                    "view_id": view_id,
+                    "leader_x_m": 4.0,
+                    "leader_y_m": 1.0
+                }),
+            ),
+            (
+                "revcraft_create_steel_connection",
+                serde_json::json!({
+                    "name": "MCP Moment Plate",
+                    "kind": "MomentEndPlate",
+                    "primary_member_id": col_id,
+                    "secondary_member_id": beam_id,
+                    "bolt_count": 6,
+                    "design_shear_kn": 80.0,
+                    "design_tension_kn": 40.0
+                }),
+            ),
+            ("revcraft_list_steel_connections", serde_json::json!({})),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let body = serde_json::json!({
+                "jsonrpc": "2.0", "id": 70 + idx, "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st_ok, _, rb) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.admin_tok), Some(&body)).await;
+            assert_eq!(st_ok, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&rb).unwrap();
+            assert_eq!(rj["result"]["isError"], false, "MCP happy-path failed for {tool}: {rj}");
+        }
+        // Verify duplicate-key reuse (entry_created=false) & keynote ?view_id filter + Undo preserves shared entry
+        let (st_kf1, _, kf1_b) =
+            http_call(s.addr, Method::GET, &format!("/api/studio/keynotes?view_id={view_id}"), Some(&s.viewer_tok), None).await;
+        assert_eq!(st_kf1, StatusCode::OK);
+        let kf1_j: serde_json::Value = serde_json::from_slice(&kf1_b).unwrap();
+        assert_eq!(kf1_j["entry_count"], 1);
+        assert_eq!(kf1_j["tag_count"], 2);
+        let (st_kf0, _, kf0_b) = http_call(s.addr, Method::GET, "/api/studio/keynotes?view_id=999999", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_kf0, StatusCode::OK);
+        let kf0_j: serde_json::Value = serde_json::from_slice(&kf0_b).unwrap();
+        assert_eq!(kf0_j["tag_count"], 0);
+        // Undo the MCP steel connection, then Undo the duplicate keynote tag -> shared entry must remain!
+        let (st_um1, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), Some("{}")).await;
+        assert_eq!(st_um1, StatusCode::OK);
+        let (st_um2, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), Some("{}")).await;
+        assert_eq!(st_um2, StatusCode::OK);
+        assert_eq!(s.state.writer.read().unwrap().keynote_tags.len(), 1);
+        assert_eq!(s.state.writer.read().unwrap().keynote_entries.len(), 1, "shared keynote entry must persist after undoing second tag");
+
+        // 7c. 400 Bad Request negative/boundary validation tests across all 3 Phase 26 endpoints
+        let too_many_segs: Vec<serde_json::Value> =
+            (0..65).map(|i| serde_json::json!({ "start_m": [f64::from(i), 0.0], "end_m": [f64::from(i) + 1.0, 0.0] })).collect();
+        for (path, bad_body) in [
+            ("/api/studio/walls/layout", serde_json::json!({ "segments": [] })),
+            ("/api/studio/walls/layout", serde_json::json!({ "segments": too_many_segs })),
+            ("/api/studio/walls/layout", serde_json::json!({ "segments": [{ "start_m": [1.0, 1.0], "end_m": [1.0, 1.0] }] })),
+            ("/api/studio/walls/layout", serde_json::json!({ "segments": [{ "start_m": [20000.0, 0.0], "end_m": [20005.0, 0.0] }] })),
+            (
+                "/api/studio/keynotes",
+                serde_json::json!({ "key": "09 29 00", "text": "Dup parent", "parent_key": "09 29 00", "view_id": view_id, "leader_x_m": 1.0, "leader_y_m": 1.0 }),
+            ),
+            (
+                "/api/studio/keynotes",
+                serde_json::json!({ "key": "09 29 01", "text": "Partial leader", "view_id": view_id, "leader_x_m": 1.0, "leader_y_m": 1.0, "leader_end_x_m": 2.0 }),
+            ),
+            (
+                "/api/studio/connections/steel",
+                serde_json::json!({ "name": "Self Conn", "kind": "ShearTab", "primary_member_id": col_id, "secondary_member_id": col_id, "bolt_count": 4 }),
+            ),
+            (
+                "/api/studio/connections/steel",
+                serde_json::json!({ "name": "Unknown Member", "kind": "ShearTab", "primary_member_id": 999999, "bolt_count": 4 }),
+            ),
+            (
+                "/api/studio/connections/steel",
+                serde_json::json!({ "name": "Zero Bolts", "kind": "ShearTab", "primary_member_id": col_id, "bolt_count": 0 }),
+            ),
+        ] {
+            let (st_bad, _, _) = http_call(s.addr, Method::POST, path, Some(&s.admin_tok), Some(&bad_body.to_string())).await;
+            assert_eq!(st_bad, StatusCode::BAD_REQUEST, "expected 400 on {path} for {bad_body}");
+        }
+
+        // 8. Workset lease conflict (409) on Architecture & Structure (including structural walls & non-Arch keynote host)
+        let now_ws = unix_now_s();
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", now_ws, 300).unwrap();
+        let (st_lk1, _, _) = http_call(s.addr, Method::POST, "/api/studio/walls/layout", Some(&s.admin_tok), Some(&layout_live_body)).await;
+        assert_eq!(st_lk1, StatusCode::CONFLICT);
+        let (st_lk2, _, _) = http_call(s.addr, Method::POST, "/api/studio/keynotes", Some(&s.admin_tok), Some(&keynote_body)).await;
+        assert_eq!(st_lk2, StatusCode::CONFLICT);
+        s.state.workshare.store.release_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Architecture", false, now_ws).unwrap();
+
+        s.state.workshare.store.borrow_workset(DEFAULT_STUDIO_PROJECT_ID, "studio-editor", "Structure", now_ws, 300).unwrap();
+        let (st_lk3, _, _) = http_call(s.addr, Method::POST, "/api/studio/connections/steel", Some(&s.admin_tok), Some(&conn_body)).await;
+        assert_eq!(st_lk3, StatusCode::CONFLICT);
+        let struct_layout_body = serde_json::json!({
+            "level_id": level_id,
+            "structural": true,
+            "segments": [{ "start_m": [0.0, 0.0], "end_m": [4.0, 0.0], "name": "Shear Wall" }]
+        })
+        .to_string();
+        let (st_lk4, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/walls/layout", Some(&s.admin_tok), Some(&struct_layout_body)).await;
+        assert_eq!(st_lk4, StatusCode::CONFLICT, "structural wall layout must enforce Structure workset lock");
+        let struct_keynote_body = serde_json::json!({
+            "key": "05 12 00",
+            "text": "Structural Steel Framing",
+            "view_id": view_id,
+            "host_element_id": col_id,
+            "leader_x_m": 0.5,
+            "leader_y_m": 0.5
+        })
+        .to_string();
+        let (st_lk5, _, _) = http_call(s.addr, Method::POST, "/api/studio/keynotes", Some(&s.admin_tok), Some(&struct_keynote_body)).await;
+        assert_eq!(st_lk5, StatusCode::CONFLICT, "keynote hosted on StructuralColumn must enforce Structure workset lock");
     }
 }
