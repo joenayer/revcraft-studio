@@ -3700,6 +3700,108 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_generate_ifc_file_skeleton",
+            description: "Generate a complete standalone ISO 10303-21 IFC4 or IFC4X3 STEP Physical File (.ifc) skeleton with HEADER, FILE_SCHEMA, IfcOwnerHistory, SI units, Model/Body geometric contexts, IfcProject, and optional default spatial hierarchy (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["project_name"],
+                "properties": {
+                    "schema": { "type": "string", "enum": ["IFC4", "IFC4X3", "IFC4X3_ADD2"] },
+                    "project_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "project_description": { "type": "string", "maxLength": 128 },
+                    "file_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "author_given_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "author_family_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "organization": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "application_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "application_version": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "application_id": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "timestamp_iso": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$" },
+                    "creation_timestamp_unix": { "type": "integer", "minimum": 0, "maximum": 4102444800_i64 },
+                    "length_unit": { "type": "string", "enum": ["metre", "millimetre"] },
+                    "include_default_spatial_tree": { "type": "boolean" },
+                    "site_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "building_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "storey_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "storey_elevation": { "type": "number", "minimum": -1000.0, "maximum": 10000.0 },
+                    "base_step_id": { "type": "integer", "minimum": 1, "maximum": 4294967195_u32 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_generate_ifc_building_element",
+            description: "Generate an IFC4 or IFC4X3 concrete building element occurrence (IfcWall, IfcSlab, IfcBeam, IfcColumn, IfcDoor, IfcWindow, etc.) with validated PredefinedType, CorrectPredefinedType enforcement, optional matching *Type + IfcRelDefinesByType, and optional IfcRelContainedInSpatialStructure (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["element_class", "name"],
+                "properties": {
+                    "schema": { "type": "string", "enum": ["IFC4", "IFC4X3", "IFC4X3_ADD2"] },
+                    "element_class": { "type": "string", "enum": ["IfcWall", "IfcSlab", "IfcBeam", "IfcColumn", "IfcMember", "IfcPlate", "IfcDoor", "IfcWindow", "IfcRoof", "IfcCovering", "IfcStair", "IfcRailing", "IfcFooting", "IfcBuildingElementProxy"] },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "description": { "type": "string", "maxLength": 128 },
+                    "object_type": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "tag": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "predefined_type": { "type": "string", "minLength": 1, "maxLength": 48 },
+                    "overall_height_m": { "type": "number", "minimum": 0.01, "maximum": 100.0 },
+                    "overall_width_m": { "type": "number", "minimum": 0.01, "maximum": 100.0 },
+                    "operation_type": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "user_defined_operation_type": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "partitioning_type": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "user_defined_partitioning_type": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "parameter_takes_precedence": { "type": "boolean" },
+                    "create_type_object": { "type": "boolean" },
+                    "type_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "owner_history_step_ref": { "type": "integer", "minimum": 1, "maximum": 4294967295_u32 },
+                    "placement_step_ref": { "type": "integer", "minimum": 1, "maximum": 4294967295_u32 },
+                    "representation_step_ref": { "type": "integer", "minimum": 1, "maximum": 4294967295_u32 },
+                    "storey_step_ref": { "type": "integer", "minimum": 1, "maximum": 4294967295_u32 },
+                    "base_step_id": { "type": "integer", "minimum": 1, "maximum": 4294967275_u32 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_build_ifc_relationship",
+            description: "Build a schema-valid IFC4/IFC4X3 objectified IfcRel* relationship (defines_by_type, defines_by_properties, associates_material, associates_classification, assigns_to_group, aggregates, nests, connects_elements, declares) with exact Relating/Related positional order and NoSelfReference enforcement (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["relationship_kind", "relating_step_ref", "related_step_refs"],
+                "properties": {
+                    "relationship_kind": { "type": "string", "enum": ["defines_by_type", "defines_by_properties", "associates_material", "associates_classification", "assigns_to_group", "aggregates", "nests", "connects_elements", "declares"] },
+                    "relating_step_ref": { "type": "integer", "minimum": 1, "maximum": 4294967295_u32 },
+                    "related_step_refs": { "type": "array", "minItems": 1, "maxItems": 128, "uniqueItems": true, "items": { "type": "integer", "minimum": 1, "maximum": 4294967295_u32 } },
+                    "related_objects_type": { "type": "string", "enum": ["PRODUCT", "PROCESS", "CONTROL", "RESOURCE", "ACTOR", "GROUP", "PROJECT", "NOTDEFINED"] },
+                    "name": { "type": "string", "maxLength": 64 },
+                    "description": { "type": "string", "maxLength": 128 },
+                    "owner_history_step_ref": { "type": "integer", "minimum": 1, "maximum": 4294967295_u32 },
+                    "base_step_id": { "type": "integer", "minimum": 1, "maximum": 4294967285_u32 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_parse_ifc_entity_graph",
+            description: "Run a conformant two-pass ISO 10303-21 IFC STEP parser that dispatches on FILE_SCHEMA, indexes all entities without resolving forward refs in pass 1, detects dangling #refs in pass 2, and computes INVERSE relationships (IsDefinedBy, IsTypedBy, ContainedInStructure, HasAssociations, IsDecomposedBy/Decomposes, HasOpenings/HasFillings) (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["step_text"],
+                "properties": {
+                    "step_text": { "type": "string", "minLength": 1, "maxLength": 262144 },
+                    "max_entities": { "type": "integer", "minimum": 1, "maximum": 2000 }
+                }
+            }),
+        },
     ]
 }
 
@@ -9614,6 +9716,193 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 )
             })?;
             Ok((structured, format!("Audited {ec} STEP entities ({errs} error(s))."), None))
+        })
+        .await,
+
+        "revcraft_generate_ifc_file_skeleton" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "schema",
+                    "project_name",
+                    "project_description",
+                    "file_name",
+                    "author_given_name",
+                    "author_family_name",
+                    "organization",
+                    "application_name",
+                    "application_version",
+                    "application_id",
+                    "timestamp_iso",
+                    "creation_timestamp_unix",
+                    "length_unit",
+                    "include_default_spatial_tree",
+                    "site_name",
+                    "building_name",
+                    "storey_name",
+                    "storey_elevation",
+                    "base_step_id",
+                ],
+            )?;
+            let req: crate::phase44::GenerateIfcFileSkeletonRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "IFC STEP file skeleton",
+                "Pass project_name and optional schema (IFC4/IFC4X3/IFC4X3_ADD2), length_unit, and spatial tree options.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase44::generate_ifc_file_skeleton_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "IFC file skeleton task panicked".to_string(),
+                    )
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let sc = resp.schema.clone();
+            let ec = resp.entity_count;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize IFC file skeleton response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Generated {sc} STEP file skeleton ({ec} entities)."), None))
+        })
+        .await,
+
+        "revcraft_generate_ifc_building_element" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "schema",
+                    "element_class",
+                    "name",
+                    "description",
+                    "object_type",
+                    "tag",
+                    "predefined_type",
+                    "overall_height_m",
+                    "overall_width_m",
+                    "operation_type",
+                    "user_defined_operation_type",
+                    "partitioning_type",
+                    "user_defined_partitioning_type",
+                    "parameter_takes_precedence",
+                    "create_type_object",
+                    "type_name",
+                    "owner_history_step_ref",
+                    "placement_step_ref",
+                    "representation_step_ref",
+                    "storey_step_ref",
+                    "base_step_id",
+                ],
+            )?;
+            let req: crate::phase44::GenerateIfcBuildingElementRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "IFC building element",
+                "Pass element_class, name, and optional predefined_type, create_type_object, and step refs.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase44::generate_ifc_building_element_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "IFC building element task panicked".to_string(),
+                    )
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let et = resp.entity_type.clone();
+            let eid = resp.element_step_id;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize IFC building element response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Generated {et} (#{eid}) STEP fragment."), None))
+        })
+        .await,
+
+        "revcraft_build_ifc_relationship" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "relationship_kind",
+                    "relating_step_ref",
+                    "related_step_refs",
+                    "related_objects_type",
+                    "name",
+                    "description",
+                    "owner_history_step_ref",
+                    "base_step_id",
+                ],
+            )?;
+            let req: crate::phase44::BuildIfcRelationshipRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "IFC objectified relationship",
+                "Pass relationship_kind, relating_step_ref, and non-empty related_step_refs.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase44::build_ifc_relationship_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "IFC relationship task panicked".to_string(),
+                    )
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let et = resp.entity_type.clone();
+            let rid = resp.relationship_step_id;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize IFC relationship response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Generated {et} (#{rid}) STEP fragment."), None))
+        })
+        .await,
+
+        "revcraft_parse_ifc_entity_graph" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["step_text", "max_entities"])?;
+            let req: crate::phase44::ParseIfcEntityGraphRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "IFC entity graph parse",
+                "Pass step_text (1..=262144 bytes) and optional max_entities (1..=2000).",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase44::parse_ifc_entity_graph_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "IFC entity graph parse task panicked".to_string(),
+                    )
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let ec = resp.entity_count;
+            let dr = resp.dangling_refs.len();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize IFC entity graph response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Parsed {ec} IFC entities ({dr} dangling ref(s))."), None))
         })
         .await,
 
