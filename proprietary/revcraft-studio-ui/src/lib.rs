@@ -77,6 +77,7 @@ mod phase44;
 mod phase45;
 mod phase46;
 mod phase47;
+mod phase48;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -1294,6 +1295,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/acoustics/rt60-sti", post(phase47::handle_studio_acoustics_rt60_sti))
         .route("/api/studio/ifc43/alignment-rebar-audit", post(phase47::handle_studio_ifc43_alignment_rebar_audit))
         .route("/api/studio/rvt/forensics-grade", post(phase47::handle_studio_rvt_forensics_grade))
+        .route("/api/studio/plugins/wasmi-fuel-budget", post(phase48::api_wasmi_fuel_budget))
+        .route("/api/studio/sync/crdt-hlc-audit", post(phase48::api_crdt_hlc_audit))
+        .route("/api/studio/arch/stair-curtainwall-detail", post(phase48::api_stair_curtainwall_detail))
+        .route("/api/studio/bem/daylight-thermal", post(phase48::api_bem_daylight_thermal))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -7077,7 +7082,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 148);
+        assert_eq!(tools.len(), 152);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13289,7 +13294,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 148);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 152);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14559,7 +14564,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 148, "expected 148 MCP tools after Phase 47");
+        assert_eq!(tools_arr.len(), 152, "expected 152 MCP tools after Phase 47");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14900,7 +14905,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 148);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 152);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15340,7 +15345,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 148);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 152);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -16627,7 +16632,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 148, "expected 148 MCP tools after Phase 47");
+        assert_eq!(tools_arr.len(), 152, "expected 152 MCP tools after Phase 47");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -16831,7 +16836,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 148, "expected 148 MCP tools");
+        assert_eq!(tools.len(), 152, "expected 152 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -17047,7 +17052,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 148, "expected 148 MCP tools");
+        assert_eq!(tools.len(), 152, "expected 152 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -17342,7 +17347,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 148);
+        assert_eq!(tools.len(), 152);
         for name in [
             "revcraft_design_rc_member",
             "revcraft_calculate_rebar_shape",
@@ -17640,7 +17645,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 148);
+        assert_eq!(tools.len(), 152);
         for name in [
             "revcraft_downsample_point_cloud",
             "revcraft_simulate_monthly_energy",
@@ -17921,7 +17926,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 148);
+        assert_eq!(tools.len(), 152);
         for name in [
             "revcraft_generate_ifc_guid",
             "revcraft_compute_grid_stations",
@@ -18241,7 +18246,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 148);
+        assert_eq!(tools.len(), 152);
         for name in [
             "revcraft_calculate_daylight_factor",
             "revcraft_solve_pdm_evm",
@@ -18520,7 +18525,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 148);
+        assert_eq!(tools.len(), 152);
         for name in [
             "revcraft_compute_w_shape_section",
             "revcraft_size_ashrae_duct_tree",
@@ -18814,7 +18819,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 148);
+        assert_eq!(tools.len(), 152);
         for name in [
             "revcraft_generate_ifc_swept_solid",
             "revcraft_build_ifc_spatial_tree",
@@ -19254,7 +19259,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 148);
+        assert_eq!(tools.len(), 152);
         for name in [
             "revcraft_generate_ifc_file_skeleton",
             "revcraft_generate_ifc_building_element",
@@ -19910,7 +19915,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 148);
+        assert_eq!(tools.len(), 152);
         for expected in [
             "revcraft_validate_ifc_file",
             "revcraft_inspect_ifc_schema",
@@ -20440,7 +20445,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 148);
+        assert_eq!(tools.len(), 152);
         for name in [
             "revcraft_run_revit_model_audit",
             "revcraft_preview_parameter_bulk_edit",
@@ -20882,7 +20887,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 148);
+        assert_eq!(tools.len(), 152);
         for name in [
             "revcraft_run_revit_quantity_takeoff",
             "revcraft_evaluate_room_rt60_sti",
@@ -21022,6 +21027,446 @@ ENDSEC;\n";
                     &serde_json::json!({
                         "jsonrpc": "2.0",
                         "id": 720 + idx,
+                        "method": "tools/call",
+                        "params": { "name": tool_name, "arguments": payload }
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(rj["result"]["isError"], true, "expected MCP isError=true on {tool_name} case {idx}: {rj}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase48_wasmi_crdt_stair_curtainwall_bem() {
+        let s = spawn_test_studio().await;
+
+        // 1. Auth guard (401 without token on all 4 Phase 48 endpoints)
+        for path in [
+            "/api/studio/plugins/wasmi-fuel-budget",
+            "/api/studio/sync/crdt-hlc-audit",
+            "/api/studio/arch/stair-curtainwall-detail",
+            "/api/studio/bem/daylight-thermal",
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, None, Some("{}")).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "expected 401 on {path}");
+        }
+
+        // 2. #149 Wasmi Plugin Fuel Budget Planner — compliant + opt-level=z / WASI / truncation violation
+        let wasmi_ok_payload = serde_json::json!({
+            "plugin_name": "qto-wall-audit",
+            "wasm_bytes": 420_000,
+            "opt_level": "s",
+            "wasi_import_count": 0,
+            "uses_brief_mode": true,
+            "inspect_or_assets_calls": 2,
+            "categories": [
+                { "category": "Walls", "total_elements": 620, "page_limit": 200, "pages_fetched": 2, "fetches_in_run": 1, "params_per_element": 6 },
+                { "category": "Doors", "total_elements": 80, "page_limit": 200, "pages_fetched": 1, "fetches_in_run": 1, "params_per_element": 4 }
+            ]
+        });
+        let (st, hdrs, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/plugins/wasmi-fuel-budget",
+            Some(&s.viewer_tok),
+            Some(&wasmi_ok_payload.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "wasmi ok failed: {}", String::from_utf8_lossy(&body));
+        assert_eq!(hdrs.get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+        let wj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(wj["compliant"], true);
+        assert_eq!(wj["size_compliant"], true);
+        assert_eq!(wj["wasi_compliant"], true);
+        assert_eq!(wj["opt_level_safe"], true);
+        assert_eq!(wj["fuel_compliant"], true);
+        assert_eq!(wj["any_truncated"], true);
+        assert_eq!(wj["truncation_disclosures"][0]["total"], 620);
+        assert_eq!(wj["truncation_disclosures"][0]["sampled"], 400);
+        assert_eq!(wj["truncation_disclosures"][0]["truncated"], true);
+        assert!(wj["markdown_summary"].as_str().unwrap().contains("truncated"));
+
+        let wasmi_bad_opt = serde_json::json!({
+            "plugin_name": "heavy-plugin",
+            "wasm_bytes": 1_500_000,
+            "opt_level": "z",
+            "wasi_import_count": 3,
+            "uses_brief_mode": false,
+            "inspect_or_assets_calls": 4,
+            "categories": [
+                { "category": "Walls", "total_elements": 1000, "page_limit": 250, "pages_fetched": 4, "fetches_in_run": 2, "params_per_element": 20 }
+            ]
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/plugins/wasmi-fuel-budget", Some(&s.viewer_tok), Some(&wasmi_bad_opt.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK);
+        let wbad: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(wbad["compliant"], false);
+        assert_eq!(wbad["size_compliant"], false);
+        assert_eq!(wbad["wasi_compliant"], false);
+        assert_eq!(wbad["opt_level_safe"], false);
+        assert!(!wbad["duplicate_fetch_categories"].as_array().unwrap().is_empty());
+
+        // 3. #150 Distributed CRDT HLC + Git Ref CAS + Causal Stability Barrier Auditor
+        let crdt_payload = serde_json::json!({
+            "branch_name": "main",
+            "active_peers": ["peer-arch", "peer-mep"],
+            "scalar_ops": [
+                { "element_id": "W-101", "parameter": "FireRating", "value": "1HR", "physical_ms": 1700000001000_u64, "logical_counter": 0, "peer_id": "peer-arch" },
+                { "element_id": "W-101", "parameter": "FireRating", "value": "2HR", "physical_ms": 1700000001000_u64, "logical_counter": 0, "peer_id": "peer-mep" }
+            ],
+            "tombstones": [
+                { "element_id": "D-50", "origin_peer": "peer-arch", "origin_clock": 10 },
+                { "element_id": "D-51", "origin_peer": "peer-arch", "origin_clock": 15 }
+            ],
+            "peer_vector_clocks": {
+                "peer-arch": { "peer-arch": 15, "peer-mep": 12 },
+                "peer-mep": { "peer-arch": 12, "peer-mep": 12 }
+            },
+            "ref_updates": [
+                {
+                    "peer_id": "peer-arch",
+                    "ref_name": "refs/revcraft/worksets/peer-arch",
+                    "old_oid": "0000000000000000000000000000000000000000",
+                    "new_oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "current_remote_oid": null
+                },
+                {
+                    "peer_id": "peer-mep",
+                    "ref_name": "refs/revcraft/worksets/peer-mep",
+                    "old_oid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "new_oid": "cccccccccccccccccccccccccccccccccccccccc",
+                    "current_remote_oid": "dddddddddddddddddddddddddddddddddddddddd"
+                }
+            ],
+            "geometry_edits": [
+                { "element_id": "B-200", "discipline": "Architecture", "peer_id": "peer-arch", "physical_ms": 1700000002000_u64, "logical_counter": 1, "bbox_delta_mm": 120.0 },
+                { "element_id": "B-200", "discipline": "MEP", "peer_id": "peer-mep", "physical_ms": 1700000002500_u64, "logical_counter": 0, "bbox_delta_mm": 85.0 }
+            ]
+        });
+        let (st, hdrs, body) =
+            http_call(s.addr, Method::POST, "/api/studio/sync/crdt-hlc-audit", Some(&s.viewer_tok), Some(&crdt_payload.to_string())).await;
+        assert_eq!(st, StatusCode::OK, "crdt audit failed: {}", String::from_utf8_lossy(&body));
+        assert_eq!(hdrs.get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+        let cj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(cj["resolved_registers"][0]["winning_value"], "2HR");
+        assert_eq!(cj["resolved_registers"][0]["winning_peer"], "peer-mep");
+        assert_eq!(cj["hlc_tie_breaks"], 1);
+        assert_eq!(cj["tombstone_gc_eligible_count"], 1);
+        assert_eq!(cj["tombstone_retained_count"], 1);
+        assert_eq!(cj["cas_succeeded"], 1);
+        assert_eq!(cj["cas_conflicts"], 1);
+        assert_eq!(cj["geometric_conflicts"].as_array().unwrap().len(), 1);
+        assert_eq!(cj["sync_clean"], false);
+
+        // 4. #151 IBC 2024 Stair/Railing + Sloped Glazing / Curtain Wall Detailing Auditor
+        let stair_cw_payload = serde_json::json!({
+            "project_name": "Atrium-Tower",
+            "stair": {
+                "occupancy_type": "commercial",
+                "occupant_load": 120,
+                "riser_heights_mm": [170.0, 171.0, 170.5, 170.0],
+                "tread_depths_mm": [285.0, 285.0, 286.0],
+                "clear_width_mm": 1220.0,
+                "headroom_mm": 2150.0,
+                "flight_vertical_rise_mm": 3200.0,
+                "landing_depth_mm": 1220.0,
+                "is_straight_run": true,
+                "handrail_height_mm": 915.0,
+                "handrail_top_ext_mm": 320.0,
+                "handrail_bottom_ext_mm": 300.0,
+                "drop_height_mm": 1800.0,
+                "guard_height_mm": 1070.0,
+                "baluster_clear_spacing_mm": 95.0,
+                "open_sided": true
+            },
+            "curtain_wall": {
+                "width_m": 6.0,
+                "slope_length_m": 4.0,
+                "tilt_deg": 30.0,
+                "azimuth_deg": 0.0,
+                "u_layout_rule": "fixed_number",
+                "u_spacing_or_count": 3.0,
+                "v_layout_rule": "fixed_distance",
+                "v_spacing_or_count": 2.0,
+                "mullion_width_mm": 50.0,
+                "mullion_depth_mm": 150.0,
+                "transom_height_mm": 50.0,
+                "glass_thickness_mm": 24.0,
+                "glazing_bite_mm": 12.0
+            }
+        });
+        let (st, hdrs, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/arch/stair-curtainwall-detail",
+            Some(&s.viewer_tok),
+            Some(&stair_cw_payload.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "stair/cw failed: {}", String::from_utf8_lossy(&body));
+        assert_eq!(hdrs.get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+        let scj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(scj["stair_audit"]["compliant"], true);
+        assert_eq!(scj["curtain_wall_audit"]["frame_orthonormal"], true);
+        assert_eq!(scj["curtain_wall_audit"]["mullion_count"], 4);
+        assert_eq!(scj["curtain_wall_audit"]["transom_segments"], 9);
+        assert_eq!(scj["curtain_wall_audit"]["glazing_panel_count"], 6);
+        assert_eq!(scj["curtain_wall_audit"]["ifc_host_entity"], "IfcRoof(USERDEFINED:SLOPEDGLAZING)");
+
+        // 4b. Open-sided commercial stair with guard <= handrail fails compliance
+        let bad_guard_stair = serde_json::json!({
+            "project_name": "Atrium-BadGuard",
+            "stair": {
+                "occupancy_type": "commercial",
+                "occupant_load": 60,
+                "riser_heights_mm": [170.0, 170.0],
+                "tread_depths_mm": [285.0, 285.0],
+                "clear_width_mm": 1200.0,
+                "headroom_mm": 2100.0,
+                "flight_vertical_rise_mm": 3000.0,
+                "landing_depth_mm": 1200.0,
+                "is_straight_run": true,
+                "handrail_height_mm": 915.0,
+                "handrail_top_ext_mm": 310.0,
+                "handrail_bottom_ext_mm": 290.0,
+                "drop_height_mm": 500.0,
+                "guard_height_mm": 915.0,
+                "open_sided": true
+            }
+        });
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/arch/stair-curtainwall-detail",
+            Some(&s.viewer_tok),
+            Some(&bad_guard_stair.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let bgj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(bgj["stair_audit"]["compliant"], false);
+
+        // 5. #152 BEM ISO 13790/52016 + Zone 4A + BRE Split-Flux Daylight Evaluator
+        let bem_payload = serde_json::json!({
+            "project_name": "Brooklyn-MixedUse",
+            "code_standard": "nycecc2020",
+            "floor_area_m2": 500.0,
+            "volume_m3": 1600.0,
+            "thermal_capacitance_j_per_k": 82_500_000.0,
+            "ach_mech": 0.6,
+            "heat_recovery_eff": 0.75,
+            "ach_inf": 0.15,
+            "envelope_surfaces": [
+                { "name": "Main Roof", "category": "roof", "area_m2": 500.0, "u_value_w_m2k": 0.16 },
+                { "name": "North Wall", "category": "wall", "area_m2": 320.0, "u_value_w_m2k": 0.28 },
+                { "name": "South Glazing", "category": "fenestration", "area_m2": 140.0, "u_value_w_m2k": 1.85, "shgc": 0.32 }
+            ],
+            "thermal_bridges": [
+                { "name": "Slab Edge", "length_m": 90.0, "psi_w_mk": 0.08 }
+            ],
+            "annual_heating_degree_hours": 110_000.0,
+            "annual_cooling_degree_hours": 24_000.0,
+            "annual_heating_gains_kwh": 14_000.0,
+            "annual_cooling_gains_kwh": 18_000.0,
+            "heating_cop": 2.8,
+            "cooling_cop": 3.5,
+            "plug_lighting_eui_kwh_m2_yr": 32.0,
+            "daylight": {
+                "total_interior_surface_area_m2": 1400.0,
+                "area_weighted_reflectance": 0.55,
+                "windows": [
+                    { "name": "South Ribbon", "area_m2": 140.0, "visible_transmittance": 0.65, "sky_angle_deg": 60.0, "maintenance_factor": 0.85 }
+                ]
+            }
+        });
+        let (st, hdrs, body) =
+            http_call(s.addr, Method::POST, "/api/studio/bem/daylight-thermal", Some(&s.viewer_tok), Some(&bem_payload.to_string())).await;
+        assert_eq!(st, StatusCode::OK, "bem failed: {}", String::from_utf8_lossy(&body));
+        assert_eq!(hdrs.get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+        let bj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(bj["envelope_compliance"]["compliant"], true);
+        assert!(bj["thermal_balance"]["eui_kwh_m2_yr"].as_f64().unwrap() > 32.0);
+        assert!(bj["thermal_balance"]["eui_kbtu_ft2_yr"].as_f64().unwrap() > 10.0);
+        assert!(bj["daylight_result"]["df_avg_pct"].as_f64().unwrap() > 2.0);
+
+        // 6. MCP tools/list (152 tools + readOnlyHint/additionalProperties) & happy-path tools/call parity
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/mcp",
+            Some(&s.viewer_tok),
+            Some(r#"{"jsonrpc":"2.0","id":748,"method":"tools/list","params":{}}"#),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let tools = lj["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 152);
+        for name in [
+            "revcraft_plan_wasmi_plugin_fuel_budget",
+            "revcraft_audit_crdt_hlc_sync",
+            "revcraft_audit_stair_curtainwall_detail",
+            "revcraft_evaluate_bem_daylight_thermal",
+        ] {
+            let t = tools.iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("missing tool {name}"));
+            assert_eq!(t["annotations"]["readOnlyHint"], true, "{name} must be readOnlyHint=true");
+            assert_eq!(t["inputSchema"]["additionalProperties"], false, "{name} must forbid unknown properties");
+        }
+
+        for (idx, (tool_name, payload, check_field, expected_val)) in [
+            ("revcraft_plan_wasmi_plugin_fuel_budget", &wasmi_ok_payload, "compliant", serde_json::json!(true)),
+            ("revcraft_audit_crdt_hlc_sync", &crdt_payload, "hlc_tie_breaks", serde_json::json!(1)),
+            ("revcraft_audit_stair_curtainwall_detail", &stair_cw_payload, "overall_compliant", serde_json::json!(true)),
+            ("revcraft_evaluate_bem_daylight_thermal", &bem_payload, "code_standard", serde_json::json!("nycecc2020")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (st, _, body) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/mcp",
+                Some(&s.viewer_tok),
+                Some(
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 750 + idx,
+                        "method": "tools/call",
+                        "params": { "name": tool_name, "arguments": payload }
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(rj["result"]["isError"], false, "expected MCP OK on {tool_name}: {rj}");
+            assert_eq!(rj["result"]["structuredContent"][check_field], expected_val, "MCP/HTTP payload mismatch on {tool_name}");
+        }
+
+        // 7. 1:1 HTTP 400 vs MCP isError=true negative parity on 16 identical invalid payloads
+        for (idx, (path, tool_name, payload)) in [
+            (
+                "/api/studio/plugins/wasmi-fuel-budget",
+                "revcraft_plan_wasmi_plugin_fuel_budget",
+                serde_json::json!({ "plugin_name": "  ", "wasm_bytes": 1000, "opt_level": "s", "categories": [{ "category": "Walls", "total_elements": 10, "page_limit": 10, "pages_fetched": 1 }] }),
+            ),
+            (
+                "/api/studio/plugins/wasmi-fuel-budget",
+                "revcraft_plan_wasmi_plugin_fuel_budget",
+                serde_json::json!({ "plugin_name": "p", "wasm_bytes": 0, "opt_level": "s", "categories": [{ "category": "Walls", "total_elements": 10, "page_limit": 10, "pages_fetched": 1 }] }),
+            ),
+            (
+                "/api/studio/plugins/wasmi-fuel-budget",
+                "revcraft_plan_wasmi_plugin_fuel_budget",
+                serde_json::json!({ "plugin_name": "p", "wasm_bytes": 1000, "opt_level": "ultra", "categories": [{ "category": "Walls", "total_elements": 10, "page_limit": 10, "pages_fetched": 1 }] }),
+            ),
+            (
+                "/api/studio/plugins/wasmi-fuel-budget",
+                "revcraft_plan_wasmi_plugin_fuel_budget",
+                serde_json::json!({ "plugin_name": "p", "wasm_bytes": 1000, "opt_level": "s", "categories": [] }),
+            ),
+            (
+                "/api/studio/sync/crdt-hlc-audit",
+                "revcraft_audit_crdt_hlc_sync",
+                serde_json::json!({ "branch_name": " ", "active_peers": ["p1"] }),
+            ),
+            (
+                "/api/studio/sync/crdt-hlc-audit",
+                "revcraft_audit_crdt_hlc_sync",
+                serde_json::json!({ "branch_name": "main", "active_peers": [] }),
+            ),
+            (
+                "/api/studio/sync/crdt-hlc-audit",
+                "revcraft_audit_crdt_hlc_sync",
+                serde_json::json!({ "branch_name": "main", "active_peers": ["p1"], "ref_updates": [{ "peer_id": "p1", "ref_name": "refs/heads/main", "old_oid": "0000000000000000000000000000000000000000", "new_oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }] }),
+            ),
+            (
+                "/api/studio/sync/crdt-hlc-audit",
+                "revcraft_audit_crdt_hlc_sync",
+                serde_json::json!({ "branch_name": "main", "active_peers": ["p1"], "ref_updates": [{ "peer_id": "p1", "ref_name": "refs/revcraft/worksets/p1", "old_oid": "not-hex", "new_oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }] }),
+            ),
+            (
+                "/api/studio/arch/stair-curtainwall-detail",
+                "revcraft_audit_stair_curtainwall_detail",
+                serde_json::json!({ "project_name": "T" }),
+            ),
+            (
+                "/api/studio/arch/stair-curtainwall-detail",
+                "revcraft_audit_stair_curtainwall_detail",
+                serde_json::json!({ "project_name": "T", "curtain_wall": { "width_m": 4.0, "slope_length_m": 3.0, "tilt_deg": 90.0, "u_layout_rule": "fixed_distance", "u_spacing_or_count": 1.0, "v_layout_rule": "fixed_distance", "v_spacing_or_count": 1.0 } }),
+            ),
+            (
+                "/api/studio/arch/stair-curtainwall-detail",
+                "revcraft_audit_stair_curtainwall_detail",
+                serde_json::json!({ "project_name": "T", "curtain_wall": { "width_m": 4.0, "slope_length_m": 3.0, "tilt_deg": 20.0, "u_layout_rule": "bogus", "u_spacing_or_count": 1.0, "v_layout_rule": "fixed_distance", "v_spacing_or_count": 1.0 } }),
+            ),
+            (
+                "/api/studio/arch/stair-curtainwall-detail",
+                "revcraft_audit_stair_curtainwall_detail",
+                serde_json::json!({ "project_name": "T", "bogus": 1 }),
+            ),
+            (
+                "/api/studio/bem/daylight-thermal",
+                "revcraft_evaluate_bem_daylight_thermal",
+                serde_json::json!({ "project_name": "B", "code_standard": "unknown", "floor_area_m2": 100.0, "volume_m3": 300.0, "thermal_capacitance_j_per_k": 10_000_000.0, "ach_mech": 0.5, "heat_recovery_eff": 0.7, "ach_inf": 0.1, "envelope_surfaces": [{ "name": "R", "category": "roof", "area_m2": 100.0, "u_value_w_m2k": 0.18 }], "annual_heating_degree_hours": 10000.0, "annual_cooling_degree_hours": 5000.0, "annual_heating_gains_kwh": 1000.0, "annual_cooling_gains_kwh": 1000.0 }),
+            ),
+            (
+                "/api/studio/bem/daylight-thermal",
+                "revcraft_evaluate_bem_daylight_thermal",
+                serde_json::json!({ "project_name": "B", "code_standard": "nycecc2020", "floor_area_m2": 0.0, "volume_m3": 300.0, "thermal_capacitance_j_per_k": 10_000_000.0, "ach_mech": 0.5, "heat_recovery_eff": 0.7, "ach_inf": 0.1, "envelope_surfaces": [{ "name": "R", "category": "roof", "area_m2": 100.0, "u_value_w_m2k": 0.18 }], "annual_heating_degree_hours": 10000.0, "annual_cooling_degree_hours": 5000.0, "annual_heating_gains_kwh": 1000.0, "annual_cooling_gains_kwh": 1000.0 }),
+            ),
+            (
+                "/api/studio/bem/daylight-thermal",
+                "revcraft_evaluate_bem_daylight_thermal",
+                serde_json::json!({ "project_name": "B", "code_standard": "nycecc2020", "floor_area_m2": 100.0, "volume_m3": 300.0, "thermal_capacitance_j_per_k": 10_000_000.0, "ach_mech": 0.5, "heat_recovery_eff": 0.7, "ach_inf": 0.1, "envelope_surfaces": [], "annual_heating_degree_hours": 10000.0, "annual_cooling_degree_hours": 5000.0, "annual_heating_gains_kwh": 1000.0, "annual_cooling_gains_kwh": 1000.0 }),
+            ),
+            (
+                "/api/studio/bem/daylight-thermal",
+                "revcraft_evaluate_bem_daylight_thermal",
+                serde_json::json!({ "project_name": "B", "code_standard": "nycecc2020", "floor_area_m2": 100.0, "volume_m3": 300.0, "thermal_capacitance_j_per_k": 10_000_000.0, "ach_mech": 0.5, "heat_recovery_eff": 0.7, "ach_inf": 0.1, "envelope_surfaces": [{ "name": "R", "category": "roof", "area_m2": 100.0, "u_value_w_m2k": 0.18 }], "annual_heating_degree_hours": 10000.0, "annual_cooling_degree_hours": 5000.0, "annual_heating_gains_kwh": 1000.0, "annual_cooling_gains_kwh": 1000.0, "daylight": { "total_interior_surface_area_m2": 200.0, "area_weighted_reflectance": 1.0, "windows": [{ "name": "W", "area_m2": 10.0, "visible_transmittance": 0.6, "sky_angle_deg": 45.0, "maintenance_factor": 0.8 }] } }),
+            ),
+            (
+                "/api/studio/sync/crdt-hlc-audit",
+                "revcraft_audit_crdt_hlc_sync",
+                serde_json::json!({ "branch_name": "main", "active_peers": ["p1"], "tombstones": [{ "element_id": "D-1", "origin_peer": "p1", "origin_clock": 0 }] }),
+            ),
+            (
+                "/api/studio/sync/crdt-hlc-audit",
+                "revcraft_audit_crdt_hlc_sync",
+                serde_json::json!({ "branch_name": "main", "active_peers": ["p1"], "ref_updates": [{ "peer_id": "p1", "ref_name": "refs/revcraft/worksets/p1..evil", "old_oid": "0000000000000000000000000000000000000000", "new_oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }] }),
+            ),
+            (
+                "/api/studio/arch/stair-curtainwall-detail",
+                "revcraft_audit_stair_curtainwall_detail",
+                serde_json::json!({ "project_name": "T", "curtain_wall": { "width_m": 4.0, "slope_length_m": 3.0, "tilt_deg": 20.0, "u_layout_rule": "fixed_distance", "u_spacing_or_count": 1.0, "v_layout_rule": "fixed_distance", "v_spacing_or_count": 1.0, "mullion_width_mm": 20.0, "transom_height_mm": 50.0, "glazing_bite_mm": 15.0 } }),
+            ),
+            (
+                "/api/studio/bem/daylight-thermal",
+                "revcraft_evaluate_bem_daylight_thermal",
+                serde_json::json!({ "project_name": "B", "code_standard": "nycecc2020", "floor_area_m2": 100.0, "volume_m3": 300.0, "thermal_capacitance_j_per_k": 10_000_000.0, "ach_mech": 0.5, "heat_recovery_eff": 0.7, "ach_inf": 0.1, "envelope_surfaces": [{ "name": "R", "category": "roof", "area_m2": 10.0, "u_value_w_m2k": 0.1 }], "thermal_bridges": [{ "name": "Neg", "length_m": 50.0, "psi_w_mk": -1.0 }], "annual_heating_degree_hours": 10000.0, "annual_cooling_degree_hours": 5000.0, "annual_heating_gains_kwh": 1000.0, "annual_cooling_gains_kwh": 1000.0 }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, Some(&s.viewer_tok), Some(&payload.to_string())).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected HTTP 400 on {path} case {idx}");
+            let (st, _, body) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/mcp",
+                Some(&s.viewer_tok),
+                Some(
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 760 + idx,
                         "method": "tools/call",
                         "params": { "name": tool_name, "arguments": payload }
                     })

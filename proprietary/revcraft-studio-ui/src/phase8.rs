@@ -4365,7 +4365,310 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_plan_wasmi_plugin_fuel_budget",
+            description: "Plan and audit a wasmi WebAssembly plugin against the 20M instruction cap, 1.25 MiB binary limit, zero-WASI constraint, opt-level='z' OutOfFuel trap, brief-mode flag, duplicate category fetches, and explicit pagination truncation disclosures.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["plugin_name", "wasm_bytes", "opt_level", "categories"],
+                "properties": {
+                    "plugin_name": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "wasm_bytes": { "type": "integer", "minimum": 1, "maximum": 100000000 },
+                    "opt_level": { "type": "string", "enum": ["0", "1", "2", "3", "s", "z", "wasm-opt-os", "wasm-opt-oz"] },
+                    "wasi_import_count": { "type": "integer", "minimum": 0, "maximum": 10000 },
+                    "uses_brief_mode": { "type": "boolean" },
+                    "inspect_or_assets_calls": { "type": "integer", "minimum": 0, "maximum": 10000 },
+                    "max_fuel_cap": { "type": "integer", "minimum": 100000, "maximum": 100000000 },
+                    "categories": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["category", "total_elements", "page_limit", "pages_fetched"],
+                            "properties": {
+                                "category": { "type": "string", "minLength": 1, "maxLength": 128 },
+                                "total_elements": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+                                "page_limit": { "type": "integer", "minimum": 1, "maximum": 1000 },
+                                "pages_fetched": { "type": "integer", "minimum": 1, "maximum": 100 },
+                                "fetches_in_run": { "type": "integer", "minimum": 1, "maximum": 100 },
+                                "params_per_element": { "type": "integer", "minimum": 0, "maximum": 200 }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_crdt_hlc_sync",
+            description: "Audit distributed BIM CRDT worksharing sync: strict HLC (physical_ms, logical_counter, peer_id) LWW scalar register merges, Causal Stability Barrier tombstone GC eligibility, Git refs/revcraft/worksets/<peer> CAS updates, and cross-discipline 3D geometry conflict escalation.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["branch_name", "active_peers"],
+                "properties": {
+                    "branch_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "active_peers": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+                    "scalar_ops": {
+                        "type": "array",
+                        "maxItems": 2000,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["element_id", "parameter", "value", "physical_ms", "logical_counter", "peer_id"],
+                            "properties": {
+                                "element_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+                                "parameter": { "type": "string", "minLength": 1, "maxLength": 128 },
+                                "value": { "type": "string", "maxLength": 256 },
+                                "physical_ms": { "type": "integer", "minimum": 0 },
+                                "logical_counter": { "type": "integer", "minimum": 0 },
+                                "peer_id": { "type": "string", "minLength": 1, "maxLength": 128 }
+                            }
+                        }
+                    },
+                    "tombstones": {
+                        "type": "array",
+                        "maxItems": 1000,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["element_id", "origin_peer", "origin_clock"],
+                            "properties": {
+                                "element_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+                                "origin_peer": { "type": "string", "minLength": 1, "maxLength": 128 },
+                                "origin_clock": { "type": "integer", "minimum": 1 }
+                            }
+                        }
+                    },
+                    "peer_vector_clocks": {
+                        "type": "object",
+                        "maxProperties": 64,
+                        "additionalProperties": {
+                            "type": "object",
+                            "maxProperties": 64,
+                            "additionalProperties": { "type": "integer", "minimum": 0 }
+                        }
+                    },
+                    "ref_updates": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["peer_id", "ref_name", "old_oid", "new_oid"],
+                            "properties": {
+                                "peer_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+                                "ref_name": { "type": "string", "minLength": 1, "maxLength": 256 },
+                                "old_oid": { "type": "string", "minLength": 40, "maxLength": 40 },
+                                "new_oid": { "type": "string", "minLength": 40, "maxLength": 40 },
+                                "current_remote_oid": { "anyOf": [{ "type": "string", "minLength": 40, "maxLength": 40 }, { "type": "null" }] }
+                            }
+                        }
+                    },
+                    "geometry_edits": {
+                        "type": "array",
+                        "maxItems": 500,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["element_id", "discipline", "peer_id", "physical_ms", "logical_counter", "bbox_delta_mm"],
+                            "properties": {
+                                "element_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+                                "discipline": { "type": "string", "minLength": 1, "maxLength": 128 },
+                                "peer_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+                                "physical_ms": { "type": "integer", "minimum": 0 },
+                                "logical_counter": { "type": "integer", "minimum": 0 },
+                                "bbox_delta_mm": { "type": "number", "minimum": 0, "maximum": 10000000 }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_stair_curtainwall_detail",
+            description: "Audit IBC 2024 / ADA 2010 multi-story stair & railing compliance (riser/tread uniformity, Blondel 2R+T, headroom, landings, handrail extensions, guards/balusters) and sloped glazing / curtain wall orthonormal 3D framing, grid stations, zero-overlap transom/panel counts, and IFC4X3 mappings.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["project_name"],
+                "anyOf": [{ "required": ["stair"] }, { "required": ["curtain_wall"] }],
+                "properties": {
+                    "project_name": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "stair": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                            "occupancy_type", "riser_heights_mm", "tread_depths_mm", "clear_width_mm",
+                            "headroom_mm", "flight_vertical_rise_mm", "landing_depth_mm",
+                            "handrail_height_mm", "handrail_top_ext_mm", "handrail_bottom_ext_mm", "drop_height_mm"
+                        ],
+                        "properties": {
+                            "occupancy_type": { "type": "string", "enum": ["commercial", "residential"] },
+                            "occupant_load": { "type": "integer", "minimum": 0 },
+                            "riser_heights_mm": { "type": "array", "minItems": 1, "maxItems": 200, "items": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1000.0 } },
+                            "tread_depths_mm": { "type": "array", "minItems": 1, "maxItems": 200, "items": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 2000.0 } },
+                            "clear_width_mm": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 20000.0 },
+                            "headroom_mm": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 20000.0 },
+                            "flight_vertical_rise_mm": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 50000.0 },
+                            "landing_depth_mm": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 20000.0 },
+                            "is_straight_run": { "type": "boolean" },
+                            "handrail_height_mm": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 5000.0 },
+                            "handrail_top_ext_mm": { "type": "number", "minimum": 0.0, "maximum": 5000.0 },
+                            "handrail_bottom_ext_mm": { "type": "number", "minimum": 0.0, "maximum": 5000.0 },
+                            "drop_height_mm": { "type": "number", "minimum": 0.0, "maximum": 100000.0 },
+                            "guard_height_mm": { "anyOf": [{ "type": "number", "exclusiveMinimum": 0.0, "maximum": 5000.0 }, { "type": "null" }] },
+                            "baluster_clear_spacing_mm": { "anyOf": [{ "type": "number", "minimum": 0.0, "maximum": 2000.0 }, { "type": "null" }] },
+                            "open_sided": { "type": "boolean" }
+                        }
+                    },
+                    "curtain_wall": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["width_m", "slope_length_m", "tilt_deg", "u_layout_rule", "u_spacing_or_count", "v_layout_rule", "v_spacing_or_count"],
+                        "properties": {
+                            "width_m": { "type": "number", "minimum": 0.2, "maximum": 200.0 },
+                            "slope_length_m": { "type": "number", "minimum": 0.2, "maximum": 200.0 },
+                            "tilt_deg": { "type": "number", "minimum": 0.0, "maximum": 85.0 },
+                            "azimuth_deg": { "type": "number", "minimum": 0.0, "maximum": 360.0 },
+                            "u_layout_rule": { "type": "string", "enum": ["fixed_distance", "fixed_number", "maximum_spacing"] },
+                            "u_spacing_or_count": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 399.0 },
+                            "v_layout_rule": { "type": "string", "enum": ["fixed_distance", "fixed_number", "maximum_spacing"] },
+                            "v_spacing_or_count": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 399.0 },
+                            "mullion_width_mm": { "type": "number", "minimum": 10.0, "maximum": 300.0 },
+                            "mullion_depth_mm": { "type": "number", "minimum": 20.0, "maximum": 500.0 },
+                            "transom_height_mm": { "type": "number", "minimum": 10.0, "maximum": 300.0 },
+                            "glass_thickness_mm": { "type": "number", "minimum": 4.0, "maximum": 60.0 },
+                            "glazing_bite_mm": { "type": "number", "minimum": 0.0, "maximum": 50.0 }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_evaluate_bem_daylight_thermal",
+            description: "Evaluate ISO 13790 / ISO 52016-1 building thermal balance & EUI (kWh/m²·yr and kBtu/ft²·yr), NYCECC 2020 / ASHRAE 90.1-2022 Climate Zone 4A envelope compliance (U-value, SHGC, 40% WWR), and BRE / CIBSE Split-Flux average daylight factor.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase48_bem_input_schema(),
+        },
     ]
+}
+
+fn phase48_bem_input_schema() -> Value {
+    let daylight_schema = serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["total_interior_surface_area_m2", "area_weighted_reflectance", "windows"],
+        "properties": {
+            "total_interior_surface_area_m2": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 10000000.0 },
+            "area_weighted_reflectance": { "type": "number", "minimum": 0.0, "maximum": 0.95 },
+            "windows": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "area_m2", "visible_transmittance", "sky_angle_deg", "maintenance_factor"],
+                    "properties": {
+                        "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                        "area_m2": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 100000.0 },
+                        "visible_transmittance": { "type": "number", "minimum": 0.01, "maximum": 1.0 },
+                        "sky_angle_deg": { "type": "number", "minimum": 1.0, "maximum": 90.0 },
+                        "maintenance_factor": { "type": "number", "minimum": 0.1, "maximum": 1.0 }
+                    }
+                }
+            }
+        }
+    });
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+            "project_name", "code_standard", "floor_area_m2", "volume_m3",
+            "thermal_capacitance_j_per_k", "ach_mech", "heat_recovery_eff", "ach_inf",
+            "envelope_surfaces", "annual_heating_degree_hours", "annual_cooling_degree_hours",
+            "annual_heating_gains_kwh", "annual_cooling_gains_kwh"
+        ],
+        "properties": {
+            "project_name": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "code_standard": { "type": "string", "enum": ["nycecc2020", "ashrae901_2022"] },
+            "floor_area_m2": { "type": "number", "minimum": 1.0, "maximum": 1000000.0 },
+            "volume_m3": { "type": "number", "minimum": 2.0, "maximum": 10000000.0 },
+            "thermal_capacitance_j_per_k": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 100000000000000.0 },
+            "ach_mech": { "type": "number", "minimum": 0.0, "maximum": 30.0 },
+            "heat_recovery_eff": { "type": "number", "minimum": 0.0, "maximum": 0.95 },
+            "ach_inf": { "type": "number", "minimum": 0.0, "maximum": 20.0 },
+            "envelope_surfaces": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 128,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "category", "area_m2", "u_value_w_m2k"],
+                    "properties": {
+                        "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                        "category": { "type": "string", "enum": ["roof", "wall", "fenestration", "floor"] },
+                        "area_m2": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1000000.0 },
+                        "u_value_w_m2k": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 15.0 },
+                        "shgc": { "anyOf": [{ "type": "number", "minimum": 0.0, "maximum": 1.0 }, { "type": "null" }] }
+                    }
+                }
+            },
+            "thermal_bridges": {
+                "type": "array",
+                "maxItems": 128,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "length_m", "psi_w_mk"],
+                    "properties": {
+                        "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                        "length_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 100000.0 },
+                        "psi_w_mk": { "type": "number", "minimum": -1.0, "maximum": 5.0 }
+                    }
+                }
+            },
+            "annual_heating_degree_hours": { "type": "number", "minimum": 0.0, "maximum": 500000.0 },
+            "annual_cooling_degree_hours": { "type": "number", "minimum": 0.0, "maximum": 500000.0 },
+            "annual_heating_gains_kwh": { "type": "number", "minimum": 0.0, "maximum": 10000000000.0 },
+            "annual_cooling_gains_kwh": { "type": "number", "minimum": 0.0, "maximum": 10000000000.0 },
+            "heating_cop": { "type": "number", "minimum": 0.1, "maximum": 10.0 },
+            "cooling_cop": { "type": "number", "minimum": 0.5, "maximum": 12.0 },
+            "plug_lighting_eui_kwh_m2_yr": { "type": "number", "minimum": 0.0, "maximum": 500.0 },
+            "daylight": daylight_schema
+        }
+    })
 }
 
 /// Returns the 4 live MCP resources readable via `resources/read`.
@@ -10986,6 +11289,141 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             Ok((
                 structured,
                 format!("Graded RVT binary forensics across {stream_cnt} stream(s) (cfb_valid={cfb_ok})."),
+                None,
+            ))
+        })
+        .await,
+
+        "revcraft_plan_wasmi_plugin_fuel_budget" => (async {
+            let req: crate::phase48::WasmiFuelBudgetRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "wasmi fuel budget planner",
+                "Provide plugin_name, wasm_bytes, opt_level, and categories[].",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase48::compute_wasmi_fuel_budget(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "wasmi fuel budget planner task panicked".to_string(),
+                    )
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let est = resp.estimated_fuel;
+            let ok = resp.compliant;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize wasmi fuel budget response: {e}"),
+                )
+            })?;
+            Ok((
+                structured,
+                format!("Planned wasmi plugin fuel budget: {est} instructions (compliant={ok})."),
+                None,
+            ))
+        })
+        .await,
+
+        "revcraft_audit_crdt_hlc_sync" => (async {
+            let req: crate::phase48::CrdtHlcAuditRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "CRDT HLC sync auditor",
+                "Provide branch_name, active_peers[], and optional scalar_ops/tombstones/ref_updates/geometry_edits.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase48::compute_crdt_hlc_audit(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "CRDT HLC sync auditor task panicked".to_string(),
+                    )
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let regs = resp.resolved_registers.len();
+            let clean = resp.sync_clean;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize CRDT HLC sync response: {e}"),
+                )
+            })?;
+            Ok((
+                structured,
+                format!("Audited CRDT HLC sync across {regs} register(s) (sync_clean={clean})."),
+                None,
+            ))
+        })
+        .await,
+
+        "revcraft_audit_stair_curtainwall_detail" => (async {
+            let req: crate::phase48::StairCurtainwallDetailRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "stair/curtain wall detailing auditor",
+                "Provide project_name and at least one of stair or curtain_wall.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase48::compute_stair_curtainwall_detail(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "stair/curtain wall auditor task panicked".to_string(),
+                    )
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let ok = resp.overall_compliant;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize stair/curtain wall response: {e}"),
+                )
+            })?;
+            Ok((
+                structured,
+                format!("Audited IBC stair / sloped curtain wall detailing (overall_compliant={ok})."),
+                None,
+            ))
+        })
+        .await,
+
+        "revcraft_evaluate_bem_daylight_thermal" => (async {
+            let req: crate::phase48::BemDaylightThermalRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "BEM daylight/thermal evaluator",
+                "Provide project_name, code_standard, floor_area_m2, volume_m3, envelope_surfaces[], and annual degree-hours/gains.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase48::compute_bem_daylight_thermal(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "BEM daylight/thermal evaluator task panicked".to_string(),
+                    )
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let eui = resp.thermal_balance.eui_kwh_m2_yr;
+            let env_ok = resp.envelope_compliance.compliant;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize BEM daylight/thermal response: {e}"),
+                )
+            })?;
+            Ok((
+                structured,
+                format!("Evaluated BEM ISO 13790 thermal & daylight balance: EUI={eui:.1} kWh/(m²·yr) (envelope_compliant={env_ok})."),
                 None,
             ))
         })
