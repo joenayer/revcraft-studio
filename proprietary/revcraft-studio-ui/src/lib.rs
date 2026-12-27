@@ -81,6 +81,7 @@ mod phase48;
 mod phase49;
 mod phase5;
 mod phase50;
+mod phase51;
 mod phase6;
 mod phase7;
 mod phase8;
@@ -1309,6 +1310,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/constraints/parametric-audit", post(phase50::api_parametric_constraints_audit))
         .route("/api/studio/cloud/workshare-security-audit", post(phase50::api_cloud_workshare_security_audit))
         .route("/api/studio/interchange/openbim-fabrication-audit", post(phase50::api_openbim_fabrication_audit))
+        .route("/api/studio/rvt/cfb-binary-audit", post(phase51::api_rvt_cfb_binary_audit))
+        .route("/api/studio/rvt/native-geometry-audit", post(phase51::api_rvt_native_geometry_audit))
+        .route("/api/studio/engineering/electrical-steel-audit", post(phase51::api_electrical_steel_audit))
+        .route("/api/studio/ui/viewport-csp-audit", post(phase51::api_studio_viewport_csp_audit))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -7092,7 +7097,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 160);
+        assert_eq!(tools.len(), 164);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13304,7 +13309,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 160);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 164);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14574,7 +14579,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 160, "expected 160 MCP tools after Phase 50");
+        assert_eq!(tools_arr.len(), 164, "expected 160 MCP tools after Phase 50");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14915,7 +14920,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 160);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 164);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15355,7 +15360,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 160);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 164);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -16642,7 +16647,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 160, "expected 160 MCP tools after Phase 50");
+        assert_eq!(tools_arr.len(), 164, "expected 160 MCP tools after Phase 50");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -16846,7 +16851,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 160, "expected 160 MCP tools");
+        assert_eq!(tools.len(), 164, "expected 160 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -17062,7 +17067,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 160, "expected 160 MCP tools");
+        assert_eq!(tools.len(), 164, "expected 160 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -17357,7 +17362,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 160);
+        assert_eq!(tools.len(), 164);
         for name in [
             "revcraft_design_rc_member",
             "revcraft_calculate_rebar_shape",
@@ -17655,7 +17660,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 160);
+        assert_eq!(tools.len(), 164);
         for name in [
             "revcraft_downsample_point_cloud",
             "revcraft_simulate_monthly_energy",
@@ -17936,7 +17941,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 160);
+        assert_eq!(tools.len(), 164);
         for name in [
             "revcraft_generate_ifc_guid",
             "revcraft_compute_grid_stations",
@@ -18256,7 +18261,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 160);
+        assert_eq!(tools.len(), 164);
         for name in [
             "revcraft_calculate_daylight_factor",
             "revcraft_solve_pdm_evm",
@@ -18535,7 +18540,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 160);
+        assert_eq!(tools.len(), 164);
         for name in [
             "revcraft_compute_w_shape_section",
             "revcraft_size_ashrae_duct_tree",
@@ -18829,7 +18834,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 160);
+        assert_eq!(tools.len(), 164);
         for name in [
             "revcraft_generate_ifc_swept_solid",
             "revcraft_build_ifc_spatial_tree",
@@ -19269,7 +19274,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 160);
+        assert_eq!(tools.len(), 164);
         for name in [
             "revcraft_generate_ifc_file_skeleton",
             "revcraft_generate_ifc_building_element",
@@ -19925,7 +19930,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 160);
+        assert_eq!(tools.len(), 164);
         for expected in [
             "revcraft_validate_ifc_file",
             "revcraft_inspect_ifc_schema",
@@ -20455,7 +20460,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 160);
+        assert_eq!(tools.len(), 164);
         for name in [
             "revcraft_run_revit_model_audit",
             "revcraft_preview_parameter_bulk_edit",
@@ -20897,7 +20902,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 160);
+        assert_eq!(tools.len(), 164);
         for name in [
             "revcraft_run_revit_quantity_takeoff",
             "revcraft_evaluate_room_rt60_sti",
@@ -21317,7 +21322,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 160);
+        assert_eq!(tools.len(), 164);
         for name in [
             "revcraft_plan_wasmi_plugin_fuel_budget",
             "revcraft_audit_crdt_hlc_sync",
@@ -21847,7 +21852,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&list_body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 160, "expected 160 MCP tools after Phase 49");
+        assert_eq!(tools.len(), 164, "expected 160 MCP tools after Phase 49");
         for name in [
             "revcraft_audit_structural_code_design_saf",
             "revcraft_audit_fea_solver_benchmark",
@@ -22386,7 +22391,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 160, "expected 160 MCP tools after Phase 50");
+        assert_eq!(tools.len(), 164, "expected 160 MCP tools after Phase 50");
         for name in [
             "revcraft_audit_mep_gga_duct",
             "revcraft_audit_parametric_constraints",
@@ -22542,6 +22547,604 @@ ENDSEC;\n";
             assert_eq!(st, StatusCode::OK);
             let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(rj["result"]["isError"], true, "expected MCP isError=true on {tool_name} case {idx}: {rj}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase51_rvt_cfb_geom_elec_steel_csp() {
+        let s = spawn_test_studio().await;
+
+        // 1. Auth guard (401 without token on all 4 Phase 51 endpoints)
+        for path in [
+            "/api/studio/rvt/cfb-binary-audit",
+            "/api/studio/rvt/native-geometry-audit",
+            "/api/studio/engineering/electrical-steel-audit",
+            "/api/studio/ui/viewport-csp-audit",
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, None, Some("{}")).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "expected 401 on {path}");
+        }
+
+        // 2. #161 Clean-Room .rvt/.rfa MS-CFB Binary Framing & Stream Layout Auditor
+        let p161 = serde_json::json!({
+            "container_name": "TowerA_2025.rvt",
+            "basic_file_info": {
+                "revit_year": 2025,
+                "format_label": "2025",
+                "username": "lead-bim",
+                "central_path": "revcraft://central/TowerA.rvt",
+                "elem_table_stride_bytes": 40,
+                "element_ids": [1001, 1002, 5000000000_u64],
+                "partition_id": 21,
+                "partition_payload_bytes": 70000
+            },
+            "history_guids": [
+                "01020304-0506-0708-090a-0b0c0d0e0f10"
+            ],
+            "parameter_set": [
+                { "name": "Height", "kind": "length", "value_si": 3.048 },
+                { "name": "FloorArea", "kind": "area", "value_si": 0.9290304 },
+                { "name": "RoomVol", "kind": "volume", "value_si": 0.28316846592 },
+                { "name": "Slope", "kind": "angle_deg", "value_si": 90.0, "shared_guid": "11223344-5566-7788-99aa-bbccddeeff00" }
+            ],
+            "part_atom_solids": {
+                "family_name": "Curtain_Mullion_50x150",
+                "omniclass_number": "23.30.10.14",
+                "solids": [
+                    { "kind": "extrusion", "width_m": 0.05, "depth_m": 0.15, "height_m": 3.0 },
+                    { "kind": "revolve", "width_m": 0.1, "depth_m": 0.1, "height_m": 0.5, "revolve_angle_deg": 180.0 }
+                ]
+            }
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/rvt/cfb-binary-audit", Some(&s.viewer_tok), Some(&p161.to_string())).await;
+        assert_eq!(st, StatusCode::OK, "161 failed: {}", String::from_utf8_lossy(&body));
+        let j161: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j161["overall_valid"], true);
+        assert_eq!(j161["basic_file_info_result"]["expected_stride_bytes"], 40);
+        assert_eq!(j161["basic_file_info_result"]["page_trailer_count"], 2);
+        assert_eq!(j161["history_guids_result"]["encoded_epis_hex"][0], "455049530403020106050807090a0b0c0d0e0f10");
+        assert!((j161["parameter_set_result"]["converted"][0]["internal_value"].as_f64().unwrap() - 10.0).abs() < 1e-6);
+        assert!((j161["parameter_set_result"]["converted"][1]["internal_value"].as_f64().unwrap() - 10.0).abs() < 1e-5);
+        assert!((j161["parameter_set_result"]["converted"][2]["internal_value"].as_f64().unwrap() - 10.0).abs() < 1e-5);
+        assert!(
+            (j161["parameter_set_result"]["converted"][3]["internal_value"].as_f64().unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-6
+        );
+        assert_eq!(j161["part_atom_result"]["valid"], true);
+
+        // #161 Violation path (CR/LF injection, wrong stride, 64-bit ID on 2023, bad OmniClass, revolve > 360)
+        let p161_bad = serde_json::json!({
+            "container_name": "LegacyBad_2023.rvt",
+            "basic_file_info": {
+                "revit_year": 2023,
+                "format_label": "2023\r\nFormat: 2026",
+                "username": "bad\0user",
+                "elem_table_stride_bytes": 40,
+                "element_ids": [0, 5000000000_u64],
+                "partition_id": 5,
+                "partition_payload_bytes": 100
+            },
+            "part_atom_solids": {
+                "family_name": "Bad<Tag>",
+                "omniclass_number": "23.BAD.10",
+                "solids": [
+                    { "kind": "revolve", "width_m": 0.1, "depth_m": 0.1, "height_m": 0.2, "revolve_angle_deg": 400.0 }
+                ]
+            }
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/rvt/cfb-binary-audit", Some(&s.viewer_tok), Some(&p161_bad.to_string())).await;
+        assert_eq!(st, StatusCode::OK);
+        let j161_b: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j161_b["overall_valid"], false);
+        assert!(j161_b["basic_file_info_result"]["violations"].as_array().unwrap().len() >= 5);
+        assert!(j161_b["part_atom_result"]["violations"].as_array().unwrap().len() >= 2);
+
+        // 3. #162 Clean-Room .rvt Native Geometry, GElement Transform3D & MEP Connector Auditor
+        let p162 = serde_json::json!({
+            "assembly_name": "Core_Wall_GElement_MEP",
+            "compound_layers": {
+                "revit_year": 2026,
+                "record_size_bytes": 41,
+                "layers": [
+                    { "material_id": 101, "thickness_mm": 15.0 },
+                    { "material_id": 102, "thickness_mm": 150.0 },
+                    { "material_id": 101, "thickness_mm": 15.0 }
+                ]
+            },
+            "gelement_transform": {
+                "basis_x": [0.0, 1.0, 0.0],
+                "basis_y": [-1.0, 0.0, 0.0],
+                "basis_z": [0.0, 0.0, 1.0],
+                "origin_m": [10.0, 5.0, 0.0],
+                "local_min_m": [0.0, 0.0, 0.0],
+                "local_max_m": [2.0, 1.0, 3.0],
+                "nested_symbol_edges": [["RootSym", "ChildSym"], ["ChildSym", "LeafSym"]]
+            },
+            "mep_connectors": {
+                "kind": "pipe",
+                "diameter_ft": 0.5,
+                "direction_unit": [1.0, 0.0, 0.0],
+                "connector_indices": [0, 1]
+            },
+            "structural_beam_mullion": {
+                "kind": "beam",
+                "length_m": 6.0,
+                "width_m": 0.3,
+                "depth_m": 0.6
+            }
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/rvt/native-geometry-audit", Some(&s.viewer_tok), Some(&p162.to_string())).await;
+        assert_eq!(st, StatusCode::OK, "162 failed: {}", String::from_utf8_lossy(&body));
+        let j162: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j162["overall_valid"], true);
+        assert_eq!(j162["compound_layers_result"]["expected_record_bytes"], 41);
+        assert!((j162["compound_layers_result"]["total_thickness_mm"].as_f64().unwrap() - 180.0).abs() < 1e-6);
+        assert_eq!(j162["gelement_result"]["orthonormal"], true);
+        assert_eq!(j162["gelement_result"]["max_nesting_depth"], 2);
+        // Rotated 90 deg CCW around Z: local [0..2, 0..1, 0..3] -> world X: [9..10], Y: [5..7], Z: [0..3]
+        assert!((j162["gelement_result"]["world_min_m"][0].as_f64().unwrap() - 9.0).abs() < 1e-5);
+        assert!((j162["gelement_result"]["world_max_m"][1].as_f64().unwrap() - 7.0).abs() < 1e-5);
+        assert_eq!(j162["mep_connectors_result"]["valid"], true);
+        assert!((j162["mep_connectors_result"]["pipe_bbox_pad_ft"][1].as_f64().unwrap() - 0.25).abs() < 1e-6);
+        assert_eq!(j162["structural_beam_mullion_result"]["valid"], true);
+
+        // 4. #163 NEC 80% Electrical Panel Schedule & AISC 360 LRFD Steel Connection Auditor
+        let p163 = serde_json::json!({
+            "project_name": "Tower A Panel LP-1 & Shear Tab",
+            "electrical_panel": {
+                "panel_name": "LP-1",
+                "phases": 3,
+                "line_voltage_v": 208.0,
+                "main_breaker_amps": 200.0,
+                "circuits": [
+                    { "circuit_id": "C1", "phase": "A", "load_va": 4800.0, "continuous": true, "breaker_amps": 60.0 },
+                    { "circuit_id": "C2", "phase": "B", "load_va": 4500.0, "continuous": true, "breaker_amps": 60.0 },
+                    { "circuit_id": "C3", "phase": "C", "load_va": 4700.0, "continuous": false, "breaker_amps": 60.0 }
+                ]
+            },
+            "steel_connection": {
+                "connection_id": "ST-B1",
+                "bolt_grade": "A325",
+                "bolt_diameter_mm": 22.0,
+                "bolt_count": 4,
+                "factored_shear_kn": 180.0,
+                "factored_tension_kn": 120.0,
+                "weld_fexx_mpa": 480.0,
+                "weld_leg_mm": 8.0,
+                "weld_length_mm": 240.0
+            }
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/engineering/electrical-steel-audit", Some(&s.viewer_tok), Some(&p163.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK, "163 failed: {}", String::from_utf8_lossy(&body));
+        let j163: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j163["overall_pass"], true);
+        assert_eq!(j163["electrical_result"]["nec_compliant"], true);
+        assert!((j163["electrical_result"]["effective_demand_va"].as_f64().unwrap() - 16325.0).abs() < 1e-2);
+        assert!(j163["electrical_result"]["main_utilization_pct"].as_f64().unwrap() < 80.0);
+        assert_eq!(j163["steel_result"]["aisc_pass"], true);
+        assert!(j163["steel_result"]["bolt_interaction_ratio"].as_f64().unwrap() < 1.0);
+        assert!(j163["steel_result"]["weld_capacity_kn"].as_f64().unwrap() > 180.0);
+
+        // 5. #164 Studio 3D Viewport CSP, WS Ticket, Section-Box & OBB/SAT Clash Guardrail Auditor
+        let p164 = serde_json::json!({
+            "surface_name": "Studio-WebGL2-Viewport",
+            "csp_audit": {
+                "csp_header": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'",
+                "source_snippets": ["const el = document.createElement('div'); el.textContent = label;"]
+            },
+            "ws_ticket_audit": {
+                "ticket_hex_len": 48,
+                "ttl_s": 30,
+                "per_user_active": 2,
+                "global_active": 40,
+                "hashed_sha256_storage": true
+            },
+            "section_box_clip": {
+                "box_min_m": [0.0, 0.0, 0.0],
+                "box_max_m": [10.0, 10.0, 5.0],
+                "elem_min_m": [5.0, 0.0, 0.0],
+                "elem_max_m": [15.0, 10.0, 5.0]
+            },
+            "obb_sat_clash": {
+                "box_a": { "center_m": [0.0, 0.0, 1.5], "half_extents_m": [1.0, 0.2, 1.5], "yaw_deg": 45.0 },
+                "box_b": { "center_m": [0.5, 0.5, 1.5], "half_extents_m": [1.0, 0.2, 1.5], "yaw_deg": -45.0 },
+                "clearance_tolerance_m": 0.05
+            }
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/ui/viewport-csp-audit", Some(&s.viewer_tok), Some(&p164.to_string())).await;
+        assert_eq!(st, StatusCode::OK, "164 failed: {}", String::from_utf8_lossy(&body));
+        let j164: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j164["overall_secure"], true);
+        assert_eq!(j164["csp_result"]["strict_pass"], true);
+        assert_eq!(j164["ws_ticket_result"]["valid"], true);
+        assert_eq!(j164["section_box_result"]["intersects"], true);
+        assert!((j164["section_box_result"]["retained_volume_fraction"].as_f64().unwrap() - 0.5).abs() < 1e-6);
+        assert_eq!(j164["obb_sat_result"]["classification"], "HardClash");
+
+        // 6. MCP tools/list (164 tools + all 4 annotations + additionalProperties: false) & happy-path tools/call parity
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/mcp",
+            Some(&s.viewer_tok),
+            Some(r#"{"jsonrpc":"2.0","id":950,"method":"tools/list","params":{}}"#),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let tools = lj["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 164, "expected 164 MCP tools after Phase 51");
+        for name in [
+            "revcraft_audit_rvt_cfb_binary",
+            "revcraft_audit_rvt_native_geometry",
+            "revcraft_audit_electrical_panel_steel",
+            "revcraft_audit_studio_viewport_csp",
+        ] {
+            let t = tools.iter().find(|x| x["name"] == name).expect("missing Phase 51 tool");
+            assert_eq!(t["annotations"]["readOnlyHint"], true, "{name} readOnlyHint");
+            assert_eq!(t["annotations"]["destructiveHint"], false, "{name} destructiveHint");
+            assert_eq!(t["annotations"]["idempotentHint"], true, "{name} idempotentHint");
+            assert_eq!(t["annotations"]["openWorldHint"], false, "{name} openWorldHint");
+            assert_eq!(t["inputSchema"]["additionalProperties"], false, "{name} additionalProperties");
+        }
+
+        for (id, tool_name, payload, expected) in [
+            (951, "revcraft_audit_rvt_cfb_binary", &p161, &j161),
+            (952, "revcraft_audit_rvt_native_geometry", &p162, &j162),
+            (953, "revcraft_audit_electrical_panel_steel", &p163, &j163),
+            (954, "revcraft_audit_studio_viewport_csp", &p164, &j164),
+        ] {
+            let (st, _, body) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/mcp",
+                Some(&s.viewer_tok),
+                Some(
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "method": "tools/call",
+                        "params": { "name": tool_name, "arguments": payload }
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_ne!(rj["result"]["isError"], true, "MCP {tool_name} failed: {rj}");
+            let sc = &rj["result"]["structuredContent"];
+            assert_eq!(sc, expected, "REST/MCP parity mismatch on {tool_name}");
+        }
+
+        // 7. Negative parity (HTTP 400 vs MCP isError=true across all 4 endpoints + unknown fields)
+        for (idx, (path, tool_name, payload)) in [
+            ("/api/studio/rvt/cfb-binary-audit", "revcraft_audit_rvt_cfb_binary", serde_json::json!({ "container_name": "Empty" })),
+            (
+                "/api/studio/rvt/cfb-binary-audit",
+                "revcraft_audit_rvt_cfb_binary",
+                serde_json::json!({ "container_name": "Bad", "history_guids": ["not-a-uuid"], "bogus": 1 }),
+            ),
+            (
+                "/api/studio/rvt/native-geometry-audit",
+                "revcraft_audit_rvt_native_geometry",
+                serde_json::json!({ "assembly_name": "Empty" }),
+            ),
+            (
+                "/api/studio/rvt/native-geometry-audit",
+                "revcraft_audit_rvt_native_geometry",
+                serde_json::json!({ "assembly_name": "Bad", "bogus": 1 }),
+            ),
+            (
+                "/api/studio/engineering/electrical-steel-audit",
+                "revcraft_audit_electrical_panel_steel",
+                serde_json::json!({ "project_name": "Empty" }),
+            ),
+            (
+                "/api/studio/engineering/electrical-steel-audit",
+                "revcraft_audit_electrical_panel_steel",
+                serde_json::json!({ "project_name": "Bad", "bogus": 1 }),
+            ),
+            ("/api/studio/ui/viewport-csp-audit", "revcraft_audit_studio_viewport_csp", serde_json::json!({ "surface_name": "Empty" })),
+            (
+                "/api/studio/ui/viewport-csp-audit",
+                "revcraft_audit_studio_viewport_csp",
+                serde_json::json!({ "surface_name": "Bad", "bogus": 1 }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, Some(&s.viewer_tok), Some(&payload.to_string())).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected HTTP 400 on {path} case {idx}");
+            let (st, _, body) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/mcp",
+                Some(&s.viewer_tok),
+                Some(
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 970 + idx,
+                        "method": "tools/call",
+                        "params": { "name": tool_name, "arguments": payload }
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(rj["result"]["isError"], true, "expected MCP isError=true on {tool_name} case {idx}: {rj}");
+        }
+
+        // 8. Round 2 expanded violation & boundary checks across all 4 endpoints (#161-#164)
+        // #161 violations: wrong stride, CR/LF injection, partition < 21, reserved ElementIds (0, u32::MAX, u64::MAX), duplicate, bad UUID, bad OmniClass, bad revolve angle
+        let p161_viol = serde_json::json!({
+            "container_name": "Bad.rvt",
+            "basic_file_info": {
+                "revit_year": 2025,
+                "format_label": "Revit\r\n2025",
+                "username": "arch\nuser",
+                "elem_table_stride_bytes": 28,
+                "element_ids": [0, 4294967295u64, 18446744073709551615u64, 100, 100],
+                "partition_id": 5,
+                "partition_payload_bytes": 32768
+            },
+            "history_guids": ["not-a-uuid"],
+            "parameter_set": [{ "name": "H", "kind": "length", "value_si": 3.0, "shared_guid": "bad-guid" }],
+            "part_atom_solids": {
+                "family_name": "Bad<Fam>",
+                "omniclass_number": "23-BAD",
+                "solids": [{ "kind": "revolve", "width_m": 1.0, "depth_m": 1.0, "height_m": 1.0, "revolve_angle_deg": 450.0 }]
+            }
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/rvt/cfb-binary-audit", Some(&s.viewer_tok), Some(&p161_viol.to_string())).await;
+        assert_eq!(st, StatusCode::OK);
+        let j161v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j161v["overall_valid"], false);
+        assert_eq!(j161v["basic_file_info_result"]["valid"], false);
+        assert!(j161v["basic_file_info_result"]["violations"].as_array().unwrap().len() >= 7);
+        assert_eq!(j161v["history_guids_result"]["valid"], false);
+        assert_eq!(j161v["parameter_set_result"]["valid"], false);
+        assert_eq!(j161v["part_atom_result"]["valid"], false);
+
+        // #162 violations: wrong record size, material_id=0, reflected basis (det=-1), cycle in nested symbols, MEP bad dir/dup indices
+        let p162_viol = serde_json::json!({
+            "assembly_name": "Bad-Assembly",
+            "compound_layers": {
+                "revit_year": 2026,
+                "record_size_bytes": 37,
+                "layers": [{ "material_id": 0, "thickness_mm": 100.0 }]
+            },
+            "gelement_transform": {
+                "basis_x": [-1.0, 0.0, 0.0],
+                "basis_y": [0.0, 1.0, 0.0],
+                "basis_z": [0.0, 0.0, 1.0],
+                "origin_m": [0.0, 0.0, 0.0],
+                "local_min_m": [0.0, 0.0, 0.0],
+                "local_max_m": [1.0, 1.0, 1.0],
+                "nested_symbol_edges": [["A", "B"], ["B", "A"]]
+            },
+            "mep_connectors": {
+                "kind": "pipe",
+                "diameter_ft": 0.5,
+                "direction_unit": [2.0, 0.0, 0.0],
+                "connector_indices": [0, 0]
+            }
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/rvt/native-geometry-audit", Some(&s.viewer_tok), Some(&p162_viol.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK);
+        let j162v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j162v["overall_valid"], false);
+        assert_eq!(j162v["compound_layers_result"]["valid"], false);
+        assert_eq!(j162v["gelement_result"]["valid"], false);
+        assert_eq!(j162v["gelement_result"]["orthonormal"], false);
+        assert_eq!(j162v["mep_connectors_result"]["valid"], false);
+
+        // #163 violations: NEC 80% overload + phase imbalance + AISC bolt/weld overstress
+        let p163_viol = serde_json::json!({
+            "project_name": "Overloaded-Panel-Steel",
+            "electrical_panel": {
+                "panel_name": "LP-BAD",
+                "phases": 3,
+                "line_voltage_v": 208.0,
+                "main_breaker_amps": 100.0,
+                "circuits": [
+                    { "circuit_id": "C1", "phase": "A", "load_va": 25000.0, "continuous": true, "breaker_amps": 40.0 },
+                    { "circuit_id": "C2", "phase": "B", "load_va": 1000.0, "continuous": false, "breaker_amps": 20.0 }
+                ]
+            },
+            "steel_connection": {
+                "connection_id": "ST-FAIL",
+                "bolt_grade": "A325",
+                "bolt_diameter_mm": 16.0,
+                "bolt_count": 2,
+                "factored_shear_kn": 400.0,
+                "factored_tension_kn": 300.0,
+                "weld_fexx_mpa": 480.0,
+                "weld_leg_mm": 4.0,
+                "weld_length_mm": 50.0
+            }
+        });
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/engineering/electrical-steel-audit",
+            Some(&s.viewer_tok),
+            Some(&p163_viol.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let j163v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j163v["overall_pass"], false);
+        assert_eq!(j163v["electrical_result"]["nec_compliant"], false);
+        assert_eq!(j163v["steel_result"]["aisc_pass"], false);
+
+        // #164 P0/P1 violations: duplicate-directive bypass (first-wins unsafe-inline before 'self'), dangerous schemes, whitespace-evaded sinks, WS ticket failures, disjoint section box, OBB Clear
+        let p164_viol = serde_json::json!({
+            "surface_name": "Bypass-Attempt",
+            "csp_audit": {
+                "csp_header": "script-src 'unsafe-inline'; default-src 'self'; script-src 'self'; script-src-elem //evil.example; object-src data:; base-uri javascript:; frame-ancestors 'none'",
+                "source_snippets": [
+                    "const f = new  Function('return 1');",
+                    "document . write ('<b>x</b>');",
+                    "const x = eval ('1+1');",
+                    "el.onError = handler;"
+                ]
+            },
+            "ws_ticket_audit": {
+                "ticket_hex_len": 32,
+                "ttl_s": 900,
+                "per_user_active": 17,
+                "global_active": 1025,
+                "hashed_sha256_storage": false
+            },
+            "section_box_clip": {
+                "box_min_m": [0.0, 0.0, 0.0],
+                "box_max_m": [1.0, 1.0, 1.0],
+                "elem_min_m": [5.0, 5.0, 5.0],
+                "elem_max_m": [6.0, 6.0, 6.0]
+            },
+            "obb_sat_clash": {
+                "box_a": { "center_m": [0.0, 0.0, 0.0], "half_extents_m": [1.0, 1.0, 1.0], "yaw_deg": 0.0 },
+                "box_b": { "center_m": [5.0, 0.0, 0.0], "half_extents_m": [1.0, 1.0, 1.0], "yaw_deg": 0.0 },
+                "clearance_tolerance_m": 0.05
+            }
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/ui/viewport-csp-audit", Some(&s.viewer_tok), Some(&p164_viol.to_string())).await;
+        assert_eq!(st, StatusCode::OK);
+        let j164v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j164v["overall_secure"], false);
+        assert_eq!(j164v["csp_result"]["strict_pass"], false);
+        let csp_viols = j164v["csp_result"]["violations"].as_array().unwrap();
+        assert!(csp_viols.iter().any(|v| v.as_str().unwrap_or("").contains("duplicate directive 'script-src'")));
+        assert!(csp_viols.iter().any(|v| v.as_str().unwrap_or("").contains("script-src must be strictly 'self'")));
+        assert!(csp_viols.iter().any(|v| v.as_str().unwrap_or("").contains("protocol-relative origin '//evil.example'")));
+        assert!(csp_viols.iter().any(|v| v.as_str().unwrap_or("").contains("data:")));
+        assert!(csp_viols.iter().any(|v| v.as_str().unwrap_or("").contains("newfunction")));
+        assert!(csp_viols.iter().any(|v| v.as_str().unwrap_or("").contains("document.write(")));
+        assert_eq!(j164v["ws_ticket_result"]["valid"], false);
+        assert_eq!(j164v["ws_ticket_result"]["violations"].as_array().unwrap().len(), 5);
+        assert_eq!(j164v["section_box_result"]["intersects"], false);
+        assert_eq!(j164v["obb_sat_result"]["classification"], "Clear");
+
+        // 9. Domain-level negative REST/MCP parity for Round 2 hard-fail boundaries
+        for (idx, (path, tool_name, payload)) in [
+            (
+                "/api/studio/rvt/cfb-binary-audit",
+                "revcraft_audit_rvt_cfb_binary",
+                serde_json::json!({ "container_name": "EmptyGuids", "history_guids": [] }),
+            ),
+            (
+                "/api/studio/rvt/cfb-binary-audit",
+                "revcraft_audit_rvt_cfb_binary",
+                serde_json::json!({ "container_name": "EmptyParams", "parameter_set": [] }),
+            ),
+            (
+                "/api/studio/rvt/cfb-binary-audit",
+                "revcraft_audit_rvt_cfb_binary",
+                serde_json::json!({
+                    "container_name": "Overflow",
+                    "basic_file_info": {
+                        "revit_year": 2025,
+                        "format_label": "Revit 2025",
+                        "username": "u",
+                        "elem_table_stride_bytes": 40,
+                        "element_ids": [1],
+                        "partition_id": 21,
+                        "partition_payload_bytes": 18446744073709551615u64
+                    }
+                }),
+            ),
+            (
+                "/api/studio/rvt/cfb-binary-audit",
+                "revcraft_audit_rvt_cfb_binary",
+                serde_json::json!({
+                    "container_name": "BadAngleOnExtrusion",
+                    "part_atom_solids": {
+                        "family_name": "F",
+                        "omniclass_number": "23.10.10",
+                        "solids": [{ "kind": "extrusion", "width_m": 1.0, "depth_m": 1.0, "height_m": 1.0, "revolve_angle_deg": 90.0 }]
+                    }
+                }),
+            ),
+            (
+                "/api/studio/rvt/native-geometry-audit",
+                "revcraft_audit_rvt_native_geometry",
+                serde_json::json!({
+                    "assembly_name": "BadRecordSize",
+                    "compound_layers": {
+                        "revit_year": 2025,
+                        "record_size_bytes": 0,
+                        "layers": [{ "material_id": 1, "thickness_mm": 100.0 }]
+                    }
+                }),
+            ),
+            (
+                "/api/studio/engineering/electrical-steel-audit",
+                "revcraft_audit_electrical_panel_steel",
+                serde_json::json!({
+                    "project_name": "InvalidPhases",
+                    "electrical_panel": {
+                        "panel_name": "LP-X",
+                        "phases": 2,
+                        "line_voltage_v": 208.0,
+                        "main_breaker_amps": 100.0,
+                        "circuits": [{ "circuit_id": "C1", "phase": "A", "load_va": 1000.0, "continuous": false, "breaker_amps": 20.0 }]
+                    }
+                }),
+            ),
+            (
+                "/api/studio/ui/viewport-csp-audit",
+                "revcraft_audit_studio_viewport_csp",
+                serde_json::json!({
+                    "surface_name": "CrlfCsp",
+                    "csp_audit": { "csp_header": "default-src 'self'\r\nscript-src 'self'" }
+                }),
+            ),
+            (
+                "/api/studio/ui/viewport-csp-audit",
+                "revcraft_audit_studio_viewport_csp",
+                serde_json::json!({
+                    "surface_name": "HugeTtl",
+                    "ws_ticket_audit": { "ticket_hex_len": 48, "ttl_s": 86401, "per_user_active": 1, "global_active": 1, "hashed_sha256_storage": true }
+                }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, Some(&s.viewer_tok), Some(&payload.to_string())).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected HTTP 400 on domain negative case {idx} ({path})");
+            let (st, _, body) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/mcp",
+                Some(&s.viewer_tok),
+                Some(
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 990 + idx,
+                        "method": "tools/call",
+                        "params": { "name": tool_name, "arguments": payload }
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(rj["result"]["isError"], true, "expected MCP isError=true on domain negative case {idx} ({tool_name}): {rj}");
         }
     }
 }

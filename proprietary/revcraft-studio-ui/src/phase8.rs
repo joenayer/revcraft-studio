@@ -4676,6 +4676,54 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
             },
             input_schema: phase50_openbim_fabrication_schema(),
         },
+        McpToolSpec {
+            name: "revcraft_audit_rvt_cfb_binary",
+            description: "Audits clean-room .rvt/.rfa MS-CFB binary framing: BasicFileInfo CR/LF/NUL injection, 28B vs 40B ElemTable stride, 32 KiB page trailers, MS-DTYP mixed-endian EPIS GUID encoding, SI-to-internal-feet ParameterSet conversions, and .rfa PartAtom OmniClass/solid validation.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase51_rvt_cfb_binary_schema(),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_rvt_native_geometry",
+            description: "Audits clean-room .rvt native geometry: release-accurate VerticalRegionsStructure compound layers (29B/37B/41B), GElement Transform3D orthonormality & world AABB + acyclic nested symbol depth <= 8, MEP connector bounds & pipe cylinder bbox padding, and beam/mullion aspect ratios.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase51_rvt_native_geometry_schema(),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_electrical_panel_steel",
+            description: "Audits NEC 215.2 / 210.20 125% continuous-load electrical panel schedules (1-phase & 3-phase VA/amps, main breaker utilization, phase imbalance) and AISC 360-22 J3.6/J3.7 LRFD steel bolt-group shear-tension interaction & J2.4 fillet weld capacity.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase51_electrical_steel_schema(),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_studio_viewport_csp",
+            description: "Audits RevCraft Studio 3D viewport security & geometry guardrails: zero-CDN strict CSP directives & forbidden DOM sinks, 192-bit CSPRNG SHA-256 WebSocket ticket caps, StudioSectionBox AABB clipping, and 15-axis rotated OBB/SAT clash classification.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase51_studio_viewport_csp_schema(),
+        },
     ]
 }
 
@@ -4895,6 +4943,296 @@ fn phase49_4d5d_schema() -> Value {
                         "opening_deduction_qty": { "type": "number", "minimum": 0.0, "maximum": 1000000000.0 },
                         "unit_rate": { "type": "number", "minimum": 0.0, "maximum": 1000000000.0 }
                     }
+                }
+            }
+        }
+    })
+}
+
+fn phase51_rvt_cfb_binary_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["container_name"],
+        "anyOf": [
+            { "required": ["basic_file_info"] },
+            { "required": ["history_guids"] },
+            { "required": ["parameter_set"] },
+            { "required": ["part_atom_solids"] }
+        ],
+        "properties": {
+            "container_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "basic_file_info": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["revit_year", "format_label", "username", "elem_table_stride_bytes", "element_ids", "partition_id", "partition_payload_bytes"],
+                "properties": {
+                    "revit_year": { "type": "integer", "minimum": 2018, "maximum": 2026 },
+                    "format_label": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "username": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "central_path": { "type": "string", "maxLength": 512 },
+                    "elem_table_stride_bytes": { "type": "integer", "minimum": 1, "maximum": 256 },
+                    "element_ids": { "type": "array", "maxItems": 256, "items": { "type": "integer", "minimum": 0 } },
+                    "partition_id": { "type": "integer", "minimum": 0 },
+                    "partition_payload_bytes": { "type": "integer", "minimum": 0 }
+                }
+            },
+            "history_guids": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 128,
+                "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+            },
+            "parameter_set": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 256,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "kind", "value_si"],
+                    "properties": {
+                        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                        "kind": { "type": "string", "enum": ["length", "area", "volume", "angle_deg"] },
+                        "value_si": { "type": "number", "minimum": -1000000000000.0, "maximum": 1000000000000.0 },
+                        "shared_guid": { "type": "string", "maxLength": 64 }
+                    }
+                }
+            },
+            "part_atom_solids": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["family_name", "omniclass_number", "solids"],
+                "properties": {
+                    "family_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "omniclass_number": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "solids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["kind", "width_m", "depth_m", "height_m"],
+                            "properties": {
+                                "kind": { "type": "string", "enum": ["extrusion", "sweep", "revolve", "blend"] },
+                                "width_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1000.0 },
+                                "depth_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1000.0 },
+                                "height_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1000.0 },
+                                "revolve_angle_deg": { "type": "number", "minimum": -3600.0, "maximum": 3600.0 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn phase51_rvt_native_geometry_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["assembly_name"],
+        "anyOf": [
+            { "required": ["compound_layers"] },
+            { "required": ["gelement_transform"] },
+            { "required": ["mep_connectors"] },
+            { "required": ["structural_beam_mullion"] }
+        ],
+        "properties": {
+            "assembly_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "compound_layers": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["revit_year", "record_size_bytes", "layers"],
+                "properties": {
+                    "revit_year": { "type": "integer", "minimum": 2018, "maximum": 2026 },
+                    "record_size_bytes": { "type": "integer", "minimum": 1, "maximum": 256 },
+                    "layers": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["material_id", "thickness_mm"],
+                            "properties": {
+                                "material_id": { "type": "integer", "minimum": 0 },
+                                "thickness_mm": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 5000.0 }
+                            }
+                        }
+                    }
+                }
+            },
+            "gelement_transform": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["basis_x", "basis_y", "basis_z", "origin_m", "local_min_m", "local_max_m"],
+                "properties": {
+                    "basis_x": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10.0, "maximum": 10.0 } },
+                    "basis_y": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10.0, "maximum": 10.0 } },
+                    "basis_z": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10.0, "maximum": 10.0 } },
+                    "origin_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+                    "local_min_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+                    "local_max_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+                    "nested_symbol_edges": {
+                        "type": "array",
+                        "maxItems": 128,
+                        "items": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "string", "minLength": 1, "maxLength": 64 } }
+                    }
+                }
+            },
+            "mep_connectors": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "connector_indices"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["duct", "cable_tray", "pipe"] },
+                    "width_ft": { "type": "number" },
+                    "height_ft": { "type": "number" },
+                    "diameter_ft": { "type": "number" },
+                    "direction_unit": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10.0, "maximum": 10.0 } },
+                    "connector_indices": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "type": "integer", "minimum": 0 } }
+                }
+            },
+            "structural_beam_mullion": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "length_m", "width_m", "depth_m"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["beam", "mullion_vertical", "transom_panel"] },
+                    "length_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 500.0 },
+                    "width_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 500.0 },
+                    "depth_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 500.0 }
+                }
+            }
+        }
+    })
+}
+
+fn phase51_electrical_steel_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["project_name"],
+        "anyOf": [
+            { "required": ["electrical_panel"] },
+            { "required": ["steel_connection"] }
+        ],
+        "properties": {
+            "project_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "electrical_panel": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["panel_name", "phases", "line_voltage_v", "main_breaker_amps", "circuits"],
+                "properties": {
+                    "panel_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "phases": { "type": "integer", "enum": [1, 3] },
+                    "line_voltage_v": { "type": "number", "exclusiveMinimum": 10.0, "maximum": 50000.0 },
+                    "main_breaker_amps": { "type": "number", "exclusiveMinimum": 1.0, "maximum": 10000.0 },
+                    "circuits": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 128,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["circuit_id", "phase", "load_va", "breaker_amps"],
+                            "properties": {
+                                "circuit_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "phase": { "type": "string", "enum": ["A", "B", "C", "ABC"] },
+                                "load_va": { "type": "number", "minimum": 0.0, "maximum": 100000000.0 },
+                                "continuous": { "type": "boolean" },
+                                "breaker_amps": { "type": "number", "exclusiveMinimum": 1.0, "maximum": 5000.0 }
+                            }
+                        }
+                    }
+                }
+            },
+            "steel_connection": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["connection_id", "bolt_grade", "bolt_diameter_mm", "bolt_count", "factored_shear_kn"],
+                "properties": {
+                    "connection_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "bolt_grade": { "type": "string", "enum": ["A325", "A490"] },
+                    "bolt_diameter_mm": { "type": "number", "exclusiveMinimum": 6.0, "maximum": 64.0 },
+                    "bolt_count": { "type": "integer", "minimum": 1, "maximum": 100 },
+                    "factored_shear_kn": { "type": "number", "minimum": 0.0, "maximum": 50000.0 },
+                    "factored_tension_kn": { "type": "number", "minimum": 0.0, "maximum": 50000.0 },
+                    "weld_fexx_mpa": { "type": "number", "exclusiveMinimum": 200.0, "maximum": 1000.0 },
+                    "weld_leg_mm": { "type": "number", "exclusiveMinimum": 2.0, "maximum": 50.0 },
+                    "weld_length_mm": { "type": "number", "exclusiveMinimum": 10.0, "maximum": 20000.0 }
+                }
+            }
+        }
+    })
+}
+
+fn phase51_studio_viewport_csp_schema() -> Value {
+    let obb_schema = serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["center_m", "half_extents_m", "yaw_deg"],
+        "properties": {
+            "center_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+            "half_extents_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 250.0 } },
+            "yaw_deg": { "type": "number", "minimum": -360.0, "maximum": 360.0 }
+        }
+    });
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["surface_name"],
+        "anyOf": [
+            { "required": ["csp_audit"] },
+            { "required": ["ws_ticket_audit"] },
+            { "required": ["section_box_clip"] },
+            { "required": ["obb_sat_clash"] }
+        ],
+        "properties": {
+            "surface_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "csp_audit": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["csp_header"],
+                "properties": {
+                    "csp_header": { "type": "string", "minLength": 1, "maxLength": 2048 },
+                    "source_snippets": { "type": "array", "maxItems": 64, "items": { "type": "string", "maxLength": 2048 } }
+                }
+            },
+            "ws_ticket_audit": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["ticket_hex_len", "ttl_s", "per_user_active", "global_active", "hashed_sha256_storage"],
+                "properties": {
+                    "ticket_hex_len": { "type": "integer", "minimum": 0, "maximum": 1024 },
+                    "ttl_s": { "type": "integer", "minimum": 0, "maximum": 86400 },
+                    "per_user_active": { "type": "integer", "minimum": 0, "maximum": 10000 },
+                    "global_active": { "type": "integer", "minimum": 0, "maximum": 100000 },
+                    "hashed_sha256_storage": { "type": "boolean" }
+                }
+            },
+            "section_box_clip": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["box_min_m", "box_max_m", "elem_min_m", "elem_max_m"],
+                "properties": {
+                    "box_min_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+                    "box_max_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+                    "elem_min_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+                    "elem_max_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } }
+                }
+            },
+            "obb_sat_clash": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["box_a", "box_b"],
+                "properties": {
+                    "box_a": obb_schema,
+                    "box_b": obb_schema,
+                    "clearance_tolerance_m": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
                 }
             }
         }
@@ -12287,6 +12625,110 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 )
             })?;
             Ok((structured, format!("Audited OpenBIM COBie/DXF R12/fabrication/renovation (overall_valid={ok})."), None))
+        })
+        .await,
+
+        "revcraft_audit_rvt_cfb_binary" => (async {
+            let req: crate::phase51::RvtCfbBinaryAuditRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "RVT/RFA MS-CFB binary framing auditor",
+                "Provide container_name and at least one of basic_file_info, history_guids, parameter_set, or part_atom_solids.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase51::compute_rvt_cfb_binary_audit(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "RVT CFB audit task panicked".to_string())
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let ok = resp.overall_valid;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize RVT CFB audit response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Audited RVT/RFA MS-CFB binary framing (overall_valid={ok})."), None))
+        })
+        .await,
+
+        "revcraft_audit_rvt_native_geometry" => (async {
+            let req: crate::phase51::RvtNativeGeometryAuditRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "RVT native geometry & GElement auditor",
+                "Provide assembly_name and at least one of compound_layers, gelement_transform, mep_connectors, or structural_beam_mullion.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase51::compute_rvt_native_geometry_audit(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "RVT geometry audit task panicked".to_string())
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let ok = resp.overall_valid;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize RVT geometry audit response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Audited RVT native geometry & GElement transforms (overall_valid={ok})."), None))
+        })
+        .await,
+
+        "revcraft_audit_electrical_panel_steel" => (async {
+            let req: crate::phase51::ElectricalSteelAuditRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "NEC electrical panel & AISC steel connection auditor",
+                "Provide project_name and at least one of electrical_panel or steel_connection.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase51::compute_electrical_steel_audit(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "electrical/steel audit task panicked".to_string(),
+                    )
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let ok = resp.overall_pass;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize electrical/steel audit response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Audited NEC electrical panel & AISC steel connection (overall_pass={ok})."), None))
+        })
+        .await,
+
+        "revcraft_audit_studio_viewport_csp" => (async {
+            let req: crate::phase51::StudioViewportCspAuditRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Studio 3D viewport CSP, WS ticket & OBB/SAT auditor",
+                "Provide surface_name and at least one of csp_audit, ws_ticket_audit, section_box_clip, or obb_sat_clash.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase51::compute_studio_viewport_csp_audit(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "viewport/CSP audit task panicked".to_string())
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let ok = resp.overall_secure;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize viewport/CSP audit response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Audited Studio 3D viewport CSP, WS tickets & OBB/SAT (overall_secure={ok})."), None))
         })
         .await,
 
