@@ -72,6 +72,7 @@ mod phase39;
 mod phase40;
 mod phase41;
 mod phase42;
+mod phase43;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -1269,6 +1270,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/mep/duct-tree", post(phase42::post_studio_duct_tree))
         .route("/api/studio/mep/pipe-network", post(phase42::post_studio_pipe_network))
         .route("/api/studio/ifc/property-set", post(phase42::post_studio_ifc_property_set))
+        .route("/api/studio/ifc/swept-solid", post(phase43::post_studio_ifc_swept_solid))
+        .route("/api/studio/ifc/spatial-tree", post(phase43::post_studio_ifc_spatial_tree))
+        .route("/api/studio/ifc/opening-void", post(phase43::post_studio_ifc_opening_void))
+        .route("/api/studio/ifc/step-audit", post(phase43::post_studio_ifc_step_audit))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -7052,7 +7057,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 128);
+        assert_eq!(tools.len(), 132);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13264,7 +13269,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 128);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 132);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14534,7 +14539,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 128, "expected 128 MCP tools after Phase 42");
+        assert_eq!(tools_arr.len(), 132, "expected 132 MCP tools after Phase 43");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14875,7 +14880,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 128);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 132);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15315,7 +15320,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 128);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 132);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -16602,7 +16607,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 128, "expected 128 MCP tools after Phase 42");
+        assert_eq!(tools_arr.len(), 132, "expected 132 MCP tools after Phase 43");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -16806,7 +16811,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 128, "expected 128 MCP tools");
+        assert_eq!(tools.len(), 132, "expected 132 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -17022,7 +17027,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 128, "expected 128 MCP tools");
+        assert_eq!(tools.len(), 132, "expected 132 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -17317,7 +17322,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 128);
+        assert_eq!(tools.len(), 132);
         for name in [
             "revcraft_design_rc_member",
             "revcraft_calculate_rebar_shape",
@@ -17615,7 +17620,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 128);
+        assert_eq!(tools.len(), 132);
         for name in [
             "revcraft_downsample_point_cloud",
             "revcraft_simulate_monthly_energy",
@@ -17896,7 +17901,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 128);
+        assert_eq!(tools.len(), 132);
         for name in [
             "revcraft_generate_ifc_guid",
             "revcraft_compute_grid_stations",
@@ -18216,7 +18221,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 128);
+        assert_eq!(tools.len(), 132);
         for name in [
             "revcraft_calculate_daylight_factor",
             "revcraft_solve_pdm_evm",
@@ -18495,7 +18500,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 128);
+        assert_eq!(tools.len(), 132);
         for name in [
             "revcraft_compute_w_shape_section",
             "revcraft_size_ashrae_duct_tree",
@@ -18614,5 +18619,436 @@ mod tests {
                 "error message must not reflect raw invalid enum value"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn phase43_ifc_swept_solid_spatial_tree_opening_void_step_audit_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 1. #129 IFC4 / IFC4X3 IfcExtrudedAreaSolid STEP Geometry Generator (rectangle, circle, i_shape)
+        let swept_req = serde_json::json!({
+            "ifc_schema": "IFC4",
+            "context_step_ref": "#10",
+            "profile_kind": "rectangle",
+            "profile_name": "Wall_200x4000",
+            "x_dim_m": 4.0,
+            "y_dim_m": 0.2,
+            "depth_m": 3.0,
+            "origin_m": [0.0, 0.0, 0.0],
+            "extrude_dir": [0.0, 0.0, 1.0],
+            "base_step_id": 2000
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/ifc/swept-solid", Some(&s.viewer_tok), Some(&swept_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let swj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!((swj["cross_section_area_m2"].as_f64().unwrap() - 0.8).abs() < 1e-6);
+        assert!((swj["volume_m3"].as_f64().unwrap() - 2.4).abs() < 1e-6);
+        let sw_step = swj["step_fragment"].as_str().unwrap();
+        assert!(sw_step.contains("IFCRECTANGLEPROFILEDEF(.AREA.,'Wall_200x4000',$,4.000000,0.200000);"));
+        assert!(sw_step.contains("IFCEXTRUDEDAREASOLID("));
+        assert!(sw_step.contains("IFCSHAPEREPRESENTATION(#10,'Body','SweptSolid',("));
+        assert!(sw_step.is_ascii());
+
+        // 1b. #129 i_shape & circle happy paths
+        let ishp_req = serde_json::json!({
+            "ifc_schema": "IFC4X3",
+            "context_step_ref": "#10",
+            "profile_kind": "i_shape",
+            "profile_name": "W12x26",
+            "overall_width_m": 0.165,
+            "overall_depth_m": 0.310,
+            "web_thickness_m": 0.0058,
+            "flange_thickness_m": 0.0097,
+            "depth_m": 6.0,
+            "base_step_id": 2100
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/ifc/swept-solid", Some(&s.viewer_tok), Some(&ishp_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let isj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(isj["step_fragment"].as_str().unwrap().contains("IFCISHAPEPROFILEDEF(.AREA.,'W12x26',$"));
+        assert!(isj["volume_m3"].as_f64().unwrap() > 0.02);
+
+        let circ_req = serde_json::json!({
+            "ifc_schema": "IFC4",
+            "context_step_ref": "#10",
+            "profile_kind": "circle",
+            "radius_m": 0.25,
+            "depth_m": 4.0,
+            "base_step_id": 2200
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/ifc/swept-solid", Some(&s.viewer_tok), Some(&circ_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let cj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(cj["step_fragment"].as_str().unwrap().contains("IFCCIRCLEPROFILEDEF(.AREA.,$,$,0.250000);"));
+
+        // 2. #130 IFC4 / IFC4X3 Spatial Structure Hierarchy & Containment Generator
+        let tree_req = serde_json::json!({
+            "ifc_schema": "IFC4X3",
+            "doc_guid": "550e8400-e29b-41d4-a716-446655440043",
+            "base_step_id": 3000,
+            "nodes": [
+                { "id": "PROJ", "kind": "project", "name": "Tower Project" },
+                { "id": "SITE", "kind": "site", "parent": "PROJ", "name": "Brooklyn Site" },
+                { "id": "BLDG", "kind": "building", "parent": "SITE", "name": "Main Tower" },
+                { "id": "L1", "kind": "storey", "parent": "BLDG", "name": "Level 01", "elevation_m": 0.0 },
+                { "id": "L2", "kind": "storey", "parent": "BLDG", "name": "Level 02", "elevation_m": 4.0 },
+                { "id": "RM101", "kind": "space", "parent": "L1", "name": "Lobby" }
+            ],
+            "containments": [
+                { "spatial_node_id": "L1", "element_step_refs": ["#50", "#51"] },
+                { "spatial_node_id": "RM101", "element_step_refs": ["#52"] }
+            ],
+            "references": [
+                { "spatial_node_id": "L2", "element_step_refs": ["#50"] }
+            ]
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/ifc/spatial-tree", Some(&s.viewer_tok), Some(&tree_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let tj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(tj["node_count"], 6);
+        assert_eq!(tj["contained_element_count"], 3);
+        let tree_step = tj["step_fragment"].as_str().unwrap();
+        assert!(tree_step.contains("IFCPROJECT("));
+        assert!(tree_step.contains("IFCRELAGGREGATES("));
+        assert!(tree_step.contains("IFCRELCONTAINEDINSPATIALSTRUCTURE("));
+        assert!(tree_step.contains("IFCRELREFERENCEDINSPATIALSTRUCTURE("));
+        assert!(tree_step.is_ascii());
+
+        // 3. #131 IFC4 / IFC4X3 Opening / Void / Fill Triad Generator
+        let void_req = serde_json::json!({
+            "ifc_schema": "IFC4",
+            "doc_guid": "550e8400-e29b-41d4-a716-446655440043",
+            "element_id": 4301,
+            "host_step_ref": "#50",
+            "filling_step_ref": "#60",
+            "opening_name": "Door_Opening_D01",
+            "predefined_type": "opening",
+            "tag": "OP-D01",
+            "context_step_ref": "#10",
+            "width_m": 0.914,
+            "height_m": 2.134,
+            "depth_m": 0.25,
+            "base_step_id": 4000
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/ifc/opening-void", Some(&s.viewer_tok), Some(&void_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let vj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(vj["has_filling"], true);
+        let void_step = vj["step_fragment"].as_str().unwrap();
+        assert!(void_step.contains("IFCOPENINGELEMENT("));
+        assert!(void_step.contains("IFCRELVOIDSELEMENT("));
+        assert!(void_step.contains("IFCRELFILLSELEMENT("));
+        assert!(void_step.is_ascii());
+
+        // 4. #132 ISO 10303-21 STEP & IFC4/IFC4X3 Fragment Structural Auditor (self-audit #130 + #131 outputs)
+        let audit_ok_req = serde_json::json!({
+            "step_text": tree_step,
+            "external_refs": ["#50", "#51", "#52"]
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/ifc/step-audit", Some(&s.viewer_tok), Some(&audit_ok_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let aj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(aj["valid"], true, "self-audit failed: {aj}");
+        assert_eq!(aj["error_count"], 0);
+        assert!(aj["entity_count"].as_u64().unwrap() >= 10);
+
+        // 4b. #132 Auditor detects duplicate ID, dangling ref, bad GlobalId, and WR31 spatial-in-containment
+        let bad_step = "#1=IFCSITE('BAD_GUID',$,'Site',$,$,$,$,$,.ELEMENT.,$,$,$,$,$);\n\
+                        #1=IFCBUILDING('0000000000000000000001',$,'Bldg',$,$,$,$,$,.ELEMENT.,$,$,$);\n\
+                        #2=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000002',$,$,$,(#1,#999),#1);\n";
+        let audit_bad_req = serde_json::json!({ "step_text": bad_step }).to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/ifc/step-audit", Some(&s.viewer_tok), Some(&audit_bad_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let abj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(abj["valid"], false);
+        assert!(abj["duplicate_ids"].as_array().unwrap().contains(&serde_json::json!("#1")));
+        assert!(abj["dangling_refs"].as_array().unwrap().contains(&serde_json::json!("#999")));
+        assert!(abj["error_count"].as_u64().unwrap() >= 3);
+
+        // 5. Authenticated HTTP 400 parity across all 4 REST routes
+        for (path, bad_body) in [
+            (
+                "/api/studio/ifc/swept-solid",
+                r##"{"ifc_schema":"IFC4","context_step_ref":"#10","profile_kind":"rectangle","x_dim_m":1.0,"y_dim_m":1.0,"depth_m":1.0,"extrude_dir":[1.0,0.0,0.0]}"##,
+            ),
+            ("/api/studio/ifc/spatial-tree", r#"{"ifc_schema":"IFC4","doc_guid":"d","nodes":[]}"#),
+            (
+                "/api/studio/ifc/opening-void",
+                r##"{"ifc_schema":"IFC4","doc_guid":"d","element_id":1,"host_step_ref":"#50","filling_step_ref":"#50","opening_name":"Bad"}"##,
+            ),
+            ("/api/studio/ifc/step-audit", r#"{"step_text":""}"#),
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, Some(&s.viewer_tok), Some(bad_body)).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected 400 on {path}");
+        }
+
+        // 6. MCP tools/list discovers all 132 tools including #129-#132
+        let list_rpc = serde_json::json!({ "jsonrpc": "2.0", "id": 1900, "method": "tools/list", "params": {} }).to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
+        assert_eq!(st, StatusCode::OK);
+        let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let tools = list_j["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 132);
+        for name in [
+            "revcraft_generate_ifc_swept_solid",
+            "revcraft_build_ifc_spatial_tree",
+            "revcraft_generate_ifc_opening_void",
+            "revcraft_audit_ifc_step_fragment",
+        ] {
+            assert!(tools.iter().any(|t| t["name"] == name), "missing Phase 43 MCP tool {name}");
+        }
+
+        // 7. MCP tools/call happy paths (all 4 tools)
+        for (idx, (tool, args)) in [
+            (
+                "revcraft_generate_ifc_swept_solid",
+                serde_json::json!({
+                    "ifc_schema": "IFC4",
+                    "context_step_ref": "#10",
+                    "profile_kind": "rectangle",
+                    "x_dim_m": 2.0,
+                    "y_dim_m": 0.3,
+                    "depth_m": 3.0
+                }),
+            ),
+            (
+                "revcraft_build_ifc_spatial_tree",
+                serde_json::json!({
+                    "ifc_schema": "IFC4",
+                    "doc_guid": "doc-43",
+                    "nodes": [
+                        { "id": "P", "kind": "project", "name": "Proj" },
+                        { "id": "S", "kind": "site", "parent": "P", "name": "Site" }
+                    ]
+                }),
+            ),
+            (
+                "revcraft_generate_ifc_opening_void",
+                serde_json::json!({
+                    "ifc_schema": "IFC4",
+                    "doc_guid": "doc-43",
+                    "element_id": 77,
+                    "host_step_ref": "#50",
+                    "opening_name": "Shaft_01",
+                    "predefined_type": "recess"
+                }),
+            ),
+            ("revcraft_audit_ifc_step_fragment", serde_json::json!({ "step_text": void_step, "external_refs": ["#10", "#50", "#60"] })),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1910 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], false, "MCP {tool} failed: {j}");
+            assert!(j["result"]["structuredContent"].is_object());
+        }
+
+        // 8. MCP tools/call negative / boundary matrix across #129-#132
+        for (idx, (tool, args, expected_code)) in [
+            // #129
+            ("revcraft_generate_ifc_swept_solid", serde_json::json!({ "ifc_schema": "EVIL_ENUM", "context_step_ref": "#10", "profile_kind": "circle", "radius_m": 0.5, "depth_m": 1.0 }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_swept_solid", serde_json::json!({ "ifc_schema": "IFC4", "context_step_ref": "#10", "profile_kind": "circle", "radius_m": 0.5, "x_dim_m": 1.0, "depth_m": 1.0 }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_swept_solid", serde_json::json!({ "ifc_schema": "IFC4", "context_step_ref": "#10", "profile_kind": "rectangle", "x_dim_m": 1.0, "y_dim_m": 1.0, "depth_m": 1.0, "extrude_dir": [1.0, 0.0, 0.0] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_swept_solid", serde_json::json!({ "ifc_schema": "IFC4", "context_step_ref": "#10", "profile_kind": "rectangle", "x_dim_m": 1.0, "y_dim_m": 1.0, "depth_m": 1.0, "extrude_dir": [0.0, 0.0, 0.0] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_swept_solid", serde_json::json!({ "ifc_schema": "IFC4", "context_step_ref": "#10", "profile_kind": "i_shape", "overall_width_m": 0.2, "overall_depth_m": 0.2, "web_thickness_m": 0.01, "flange_thickness_m": 0.1, "depth_m": 1.0 }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_swept_solid", serde_json::json!({ "ifc_schema": "IFC4", "context_step_ref": "#10", "profile_kind": "i_shape", "overall_width_m": 0.1, "overall_depth_m": 0.3, "web_thickness_m": 0.1, "flange_thickness_m": 0.01, "depth_m": 1.0 }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_swept_solid", serde_json::json!({ "ifc_schema": "IFC4", "context_step_ref": "#1000", "profile_kind": "circle", "radius_m": 0.5, "depth_m": 1.0, "base_step_id": 1000 }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_swept_solid", serde_json::json!({ "ifc_schema": "IFC4", "context_step_ref": "#10", "profile_kind": "circle", "radius_m": 0.5, "depth_m": 1.0, "extra": 1 }), "UNKNOWN_FIELD"),
+            // #130
+            ("revcraft_build_ifc_spatial_tree", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "nodes": [{ "id": "P", "kind": "project", "name": "P" }, { "id": "F", "kind": "facility", "parent": "P", "name": "F" }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_build_ifc_spatial_tree", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "nodes": [{ "id": "P", "kind": "project", "name": "P" }, { "id": "FP", "kind": "facility_part", "parent": "P", "name": "FP" }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_build_ifc_spatial_tree", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "nodes": [{ "id": "S", "kind": "site", "name": "NoProj" }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_build_ifc_spatial_tree", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "nodes": [{ "id": "P", "kind": "project", "parent": "P", "name": "P" }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_build_ifc_spatial_tree", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "nodes": [{ "id": "P", "kind": "project", "name": "P" }, { "id": "A", "kind": "site", "parent": "B", "name": "A" }, { "id": "B", "kind": "site", "parent": "A", "name": "B" }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_build_ifc_spatial_tree", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "nodes": [{ "id": "P", "kind": "project", "name": "P" }, { "id": "S", "kind": "site", "parent": "MISSING", "name": "S" }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_build_ifc_spatial_tree", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "nodes": [{ "id": "P", "kind": "project", "name": "P" }, { "id": "S", "kind": "site", "parent": "P", "name": "S1" }, { "id": "S", "kind": "site", "parent": "P", "name": "S2" }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_build_ifc_spatial_tree", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "nodes": [{ "id": "P", "kind": "project", "name": "P" }, { "id": "S", "kind": "site", "parent": "P", "name": "S", "elevation_m": 1.0 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_build_ifc_spatial_tree", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "nodes": [{ "id": "P", "kind": "project", "name": "P" }, { "id": "S", "kind": "site", "parent": "P", "name": "S" }], "containments": [{ "spatial_node_id": "P", "element_step_refs": ["#50"] }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_build_ifc_spatial_tree", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "nodes": [{ "id": "P", "kind": "project", "name": "P" }, { "id": "S1", "kind": "site", "parent": "P", "name": "S1" }, { "id": "S2", "kind": "site", "parent": "P", "name": "S2" }], "containments": [{ "spatial_node_id": "S1", "element_step_refs": ["#50"] }, { "spatial_node_id": "S2", "element_step_refs": ["#50"] }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_build_ifc_spatial_tree", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "nodes": [{ "id": "P", "kind": "project", "name": "P" }, { "id": "S", "kind": "site", "parent": "P", "name": "S" }], "references": [{ "spatial_node_id": "S", "element_step_refs": ["#50", "#50"] }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_build_ifc_spatial_tree", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "nodes": [{ "id": "P", "kind": "project", "name": "P" }], "extra": 1 }), "UNKNOWN_FIELD"),
+            // #131
+            ("revcraft_generate_ifc_opening_void", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 0, "host_step_ref": "#50", "opening_name": "Op" }), "OUT_OF_RANGE"),
+            ("revcraft_generate_ifc_opening_void", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 1, "host_step_ref": "#50", "filling_step_ref": "#50", "opening_name": "Op" }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_opening_void", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 1, "host_step_ref": "#1000", "opening_name": "Op", "base_step_id": 1000 }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_opening_void", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 1, "host_step_ref": "#50", "opening_name": "Op", "width_m": 1.0 }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_opening_void", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 1, "host_step_ref": "#50", "opening_name": "Op", "extra": 1 }), "UNKNOWN_FIELD"),
+            // #132
+            ("revcraft_audit_ifc_step_fragment", serde_json::json!({ "step_text": "" }), "INVALID_PARAM_VALUE"),
+            ("revcraft_audit_ifc_step_fragment", serde_json::json!({ "step_text": "#1=IFCSITE();", "external_refs": ["BAD_REF"] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_audit_ifc_step_fragment", serde_json::json!({ "step_text": "#1=IFCSITE();", "extra": 1 }), "UNKNOWN_FIELD"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1950 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], true, "MCP {tool} expected error: {j}");
+            assert_eq!(j["result"]["structuredContent"]["error"]["code"], expected_code, "MCP {tool} wrong code: {j}");
+            assert!(
+                !j["result"]["structuredContent"]["error"]["message"].as_str().unwrap_or("").contains("EVIL_ENUM"),
+                "error message must not reflect raw invalid enum value"
+            );
+        }
+
+        // 9. Round 2 regression & edge checks: IFC4X3 concrete IFCFACILITYPARTCOMMON, STEP escaping, -0.000000 snap, and #132 parser rigor
+        // 9a. #129 non-ASCII escaping + quote escaping + tiny negative origin snapping
+        let esc_req = serde_json::json!({
+            "ifc_schema": "IFC4",
+            "context_step_ref": "#10",
+            "profile_kind": "rectangle",
+            "profile_name": "W'all Café",
+            "x_dim_m": 1.0,
+            "y_dim_m": 0.2,
+            "depth_m": 2.0,
+            "origin_m": [-1e-8, 0.0, 0.0]
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/ifc/swept-solid", Some(&s.viewer_tok), Some(&esc_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let esc_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let esc_step = esc_j["step_fragment"].as_str().unwrap();
+        assert!(esc_step.contains("'W''all Caf\\X2\\00E9\\X0\\'"));
+        assert!(esc_step.contains("IFCCARTESIANPOINT((0.000000,0.000000,0.000000));"));
+        assert!(!esc_step.contains("-0.000000"));
+
+        // 9b. #130 IFC4X3 facility + concrete IFCFACILITYPARTCOMMON + IFCSPACE .NOTDEFINED. (self-audited clean)
+        let infra_req = serde_json::json!({
+            "ifc_schema": "IFC4X3",
+            "doc_guid": "infra-43",
+            "nodes": [
+                { "id": "P", "kind": "project", "name": "Bridge Project" },
+                { "id": "F", "kind": "facility", "parent": "P", "name": "Main Bridge" },
+                { "id": "FP", "kind": "facility_part", "parent": "F", "name": "Span 1" },
+                { "id": "SP", "kind": "space", "parent": "FP", "name": "Deck Zone" }
+            ]
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/ifc/spatial-tree", Some(&s.viewer_tok), Some(&infra_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let infra_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let infra_step = infra_j["step_fragment"].as_str().unwrap();
+        assert!(infra_step.contains("IFCFACILITYPARTCOMMON("));
+        assert!(!infra_step.contains("IFCFACILITYPART("));
+        assert!(infra_step.contains(".ELEMENT.,.NOTDEFINED.,.NOTDEFINED.);"));
+        assert!(infra_step.contains("IFCSPACE(") && infra_step.contains(".ELEMENT.,.NOTDEFINED.,$);"));
+        let audit_infra = serde_json::json!({ "step_text": infra_step }).to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/ifc/step-audit", Some(&s.viewer_tok), Some(&audit_infra)).await;
+        assert_eq!(st, StatusCode::OK);
+        let aij: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(aij["valid"], true, "IFC4X3 infra self-audit failed: {aij}");
+
+        // 9c. #131 unfilled recess without geometry + non-ASCII escaping
+        let recess_req = serde_json::json!({
+            "ifc_schema": "IFC4",
+            "doc_guid": "doc-43",
+            "element_id": 99,
+            "host_step_ref": "#50",
+            "opening_name": "Niche 'A' Ü",
+            "predefined_type": "recess"
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/ifc/opening-void", Some(&s.viewer_tok), Some(&recess_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(rj["has_filling"], false);
+        assert_eq!(rj["has_geometry"], false);
+        let rstep = rj["step_fragment"].as_str().unwrap();
+        assert!(rstep.contains(".RECESS.);"));
+        assert!(rstep.contains("'Niche ''A'' \\X2\\00DC\\X0\\'"));
+        assert!(!rstep.contains("IFCRELFILLSELEMENT"));
+
+        // 9d. #132 STEP auditor edge cases: multi-line & inline /* */, unclosed /*, unclosed quote, unbalanced parens, raw non-ASCII,
+        // empty-entities warning, WR31 with '(' inside quoted Name, trailing garbage after GlobalId, malformed #0/#001 ref
+        let comment_ok = "/* multi-line\n header comment */\n#1=IFCSITE('0000000000000000000001',$,'Site',$,$,$,$,$,.ELEMENT.,$,$,$,$,$); /* inline */\n";
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/ifc/step-audit",
+            Some(&s.viewer_tok),
+            Some(&serde_json::json!({ "step_text": comment_ok }).to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let cok: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(cok["valid"], true, "valid comments failed audit: {cok}");
+
+        let header_only = "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n";
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/ifc/step-audit",
+            Some(&s.viewer_tok),
+            Some(&serde_json::json!({ "step_text": header_only }).to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let hoj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(hoj["valid"], true);
+        assert_eq!(hoj["warning_count"], 1);
+
+        let edge_bad = "/* unclosed comment\n";
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/ifc/step-audit",
+            Some(&s.viewer_tok),
+            Some(&serde_json::json!({ "step_text": edge_bad }).to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let ebj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(ebj["valid"], false);
+        assert!(ebj["errors"].as_array().unwrap().iter().any(|e| e.as_str().unwrap_or("").contains("unclosed")));
+
+        let parser_traps = concat!(
+            "#1=IFCSITE('0000000000000000000001'GARBAGE,$,'Site',$,$,$,$,$,.ELEMENT.,$,$,$,$,$);\n",
+            "#2=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000002',$,'Level (1)',$,(#1),#1);\n",
+            "#3=IFCWALL('0000000000000000000003',$,'Unclosed,$,$,$,$,$);\n",
+            "#4=IFCWALL('0000000000000000000004',$,'Café',$,$,$,$,$);\n",
+            "#5=IFCWALL('0000000000000000000005',$,'BadRef',$,#0,());\n",
+            "#6=IFCWALL('0000000000000000000006',$,'UnbalancedParens',$,((());\n"
+        );
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/ifc/step-audit",
+            Some(&s.viewer_tok),
+            Some(&serde_json::json!({ "step_text": parser_traps }).to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let ptj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(ptj["valid"], false);
+        let errs: Vec<&str> = ptj["errors"].as_array().unwrap().iter().filter_map(|e| e.as_str()).collect();
+        assert!(errs.iter().any(|e| e.contains("non-ASCII")), "expected non-ASCII error: {errs:?}");
+        assert!(errs.iter().any(|e| e.contains("IFCSITE (#1) has invalid 22-char")), "expected trailing GlobalId garbage error: {errs:?}");
+        assert!(errs.iter().any(|e| e.contains("WR31 violation")), "expected WR31 even when Name contains '(': {errs:?}");
+        assert!(errs.iter().any(|e| e.contains("unclosed STEP string")), "expected unclosed string error: {errs:?}");
+        assert!(errs.iter().any(|e| e.contains("unbalanced parentheses")), "expected unbalanced parens error: {errs:?}");
+        assert!(errs.iter().any(|e| e.contains("malformed STEP entity reference")), "expected malformed #0 ref error: {errs:?}");
     }
 }

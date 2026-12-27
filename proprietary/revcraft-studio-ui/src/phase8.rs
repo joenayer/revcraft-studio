@@ -3457,6 +3457,249 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_generate_ifc_swept_solid",
+            description: "Generate ISO 10303-21 STEP entities for an IFC4 / IFC4X3 IfcExtrudedAreaSolid (rectangle, circle, or i_shape .AREA. profile), IfcAxis2Placement3D, IfcDirection, IfcShapeRepresentation (SweptSolid), and IfcProductDefinitionShape enforcing SweptAreaType and ValidExtrusionDirection (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["ifc_schema", "context_step_ref", "profile_kind", "depth_m"],
+                "allOf": [
+                    {
+                        "if": { "required": ["profile_kind"], "properties": { "profile_kind": { "const": "rectangle" } } },
+                        "then": {
+                            "required": ["x_dim_m", "y_dim_m"],
+                            "not": { "anyOf": [
+                                { "required": ["radius_m"] },
+                                { "required": ["overall_width_m"] },
+                                { "required": ["overall_depth_m"] },
+                                { "required": ["web_thickness_m"] },
+                                { "required": ["flange_thickness_m"] }
+                            ] }
+                        }
+                    },
+                    {
+                        "if": { "required": ["profile_kind"], "properties": { "profile_kind": { "const": "circle" } } },
+                        "then": {
+                            "required": ["radius_m"],
+                            "not": { "anyOf": [
+                                { "required": ["x_dim_m"] },
+                                { "required": ["y_dim_m"] },
+                                { "required": ["overall_width_m"] },
+                                { "required": ["overall_depth_m"] },
+                                { "required": ["web_thickness_m"] },
+                                { "required": ["flange_thickness_m"] }
+                            ] }
+                        }
+                    },
+                    {
+                        "if": { "required": ["profile_kind"], "properties": { "profile_kind": { "const": "i_shape" } } },
+                        "then": {
+                            "required": ["overall_width_m", "overall_depth_m", "web_thickness_m", "flange_thickness_m"],
+                            "not": { "anyOf": [
+                                { "required": ["x_dim_m"] },
+                                { "required": ["y_dim_m"] },
+                                { "required": ["radius_m"] }
+                            ] }
+                        }
+                    }
+                ],
+                "properties": {
+                    "ifc_schema": { "type": "string", "enum": ["IFC4", "IFC4X3"] },
+                    "context_step_ref": {
+                        "type": "string",
+                        "pattern": "^#([1-9][0-9]{0,8}|[1-3][0-9]{9}|4[01][0-9]{8}|42[0-8][0-9]{7}|429[0-3][0-9]{6}|4294[0-8][0-9]{5}|42949[0-5][0-9]{4}|429496[0-6][0-9]{3}|4294967[01][0-9]{2}|42949672[0-8][0-9]|429496729[0-5])$"
+                    },
+                    "profile_kind": { "type": "string", "enum": ["rectangle", "circle", "i_shape"] },
+                    "profile_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "x_dim_m": { "type": "number", "minimum": 0.0001, "maximum": 500.0 },
+                    "y_dim_m": { "type": "number", "minimum": 0.0001, "maximum": 500.0 },
+                    "radius_m": { "type": "number", "minimum": 0.0001, "maximum": 250.0 },
+                    "overall_width_m": { "type": "number", "minimum": 0.01, "maximum": 5.0 },
+                    "overall_depth_m": { "type": "number", "minimum": 0.01, "maximum": 5.0 },
+                    "web_thickness_m": { "type": "number", "minimum": 0.001, "maximum": 0.5 },
+                    "flange_thickness_m": { "type": "number", "minimum": 0.001, "maximum": 0.5 },
+                    "depth_m": { "type": "number", "minimum": 0.0001, "maximum": 1000.0 },
+                    "origin_m": { "type": "array", "items": { "type": "number", "minimum": -1000000.0, "maximum": 1000000.0 }, "minItems": 3, "maxItems": 3 },
+                    "extrude_dir": { "type": "array", "items": { "type": "number", "minimum": -1000000.0, "maximum": 1000000.0 }, "minItems": 3, "maxItems": 3 },
+                    "base_step_id": { "type": "integer", "minimum": 1, "maximum": 1000000000, "default": 1000 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_build_ifc_spatial_tree",
+            description: "Build and validate an IFC4 / IFC4X3 spatial structure hierarchy (IfcProject -> IfcSite -> IfcBuilding/IfcFacility -> IfcBuildingStorey/IfcFacilityPart -> IfcSpace) with IfcRelAggregates, IfcRelContainedInSpatialStructure, and optional IfcRelReferencedInSpatialStructure enforcing WR41, NoDecomposition, and WR31 (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["ifc_schema", "doc_guid", "nodes"],
+                "allOf": [
+                    {
+                        "if": { "required": ["ifc_schema"], "properties": { "ifc_schema": { "const": "IFC4" } } },
+                        "then": {
+                            "properties": {
+                                "nodes": {
+                                    "items": {
+                                        "properties": {
+                                            "kind": { "enum": ["project", "site", "building", "storey", "space"] }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                ],
+                "properties": {
+                    "ifc_schema": { "type": "string", "enum": ["IFC4", "IFC4X3"] },
+                    "doc_guid": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "base_step_id": { "type": "integer", "minimum": 1, "maximum": 1000000000, "default": 1000 },
+                    "nodes": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "kind", "name"],
+                            "allOf": [
+                                {
+                                    "if": { "properties": { "kind": { "const": "project" } } },
+                                    "then": { "not": { "anyOf": [{ "required": ["parent"] }, { "required": ["elevation_m"] }] } }
+                                },
+                                {
+                                    "if": { "properties": { "kind": { "enum": ["site", "building", "facility", "storey", "facility_part", "space"] } } },
+                                    "then": { "required": ["parent"] }
+                                },
+                                {
+                                    "if": { "properties": { "kind": { "enum": ["site", "building", "facility", "facility_part", "space"] } } },
+                                    "then": { "not": { "required": ["elevation_m"] } }
+                                }
+                            ],
+                            "properties": {
+                                "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "kind": { "type": "string", "enum": ["project", "site", "building", "facility", "storey", "facility_part", "space"] },
+                                "parent": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "description": { "type": "string", "minLength": 1, "maxLength": 128 },
+                                "elevation_m": { "type": "number", "minimum": -1000.0, "maximum": 5000.0 }
+                            }
+                        }
+                    },
+                    "containments": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["spatial_node_id", "element_step_refs"],
+                            "properties": {
+                                "spatial_node_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "element_step_refs": {
+                                    "type": "array",
+                                    "minItems": 1,
+                                    "maxItems": 128,
+                                    "uniqueItems": true,
+                                    "items": {
+                                        "type": "string",
+                                        "pattern": "^#([1-9][0-9]{0,8}|[1-3][0-9]{9}|4[01][0-9]{8}|42[0-8][0-9]{7}|429[0-3][0-9]{6}|4294[0-8][0-9]{5}|42949[0-5][0-9]{4}|429496[0-6][0-9]{3}|4294967[01][0-9]{2}|42949672[0-8][0-9]|429496729[0-5])$"
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "references": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["spatial_node_id", "element_step_refs"],
+                            "properties": {
+                                "spatial_node_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "element_step_refs": {
+                                    "type": "array",
+                                    "minItems": 1,
+                                    "maxItems": 128,
+                                    "uniqueItems": true,
+                                    "items": {
+                                        "type": "string",
+                                        "pattern": "^#([1-9][0-9]{0,8}|[1-3][0-9]{9}|4[01][0-9]{8}|42[0-8][0-9]{7}|429[0-3][0-9]{6}|4294[0-8][0-9]{5}|42949[0-5][0-9]{4}|429496[0-6][0-9]{3}|4294967[01][0-9]{2}|42949672[0-8][0-9]|429496729[0-5])$"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_generate_ifc_opening_void",
+            description: "Generate ISO 10303-21 STEP entities for the IFC4 / IFC4X3 opening/void/fill triad (IfcOpeningElement, IfcRelVoidsElement, optional IfcRelFillsElement with reversed Relating anchor, and optional IfcExtrudedAreaSolid opening prism) with deterministic GlobalIds (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["ifc_schema", "doc_guid", "element_id", "host_step_ref", "opening_name"],
+                "dependentRequired": {
+                    "context_step_ref": ["width_m", "height_m", "depth_m"],
+                    "width_m": ["context_step_ref", "height_m", "depth_m"],
+                    "height_m": ["context_step_ref", "width_m", "depth_m"],
+                    "depth_m": ["context_step_ref", "width_m", "height_m"]
+                },
+                "properties": {
+                    "ifc_schema": { "type": "string", "enum": ["IFC4", "IFC4X3"] },
+                    "doc_guid": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "element_id": { "type": "integer", "minimum": 1, "maximum": 4_294_967_295_u64 },
+                    "host_step_ref": {
+                        "type": "string",
+                        "pattern": "^#([1-9][0-9]{0,8}|[1-3][0-9]{9}|4[01][0-9]{8}|42[0-8][0-9]{7}|429[0-3][0-9]{6}|4294[0-8][0-9]{5}|42949[0-5][0-9]{4}|429496[0-6][0-9]{3}|4294967[01][0-9]{2}|42949672[0-8][0-9]|429496729[0-5])$"
+                    },
+                    "filling_step_ref": {
+                        "type": "string",
+                        "pattern": "^#([1-9][0-9]{0,8}|[1-3][0-9]{9}|4[01][0-9]{8}|42[0-8][0-9]{7}|429[0-3][0-9]{6}|4294[0-8][0-9]{5}|42949[0-5][0-9]{4}|429496[0-6][0-9]{3}|4294967[01][0-9]{2}|42949672[0-8][0-9]|429496729[0-5])$"
+                    },
+                    "opening_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "description": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "tag": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "predefined_type": { "type": "string", "enum": ["opening", "recess"], "default": "opening" },
+                    "context_step_ref": {
+                        "type": "string",
+                        "pattern": "^#([1-9][0-9]{0,8}|[1-3][0-9]{9}|4[01][0-9]{8}|42[0-8][0-9]{7}|429[0-3][0-9]{6}|4294[0-8][0-9]{5}|42949[0-5][0-9]{4}|429496[0-6][0-9]{3}|4294967[01][0-9]{2}|42949672[0-8][0-9]|429496729[0-5])$"
+                    },
+                    "width_m": { "type": "number", "minimum": 0.05, "maximum": 100.0 },
+                    "height_m": { "type": "number", "minimum": 0.05, "maximum": 100.0 },
+                    "depth_m": { "type": "number", "minimum": 0.01, "maximum": 20.0 },
+                    "base_step_id": { "type": "integer", "minimum": 1, "maximum": 1000000000, "default": 1000 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_ifc_step_fragment",
+            description: "Audit an ISO 10303-21 STEP / IFC4 / IFC4X3 fragment (up to 256 KiB) for raw non-ASCII bytes, unclosed quotes, unbalanced parens, duplicate STEP IDs, dangling #refs, 22-char IFC GlobalId validity, and WR31 spatial-in-containment violations (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["step_text"],
+                "properties": {
+                    "step_text": { "type": "string", "minLength": 1, "maxLength": 262144 },
+                    "external_refs": {
+                        "type": "array",
+                        "maxItems": 512,
+                        "items": {
+                            "type": "string",
+                            "pattern": "^#([1-9][0-9]{0,8}|[1-3][0-9]{9}|4[01][0-9]{8}|42[0-8][0-9]{7}|429[0-3][0-9]{6}|4294[0-8][0-9]{5}|42949[0-5][0-9]{4}|429496[0-6][0-9]{3}|4294967[01][0-9]{2}|42949672[0-8][0-9]|429496729[0-5])$"
+                        }
+                    }
+                }
+            }),
+        },
     ]
 }
 
@@ -9220,6 +9463,157 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 )
             })?;
             Ok((structured, format!("Generated {pname} ({pn} properties) STEP fragment."), None))
+        })
+        .await,
+
+        "revcraft_generate_ifc_swept_solid" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "ifc_schema",
+                    "context_step_ref",
+                    "profile_kind",
+                    "profile_name",
+                    "x_dim_m",
+                    "y_dim_m",
+                    "radius_m",
+                    "overall_width_m",
+                    "overall_depth_m",
+                    "web_thickness_m",
+                    "flange_thickness_m",
+                    "depth_m",
+                    "origin_m",
+                    "extrude_dir",
+                    "base_step_id",
+                ],
+            )?;
+            let req: crate::phase43::GenerateIfcSweptSolidRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "IFC swept solid",
+                "Pass ifc_schema, context_step_ref ('#10'), profile_kind ('rectangle'|'circle'|'i_shape'), matching profile dimensions, and depth_m > 0.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase43::generate_studio_ifc_swept_solid_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "IFC swept solid task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let pk = resp.profile_kind.clone();
+            let vol = resp.volume_m3;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize IFC swept solid response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Generated {pk} IfcExtrudedAreaSolid STEP fragment (volume {vol:.4} m^3)."), None))
+        })
+        .await,
+
+        "revcraft_build_ifc_spatial_tree" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["ifc_schema", "doc_guid", "base_step_id", "nodes", "containments", "references"],
+            )?;
+            let req: crate::phase43::BuildIfcSpatialTreeRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "IFC spatial tree",
+                "Pass ifc_schema, doc_guid, 1..=64 spatial nodes (with exactly 1 project root), and optional containments/references.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase43::build_studio_ifc_spatial_tree_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "IFC spatial tree task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let nn = resp.node_count;
+            let ce = resp.contained_element_count;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize IFC spatial tree response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Built IFC spatial tree ({nn} nodes, {ce} contained element(s))."), None))
+        })
+        .await,
+
+        "revcraft_generate_ifc_opening_void" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "ifc_schema",
+                    "doc_guid",
+                    "element_id",
+                    "host_step_ref",
+                    "filling_step_ref",
+                    "opening_name",
+                    "description",
+                    "tag",
+                    "predefined_type",
+                    "context_step_ref",
+                    "width_m",
+                    "height_m",
+                    "depth_m",
+                    "base_step_id",
+                ],
+            )?;
+            let req: crate::phase43::GenerateIfcOpeningVoidRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "IFC opening void",
+                "Pass ifc_schema, doc_guid, element_id >= 1, host_step_ref, opening_name, and optional filling_step_ref or geometry dimensions.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase43::generate_studio_ifc_opening_void_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "IFC opening void task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let oname = resp.opening_name.clone();
+            let filled = if resp.has_filling { "with filling" } else { "unfilled" };
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize IFC opening void response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Generated IfcOpeningElement '{oname}' ({filled}) STEP fragment."), None))
+        })
+        .await,
+
+        "revcraft_audit_ifc_step_fragment" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["step_text", "external_refs"])?;
+            let req: crate::phase43::AuditIfcStepRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "IFC STEP audit",
+                "Pass step_text (1..=262144 bytes) and optional external_refs (STEP '#id' allowlist).",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase43::audit_studio_ifc_step_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "IFC STEP audit task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let ec = resp.entity_count;
+            let errs = resp.error_count;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize IFC STEP audit response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Audited {ec} STEP entities ({errs} error(s))."), None))
         })
         .await,
 
