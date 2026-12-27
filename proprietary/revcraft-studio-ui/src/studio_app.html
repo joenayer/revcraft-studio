@@ -88,6 +88,8 @@
   .modal-backdrop.open { display: flex; }
   .modal { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; width: 420px; max-width: 92vw; }
   .modal h3 { margin: 0 0 8px 0; }
+  .modal-desc { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
   .modal select, .modal input { width: 100%; margin: 6px 0 10px; }
   .presence-bar { display: flex; align-items: center; gap: 5px; overflow-x: auto; max-width: 320px; }
   .presence-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; background: var(--panel-alt); border: 1px solid var(--border); font-size: 11px; color: var(--text); white-space: nowrap; cursor: pointer; }
@@ -117,6 +119,8 @@
       </select>
       <button type="button" id="btn-import-file" title="Open local .ifc or .rvt file">Open .IFC / .RVT</button>
       <input type="file" id="import-file-input" accept=".ifc,.rvt" style="display:none" />
+      <button type="button" id="btn-new-project" title="Reset scene to a clean empty project">New Project</button>
+      <button type="button" id="btn-delete-selected" title="Delete selected element (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
       <button type="button" data-export-kind="rvt" data-export-filename="revcraft-studio.rvt">Export .RVT</button>
@@ -176,7 +180,10 @@
           <label>Wid Y (m)<input type="number" id="add-dy" value="0.25" step="0.05" min="0.01" max="500" required /></label>
           <label>Hgt Z (m)<input type="number" id="add-dz" value="3.0" step="0.2" min="0.01" max="500" required /></label>
           <label>Base Z (m)<input type="number" id="add-z" value="0.0" step="0.5" min="-10000" max="10000" required /></label>
-          <label class="full">Yaw (&deg;)<input type="number" id="add-yaw" value="0.0" step="5" min="-360" max="360" /></label>
+          <label>Yaw (&deg;)<input type="number" id="add-yaw" value="0.0" step="5" min="-360" max="360" /></label>
+          <label>Slope (&deg;)<input type="number" id="add-slope" value="0.0" step="1" min="-60" max="60" /></label>
+          <label>Arc Sagitta (m)<input type="number" id="add-arc" value="0.0" step="0.1" min="-25" max="25" /></label>
+          <label>Cantilever (m)<input type="number" id="add-cantilever" value="0.0" step="0.25" min="0" max="25" /></label>
           <div class="form-err full" id="add-form-err" role="alert"></div>
           <button type="button" class="primary full" id="btn-place-elem">Place Element</button>
         </div>
@@ -321,6 +328,18 @@
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
       <button type="button" id="btn-bcf-cancel">Cancel</button>
       <button type="button" class="primary" id="btn-bcf-submit">Create BCF Pin</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="reset-scene-modal" role="dialog" aria-modal="true" aria-labelledby="reset-modal-title">
+  <div class="modal">
+    <h3 id="reset-modal-title">Start New Empty Project</h3>
+    <p class="modal-desc">Clears all 3D elements, clashes, 4D schedules, and undo history, leaving a clean Level 1 project ready for authoring.</p>
+    <input type="text" id="reset-project-name" maxlength="128" placeholder="Project name (e.g. Fallingwater)" />
+    <div class="modal-actions">
+      <button type="button" id="btn-reset-cancel">Cancel</button>
+      <button type="button" class="primary" id="btn-reset-confirm">Create Empty Project</button>
     </div>
   </div>
 </div>

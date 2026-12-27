@@ -1248,7 +1248,7 @@ pub(crate) fn update_studio_family_inner(
         }
     }
     if !batch_changes.is_empty() {
-        h.push_undo(StudioCommand::BatchUpdated { changes: batch_changes });
+        h.push_undo(StudioCommand::BatchUpdated { changes: batch_changes, transform_changes: Vec::new() });
     }
 
     drop(cat);
@@ -1439,11 +1439,22 @@ pub(crate) fn update_studio_element_meta_inner(
     if let Some(new_box) = new_bbox_opt {
         let before = el.clone();
         el.bbox = new_box;
+        let after = el.clone();
+        let before_transform = w.element_transforms.iter().find(|r| r.element_id == id).cloned();
+        let after_transform = before_transform.as_ref().map(|prev| {
+            let mut next = prev.clone();
+            next.bbox_min_m = [ft_to_m(new_box.min[0]), ft_to_m(new_box.min[1]), ft_to_m(new_box.min[2])];
+            next.bbox_max_m = [ft_to_m(new_box.max[0]), ft_to_m(new_box.max[1]), ft_to_m(new_box.max[2])];
+            w.add_element_transform(next.clone());
+            next
+        });
         h.push_undo(StudioCommand::Updated {
             before,
-            after: el.clone(),
+            after,
             before_yaw: updated_meta.yaw_rad,
             after_yaw: updated_meta.yaw_rad,
+            before_transform,
+            after_transform,
         });
     }
 

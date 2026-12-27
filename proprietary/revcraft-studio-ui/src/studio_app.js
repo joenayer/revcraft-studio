@@ -167,6 +167,17 @@ function syncSectionBoxInputs() {
   }
 }
 
+function updateDeleteButton() {
+  const dBtn = document.getElementById('btn-delete-selected');
+  if (!dBtn) return;
+  const hasSel = state.selectedId != null
+    && state.scene
+    && Array.isArray(state.scene.elements)
+    && state.scene.elements.some(e => e.id === state.selectedId);
+  dBtn.disabled = !hasSel;
+  dBtn.textContent = hasSel ? ('Delete #' + state.selectedId) : 'Delete';
+}
+
 function updateUndoRedoButtons() {
   const uBtn = document.getElementById('btn-undo');
   const rBtn = document.getElementById('btn-redo');
@@ -180,6 +191,7 @@ function updateUndoRedoButtons() {
     rBtn.textContent = 'Redo (' + r + ')';
     rBtn.disabled = r === 0;
   }
+  updateDeleteButton();
 }
 
 let refreshSeq = 0;
@@ -441,6 +453,7 @@ function selectElement(id) {
   renderElementList();
   renderProperties();
   renderSchedules();
+  updateDeleteButton();
   render3d();
   sendPresenceHeartbeat();
 }
@@ -491,6 +504,9 @@ async function applySelectedTransform(elId) {
       width_y_m: parseFiniteInput('edit-dy', 'Wid Y', 0.01, 500),
       height_z_m: parseFiniteInput('edit-dz', 'Hgt Z', 0.01, 500),
       yaw_deg: parseFiniteInput('edit-yaw', 'Yaw', -360, 360),
+      slope_deg: document.getElementById('edit-slope') ? parseFiniteInput('edit-slope', 'Slope', -60, 60) : 0,
+      arc_sagitta_m: document.getElementById('edit-arc') ? parseFiniteInput('edit-arc', 'Arc Sagitta', -25, 25) : 0,
+      cantilever_m: document.getElementById('edit-cantilever') ? parseFiniteInput('edit-cantilever', 'Cantilever', 0, 25) : 0,
     };
     await apiJson('/api/studio/elements/' + elId, {
       method: 'PATCH',
@@ -501,6 +517,42 @@ async function applySelectedTransform(elId) {
     setStatus('Updated Element #' + elId);
   } catch (e) {
     setStatus('Transform failed: ' + e.message);
+  }
+}
+
+function openResetSceneModal() {
+  const m = document.getElementById('reset-scene-modal');
+  const inp = document.getElementById('reset-project-name');
+  if (inp) {
+    inp.value = (state.scene && state.scene.project_name) ? state.scene.project_name : 'Untitled Project';
+  }
+  if (m) m.classList.add('open');
+  if (inp) {
+    inp.focus();
+    inp.select();
+  }
+}
+
+function closeResetSceneModal() {
+  const m = document.getElementById('reset-scene-modal');
+  if (m) m.classList.remove('open');
+}
+
+async function confirmResetScene() {
+  const inp = document.getElementById('reset-project-name');
+  const name = inp ? inp.value.trim() : '';
+  try {
+    const res = await apiJson('/api/studio/scene/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project_name: name || null }),
+    });
+    closeResetSceneModal();
+    state.selectedId = null;
+    await refreshAll();
+    setStatus('Started new empty project "' + res.project_name + '" (' + res.element_count + ' elements)');
+  } catch (e) {
+    setStatus('New project failed: ' + e.message);
   }
 }
 
@@ -564,6 +616,11 @@ function renderProperties() {
     ['Max (m)', el.bbox_max_m.map(v => v.toFixed(2)).join(', ')],
     ['Dimensions', dx.toFixed(2) + ' × ' + dy.toFixed(2) + ' × ' + dz.toFixed(2) + ' m'],
     ['Yaw', (((Number(el.yaw_rad) || 0) * 180) / Math.PI).toFixed(1) + '°'],
+    ['Slope', (Number(el.slope_deg) || 0).toFixed(1) + '°'],
+    ['Arc Sagitta', (Number(el.arc_sagitta_m) || 0).toFixed(2) + ' m'],
+    ['Cantilever', (Number(el.cantilever_m) || 0).toFixed(2) + ' m'],
+    ['Material', el.material_name || 'Default'],
+    ['3D Mesh', Array.isArray(el.mesh_triangles_m) && el.mesh_triangles_m.length > 0 ? (el.mesh_triangles_m.length + ' tris') : 'Instanced Box'],
     ['Volume', (dx * dy * dz).toFixed(3) + ' m³'],
     ['Phase Created', el.phase_created || 'Existing'],
     ['Demolished', el.phase_demolished || 'None'],
@@ -596,6 +653,9 @@ function renderProperties() {
     ['edit-dy', 'Wid Y (m)', dy, 0.01, 500, 0.1],
     ['edit-dz', 'Hgt Z (m)', dz, 0.01, 500, 0.1],
     ['edit-yaw', 'Yaw (°)', ((Number(el.yaw_rad) || 0) * 180) / Math.PI, -360, 360, 5],
+    ['edit-slope', 'Slope (°)', Number(el.slope_deg) || 0, -60, 60, 1],
+    ['edit-arc', 'Arc Sagitta (m)', Number(el.arc_sagitta_m) || 0, -25, 25, 0.1],
+    ['edit-cantilever', 'Cantilever (m)', Number(el.cantilever_m) || 0, 0, 25, 0.25],
   ];
   for (const [id, labelText, val, min, max, step] of fields) {
     const lbl = document.createElement('label');
@@ -1597,6 +1657,9 @@ async function addElement() {
       width_y_m: parseFiniteInput('add-dy', 'Wid Y', 0.01, 500),
       height_z_m: parseFiniteInput('add-dz', 'Hgt Z', 0.01, 500),
       yaw_deg: document.getElementById('add-yaw') ? parseFiniteInput('add-yaw', 'Yaw', -360, 360) : 0,
+      slope_deg: document.getElementById('add-slope') ? parseFiniteInput('add-slope', 'Slope', -60, 60) : 0,
+      arc_sagitta_m: document.getElementById('add-arc') ? parseFiniteInput('add-arc', 'Arc Sagitta', -25, 25) : 0,
+      cantilever_m: document.getElementById('add-cantilever') ? parseFiniteInput('add-cantilever', 'Cantilever', 0, 25) : 0,
     };
     const created = await apiJson('/api/studio/elements', {
       method: 'POST',
@@ -1634,8 +1697,8 @@ async function importBimFile(file) {
     setStatus('Import failed: please select a .ifc or .rvt file');
     return;
   }
-  if (file.size > 4 * 1024 * 1024) {
-    setStatus('Import failed: file exceeds 4 MiB limit');
+  if (file.size > 64 * 1024 * 1024) {
+    setStatus('Import failed: file exceeds 64 MiB limit');
     return;
   }
   const modeSel = document.getElementById('import-mode');
@@ -1727,6 +1790,45 @@ function pointInSectionBox(pt, sb) {
   return pt[0] >= sb.min_m[0] && pt[0] <= sb.max_m[0] &&
     pt[1] >= sb.min_m[1] && pt[1] <= sb.max_m[1] &&
     pt[2] >= sb.min_m[2] && pt[2] <= sb.max_m[2];
+}
+
+function clipPolyAgainstPlane(poly, axis, bound, keepGreater) {
+  if (!poly || poly.length < 3) return [];
+  const out = [];
+  const inside = p => keepGreater ? p[axis] >= bound : p[axis] <= bound;
+  for (let i = 0; i < poly.length; i += 1) {
+    const cur = poly[i];
+    const prev = poly[(i + poly.length - 1) % poly.length];
+    const curIn = inside(cur);
+    const prevIn = inside(prev);
+    if (curIn !== prevIn) {
+      const denom = cur[axis] - prev[axis];
+      const t = Math.abs(denom) > 1e-12 ? (bound - prev[axis]) / denom : 0;
+      const ix = prev[0] + t * (cur[0] - prev[0]);
+      const iy = prev[1] + t * (cur[1] - prev[1]);
+      const iz = prev[2] + t * (cur[2] - prev[2]);
+      out.push([ix, iy, iz]);
+    }
+    if (curIn) out.push(cur);
+  }
+  return out;
+}
+
+function clipTriangleToSectionBox(tri, sb) {
+  if (!sb || !sb.enabled) return [tri];
+  let poly = [tri[0], tri[1], tri[2]];
+  poly = clipPolyAgainstPlane(poly, 0, sb.min_m[0], true);
+  poly = clipPolyAgainstPlane(poly, 0, sb.max_m[0], false);
+  poly = clipPolyAgainstPlane(poly, 1, sb.min_m[1], true);
+  poly = clipPolyAgainstPlane(poly, 1, sb.max_m[1], false);
+  poly = clipPolyAgainstPlane(poly, 2, sb.min_m[2], true);
+  poly = clipPolyAgainstPlane(poly, 2, sb.max_m[2], false);
+  if (poly.length < 3) return [];
+  const out = [];
+  for (let i = 1; i + 1 < poly.length; i += 1) {
+    out.push([poly[0], poly[i], poly[i + 1]]);
+  }
+  return out;
 }
 
 function setCam(yaw, pitch, label) {
@@ -2285,7 +2387,9 @@ function updateLodHudBadge() {
   const s = state.lodStats;
   const modeLabel = state.useWebGl && state.glState && !state.glState.lost ? 'GPU Instanced' : '2D Fallback';
   const drawWord = s.drawCalls === 1 ? 'draw' : 'draws';
-  badge.textContent = modeLabel + ' · LOD ' + s.tier.toUpperCase() + ' · ' + s.instanced + ' els · ' + s.drawCalls + ' ' + drawWord;
+  const totalEls = (s.instanced || 0) + (s.customMeshes || 0);
+  const meshTag = s.customMeshes > 0 ? (' (' + s.customMeshes + ' mesh)') : '';
+  badge.textContent = modeLabel + ' · LOD ' + s.tier.toUpperCase() + ' · ' + totalEls + ' els' + meshTag + ' · ' + s.drawCalls + ' ' + drawWord;
 }
 
 function resolveEffectiveLodTier(visibleCount) {
@@ -2429,17 +2533,60 @@ function renderWebGl2Scene(w, h, dpr, visibleClipped) {
   const edgeData = st.edgeScratch;
   let solidCount = 0;
   let edgeCount = 0;
+  const customTriVerts = [];
+  const customEdgeVerts = [];
+  let customMeshCount = 0;
   for (const item of visibleClipped) {
     const [x0, y0, z0] = item.cmin;
     const [x1, y1, z1] = item.cmax;
+    const rgb = hexToRgb01(item.el.color_hex);
+    const isSel = item.el.id === state.selectedId;
+    const tris = Array.isArray(item.el.mesh_triangles_m) ? item.el.mesh_triangles_m : null;
+    if (tris && tris.length > 0) {
+      customMeshCount += 1;
+      const edgeRgb = isSel ? [0.98, 0.75, 0.14] : (item.wasClipped ? [0.13, 0.83, 0.93] : [0.06, 0.09, 0.16]);
+      const edgeA = isSel ? 1.0 : 0.72;
+      for (const rawTri of tris) {
+        if (!Array.isArray(rawTri) || rawTri.length < 3) continue;
+        const clippedTris = clipTriangleToSectionBox(rawTri, state.sectionBox);
+        for (const tri of clippedTris) {
+          const a = tri[0], b = tri[1], c = tri[2];
+          const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+          const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+          let nx = uy * vz - uz * vy;
+          let ny = uz * vx - ux * vz;
+          let nz = ux * vy - uy * vx;
+          const nlen = Math.hypot(nx, ny, nz);
+          if (nlen > 1e-6) {
+            nx /= nlen; ny /= nlen; nz /= nlen;
+          } else {
+            nx = 0; ny = 0; nz = 1;
+          }
+          customTriVerts.push(
+            a[0], a[1], a[2], nx, ny, nz, rgb[0], rgb[1], rgb[2], 1.0,
+            b[0], b[1], b[2], nx, ny, nz, rgb[0], rgb[1], rgb[2], 1.0,
+            c[0], c[1], c[2], nx, ny, nz, rgb[0], rgb[1], rgb[2], 1.0
+          );
+          if (isSel || tier === 'high') {
+            customEdgeVerts.push(
+              a[0], a[1], a[2], 0, 0, 1, edgeRgb[0], edgeRgb[1], edgeRgb[2], edgeA,
+              b[0], b[1], b[2], 0, 0, 1, edgeRgb[0], edgeRgb[1], edgeRgb[2], edgeA,
+              b[0], b[1], b[2], 0, 0, 1, edgeRgb[0], edgeRgb[1], edgeRgb[2], edgeA,
+              c[0], c[1], c[2], 0, 0, 1, edgeRgb[0], edgeRgb[1], edgeRgb[2], edgeA,
+              c[0], c[1], c[2], 0, 0, 1, edgeRgb[0], edgeRgb[1], edgeRgb[2], edgeA,
+              a[0], a[1], a[2], 0, 0, 1, edgeRgb[0], edgeRgb[1], edgeRgb[2], edgeA
+            );
+          }
+        }
+      }
+      continue;
+    }
     const elCx = (item.el.bbox_min_m[0] + item.el.bbox_max_m[0]) * 0.5;
     const elCy = (item.el.bbox_min_m[1] + item.el.bbox_max_m[1]) * 0.5;
     const yaw = Number.isFinite(Number(item.el.yaw_rad)) ? Number(item.el.yaw_rad) : 0.0;
     const clippedCenter = rotateBoxPointZ([(x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5], elCx, elCy, yaw);
     const cx = clippedCenter[0], cy = clippedCenter[1], cz = clippedCenter[2];
     const sx = Math.max(0.005, x1 - x0), sy = Math.max(0.005, y1 - y0), sz = Math.max(0.005, z1 - z0);
-    const rgb = hexToRgb01(item.el.color_hex);
-    const isSel = item.el.id === state.selectedId;
     const off = solidCount * 11;
     solidData[off] = cx; solidData[off + 1] = cy; solidData[off + 2] = cz;
     solidData[off + 3] = sx; solidData[off + 4] = sy; solidData[off + 5] = sz;
@@ -2492,6 +2639,31 @@ function renderWebGl2Scene(w, h, dpr, visibleClipped) {
     drawCalls += 1;
   }
 
+  // 2b. Phase 55 custom 3D meshes (curved walls, sloped walls/roofs, cantilevered slabs)
+  if (customTriVerts.length > 0) {
+    gl.useProgram(st.prog);
+    gl.bindVertexArray(st.vao);
+    gl.disable(gl.BLEND);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(1.0, 1.0);
+    gl.uniform1f(st.uLit, 1.0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, st.vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(customTriVerts), gl.DYNAMIC_DRAW);
+    gl.drawArrays(gl.TRIANGLES, 0, customTriVerts.length / 10);
+    drawCalls += 1;
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.enable(gl.BLEND);
+  }
+  if (customEdgeVerts.length > 0) {
+    gl.useProgram(st.prog);
+    gl.bindVertexArray(st.vao);
+    gl.uniform1f(st.uLit, 0.0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, st.vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(customEdgeVerts), gl.DYNAMIC_DRAW);
+    gl.drawArrays(gl.LINES, 0, customEdgeVerts.length / 10);
+    drawCalls += 1;
+  }
+
   // 3. Scan-to-BIM point cloud samples (LOD-decimated stride: 1 / 2 / 4)
   const pcCb = document.getElementById('vis-pc');
   const pcStride = resolvePointCloudStride(tier);
@@ -2517,9 +2689,10 @@ function renderWebGl2Scene(w, h, dpr, visibleClipped) {
   state.lodStats = {
     tier,
     instanced: solidCount,
+    customMeshes: customMeshCount,
     edges: edgeCount,
     drawCalls,
-    streamedTotal: state.lodStats.streamedTotal || solidCount,
+    streamedTotal: state.lodStats.streamedTotal || (solidCount + customMeshCount),
     pointCloudStride: state.lodStats.pointCloudStride || null,
     summary: state.lodStats.summary || null,
   };
@@ -2995,6 +3168,23 @@ function render3d() {
   ];
   const drawList = [];
   for (const item of visibleClipped) {
+    const tris = Array.isArray(item.el.mesh_triangles_m) && item.el.mesh_triangles_m.length > 0
+      ? item.el.mesh_triangles_m
+      : null;
+    if (tris) {
+      for (const rawTri of tris) {
+        if (!Array.isArray(rawTri) || rawTri.length < 3) continue;
+        const clippedTris = clipTriangleToSectionBox(rawTri, state.sectionBox);
+        for (const tri of clippedTris) {
+          const p0 = projectPoint(tri[0], w, h);
+          const p1 = projectPoint(tri[1], w, h);
+          const p2 = projectPoint(tri[2], w, h);
+          const fd = (p0[2] + p1[2] + p2[2]) / 3;
+          drawList.push({ el: item.el, quad: [p0, p1, p2], shade: 0.9, depth: fd, wasClipped: item.wasClipped });
+        }
+      }
+      continue;
+    }
     const [x0, y0, z0] = item.cmin;
     const [x1, y1, z1] = item.cmax;
     const elCx = (item.el.bbox_min_m[0] + item.el.bbox_max_m[0]) * 0.5;
@@ -3044,9 +3234,9 @@ function render3d() {
       const { el, quad, shade, wasClipped } = item;
       ctx.beginPath();
       ctx.moveTo(quad[0][0], quad[0][1]);
-      ctx.lineTo(quad[1][0], quad[1][1]);
-      ctx.lineTo(quad[2][0], quad[2][1]);
-      ctx.lineTo(quad[3][0], quad[3][1]);
+      for (let qi = 1; qi < quad.length; qi += 1) {
+        ctx.lineTo(quad[qi][0], quad[qi][1]);
+      }
       ctx.closePath();
       ctx.fillStyle = el.color_hex;
       ctx.globalAlpha = el.id === state.selectedId ? 0.95 : 0.72 * shade;
@@ -3276,6 +3466,27 @@ function bindEvents() {
       if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
         importBimFile(e.dataTransfer.files[0]);
       }
+    });
+  }
+  const newProjBtn = document.getElementById('btn-new-project');
+  if (newProjBtn) newProjBtn.addEventListener('click', openResetSceneModal);
+  const resetCancelBtn = document.getElementById('btn-reset-cancel');
+  if (resetCancelBtn) resetCancelBtn.addEventListener('click', closeResetSceneModal);
+  const resetConfirmBtn = document.getElementById('btn-reset-confirm');
+  if (resetConfirmBtn) resetConfirmBtn.addEventListener('click', confirmResetScene);
+  const resetNameInp = document.getElementById('reset-project-name');
+  if (resetNameInp) {
+    resetNameInp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        confirmResetScene();
+      }
+    });
+  }
+  const delSelBtn = document.getElementById('btn-delete-selected');
+  if (delSelBtn) {
+    delSelBtn.addEventListener('click', () => {
+      if (state.selectedId != null) deleteSelectedElement(state.selectedId);
     });
   }
   document.getElementById('btn-undo').addEventListener('click', undoAction);
@@ -3532,12 +3743,27 @@ function bindEvents() {
       setStatus('BCF Pin mode cancelled');
       return;
     }
+    const resetModal = document.getElementById('reset-scene-modal');
+    if (e.key === 'Escape' && resetModal && resetModal.classList.contains('open')) {
+      closeResetSceneModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
-    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal'].some(id => {
+      const m = document.getElementById(id);
+      return m && m.classList.contains('open');
+    });
+    if (anyModalOpen) return;
+    if ((e.key === 'Delete' || e.key === 'Backspace') && state.selectedId != null) {
+      e.preventDefault();
+      deleteSelectedElement(state.selectedId);
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
       e.preventDefault();
       undoAction();

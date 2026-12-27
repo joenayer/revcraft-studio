@@ -46,7 +46,12 @@ pub(crate) fn validate_yaw_deg(yaw_deg: f64) -> Result<f64, (StatusCode, String)
 /// Precomputes a lookup map of native Z-axis yaw (radians) from `RvtWriter::placed_family_geometries`
 /// so callers iterating over all elements resolve yaw in `O(1)` per element instead of `O(N * M)`.
 pub(crate) fn build_native_yaw_map(writer: &RvtWriter) -> HashMap<u32, f64> {
-    let mut map = HashMap::with_capacity(writer.placed_family_geometries.len());
+    let mut map = HashMap::with_capacity(writer.placed_family_geometries.len() + writer.element_transforms.len());
+    for trf in &writer.element_transforms {
+        if trf.yaw_rad.is_finite() && trf.yaw_rad.abs() > 1e-9 {
+            map.insert(trf.element_id, normalize_yaw_rad(trf.yaw_rad));
+        }
+    }
     for placed in &writer.placed_family_geometries {
         let bx = placed.transform.axes[0];
         if bx[0].is_finite() && bx[1].is_finite() && (bx[0] != 0.0 || bx[1] != 0.0) {
@@ -70,6 +75,12 @@ pub(crate) fn resolve_element_yaw_rad_with_map(native_yaws: &HashMap<u32, f64>, 
 pub(crate) fn resolve_element_yaw_rad(writer: &RvtWriter, catalog: &StudioCatalog, element_id: u32) -> f64 {
     if let Some(yaw) = catalog.element_meta.get(&element_id).and_then(|m| m.yaw_rad) {
         return normalize_yaw_rad(yaw);
+    }
+    if let Some(trf) = writer.element_transforms.iter().find(|r| r.element_id == element_id)
+        && trf.yaw_rad.is_finite()
+        && trf.yaw_rad.abs() > 1e-9
+    {
+        return normalize_yaw_rad(trf.yaw_rad);
     }
     if let Some(placed) = writer.placed_family_geometries.iter().find(|p| p.id == element_id) {
         let bx = placed.transform.axes[0];
@@ -295,6 +306,8 @@ pub(crate) async fn get_studio_scene_chunks(
                 let min_m = [ft_to_m(e.bbox.min[0]), ft_to_m(e.bbox.min[1]), ft_to_m(e.bbox.min[2])];
                 let max_m = [ft_to_m(e.bbox.max[0]), ft_to_m(e.bbox.max[1]), ft_to_m(e.bbox.max[2])];
                 let yaw_rad = resolve_element_yaw_rad_with_map(&native_yaws, &cat, e.id);
+                let crate::ResolvedElementShape { slope_deg, arc_sagitta_m, cantilever_m, material_name, mesh_triangles_m } =
+                    crate::resolve_element_shape_and_mesh(&w, e, min_m, max_m, yaw_rad);
                 Some(SceneElementDto {
                     id: e.id,
                     category: format!("{:?}", e.category),
@@ -310,6 +323,11 @@ pub(crate) async fn get_studio_scene_chunks(
                     level_name,
                     comments,
                     host_wall_id: cat.element_meta.get(&e.id).and_then(|m| m.host_wall_id),
+                    slope_deg,
+                    arc_sagitta_m,
+                    cantilever_m,
+                    material_name,
+                    mesh_triangles_m,
                 })
             })
             .collect()

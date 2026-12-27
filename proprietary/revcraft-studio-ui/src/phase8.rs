@@ -7056,6 +7056,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                     width_y_m: opt_f64(tool_name, &args_obj, "width_y_m")?,
                     height_z_m: opt_f64(tool_name, &args_obj, "height_z_m")?,
                     yaw_deg: opt_f64(tool_name, &args_obj, "yaw_deg")?,
+                    slope_deg: None,
+                    arc_sagitta_m: None,
+                    cantilever_m: None,
+                    material_name: None,
                 })
             } else {
                 None

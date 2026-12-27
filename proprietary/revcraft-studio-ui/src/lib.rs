@@ -261,15 +261,20 @@ pub(crate) enum StudioCommand {
         element: ElementSpec,
         phase: Option<ElementPhaseSpec>,
         meta: Option<StudioElementMetadata>,
+        transform: Option<revcraft_rvt_writer::ElementTransformRecord>,
     },
     Updated {
         before: ElementSpec,
         after: ElementSpec,
         before_yaw: Option<f64>,
         after_yaw: Option<f64>,
+        before_transform: Option<revcraft_rvt_writer::ElementTransformRecord>,
+        after_transform: Option<revcraft_rvt_writer::ElementTransformRecord>,
     },
     BatchUpdated {
         changes: Vec<(ElementSpec, ElementSpec)>,
+        transform_changes:
+            Vec<(u32, Option<revcraft_rvt_writer::ElementTransformRecord>, Option<revcraft_rvt_writer::ElementTransformRecord>)>,
     },
     Deleted {
         element: ElementSpec,
@@ -284,6 +289,7 @@ pub(crate) enum StudioCommand {
         replaced_cascades: Vec<(u32, DeletedElementCascade)>,
         added_elements: Vec<ElementSpec>,
         added_phases: Vec<ElementPhaseSpec>,
+        added_transforms: Vec<revcraft_rvt_writer::ElementTransformRecord>,
     },
     LevelCreated {
         level: LevelSpec,
@@ -554,7 +560,7 @@ impl StudioCommand {
             Self::Updated { after, .. } => {
                 out.insert(workset_for_category(after.category));
             }
-            Self::BatchUpdated { changes } => {
+            Self::BatchUpdated { changes, .. } => {
                 for (_, after) in changes {
                     out.insert(workset_for_category(after.category));
                 }
@@ -1449,6 +1455,48 @@ pub struct SceneElementDto {
     pub comments: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_wall_id: Option<u32>,
+    #[serde(default)]
+    pub slope_deg: f64,
+    #[serde(default)]
+    pub arc_sagitta_m: f64,
+    #[serde(default)]
+    pub cantilever_m: f64,
+    #[serde(default)]
+    pub material_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_triangles_m: Option<Vec<[[f64; 3]; 3]>>,
+}
+
+pub(crate) struct ResolvedElementShape {
+    pub(crate) slope_deg: f64,
+    pub(crate) arc_sagitta_m: f64,
+    pub(crate) cantilever_m: f64,
+    pub(crate) material_name: String,
+    pub(crate) mesh_triangles_m: Option<Vec<[[f64; 3]; 3]>>,
+}
+
+pub(crate) fn resolve_element_shape_and_mesh(
+    w: &RvtWriter,
+    e: &ElementSpec,
+    min_m: [f64; 3],
+    max_m: [f64; 3],
+    yaw_rad: f64,
+) -> ResolvedElementShape {
+    let trf = w.element_transforms.iter().find(|r| r.element_id == e.id);
+    let slope_deg = trf.map_or(0.0, |r| r.slope_deg);
+    let arc_sagitta_m = trf.map_or(0.0, |r| r.arc_sagitta_m);
+    let cantilever_m = trf.map_or(0.0, |r| r.cantilever_m);
+    let material_name = trf.map_or_else(String::new, |r| r.material_name.clone());
+    let mesh_triangles_m = if arc_sagitta_m.abs() > 1e-4 {
+        Some(revcraft_rvt_writer::tessellate_curved_wall_m(min_m, max_m, yaw_rad, arc_sagitta_m))
+    } else if cantilever_m > 1e-4 {
+        Some(revcraft_rvt_writer::tessellate_cantilevered_slab_m(min_m, max_m, yaw_rad, cantilever_m))
+    } else if slope_deg.abs() > 1e-4 {
+        Some(revcraft_rvt_writer::tessellate_sloped_element_m(min_m, max_m, yaw_rad, slope_deg, e.category == CategoryId::Roof))
+    } else {
+        None
+    };
+    ResolvedElementShape { slope_deg, arc_sagitta_m, cantilever_m, material_name, mesh_triangles_m }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1495,12 +1543,17 @@ pub(crate) fn get_studio_scene_inner(state: &StudioState) -> Result<StudioSceneR
         .map(|e| {
             let (pc, pd) = elem_phases.get(&e.id).cloned().unwrap_or((None, None));
             let (mark, type_id, type_name, level_name, comments) = resolve_element_display_meta(&cat, e);
+            let min_m = [ft_to_m(e.bbox.min[0]), ft_to_m(e.bbox.min[1]), ft_to_m(e.bbox.min[2])];
+            let max_m = [ft_to_m(e.bbox.max[0]), ft_to_m(e.bbox.max[1]), ft_to_m(e.bbox.max[2])];
+            let yaw_rad = resolve_element_yaw_rad_with_map(&native_yaws, &cat, e.id);
+            let ResolvedElementShape { slope_deg, arc_sagitta_m, cantilever_m, material_name, mesh_triangles_m } =
+                resolve_element_shape_and_mesh(&w, e, min_m, max_m, yaw_rad);
             SceneElementDto {
                 id: e.id,
                 category: format!("{:?}", e.category),
-                bbox_min_m: [ft_to_m(e.bbox.min[0]), ft_to_m(e.bbox.min[1]), ft_to_m(e.bbox.min[2])],
-                bbox_max_m: [ft_to_m(e.bbox.max[0]), ft_to_m(e.bbox.max[1]), ft_to_m(e.bbox.max[2])],
-                yaw_rad: resolve_element_yaw_rad_with_map(&native_yaws, &cat, e.id),
+                bbox_min_m: min_m,
+                bbox_max_m: max_m,
+                yaw_rad,
                 color_hex: category_color_hex(e.category).to_string(),
                 phase_created: pc,
                 phase_demolished: pd,
@@ -1510,6 +1563,11 @@ pub(crate) fn get_studio_scene_inner(state: &StudioState) -> Result<StudioSceneR
                 level_name,
                 comments,
                 host_wall_id: cat.element_meta.get(&e.id).and_then(|m| m.host_wall_id),
+                slope_deg,
+                arc_sagitta_m,
+                cantilever_m,
+                material_name,
+                mesh_triangles_m,
             }
         })
         .collect();
@@ -1557,6 +1615,43 @@ pub struct CreateElementRequest {
     pub height_z_m: f64,
     #[serde(default)]
     pub yaw_deg: Option<f64>,
+    #[serde(default)]
+    pub slope_deg: Option<f64>,
+    #[serde(default)]
+    pub arc_sagitta_m: Option<f64>,
+    #[serde(default)]
+    pub cantilever_m: Option<f64>,
+    #[serde(default)]
+    pub material_name: Option<String>,
+}
+
+fn validate_shape_fields(
+    slope_deg: Option<f64>,
+    arc_sagitta_m: Option<f64>,
+    cantilever_m: Option<f64>,
+    material_name: Option<&str>,
+) -> Result<(), (StatusCode, String)> {
+    if let Some(s) = slope_deg
+        && (!s.is_finite() || s.abs() > revcraft_rvt_writer::MAX_SLOPE_DEG)
+    {
+        return Err((StatusCode::BAD_REQUEST, format!("slope_deg must be finite within ±{}", revcraft_rvt_writer::MAX_SLOPE_DEG)));
+    }
+    if let Some(a) = arc_sagitta_m
+        && (!a.is_finite() || a.abs() > revcraft_rvt_writer::MAX_ARC_SAGITTA_M)
+    {
+        return Err((StatusCode::BAD_REQUEST, format!("arc_sagitta_m must be finite within ±{}", revcraft_rvt_writer::MAX_ARC_SAGITTA_M)));
+    }
+    if let Some(c) = cantilever_m
+        && (!c.is_finite() || !(0.0..=revcraft_rvt_writer::MAX_CANTILEVER_M).contains(&c))
+    {
+        return Err((StatusCode::BAD_REQUEST, format!("cantilever_m must be finite in 0..={}", revcraft_rvt_writer::MAX_CANTILEVER_M)));
+    }
+    if let Some(m) = material_name
+        && (m.len() > 128 || m.chars().any(char::is_control))
+    {
+        return Err((StatusCode::BAD_REQUEST, "material_name must be <= 128 bytes with no control chars".to_string()));
+    }
+    Ok(())
 }
 
 pub(crate) fn parse_supported_category(raw: &str) -> Result<CategoryId, (StatusCode, String)> {
@@ -1615,6 +1710,7 @@ pub(crate) fn create_studio_element_inner(
         Some(deg) => Some(validate_yaw_deg(deg)?),
         None => None,
     };
+    validate_shape_fields(req.slope_deg, req.arc_sagitta_m, req.cantilever_m, req.material_name.as_deref())?;
     ensure_workset_not_locked_by_other(state, actor, workset_for_category(category))?;
 
     let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
@@ -1681,7 +1777,42 @@ pub(crate) fn create_studio_element_inner(
     };
     let (mark, type_id, type_name, level_name, comments) = resolve_element_display_meta(&cat, &spec);
     let resolved_yaw_rad = resolve_element_yaw_rad(&w, &cat, new_id);
-    hist.push_undo(StudioCommand::Created { element: spec, phase: assigned_phase, meta: created_meta });
+    let slope_deg = req.slope_deg.unwrap_or(0.0);
+    let arc_sagitta_m = req.arc_sagitta_m.unwrap_or(0.0);
+    let cantilever_m = req.cantilever_m.unwrap_or(0.0);
+    let material_name = req.material_name.unwrap_or_default();
+    let created_transform = if slope_deg.abs() > 1e-6
+        || arc_sagitta_m.abs() > 1e-6
+        || cantilever_m > 1e-6
+        || !material_name.is_empty()
+        || resolved_yaw_rad.abs() > 1e-6
+    {
+        let rec = revcraft_rvt_writer::ElementTransformRecord {
+            element_id: new_id,
+            category,
+            partition_id: 21,
+            bbox_min_m: min_m,
+            bbox_max_m: max_m,
+            yaw_rad: resolved_yaw_rad,
+            slope_deg,
+            arc_sagitta_m,
+            cantilever_m,
+            material_id: None,
+            material_name: material_name.clone(),
+        };
+        w.add_element_transform(rec.clone());
+        Some(rec)
+    } else {
+        None
+    };
+    let ResolvedElementShape {
+        slope_deg: res_slope,
+        arc_sagitta_m: res_arc,
+        cantilever_m: res_cant,
+        material_name: res_mat,
+        mesh_triangles_m,
+    } = resolve_element_shape_and_mesh(&w, &spec, min_m, max_m, resolved_yaw_rad);
+    hist.push_undo(StudioCommand::Created { element: spec, phase: assigned_phase, meta: created_meta, transform: created_transform });
     drop(cat);
     drop(hist);
     drop(w);
@@ -1702,6 +1833,11 @@ pub(crate) fn create_studio_element_inner(
         level_name,
         comments,
         host_wall_id: None,
+        slope_deg: res_slope,
+        arc_sagitta_m: res_arc,
+        cantilever_m: res_cant,
+        material_name: res_mat,
+        mesh_triangles_m,
     })
 }
 
@@ -1715,6 +1851,14 @@ pub struct UpdateElementRequest {
     pub height_z_m: Option<f64>,
     #[serde(default)]
     pub yaw_deg: Option<f64>,
+    #[serde(default)]
+    pub slope_deg: Option<f64>,
+    #[serde(default)]
+    pub arc_sagitta_m: Option<f64>,
+    #[serde(default)]
+    pub cantilever_m: Option<f64>,
+    #[serde(default)]
+    pub material_name: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1742,12 +1886,17 @@ pub(crate) fn scene_element_dto_from_writer(w: &RvtWriter, cat: &StudioCatalog, 
         .map(|ep| (phase_names.get(&ep.created_phase_id).cloned(), ep.demolished_phase_id.and_then(|d| phase_names.get(&d).cloned())))
         .unwrap_or((None, None));
     let (mark, type_id, type_name, level_name, comments) = resolve_element_display_meta(cat, e);
+    let min_m = [ft_to_m(e.bbox.min[0]), ft_to_m(e.bbox.min[1]), ft_to_m(e.bbox.min[2])];
+    let max_m = [ft_to_m(e.bbox.max[0]), ft_to_m(e.bbox.max[1]), ft_to_m(e.bbox.max[2])];
+    let yaw_rad = resolve_element_yaw_rad(w, cat, e.id);
+    let ResolvedElementShape { slope_deg, arc_sagitta_m, cantilever_m, material_name, mesh_triangles_m } =
+        resolve_element_shape_and_mesh(w, e, min_m, max_m, yaw_rad);
     SceneElementDto {
         id: e.id,
         category: format!("{:?}", e.category),
-        bbox_min_m: [ft_to_m(e.bbox.min[0]), ft_to_m(e.bbox.min[1]), ft_to_m(e.bbox.min[2])],
-        bbox_max_m: [ft_to_m(e.bbox.max[0]), ft_to_m(e.bbox.max[1]), ft_to_m(e.bbox.max[2])],
-        yaw_rad: resolve_element_yaw_rad(w, cat, e.id),
+        bbox_min_m: min_m,
+        bbox_max_m: max_m,
+        yaw_rad,
         color_hex: category_color_hex(e.category).to_string(),
         phase_created: pc,
         phase_demolished: pd,
@@ -1757,6 +1906,11 @@ pub(crate) fn scene_element_dto_from_writer(w: &RvtWriter, cat: &StudioCatalog, 
         level_name,
         comments,
         host_wall_id: cat.element_meta.get(&e.id).and_then(|m| m.host_wall_id),
+        slope_deg,
+        arc_sagitta_m,
+        cantilever_m,
+        material_name,
+        mesh_triangles_m,
     }
 }
 
@@ -1798,6 +1952,7 @@ pub(crate) fn update_studio_element_inner(
         Some(deg) => Some(validate_yaw_deg(deg)?),
         None => None,
     };
+    validate_shape_fields(req.slope_deg, req.arc_sagitta_m, req.cantilever_m, req.material_name.as_deref())?;
 
     // Perform synchronous SQLite workset-lease check outside the writer/history/catalog write locks.
     let target_ws = {
@@ -1924,9 +2079,36 @@ pub(crate) fn update_studio_element_inner(
     } else {
         before_yaw
     };
+    let before_transform = w.element_transforms.iter().find(|r| r.element_id == id).cloned();
+    let has_shape_update = req.slope_deg.is_some()
+        || req.arc_sagitta_m.is_some()
+        || req.cantilever_m.is_some()
+        || req.material_name.is_some()
+        || new_yaw_opt.is_some()
+        || before_transform.is_some();
+    let after_transform = if has_shape_update {
+        let prev = before_transform.as_ref();
+        let rec = revcraft_rvt_writer::ElementTransformRecord {
+            element_id: id,
+            category: after.category,
+            partition_id: prev.map_or(21, |r| r.partition_id),
+            bbox_min_m: new_min,
+            bbox_max_m: new_max,
+            yaw_rad: after_yaw.unwrap_or_else(|| prev.map_or(0.0, |r| r.yaw_rad)),
+            slope_deg: req.slope_deg.unwrap_or_else(|| prev.map_or(0.0, |r| r.slope_deg)),
+            arc_sagitta_m: req.arc_sagitta_m.unwrap_or_else(|| prev.map_or(0.0, |r| r.arc_sagitta_m)),
+            cantilever_m: req.cantilever_m.unwrap_or_else(|| prev.map_or(0.0, |r| r.cantilever_m)),
+            material_id: prev.and_then(|r| r.material_id),
+            material_name: req.material_name.unwrap_or_else(|| prev.map_or_else(String::new, |r| r.material_name.clone())),
+        };
+        w.add_element_transform(rec.clone());
+        Some(rec)
+    } else {
+        None
+    };
     let dto = scene_element_dto_from_writer(&w, &cat, &after);
     if hosted_indices.is_empty() {
-        hist.push_undo(StudioCommand::Updated { before, after, before_yaw, after_yaw });
+        hist.push_undo(StudioCommand::Updated { before, after, before_yaw, after_yaw, before_transform, after_transform });
     } else {
         let mut changes = Vec::with_capacity(1 + hosted_indices.len());
         changes.push((before, after));
@@ -1940,7 +2122,11 @@ pub(crate) fn update_studio_element_inner(
             let h_after = w.elements[h_idx].clone();
             changes.push((h_before, h_after));
         }
-        hist.push_undo(StudioCommand::BatchUpdated { changes });
+        let mut transform_changes = Vec::new();
+        if before_transform.is_some() || after_transform.is_some() {
+            transform_changes.push((id, before_transform, after_transform));
+        }
+        hist.push_undo(StudioCommand::BatchUpdated { changes, transform_changes });
     }
     drop(cat);
     drop(hist);
@@ -2049,6 +2235,7 @@ pub(crate) struct DeletedElementCascade {
     pub removed_class_tag_overrides: Vec<(u32, u16)>,
     pub removed_partition_assignments: Vec<(u32, u32)>,
     pub removed_roof_predefined_type: Option<String>,
+    pub removed_element_transforms: Vec<revcraft_rvt_writer::ElementTransformRecord>,
 }
 
 pub(crate) fn cascade_prune_element_refs(w: &mut RvtWriter, id: u32) -> DeletedElementCascade {
@@ -2080,6 +2267,14 @@ pub(crate) fn cascade_prune_element_refs(w: &mut RvtWriter, id: u32) -> DeletedE
     w.geometry_entries.retain(|x| {
         if x.element_id == id {
             c.removed_geometry_entries.push(x.clone());
+            false
+        } else {
+            true
+        }
+    });
+    w.element_transforms.retain(|x| {
+        if x.element_id == id {
+            c.removed_element_transforms.push(x.clone());
             false
         } else {
             true
@@ -2311,6 +2506,7 @@ fn restore_deleted_cascade(w: &mut RvtWriter, id: u32, c: &DeletedElementCascade
     if let Some(pt) = &c.removed_roof_predefined_type {
         w.roof_predefined_types.insert(id, pt.clone());
     }
+    w.element_transforms.extend(c.removed_element_transforms.iter().cloned());
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -2443,10 +2639,11 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
         StudioCommand::Created { element, .. } => {
             w.elements.retain(|e| e.id != element.id);
             w.element_phases.retain(|ep| ep.element_id != element.id);
+            w.element_transforms.retain(|r| r.element_id != element.id);
             cat.element_meta.remove(&element.id);
             element.id
         }
-        StudioCommand::Updated { before, before_yaw, after_yaw, .. } => {
+        StudioCommand::Updated { before, before_yaw, after_yaw, before_transform, .. } => {
             if let Some(existing) = w.elements.iter_mut().find(|e| e.id == before.id) {
                 *existing = before.clone();
             } else {
@@ -2470,14 +2667,24 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
                     );
                 }
             }
+            w.element_transforms.retain(|r| r.element_id != before.id);
+            if let Some(trf) = before_transform {
+                w.element_transforms.push(trf.clone());
+            }
             before.id
         }
-        StudioCommand::BatchUpdated { changes } => {
+        StudioCommand::BatchUpdated { changes, transform_changes } => {
             for (before, _) in changes {
                 if let Some(existing) = w.elements.iter_mut().find(|e| e.id == before.id) {
                     *existing = before.clone();
                 } else {
                     w.elements.push(before.clone());
+                }
+            }
+            for (el_id, before_tf, _) in transform_changes {
+                w.element_transforms.retain(|r| r.element_id != *el_id);
+                if let Some(trf) = before_tf {
+                    w.element_transforms.push(trf.clone());
                 }
             }
             changes.first().map_or(0, |(b, _)| b.id)
@@ -2499,6 +2706,7 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             let added_ids: BTreeSet<u32> = added_elements.iter().map(|e| e.id).collect();
             w.elements.retain(|e| !added_ids.contains(&e.id));
             w.element_phases.retain(|ep| !added_ids.contains(&ep.element_id));
+            w.element_transforms.retain(|r| !added_ids.contains(&r.element_id));
             for id in &added_ids {
                 cat.element_meta.remove(id);
             }
@@ -2950,7 +3158,7 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
 
 fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &StudioCommand) -> u32 {
     match cmd {
-        StudioCommand::Created { element, phase, meta } => {
+        StudioCommand::Created { element, phase, meta, transform } => {
             w.elements.retain(|e| e.id != element.id);
             w.elements.push(element.clone());
             if let Some(ep) = phase {
@@ -2960,9 +3168,13 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             if let Some(m) = meta {
                 cat.element_meta.insert(element.id, m.clone());
             }
+            w.element_transforms.retain(|r| r.element_id != element.id);
+            if let Some(trf) = transform {
+                w.element_transforms.push(trf.clone());
+            }
             element.id
         }
-        StudioCommand::Updated { after, before_yaw, after_yaw, .. } => {
+        StudioCommand::Updated { after, before_yaw, after_yaw, after_transform, .. } => {
             if let Some(existing) = w.elements.iter_mut().find(|e| e.id == after.id) {
                 *existing = after.clone();
             } else {
@@ -2986,14 +3198,24 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
                     );
                 }
             }
+            w.element_transforms.retain(|r| r.element_id != after.id);
+            if let Some(trf) = after_transform {
+                w.element_transforms.push(trf.clone());
+            }
             after.id
         }
-        StudioCommand::BatchUpdated { changes } => {
+        StudioCommand::BatchUpdated { changes, transform_changes } => {
             for (_, after) in changes {
                 if let Some(existing) = w.elements.iter_mut().find(|e| e.id == after.id) {
                     *existing = after.clone();
                 } else {
                     w.elements.push(after.clone());
+                }
+            }
+            for (el_id, _, after_tf) in transform_changes {
+                w.element_transforms.retain(|r| r.element_id != *el_id);
+                if let Some(trf) = after_tf {
+                    w.element_transforms.push(trf.clone());
                 }
             }
             changes.first().map_or(0, |(_, a)| a.id)
@@ -3005,7 +3227,7 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             let _ = cascade_prune_element_refs(w, element.id);
             element.id
         }
-        StudioCommand::Imported { replaced_elements, added_elements, added_phases, .. } => {
+        StudioCommand::Imported { replaced_elements, added_elements, added_phases, added_transforms, .. } => {
             let replaced_ids: BTreeSet<u32> = replaced_elements.iter().map(|e| e.id).collect();
             w.elements.retain(|e| !replaced_ids.contains(&e.id));
             w.element_phases.retain(|ep| !replaced_ids.contains(&ep.element_id));
@@ -3020,6 +3242,21 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             for ep in added_phases {
                 w.element_phases.retain(|x| x.element_id != ep.element_id);
                 w.element_phases.push(*ep);
+            }
+            for trf in added_transforms {
+                w.add_element_transform(trf.clone());
+                if trf.yaw_rad.abs() > 1e-6 {
+                    let entry = cat.element_meta.entry(trf.element_id).or_insert_with(|| StudioElementMetadata {
+                        type_id: None,
+                        mark: default_mark_for_element(trf.category, trf.element_id),
+                        level_name: "Level 1".to_string(),
+                        comments: String::new(),
+                        unit_cost_override_usd: None,
+                        yaw_rad: None,
+                        host_wall_id: None,
+                    });
+                    entry.yaw_rad = Some(trf.yaw_rad);
+                }
             }
             added_elements.first().map_or(0, |e| e.id)
         }
@@ -4725,7 +4962,7 @@ fn extract_elements_from_bimcraft_model(model: &bimcraft_core::model::Model) -> 
 
 struct ParsedImportBatch {
     schema: String,
-    elements: Vec<(CategoryId, FeetBox)>,
+    elements: Vec<(CategoryId, FeetBox, Option<revcraft_rvt_writer::ElementTransformRecord>)>,
     notes: Vec<String>,
 }
 
@@ -4734,7 +4971,8 @@ fn parse_ifc_for_studio(bytes: &[u8], filename: &str) -> Result<ParsedImportBatc
         return Err((StatusCode::BAD_REQUEST, "empty IFC payload".to_string()));
     }
     let imported = bimcraft_core::import::ifc(bytes, filename).map_err(|e| (StatusCode::BAD_REQUEST, format!("IFC import failed: {e}")))?;
-    let (elements, mut notes) = extract_elements_from_bimcraft_model(&imported.model);
+    let (raw_elements, mut notes) = extract_elements_from_bimcraft_model(&imported.model);
+    let elements = raw_elements.into_iter().map(|(cat, bbox)| (cat, bbox, None)).collect();
     notes.extend(imported.skipped);
     Ok(ParsedImportBatch { schema: imported.schema, elements, notes })
 }
@@ -4743,6 +4981,42 @@ fn parse_rvt_for_studio(bytes: &[u8], filename: &str) -> Result<ParsedImportBatc
     if bytes.len() < 8 {
         return Err((StatusCode::BAD_REQUEST, "empty or truncated RVT payload".to_string()));
     }
+    // Phase 55: Prefer clean-room round-trip reader first so /Global/ElemTable,
+    // /Global/GeometryTable, and /Global/ElementTransformCatalog (yaw, slope,
+    // arc sagitta, cantilever, material) survive export -> import cleanly.
+    if let Ok(rt) = revcraft_rvt_writer::read_rvt_roundtrip(bytes) {
+        let mut elements = Vec::new();
+        let mut notes = Vec::new();
+        let schema = format!("RVT-{}", rt.revit_release);
+        for rec in rt.elements {
+            let cat = rec.category;
+            if !is_3d_model_category(cat) {
+                continue;
+            }
+            if let Some(bbox) = sanitize_box_m(rec.bbox_min_m, rec.bbox_max_m) {
+                let tf = revcraft_rvt_writer::ElementTransformRecord {
+                    element_id: rec.element_id,
+                    category: cat,
+                    partition_id: rec.partition_id,
+                    bbox_min_m: rec.bbox_min_m,
+                    bbox_max_m: rec.bbox_max_m,
+                    yaw_rad: rec.yaw_rad,
+                    slope_deg: rec.slope_deg,
+                    arc_sagitta_m: rec.arc_sagitta_m,
+                    cantilever_m: rec.cantilever_m,
+                    material_id: rec.material_id,
+                    material_name: rec.material_name,
+                };
+                elements.push((cat, bbox, Some(tf)));
+            } else {
+                notes.push(format!("RVT element {}: out-of-range bounding box skipped", rec.element_id));
+            }
+        }
+        if !elements.is_empty() {
+            return Ok(ParsedImportBatch { schema, elements, notes });
+        }
+    }
+
     let mut revit = bimcraft_rvt::Revit::from_bytes(bytes.to_vec(), bimcraft_rvt::Limits::default())
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid RVT container: {e}")))?;
     let release =
@@ -4763,7 +5037,7 @@ fn parse_rvt_for_studio(bytes: &[u8], filename: &str) -> Result<ParsedImportBatc
             let min_m = [de.bbox_min_mm[0] / 1000.0, de.bbox_min_mm[1] / 1000.0, de.bbox_min_mm[2] / 1000.0];
             let max_m = [de.bbox_max_mm[0] / 1000.0, de.bbox_max_mm[1] / 1000.0, de.bbox_max_mm[2] / 1000.0];
             if let Some(bbox) = sanitize_box_m(min_m, max_m) {
-                elements.push((cat, bbox));
+                elements.push((cat, bbox, None));
             } else {
                 notes.push(format!("RVT element {}: out-of-range bounding box skipped", de.id));
             }
@@ -4774,7 +5048,7 @@ fn parse_rvt_for_studio(bytes: &[u8], filename: &str) -> Result<ParsedImportBatc
         let imported =
             bimcraft_rvt::import(bytes, filename).map_err(|e| (StatusCode::BAD_REQUEST, format!("RVT parametric import failed: {e}")))?;
         let (fallback, mut extra_notes) = extract_elements_from_bimcraft_model(&imported.model);
-        elements = fallback;
+        elements = fallback.into_iter().map(|(cat, bbox)| (cat, bbox, None)).collect();
         notes.extend(imported.skipped);
         notes.append(&mut extra_notes);
     }
@@ -4821,7 +5095,7 @@ impl StudioState {
         let mut w = self.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
         let mut hist = self.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
 
-        let mut touched_worksets: BTreeSet<&'static str> = parsed.iter().map(|(cat, _)| workset_for_category(*cat)).collect();
+        let mut touched_worksets: BTreeSet<&'static str> = parsed.iter().map(|(cat, _, _)| workset_for_category(*cat)).collect();
         if replace {
             for existing in w.elements.iter().filter(|e| e.placed && is_3d_model_category(e.category)) {
                 touched_worksets.insert(workset_for_category(existing.category));
@@ -4885,14 +5159,34 @@ impl StudioState {
         let default_level_id = w.levels.first().map_or(1001, |l| l.id);
         let mut added_elements = Vec::with_capacity(parsed.len());
         let mut added_phases = Vec::with_capacity(parsed.len());
+        let mut added_transforms = Vec::new();
 
-        for (cat, bbox) in parsed {
+        for (cat, bbox, opt_tf) in parsed {
             next_id = next_id.checked_add(1).ok_or((StatusCode::BAD_REQUEST, "element ID space exhausted".to_string()))?;
             let spec = ElementSpec { id: next_id, category: cat, placed: true, bbox, refs: vec![u64::from(default_level_id)] };
             w.add_element(spec.clone());
             let _ = w.assign_element_phase(next_id, DEFAULT_PHASE_ID, None);
             if let Some(ep) = w.element_phases.iter().find(|ep| ep.element_id == next_id).copied() {
                 added_phases.push(ep);
+            }
+            if let Some(mut tf) = opt_tf {
+                tf.element_id = next_id;
+                w.add_element_transform(tf.clone());
+                if tf.yaw_rad.is_finite() && tf.yaw_rad.abs() > 1e-6 {
+                    let mut cat_guard =
+                        self.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+                    let entry = cat_guard.element_meta.entry(next_id).or_insert_with(|| StudioElementMetadata {
+                        type_id: None,
+                        mark: default_mark_for_element(tf.category, next_id),
+                        level_name: "Level 1".to_string(),
+                        comments: String::new(),
+                        unit_cost_override_usd: None,
+                        yaw_rad: None,
+                        host_wall_id: None,
+                    });
+                    entry.yaw_rad = Some(tf.yaw_rad);
+                }
+                added_transforms.push(tf);
             }
             added_elements.push(spec);
         }
@@ -4905,6 +5199,7 @@ impl StudioState {
             replaced_cascades,
             added_elements,
             added_phases,
+            added_transforms,
         });
         let undo_depth = hist.undo_stack.len();
         let redo_depth = hist.redo_stack.len();
@@ -6244,7 +6539,7 @@ mod tests {
         assert!(STUDIO_APP_JS.contains("hitTestGizmoHandle"));
         assert!(STUDIO_APP_JS.contains("/api/studio/import/"));
         assert!(STUDIO_APP_JS.contains("denom >= 36"));
-        assert!(STUDIO_APP_JS.contains("file.size > 4 * 1024 * 1024"));
+        assert!(STUDIO_APP_JS.contains("file.size > 64 * 1024 * 1024"));
         assert!(STUDIO_APP_JS.contains("cancelActiveDrag"));
         for forbidden_html in ["onclick=", "onchange=", "oninput=", "ondrop=", "<script>"] {
             assert!(!STUDIO_APP_HTML.contains(forbidden_html), "forbidden inline HTML construct: {forbidden_html}");

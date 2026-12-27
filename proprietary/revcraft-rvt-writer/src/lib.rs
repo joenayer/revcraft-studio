@@ -26,6 +26,7 @@ pub mod phase12;
 pub mod phase13;
 pub mod phase14;
 pub mod phase15;
+pub mod phase16;
 pub mod phase2;
 pub mod phase3;
 pub mod phase4;
@@ -106,6 +107,11 @@ pub use phase15::{
     MAX_FABRICATION_SCAN_CATALOG_DECOMPRESSED_BYTES, PhasedRenovationDeltaReport, PointCloudFormat, PointCloudSample, PointCloudScanSpec,
     RenovationCategoryDelta, RenovationPhaseStatus, ScanDeviationReport, ScanDeviationRow, VoxelIndexSummary,
     decode_fabrication_scan_catalog, encode_fabrication_scan_catalog, validate_fabrication_scan_catalog,
+};
+pub use phase16::{
+    ElementTransformRecord, MAX_ARC_SAGITTA_M, MAX_CANTILEVER_M, MAX_SLOPE_DEG, MAX_TRANSFORM_CATALOG_DECOMPRESSED_BYTES,
+    RvtRoundTripElement, RvtRoundTripModel, decode_element_transform_catalog, encode_element_transform_catalog, read_rvt_roundtrip,
+    tessellate_cantilevered_slab_m, tessellate_curved_wall_m, tessellate_sloped_element_m, triangles_to_trimesh,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -662,6 +668,8 @@ pub struct RvtWriter {
     pub required_type_refs: Vec<(u32, u32)>,
     /// Optional IFC4 `IfcRoofTypeEnum` override per roof element ID (`FLAT_ROOF`, `GABLE_ROOF`, `HIP_ROOF`).
     pub roof_predefined_types: BTreeMap<u32, String>,
+    /// Phase 16: Clean-room per-element transforms, architectural shape parameters & material bindings.
+    pub element_transforms: Vec<ElementTransformRecord>,
     pub include_preview: bool,
     pub include_transmission_data: bool,
 }
@@ -761,6 +769,7 @@ impl RvtWriter {
             required_level_refs: Vec::new(),
             required_type_refs: Vec::new(),
             roof_predefined_types: BTreeMap::new(),
+            element_transforms: Vec::new(),
             include_preview: true,
             include_transmission_data: true,
         }
@@ -879,6 +888,7 @@ impl RvtWriter {
             required_level_refs: Vec::new(),
             required_type_refs: Vec::new(),
             roof_predefined_types: BTreeMap::new(),
+            element_transforms: Vec::new(),
             include_preview: true,
             include_transmission_data: true,
         };
@@ -1532,9 +1542,14 @@ impl RvtWriter {
             let ps = paged(&phase2::encode_parameter_set(&self.parameters)?);
             file.create_stream("/Global/ParameterSet")?.write_all(&ps)?;
         }
-        if !self.geometry_entries.is_empty() {
-            let gt = paged(&phase3::encode_geometry_table(&self.geometry_entries)?);
+        let (effective_transforms, effective_geoms) = self.build_effective_transforms_and_geometry();
+        if !effective_geoms.is_empty() {
+            let gt = paged(&phase3::encode_geometry_table(&effective_geoms)?);
             file.create_stream("/Global/GeometryTable")?.write_all(&gt)?;
+        }
+        if !effective_transforms.is_empty() {
+            let tc = paged(&phase16::encode_element_transform_catalog(&effective_transforms)?);
+            file.create_stream("/Global/ElementTransformCatalog")?.write_all(&tc)?;
         }
         if let Some(ref catalog) = self.family_type_catalog {
             let cat_stream = paged(&phase3::encode_type_catalog_stream(catalog)?);
@@ -1737,6 +1752,7 @@ impl RvtWriter {
         ids.extend(self.elements.iter().map(|e| e.id));
         ids.extend(self.levels.iter().map(|l| l.id));
         ids.extend(self.types.iter().map(|t| t.id));
+        ids.extend(self.compound_types.iter().map(|ct| ct.type_id));
         ids.extend(self.materials.iter().map(|m| m.id));
         ids.extend(self.sketch_lines.iter().map(|sl| sl.id));
         ids.extend(self.grids.iter().map(|g| g.id));

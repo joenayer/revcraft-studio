@@ -14,7 +14,7 @@ use crate::{DocumentKind, METERS_PER_FOOT, PAGE_PAYLOAD, PAGE_STORED, WriteError
 const PARAM_SET_MAGIC: &[u8; 4] = b"RCPS";
 const PARAM_SET_VERSION: u16 = 1;
 const MAX_DECODE_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_PAGED_STREAM_BYTES: usize =
+pub(crate) const MAX_PAGED_STREAM_BYTES: usize =
     (MAX_DECODE_BYTES as usize) + ((MAX_DECODE_BYTES as usize) / PAGE_PAYLOAD + 1) * (PAGE_STORED - PAGE_PAYLOAD);
 
 /// Built-in parameter grouping for typed element & family parameters.

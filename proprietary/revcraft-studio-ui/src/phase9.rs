@@ -416,7 +416,7 @@ pub(crate) async fn solve_studio_constraints_async(
             changes.push((before, after));
         }
         let count = changes.len();
-        history.push_undo(StudioCommand::BatchUpdated { changes });
+        history.push_undo(StudioCommand::BatchUpdated { changes, transform_changes: Vec::new() });
         count
     };
 
