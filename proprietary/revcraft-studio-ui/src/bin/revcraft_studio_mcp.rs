@@ -467,10 +467,11 @@ mod tests {
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 136);
-        assert!(tools.iter().any(|t| t["name"] == "revcraft_generate_ifc_file_skeleton"));
-        assert!(tools.iter().any(|t| t["name"] == "revcraft_generate_ifc_building_element"));
-        assert!(tools.iter().any(|t| t["name"] == "revcraft_build_ifc_relationship"));
+        assert_eq!(tools.len(), 140);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_validate_ifc_file"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_inspect_ifc_schema"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_simulate_crdt_merge"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_estimate_wasm_fuel_budget"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_parse_ifc_entity_graph"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_generate_ifc_swept_solid"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_build_ifc_spatial_tree"));

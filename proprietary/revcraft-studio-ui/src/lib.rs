@@ -74,6 +74,7 @@ mod phase41;
 mod phase42;
 mod phase43;
 mod phase44;
+mod phase45;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -1279,6 +1280,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/ifc/building-element", post(phase44::handle_studio_ifc_building_element))
         .route("/api/studio/ifc/relationship", post(phase44::handle_studio_ifc_relationship))
         .route("/api/studio/ifc/parse-graph", post(phase44::handle_studio_ifc_parse_graph))
+        .route("/api/studio/ifc/validate-file", post(phase45::handle_studio_ifc_validate_file))
+        .route("/api/studio/ifc/schema-inspector", post(phase45::handle_studio_ifc_schema_inspector))
+        .route("/api/studio/workshare/crdt-merge", post(phase45::handle_studio_workshare_crdt_merge))
+        .route("/api/studio/plugins/fuel-budget", post(phase45::handle_studio_plugins_fuel_budget))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -7062,7 +7067,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 136);
+        assert_eq!(tools.len(), 140);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13274,7 +13279,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 136);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 140);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14544,7 +14549,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 136, "expected 136 MCP tools after Phase 44");
+        assert_eq!(tools_arr.len(), 140, "expected 140 MCP tools after Phase 45");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14885,7 +14890,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 136);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 140);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15325,7 +15330,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 136);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 140);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -16612,7 +16617,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 136, "expected 136 MCP tools after Phase 44");
+        assert_eq!(tools_arr.len(), 140, "expected 140 MCP tools after Phase 45");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -16816,7 +16821,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 136, "expected 136 MCP tools");
+        assert_eq!(tools.len(), 140, "expected 140 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -17032,7 +17037,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 136, "expected 136 MCP tools");
+        assert_eq!(tools.len(), 140, "expected 140 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -17327,7 +17332,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 136);
+        assert_eq!(tools.len(), 140);
         for name in [
             "revcraft_design_rc_member",
             "revcraft_calculate_rebar_shape",
@@ -17625,7 +17630,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 136);
+        assert_eq!(tools.len(), 140);
         for name in [
             "revcraft_downsample_point_cloud",
             "revcraft_simulate_monthly_energy",
@@ -17906,7 +17911,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 136);
+        assert_eq!(tools.len(), 140);
         for name in [
             "revcraft_generate_ifc_guid",
             "revcraft_compute_grid_stations",
@@ -18226,7 +18231,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 136);
+        assert_eq!(tools.len(), 140);
         for name in [
             "revcraft_calculate_daylight_factor",
             "revcraft_solve_pdm_evm",
@@ -18505,7 +18510,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 136);
+        assert_eq!(tools.len(), 140);
         for name in [
             "revcraft_compute_w_shape_section",
             "revcraft_size_ashrae_duct_tree",
@@ -18799,7 +18804,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 136);
+        assert_eq!(tools.len(), 140);
         for name in [
             "revcraft_generate_ifc_swept_solid",
             "revcraft_build_ifc_spatial_tree",
@@ -19239,7 +19244,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 136);
+        assert_eq!(tools.len(), 140);
         for name in [
             "revcraft_generate_ifc_file_skeleton",
             "revcraft_generate_ifc_building_element",
@@ -19603,6 +19608,520 @@ mod tests {
             assert_eq!(st, StatusCode::OK);
             let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(rj["result"]["isError"], true, "expected MCP isError=true for id={id}: {rj}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase45_ifc_validation_schema_crdt_fuel_budget() {
+        let s = spawn_test_studio().await;
+
+        // 1. Auth guard (401 without token) across all 4 Phase 45 routes
+        for (path, payload) in [
+            ("/api/studio/ifc/validate-file", serde_json::json!({ "step_text": "ISO-10303-21;" })),
+            ("/api/studio/ifc/schema-inspector", serde_json::json!({ "entity_name": "IfcWall" })),
+            ("/api/studio/workshare/crdt-merge", serde_json::json!({ "active_peers": ["peer-a"], "replica_a": [], "replica_b": [] })),
+            (
+                "/api/studio/plugins/fuel-budget",
+                serde_json::json!({
+                    "host_queries": [{ "kind": "elements", "category": "wall", "estimated_json_bytes": 4096 }]
+                }),
+            ),
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, None, Some(&payload.to_string())).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "expected 401 on {path}");
+        }
+
+        // 2. #137 5-Stage IFC File Validator: valid IFC4 skeleton round-trip -> conformant=true, stage 5 disabled
+        let (st, _, sk_body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/ifc/file-skeleton",
+            Some(&s.viewer_tok),
+            Some(&serde_json::json!({ "schema": "IFC4", "project_name": "Phase45 Tower" }).to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let sk: serde_json::Value = serde_json::from_slice(&sk_body).unwrap();
+
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/ifc/validate-file",
+            Some(&s.viewer_tok),
+            Some(&serde_json::json!({ "step_text": sk["step_file"], "expected_schema": "IFC4" }).to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let v_ok: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v_ok["conformant"], true);
+        assert_eq!(v_ok["detected_schema"], "IFC4");
+        assert_eq!(v_ok["stages"].as_array().unwrap().len(), 5);
+        assert_eq!(v_ok["stages"][0]["status"], "pass");
+        assert_eq!(v_ok["stages"][1]["status"], "pass");
+        assert_eq!(v_ok["stages"][2]["status"], "pass");
+        assert_eq!(v_ok["stages"][4]["stage"], 5);
+        assert_eq!(v_ok["stages"][4]["status"], "disabled");
+
+        // Stage 1 STOP-ON-SYNTAX: unclosed comment must fail stage 1 and mark stages 2-4 skipped
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/ifc/validate-file",
+            Some(&s.viewer_tok),
+            Some(&serde_json::json!({ "step_text": "ISO-10303-21;\n/* unclosed comment" }).to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let v_syn: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v_syn["conformant"], false);
+        assert_eq!(v_syn["stages"][0]["status"], "fail");
+        assert_eq!(v_syn["stages"][1]["status"], "skipped");
+        assert_eq!(v_syn["stages"][2]["status"], "skipped");
+        assert_eq!(v_syn["stages"][3]["status"], "skipped");
+        assert_eq!(v_syn["stages"][4]["status"], "disabled");
+
+        // Stage 2 & 3 errors: abstract IfcProduct, IFC4X3-only IfcFacility under IFC4, WR31 spatial-in-containment, NoRelatedTypeObject
+        let bad_ifc = concat!(
+            "ISO-10303-21;\n",
+            "HEADER;\n",
+            "FILE_DESCRIPTION(('ViewDefinition [ReferenceView_V1.2]'),'2;1');\n",
+            "FILE_NAME('bad.ifc','2026-12-26T12:00:00',('A'),('O'),'R','R','');\n",
+            "FILE_SCHEMA(('IFC4'));\n",
+            "ENDSEC;\n",
+            "DATA;\n",
+            "#1=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,$,#999);\n",
+            "#2=IFCPRODUCT('0000000000000000000002',$,'Abs',$,$,$,$);\n",
+            "#3=IFCFACILITY('0000000000000000000003',$,'Infra',$,$,$,$,$,.ELEMENT.);\n",
+            "#4=IFCBUILDINGSTOREY('0000000000000000000004',$,'L1',$,$,$,$,$,.ELEMENT.,0.0);\n",
+            "#5=IFCSPACE('0000000000000000000005',$,'S1',$,$,$,$,$,.ELEMENT.,.INTERNAL.,0.0);\n",
+            "#6=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000006',$,$,$,(#5),#4);\n",
+            "#7=IFCWALLTYPE('0000000000000000000007',$,'WT',$,$,$,$,$,$,.STANDARD.);\n",
+            "#8=IFCPROPERTYSET('0000000000000000000008',$,'Pset_CustomBad',$,(#9));\n",
+            "#9=IFCPROPERTYSINGLEVALUE('K',$,IFCLABEL('V'),$);\n",
+            "#10=IFCRELDEFINESBYPROPERTIES('0000000000000000000010',$,$,$,(#7),#8);\n",
+            "ENDSEC;\n",
+            "END-ISO-10303-21;\n"
+        );
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/ifc/validate-file",
+            Some(&s.viewer_tok),
+            Some(&serde_json::json!({ "step_text": bad_ifc }).to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let v_bad: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v_bad["conformant"], false);
+        assert_eq!(v_bad["stages"][1]["status"], "fail");
+        assert_eq!(v_bad["stages"][2]["status"], "fail");
+        let errs = v_bad["errors"].as_array().unwrap();
+        assert!(errs.iter().any(|e| e["code"] == "ABSTRACT_ENTITY"));
+        assert!(errs.iter().any(|e| e["code"] == "SCHEMA_UNAVAILABLE_ENTITY"));
+        assert!(errs.iter().any(|e| e["code"] == "DANGLING_REF"));
+        assert!(errs.iter().any(|e| e["code"] == "WR31_SPATIAL_CONTAINMENT"));
+        assert!(errs.iter().any(|e| e["code"] == "NO_RELATED_TYPE_OBJECT"));
+
+        // 3. #138 IFC 4-Layer Schema & Ladder-Principle Inspector
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/ifc/schema-inspector",
+            Some(&s.viewer_tok),
+            Some(
+                &serde_json::json!({
+                    "entity_name": "IfcWall",
+                    "schema": "IFC4",
+                    "target_entity": "IfcCartesianPoint"
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let sc_ok: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(sc_ok["canonical_name"], "IfcWall");
+        assert_eq!(sc_ok["layer"], "Interoperability");
+        assert_eq!(sc_ok["has_global_id"], true);
+        assert_eq!(sc_ok["is_abstract"], false);
+        assert_eq!(sc_ok["reference_check"]["allowed"], true);
+        assert_eq!(sc_ok["reference_check"]["direction"], "downward");
+
+        // Forbidden upward reference: Resource (IfcCartesianPoint) -> Interoperability (IfcWall)
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/ifc/schema-inspector",
+            Some(&s.viewer_tok),
+            Some(
+                &serde_json::json!({
+                    "entity_name": "IfcCartesianPoint",
+                    "schema": "IFC4",
+                    "target_entity": "IfcWall"
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let sc_up: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(sc_up["has_global_id"], false);
+        assert_eq!(sc_up["reference_check"]["allowed"], false);
+        assert_eq!(sc_up["reference_check"]["direction"], "upward");
+
+        // IFC4X3-only entity check under IFC4 vs IFC4X3_ADD2
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/ifc/schema-inspector",
+            Some(&s.viewer_tok),
+            Some(&serde_json::json!({ "entity_name": "IfcQuantityNumber", "schema": "IFC4" }).to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let sc_q: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(sc_q["available_in_schema"], false);
+
+        // 4. #139 Delta-CRDT + HLC + Causal Stability Barrier Tombstone GC Simulator
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/workshare/crdt-merge",
+            Some(&s.viewer_tok),
+            Some(
+                &serde_json::json!({
+                    "active_peers": ["arch", "struct", "mep"],
+                    "ack_vector": {
+                        "arch": { "arch": 5, "struct": 3, "mep": 2 },
+                        "struct": { "arch": 4, "struct": 3, "mep": 2 },
+                        "mep": { "arch": 2, "struct": 3, "mep": 2 }
+                    },
+                    "replica_a": [
+                        { "element_id": "E-100", "discipline": "Architecture", "field": "fire_rating", "value": "2HR", "physical_ms": 1000, "logical": 1, "peer_id": "arch", "seq": 1, "is_geometry": false },
+                        { "element_id": "E-200", "discipline": "Structure", "field": "bbox", "value": "[0,0,0,5,0.4,0.6]", "physical_ms": 2000, "logical": 0, "peer_id": "struct", "seq": 2, "is_geometry": true },
+                        { "element_id": "E-300", "discipline": "Architecture", "field": "existence", "value": null, "physical_ms": 3000, "logical": 0, "peer_id": "arch", "seq": 4, "is_geometry": false },
+                        { "element_id": "E-301", "discipline": "Structure", "field": "existence", "value": null, "physical_ms": 3100, "logical": 0, "peer_id": "struct", "seq": 3, "is_geometry": false }
+                    ],
+                    "replica_b": [
+                        { "element_id": "E-100", "discipline": "Architecture", "field": "fire_rating", "value": "3HR", "physical_ms": 1000, "logical": 2, "peer_id": "struct", "seq": 1, "is_geometry": false },
+                        { "element_id": "E-200", "discipline": "MEP", "field": "bbox", "value": "[0,0,0,5,0.5,0.5]", "physical_ms": 2001, "logical": 0, "peer_id": "mep", "seq": 2, "is_geometry": true }
+                    ]
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let crdt: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(crdt["commutative_verified"], true);
+        assert_eq!(crdt["idempotent_verified"], true);
+        // E-200 has concurrent cross-discipline geometry edits -> must escalate conflict!
+        assert_eq!(crdt["geometric_conflicts"].as_array().unwrap().len(), 1);
+        assert_eq!(crdt["geometric_conflicts"][0]["element_id"], "E-200");
+        // E-300 tombstone (arch, seq 4) is NOT stable because mep only acked arch=2 -> retained!
+        // E-301 tombstone (struct, seq 3) IS stable because all 3 peers acked struct>=3 -> gc_eligible!
+        let tombs = crdt["tombstone_gc"].as_array().unwrap();
+        assert_eq!(tombs.len(), 2);
+        let t300 = tombs.iter().find(|t| t["element_id"] == "E-300").unwrap();
+        let t301 = tombs.iter().find(|t| t["element_id"] == "E-301").unwrap();
+        assert_eq!(t300["gc_eligible"], false);
+        assert_eq!(t301["gc_eligible"], true);
+
+        // 5. #140 WASM Plugin Fuel Budget Estimator (wasmi 20M cap)
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/plugins/fuel-budget",
+            Some(&s.viewer_tok),
+            Some(
+                &serde_json::json!({
+                    "wasm_binary_bytes": 1069056,
+                    "opt_level": "s",
+                    "wasi_imports": 0,
+                    "host_queries": [
+                        { "kind": "assets_brief", "estimated_json_bytes": 2048 },
+                        { "kind": "elements", "category": "wall", "estimated_json_bytes": 24576, "element_count": 40 }
+                    ],
+                    "solver_steps": 150000,
+                    "room_total": 6,
+                    "room_limit": 2
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let fb: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(fb["within_fuel_budget"], true);
+        assert_eq!(fb["within_size_budget"], true);
+        assert_eq!(fb["zero_wasi_verified"], true);
+        assert_eq!(fb["truncation_disclosure"]["rooms_truncated"], true);
+        assert_eq!(fb["truncation_disclosure"]["rooms_sampled"], 2);
+        assert_eq!(fb["truncation_disclosure"]["rooms_total"], 6);
+
+        // opt-level "z" + duplicate category + WASI import -> flagged violations
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/plugins/fuel-budget",
+            Some(&s.viewer_tok),
+            Some(
+                &serde_json::json!({
+                    "wasm_binary_bytes": 1500000,
+                    "opt_level": "z",
+                    "wasi_imports": 2,
+                    "host_queries": [
+                        { "kind": "elements", "category": "wall", "estimated_json_bytes": 120000 },
+                        { "kind": "elements", "category": "wall", "estimated_json_bytes": 120000 }
+                    ]
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let fb_bad: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(fb_bad["within_size_budget"], false);
+        assert_eq!(fb_bad["zero_wasi_verified"], false);
+        let viols = fb_bad["violations"].as_array().unwrap();
+        assert!(viols.iter().any(|v| v["code"] == "OPT_LEVEL_Z_OUT_OF_FUEL_RISK"));
+        assert!(viols.iter().any(|v| v["code"] == "DUPLICATE_CATEGORY_FETCH"));
+        assert!(viols.iter().any(|v| v["code"] == "NON_ZERO_WASI_IMPORTS"));
+
+        // 6. MCP tools/list exposes 140 tools including #137-#140 + tools/call E2E
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/mcp",
+            Some(&s.viewer_tok),
+            Some(&serde_json::json!({ "jsonrpc": "2.0", "id": 500, "method": "tools/list" }).to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let tools = j["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 140);
+        for expected in [
+            "revcraft_validate_ifc_file",
+            "revcraft_inspect_ifc_schema",
+            "revcraft_simulate_crdt_merge",
+            "revcraft_estimate_wasm_fuel_budget",
+        ] {
+            let t = tools.iter().find(|t| t["name"] == expected).unwrap_or_else(|| panic!("missing MCP tool {expected}"));
+            assert_eq!(t["annotations"]["readOnlyHint"], true, "expected readOnlyHint=true on {expected}");
+        }
+
+        for (id, tool_name, args) in [
+            (501, "revcraft_validate_ifc_file", serde_json::json!({ "step_text": sk["step_file"] })),
+            (502, "revcraft_inspect_ifc_schema", serde_json::json!({ "entity_name": "IfcWall", "target_entity": "IfcCartesianPoint" })),
+            (
+                503,
+                "revcraft_simulate_crdt_merge",
+                serde_json::json!({
+                    "active_peers": ["p1"],
+                    "replica_a": [{ "element_id": "E1", "discipline": "Architecture", "field": "name", "value": "A", "physical_ms": 1, "logical": 0, "peer_id": "p1", "seq": 1, "is_geometry": false }],
+                    "replica_b": []
+                }),
+            ),
+            (
+                504,
+                "revcraft_estimate_wasm_fuel_budget",
+                serde_json::json!({ "host_queries": [{ "kind": "assets_brief", "estimated_json_bytes": 1024 }] }),
+            ),
+        ] {
+            let (st, _, body) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/mcp",
+                Some(&s.viewer_tok),
+                Some(&serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool_name, "arguments": args } }).to_string()),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(rj["result"]["isError"], false, "MCP tool {tool_name} failed: {rj}");
+        }
+
+        // 7. Round 2 hardened edge cases: string-spoofed FILE_SCHEMA, out-of-order STEP framing, Stage 4 warnings,
+        //    delete-vs-move CRDT clash, equal-HLC commutativity, room_limit == 0 and room_limit > room_total
+        let spoof_ifc = concat!(
+            "ISO-10303-21;\n",
+            "HEADER;\n",
+            "FILE_DESCRIPTION(('FILE_SCHEMA(''IFC2X3'');'),'2;1');\n",
+            "FILE_NAME('spoof.ifc','2026-12-26T12:00:00',('A'),('O'),'R','R','');\n",
+            "FILE_SCHEMA(('IFC4'));\n",
+            "ENDSEC;\n",
+            "DATA;\n",
+            "#1=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,$,#2);\n",
+            "#2=IFCUNITASSIGNMENT(());\n",
+            "#3=IFCPROPERTYSET('0000000000000000000003',$,'Pset_CustomVendor',$,());\n",
+            "ENDSEC;\n",
+            "END-ISO-10303-21;\n"
+        );
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/ifc/validate-file",
+            Some(&s.viewer_tok),
+            Some(&serde_json::json!({ "step_text": spoof_ifc, "expected_schema": "IFC4" }).to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let v_spoof: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v_spoof["conformant"], true);
+        assert_eq!(v_spoof["detected_schema"], "IFC4");
+        assert_eq!(v_spoof["stages"][3]["status"], "warn");
+        let warns = v_spoof["warnings"].as_array().unwrap();
+        assert!(warns.iter().any(|w| w["code"] == "NON_STANDARD_PSET_PREFIX"));
+        assert!(warns.iter().any(|w| w["code"] == "NO_MATERIAL_ASSOCIATION"));
+
+        // Out-of-order STEP framing must fail Stage 1
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/ifc/validate-file",
+            Some(&s.viewer_tok),
+            Some(&serde_json::json!({ "step_text": "END-ISO-10303-21; DATA; HEADER; ISO-10303-21;" }).to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let v_ord: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v_ord["stages"][0]["status"], "fail");
+        assert_eq!(v_ord["stages"][1]["status"], "skipped");
+
+        // CRDT delete-vs-move geometry clash + equal-HLC-key commutativity
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/workshare/crdt-merge",
+            Some(&s.viewer_tok),
+            Some(
+                &serde_json::json!({
+                    "active_peers": ["arch", "mep"],
+                    "replica_a": [
+                        { "element_id": "E-DEL", "discipline": "Architecture", "field": "bbox", "value": null, "physical_ms": 5000, "logical": 0, "peer_id": "arch", "seq": 1, "is_geometry": true },
+                        { "element_id": "E-TIE", "discipline": "Architecture", "field": "tag", "value": "X", "physical_ms": 100, "logical": 0, "peer_id": "arch", "seq": 1, "is_geometry": false }
+                    ],
+                    "replica_b": [
+                        { "element_id": "E-DEL", "discipline": "MEP", "field": "bbox", "value": "[1,2,3]", "physical_ms": 5001, "logical": 0, "peer_id": "mep", "seq": 1, "is_geometry": true },
+                        { "element_id": "E-TIE", "discipline": "MEP", "field": "tag", "value": "X", "physical_ms": 100, "logical": 0, "peer_id": "arch", "seq": 1, "is_geometry": true }
+                    ]
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let crdt2: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(crdt2["commutative_verified"], true);
+        assert_eq!(crdt2["idempotent_verified"], true);
+        assert_eq!(crdt2["geometric_conflicts"].as_array().unwrap().len(), 1);
+        assert_eq!(crdt2["geometric_conflicts"][0]["value_a"], "<tombstone>");
+
+        // #140 room_limit == 0 and room_limit > room_total
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/plugins/fuel-budget",
+            Some(&s.viewer_tok),
+            Some(
+                &serde_json::json!({
+                    "host_queries": [{ "kind": "assets_brief", "estimated_json_bytes": 512 }],
+                    "room_total": 5,
+                    "room_limit": 0
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let fb0: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(fb0["truncation_disclosure"]["rooms_sampled"], 0);
+        assert_eq!(fb0["truncation_disclosure"]["rooms_truncated"], true);
+
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/plugins/fuel-budget",
+            Some(&s.viewer_tok),
+            Some(
+                &serde_json::json!({
+                    "host_queries": [{ "kind": "assets_brief", "estimated_json_bytes": 512 }],
+                    "room_total": 4,
+                    "room_limit": 10
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let fb_all: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(fb_all["truncation_disclosure"]["rooms_sampled"], 4);
+        assert_eq!(fb_all["truncation_disclosure"]["rooms_truncated"], false);
+
+        // 8. Negative HTTP 400 validation across all 4 Phase 45 routes
+        for (path, payload) in [
+            ("/api/studio/ifc/validate-file", serde_json::json!({ "step_text": "   " })),
+            ("/api/studio/ifc/validate-file", serde_json::json!({ "step_text": "ISO-10303-21;", "expected_schema": "IFC99" })),
+            ("/api/studio/ifc/schema-inspector", serde_json::json!({ "entity_name": "IfcDoesNotExist" })),
+            ("/api/studio/ifc/schema-inspector", serde_json::json!({ "entity_name": "IfcWall", "target_entity": "IfcBogus" })),
+            ("/api/studio/workshare/crdt-merge", serde_json::json!({ "active_peers": [] })),
+            (
+                "/api/studio/workshare/crdt-merge",
+                serde_json::json!({
+                    "active_peers": ["p1"],
+                    "replica_a": [{ "element_id": "E1", "discipline": "Arch", "field": "f", "physical_ms": 1, "logical": 0, "peer_id": "p1", "seq": 0 }]
+                }),
+            ),
+            ("/api/studio/plugins/fuel-budget", serde_json::json!({ "host_queries": [] })),
+            (
+                "/api/studio/plugins/fuel-budget",
+                serde_json::json!({
+                    "host_queries": [{ "kind": "elements", "category": "  ", "estimated_json_bytes": 10 }]
+                }),
+            ),
+            (
+                "/api/studio/plugins/fuel-budget",
+                serde_json::json!({
+                    "host_queries": [{ "kind": "elements", "category": "wall", "estimated_json_bytes": 10, "element_count": 10000001 }]
+                }),
+            ),
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, Some(&s.viewer_tok), Some(&payload.to_string())).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected 400 on {path} with {payload}");
+        }
+
+        // 9. MCP isError=true negative parity across all 4 Phase 45 tools (incl. nested unknown keys)
+        for (id, tool_name, args) in [
+            (505, "revcraft_validate_ifc_file", serde_json::json!({ "step_text": "" })),
+            (506, "revcraft_inspect_ifc_schema", serde_json::json!({ "entity_name": "IfcWall", "bogus": 1 })),
+            (
+                507,
+                "revcraft_simulate_crdt_merge",
+                serde_json::json!({
+                    "active_peers": ["p1"],
+                    "replica_a": [{ "element_id": "E1", "discipline": "Arch", "field": "f", "physical_ms": 1, "logical": 0, "peer_id": "p1", "seq": 1, "extra": 1 }]
+                }),
+            ),
+            (
+                508,
+                "revcraft_estimate_wasm_fuel_budget",
+                serde_json::json!({
+                    "host_queries": [{ "kind": "assets_brief", "estimated_json_bytes": 100, "extra_nested": true }]
+                }),
+            ),
+        ] {
+            let (st, _, body) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/mcp",
+                Some(&s.viewer_tok),
+                Some(&serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool_name, "arguments": args } }).to_string()),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(rj["result"]["isError"], true, "expected MCP isError=true for {tool_name} id={id}: {rj}");
         }
     }
 }

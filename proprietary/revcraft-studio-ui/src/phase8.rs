@@ -3802,6 +3802,143 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_validate_ifc_file",
+            description: "Run the ordered 5-stage buildingSMART IFC validation pipeline on a STEP Physical File: Stage 1 stop-on-syntax STEP gate, Stage 2 schema & GlobalId compliance, Stage 3 normative rules (IfcProject, IfcUnitAssignment, dangling refs, WR31, NoRelatedTypeObject), Stage 4 advisory industry-practice warnings, and Stage 5 bSDD reported as disabled (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["step_text"],
+                "properties": {
+                    "step_text": { "type": "string", "minLength": 1, "maxLength": 262144 },
+                    "expected_schema": { "type": "string", "enum": ["IFC2X3", "IFC4", "IFC4X3", "IFC4X3_ADD2"] }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_inspect_ifc_schema",
+            description: "Inspect an IFC2X3 / IFC4 / IFC4X3_ADD2 entity's 4-layer architecture (Resource/Core/Interoperability/Domain), GlobalId inheritance (IfcRoot), abstract vs concrete status, schema availability, and optional IFC Ladder Principle downward/sideways/upward reference check (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["entity_name"],
+                "properties": {
+                    "entity_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "schema": { "type": "string", "enum": ["IFC2X3", "IFC4", "IFC4X3", "IFC4X3_ADD2"] },
+                    "target_entity": { "type": "string", "minLength": 1, "maxLength": 64 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_simulate_crdt_merge",
+            description: "Simulate a delta-CRDT join-semilattice merge with Hybrid Logical Clocks (HLC), commutativity & idempotency verification, cross-discipline geometric clash escalation, and Causal Stability Barrier tombstone GC eligibility (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["active_peers"],
+                "properties": {
+                    "active_peers": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 16,
+                        "uniqueItems": true,
+                        "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+                    },
+                    "ack_vector": {
+                        "type": "object",
+                        "maxProperties": 16,
+                        "propertyNames": { "minLength": 1, "maxLength": 64 },
+                        "additionalProperties": {
+                            "type": "object",
+                            "maxProperties": 16,
+                            "propertyNames": { "minLength": 1, "maxLength": 64 },
+                            "additionalProperties": { "type": "integer", "minimum": 0 }
+                        }
+                    },
+                    "replica_a": {
+                        "type": "array",
+                        "maxItems": 128,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["element_id", "discipline", "field", "physical_ms", "logical", "peer_id", "seq"],
+                            "properties": {
+                                "element_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "discipline": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "field": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "value": { "type": ["string", "null"], "maxLength": 512 },
+                                "physical_ms": { "type": "integer", "minimum": 0 },
+                                "logical": { "type": "integer", "minimum": 0, "maximum": 4294967295u64 },
+                                "peer_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "seq": { "type": "integer", "minimum": 1 },
+                                "is_geometry": { "type": "boolean" }
+                            }
+                        }
+                    },
+                    "replica_b": {
+                        "type": "array",
+                        "maxItems": 128,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["element_id", "discipline", "field", "physical_ms", "logical", "peer_id", "seq"],
+                            "properties": {
+                                "element_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "discipline": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "field": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "value": { "type": ["string", "null"], "maxLength": 512 },
+                                "physical_ms": { "type": "integer", "minimum": 0 },
+                                "logical": { "type": "integer", "minimum": 0, "maximum": 4294967295u64 },
+                                "peer_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "seq": { "type": "integer", "minimum": 1 },
+                                "is_geometry": { "type": "boolean" }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_estimate_wasm_fuel_budget",
+            description: "Estimate BIMCraft WASM plugin instruction fuel against wasmi's 20M instruction cap, enforce 1.25 MiB binary & zero-WASI guardrails, detect opt-level='z' OutOfFuel risks and duplicate category fetches, and compute explicit room-sampling truncation disclosure (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["host_queries"],
+                "properties": {
+                    "wasm_binary_bytes": { "type": "integer", "minimum": 0, "maximum": 100000000 },
+                    "opt_level": { "type": "string", "enum": ["s", "z", "2", "3"] },
+                    "wasi_imports": { "type": "integer", "minimum": 0, "maximum": 4294967295u64 },
+                    "host_queries": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 32,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["kind", "estimated_json_bytes"],
+                            "properties": {
+                                "kind": { "type": "string", "enum": ["inspect", "elements", "assets_full", "assets_brief"] },
+                                "category": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "estimated_json_bytes": { "type": "integer", "minimum": 0, "maximum": 100000000 },
+                                "element_count": { "type": "integer", "minimum": 0, "maximum": 10000000 }
+                            }
+                        }
+                    },
+                    "solver_steps": { "type": "integer", "minimum": 0, "maximum": 500000000 },
+                    "room_total": { "type": "integer", "minimum": 0, "maximum": 100000 },
+                    "room_limit": { "type": "integer", "minimum": 0, "maximum": 100000 }
+                }
+            }),
+        },
     ]
 }
 
@@ -9903,6 +10040,155 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 )
             })?;
             Ok((structured, format!("Parsed {ec} IFC entities ({dr} dangling ref(s))."), None))
+        })
+        .await,
+
+        "revcraft_validate_ifc_file" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["step_text", "expected_schema"])?;
+            let req: crate::phase45::ValidateIfcFileRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "5-stage IFC file validation",
+                "Pass step_text (1..=262144 bytes) and optional expected_schema (IFC2X3/IFC4/IFC4X3/IFC4X3_ADD2).",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase45::validate_ifc_file_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "IFC file validation task panicked".to_string(),
+                    )
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let conf = resp.conformant;
+            let ec = resp.errors.len();
+            let wc = resp.warnings.len();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize IFC validation response: {e}"),
+                )
+            })?;
+            Ok((
+                structured,
+                format!("5-stage IFC validation: conformant={conf} ({ec} error(s), {wc} warning(s))."),
+                None,
+            ))
+        })
+        .await,
+
+        "revcraft_inspect_ifc_schema" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["entity_name", "schema", "target_entity"])?;
+            let req: crate::phase45::InspectIfcSchemaRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "IFC schema inspection",
+                "Pass entity_name and optional schema (IFC2X3/IFC4/IFC4X3/IFC4X3_ADD2) and target_entity.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase45::inspect_ifc_schema_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "IFC schema inspector task panicked".to_string(),
+                    )
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let cn = resp.canonical_name.clone();
+            let ly = resp.layer.clone();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize IFC schema inspector response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Inspected {cn} ({ly} layer)."), None))
+        })
+        .await,
+
+        "revcraft_simulate_crdt_merge" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["active_peers", "ack_vector", "replica_a", "replica_b"])?;
+            let req: crate::phase45::SimulateCrdtMergeRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "CRDT merge simulation",
+                "Pass active_peers (1..=16), optional ack_vector, replica_a, and replica_b.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase45::simulate_crdt_merge_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "CRDT merge simulation task panicked".to_string(),
+                    )
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let mc = resp.merged_state.len();
+            let gc = resp.geometric_conflicts.len();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize CRDT merge response: {e}"),
+                )
+            })?;
+            Ok((
+                structured,
+                format!("Merged {mc} CRDT entries ({gc} geometric conflict(s))."),
+                None,
+            ))
+        })
+        .await,
+
+        "revcraft_estimate_wasm_fuel_budget" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "wasm_binary_bytes",
+                    "opt_level",
+                    "wasi_imports",
+                    "host_queries",
+                    "solver_steps",
+                    "room_total",
+                    "room_limit",
+                ],
+            )?;
+            let req: crate::phase45::EstimateWasmFuelBudgetRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "WASM fuel budget estimation",
+                "Pass host_queries (1..=32) and optional wasm_binary_bytes, opt_level, wasi_imports, solver_steps, room_total, room_limit.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase45::estimate_wasm_fuel_budget_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "WASM fuel budget task panicked".to_string(),
+                    )
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let ok = resp.within_fuel_budget;
+            let pct = resp.utilization_pct;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize WASM fuel budget response: {e}"),
+                )
+            })?;
+            Ok((
+                structured,
+                format!("Estimated WASM fuel utilization: {pct:.2}% (within_budget={ok})."),
+                None,
+            ))
         })
         .await,
 
