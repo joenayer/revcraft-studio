@@ -129,6 +129,10 @@
       <button type="button" id="btn-duplicate-selected" title="Duplicate or linear array selected element(s)" disabled>Duplicate / Array</button>
       <button type="button" id="btn-mirror-selected" title="Mirror selected element(s) across X/Y plane or 2D line" disabled>Mirror</button>
       <button type="button" id="btn-transform-selected" title="Batch move and/or rotate selected element(s)" disabled>Move / Rotate</button>
+      <button type="button" id="btn-pin-selected" title="Pin selected element(s) to block moves, edits, and deletes (PN)" disabled>Pin</button>
+      <button type="button" id="btn-unpin-selected" title="Unpin selected element(s) (UP)" disabled>Unpin</button>
+      <button type="button" id="btn-align-selected" title="Align or evenly distribute selected elements (AL / EQ)" disabled>Align / Distribute</button>
+      <button type="button" id="btn-match-type-selected" title="Match type, material, level, or cross-section onto selected elements (MA)" disabled>Match Type</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -425,6 +429,59 @@
     <div class="modal-actions">
       <button type="button" id="btn-tf-cancel">Cancel</button>
       <button type="button" class="primary" id="btn-tf-confirm">Apply Transform</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="align-modal" role="dialog" aria-modal="true" aria-labelledby="align-modal-title">
+  <div class="modal">
+    <h3 id="align-modal-title">Align &amp; Distribute (AL / EQ)</h3>
+    <p class="modal-desc" id="align-modal-summary">Align selected elements along X/Y/Z or evenly distribute 3+ elements between outer endpoints.</p>
+    <div class="form-grid">
+      <label class="full">Mode
+        <select id="align-mode">
+          <option value="min_x">Align Min X (Left)</option>
+          <option value="center_x">Align Center X</option>
+          <option value="max_x">Align Max X (Right)</option>
+          <option value="min_y">Align Min Y (Front)</option>
+          <option value="center_y">Align Center Y</option>
+          <option value="max_y">Align Max Y (Back)</option>
+          <option value="min_z">Align Min Z (Bottom)</option>
+          <option value="center_z">Align Center Z</option>
+          <option value="max_z">Align Max Z (Top)</option>
+          <option value="distribute_x">Distribute Evenly X (3+)</option>
+          <option value="distribute_y">Distribute Evenly Y (3+)</option>
+          <option value="distribute_z">Distribute Evenly Z (3+)</option>
+        </select>
+      </label>
+      <label class="full">Reference Element ID (optional, align modes only)
+        <input type="number" id="align-ref-id" placeholder="Blank = align to selection bounds" min="1" step="1" />
+      </label>
+      <div class="form-err full" id="align-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-align-cancel">Cancel</button>
+      <button type="button" class="primary" id="btn-align-confirm">Apply Align</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="match-type-modal" role="dialog" aria-modal="true" aria-labelledby="match-type-modal-title">
+  <div class="modal">
+    <h3 id="match-type-modal-title">Match Type Properties (MA)</h3>
+    <p class="modal-desc" id="match-type-modal-summary">Copy family type, material, level, or cross-section from a source element onto selected target(s).</p>
+    <div class="form-grid">
+      <label class="full">Source Element ID
+        <input type="number" id="match-src-id" placeholder="Element ID to copy properties from" min="1" step="1" />
+      </label>
+      <label class="full"><input type="checkbox" id="match-inc-material" checked /> Include Material</label>
+      <label class="full"><input type="checkbox" id="match-inc-level" /> Include Level</label>
+      <label class="full"><input type="checkbox" id="match-inc-dims" /> Include Cross-Section Dimensions (Width Y &amp; Height Z)</label>
+      <div class="form-err full" id="match-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-match-cancel">Cancel</button>
+      <button type="button" class="primary" id="btn-match-confirm">Match Properties</button>
     </div>
   </div>
 </div>

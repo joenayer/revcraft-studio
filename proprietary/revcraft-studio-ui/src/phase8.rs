@@ -4973,6 +4973,97 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_set_elements_pinned",
+            description: "Pins or unpins 1..=64 placed 3D elements (Revit PN/UP). Pinned elements block destructive move, rotate, in-place mirror, resize, and delete operations while allowing non-destructive duplication and copy-mirror. 1-step Undo/Redo.",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["element_ids", "pinned"],
+                "properties": {
+                    "element_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": { "type": "integer", "minimum": 1 }
+                    },
+                    "pinned": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_align_distribute_elements",
+            description: "Aligns 2..=64 placed 3D elements (or 1..=64 to an optional reference_element_id, which may be pinned) along X/Y/Z min, max, or center, or evenly distributes 3..=64 elements along X/Y/Z between their fixed outer endpoints (Revit AL/EQ). 1-step Undo/Redo.",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["element_ids", "mode"],
+                "properties": {
+                    "element_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": { "type": "integer", "minimum": 1 }
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": [
+                            "min_x", "max_x", "center_x",
+                            "min_y", "max_y", "center_y",
+                            "min_z", "max_z", "center_z",
+                            "distribute_x", "distribute_y", "distribute_z"
+                        ]
+                    },
+                    "reference_element_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional anchor element ID for align modes (omitted for distribute modes)."
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_match_type_properties",
+            description: "Copies family type assignment, cost override, and optionally material (default true), level (default false), and cross-section width/height dimensions (default false) from a source element onto 1..=64 target elements while preserving each target's distinct Mark (Revit MA). 1-step Undo/Redo.",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["source_element_id", "target_element_ids"],
+                "properties": {
+                    "source_element_id": { "type": "integer", "minimum": 1 },
+                    "target_element_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": { "type": "integer", "minimum": 1 }
+                    },
+                    "include_material": { "type": "boolean", "default": true },
+                    "include_level": { "type": "boolean", "default": false },
+                    "include_dimensions": { "type": "boolean", "default": false }
+                }
+            }),
+        },
     ]
 }
 
@@ -13721,6 +13812,83 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                     tool_name,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("failed to serialize batch delete response: {e}"),
+                )
+            })?;
+            Ok((structured, summary, first_id))
+        })
+        .await,
+
+        "revcraft_set_elements_pinned" => (async {
+            let req: crate::SetElementsPinnedRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Pin or unpin placed 3D elements",
+                "Provide element_ids (1..=64 unique IDs) and pinned (boolean).",
+            )?;
+            let resp = crate::set_elements_pinned_inner(state, actor, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!(
+                "{} {} element(s) (undo_depth={}).",
+                if resp.pinned { "Pinned" } else { "Unpinned" },
+                resp.affected_count,
+                resp.undo_depth
+            );
+            let first_id = resp.affected_element_ids.first().copied();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize pin response: {e}"),
+                )
+            })?;
+            Ok((structured, summary, first_id))
+        })
+        .await,
+
+        "revcraft_align_distribute_elements" => (async {
+            let req: crate::AlignDistributeElementsRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Align or evenly distribute elements",
+                "Provide element_ids (1..=64), mode (min/max/center/distribute on x/y/z), and optional reference_element_id.",
+            )?;
+            let resp = crate::align_distribute_studio_elements_inner(state, actor, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!(
+                "Aligned {} element(s) via {} (undo_depth={}).",
+                resp.affected_count, resp.mode, resp.undo_depth
+            );
+            let first_id = resp.affected_element_ids.first().copied();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize align response: {e}"),
+                )
+            })?;
+            Ok((structured, summary, first_id))
+        })
+        .await,
+
+        "revcraft_match_type_properties" => (async {
+            let req: crate::MatchTypePropertiesRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Match type properties from source element onto targets",
+                "Provide source_element_id, target_element_ids (1..=64), and optional include_material, include_level, include_dimensions.",
+            )?;
+            let resp = crate::match_type_properties_inner(state, actor, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!(
+                "Matched properties from element {} onto {} target(s) (undo_depth={}).",
+                resp.source_element_id, resp.affected_count, resp.undo_depth
+            );
+            let first_id = resp.affected_element_ids.first().copied();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize match-type response: {e}"),
                 )
             })?;
             Ok((structured, summary, first_id))

@@ -328,6 +328,7 @@ pub(crate) async fn get_studio_scene_chunks(
                     cantilever_m,
                     material_name,
                     mesh_triangles_m,
+                    pinned: cat.pinned_elements.contains(&e.id),
                 })
             })
             .collect()

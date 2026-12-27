@@ -367,6 +367,7 @@ pub(crate) struct StudioCatalog {
     pub(crate) fill_patterns: BTreeMap<u32, crate::phase31::FillPatternSpec>,
     pub(crate) element_materials: BTreeMap<u32, u32>,
     pub(crate) warning_resolutions: BTreeMap<String, crate::phase31::WarningResolutionSpec>,
+    pub(crate) pinned_elements: std::collections::BTreeSet<u32>,
     pub(crate) next_family_id: u32,
 }
 
@@ -600,6 +601,7 @@ pub(crate) fn seed_default_catalog(writer: &mut RvtWriter) -> StudioCatalog {
         fill_patterns: BTreeMap::new(),
         element_materials: BTreeMap::new(),
         warning_resolutions: BTreeMap::new(),
+        pinned_elements: std::collections::BTreeSet::new(),
         next_family_id: 700,
     };
     type SeedFamilyRow<'a> = (u32, &'a str, CategoryId, [f64; 3], f64, &'a str, &'a [(&'a str, &'a str)]);

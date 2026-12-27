@@ -220,6 +220,26 @@ function updateDeleteButton() {
     tfBtn.disabled = liveIds.length === 0;
     tfBtn.textContent = liveIds.length > 1 ? ('Move / Rotate (' + liveIds.length + ')') : 'Move / Rotate';
   }
+  const pinBtn = document.getElementById('btn-pin-selected');
+  if (pinBtn) {
+    pinBtn.disabled = liveIds.length === 0;
+    pinBtn.textContent = liveIds.length > 1 ? ('Pin (' + liveIds.length + ')') : 'Pin';
+  }
+  const unpinBtn = document.getElementById('btn-unpin-selected');
+  if (unpinBtn) {
+    unpinBtn.disabled = liveIds.length === 0;
+    unpinBtn.textContent = liveIds.length > 1 ? ('Unpin (' + liveIds.length + ')') : 'Unpin';
+  }
+  const alignBtn = document.getElementById('btn-align-selected');
+  if (alignBtn) {
+    alignBtn.disabled = liveIds.length === 0;
+    alignBtn.textContent = liveIds.length > 1 ? ('Align (' + liveIds.length + ')') : 'Align / Distribute';
+  }
+  const matchBtn = document.getElementById('btn-match-type-selected');
+  if (matchBtn) {
+    matchBtn.disabled = liveIds.length === 0;
+    matchBtn.textContent = liveIds.length > 1 ? ('Match Type (' + liveIds.length + ')') : 'Match Type';
+  }
   const badge = document.getElementById('sel-count-badge');
   if (badge) {
     badge.textContent = liveIds.length + ' selected';
@@ -605,6 +625,12 @@ function renderElementList() {
     sw.style.background = el.color_hex;
     left.appendChild(sw);
     left.appendChild(document.createTextNode(el.category + ' #' + el.id));
+    if (el.pinned) {
+      const ptag = document.createElement('span');
+      ptag.className = 'mat-tag';
+      ptag.textContent = 'PIN';
+      left.appendChild(ptag);
+    }
     if (el.material_name) {
       const mtag = document.createElement('span');
       mtag.className = 'mat-tag';
@@ -960,6 +986,196 @@ async function confirmTransformElements() {
       errEl.style.display = 'block';
     }
     setStatus('Transform failed: ' + e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function setSelectedPinned(pinned) {
+  const ids = getLiveSelectedIds();
+  if (ids.length === 0) return;
+  if (ids.length > 64) {
+    setStatus('Select at most 64 elements to ' + (pinned ? 'pin' : 'unpin') + ' at once.');
+    return;
+  }
+  const btn = document.getElementById(pinned ? 'btn-pin-selected' : 'btn-unpin-selected');
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiJson('/api/studio/elements/pin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ element_ids: ids, pinned }),
+    });
+    await refreshAll();
+    setStatus((res.pinned ? 'Pinned ' : 'Unpinned ') + res.affected_count + ' element(s) (Ctrl+Z to undo)');
+  } catch (e) {
+    setStatus((pinned ? 'Pin' : 'Unpin') + ' failed: ' + e.message);
+  } finally {
+    updateDeleteButton();
+  }
+}
+
+function syncAlignRefInputState() {
+  const modeEl = document.getElementById('align-mode');
+  const refEl = document.getElementById('align-ref-id');
+  if (!modeEl || !refEl) return;
+  const isDist = String(modeEl.value || '').startsWith('distribute_');
+  refEl.disabled = isDist;
+  if (isDist) refEl.value = '';
+}
+
+function openAlignModal() {
+  const ids = getLiveSelectedIds();
+  if (ids.length === 0) return;
+  const m = document.getElementById('align-modal');
+  const sum = document.getElementById('align-modal-summary');
+  const errEl = document.getElementById('align-form-err');
+  if (errEl) {
+    errEl.style.display = 'none';
+    errEl.textContent = '';
+  }
+  if (sum) {
+    sum.textContent = 'Align or evenly distribute ' + ids.length + ' selected element(s) (1 Undo step).';
+  }
+  syncAlignRefInputState();
+  if (m) m.classList.add('open');
+  const modeEl = document.getElementById('align-mode');
+  if (modeEl) modeEl.focus();
+}
+
+function closeAlignModal() {
+  const m = document.getElementById('align-modal');
+  if (m) m.classList.remove('open');
+  const trigger = document.getElementById('btn-align-selected');
+  if (trigger && !trigger.disabled) trigger.focus();
+}
+
+async function confirmAlignElements() {
+  const ids = getLiveSelectedIds();
+  const errEl = document.getElementById('align-form-err');
+  const btn = document.getElementById('btn-align-confirm');
+  if (ids.length === 0) {
+    closeAlignModal();
+    return;
+  }
+  if (ids.length > 64) {
+    if (errEl) {
+      errEl.textContent = 'Select at most 64 elements to align at once.';
+      errEl.style.display = 'block';
+    }
+    return;
+  }
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
+  try {
+    const mode = String((document.getElementById('align-mode') || {}).value || 'min_x');
+    const refStr = String((document.getElementById('align-ref-id') || {}).value || '').trim();
+    const payload = { element_ids: ids, mode };
+    if (refStr !== '') {
+      if (!/^\d+$/.test(refStr)) {
+        throw new Error('Reference Element ID must be a positive integer');
+      }
+      const refId = parseInt(refStr, 10);
+      if (!Number.isSafeInteger(refId) || refId < 1) {
+        throw new Error('Reference Element ID must be a positive integer');
+      }
+      payload.reference_element_id = refId;
+    }
+    const res = await apiJson('/api/studio/elements/align', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    closeAlignModal();
+    await refreshAll();
+    setStatus('Aligned ' + res.affected_count + ' element(s) via ' + res.mode + ' (Ctrl+Z to undo)');
+  } catch (e) {
+    if (errEl) {
+      errEl.textContent = e.message;
+      errEl.style.display = 'block';
+    }
+    setStatus('Align failed: ' + e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function openMatchTypeModal() {
+  const ids = getLiveSelectedIds();
+  if (ids.length === 0) return;
+  const m = document.getElementById('match-type-modal');
+  const sum = document.getElementById('match-type-modal-summary');
+  const errEl = document.getElementById('match-form-err');
+  if (errEl) {
+    errEl.style.display = 'none';
+    errEl.textContent = '';
+  }
+  if (sum) {
+    sum.textContent = 'Copy properties from Source Element ID onto ' + ids.length + ' selected target element(s) (1 Undo step).';
+  }
+  if (m) m.classList.add('open');
+  const srcEl = document.getElementById('match-src-id');
+  if (srcEl) {
+    srcEl.focus();
+    srcEl.select();
+  }
+}
+
+function closeMatchTypeModal() {
+  const m = document.getElementById('match-type-modal');
+  if (m) m.classList.remove('open');
+  const trigger = document.getElementById('btn-match-type-selected');
+  if (trigger && !trigger.disabled) trigger.focus();
+}
+
+async function confirmMatchTypeElements() {
+  const ids = getLiveSelectedIds();
+  const errEl = document.getElementById('match-form-err');
+  const btn = document.getElementById('btn-match-confirm');
+  if (ids.length === 0) {
+    closeMatchTypeModal();
+    return;
+  }
+  if (ids.length > 64) {
+    if (errEl) {
+      errEl.textContent = 'Select at most 64 target elements to match at once.';
+      errEl.style.display = 'block';
+    }
+    return;
+  }
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
+  try {
+    const srcStr = String((document.getElementById('match-src-id') || {}).value || '').trim();
+    if (!/^\d+$/.test(srcStr)) {
+      throw new Error('Enter a valid positive Source Element ID');
+    }
+    const srcId = parseInt(srcStr, 10);
+    if (!Number.isSafeInteger(srcId) || srcId < 1) {
+      throw new Error('Enter a valid positive Source Element ID');
+    }
+    const payload = {
+      source_element_id: srcId,
+      target_element_ids: ids,
+      include_material: Boolean((document.getElementById('match-inc-material') || {}).checked),
+      include_level: Boolean((document.getElementById('match-inc-level') || {}).checked),
+      include_dimensions: Boolean((document.getElementById('match-inc-dims') || {}).checked),
+    };
+    const res = await apiJson('/api/studio/elements/match-type', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    closeMatchTypeModal();
+    await refreshAll();
+    setStatus('Matched properties from #' + res.source_element_id + ' onto ' + res.affected_count + ' element(s) (Ctrl+Z to undo)');
+  } catch (e) {
+    if (errEl) {
+      errEl.textContent = e.message;
+      errEl.style.display = 'block';
+    }
+    setStatus('Match Type failed: ' + e.message);
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -4176,6 +4392,28 @@ function bindEvents() {
   if (tfCancelBtn) tfCancelBtn.addEventListener('click', closeTransformModal);
   const tfConfirmBtn = document.getElementById('btn-tf-confirm');
   if (tfConfirmBtn) tfConfirmBtn.addEventListener('click', confirmTransformElements);
+  const pinSelBtn = document.getElementById('btn-pin-selected');
+  if (pinSelBtn) pinSelBtn.addEventListener('click', () => setSelectedPinned(true));
+  const unpinSelBtn = document.getElementById('btn-unpin-selected');
+  if (unpinSelBtn) unpinSelBtn.addEventListener('click', () => setSelectedPinned(false));
+  const alignSelBtn = document.getElementById('btn-align-selected');
+  if (alignSelBtn) alignSelBtn.addEventListener('click', openAlignModal);
+  const alignModalEl = document.getElementById('align-modal');
+  if (alignModalEl) alignModalEl.addEventListener('click', e => { if (e.target === alignModalEl) closeAlignModal(); });
+  const alignCancelBtn = document.getElementById('btn-align-cancel');
+  if (alignCancelBtn) alignCancelBtn.addEventListener('click', closeAlignModal);
+  const alignConfirmBtn = document.getElementById('btn-align-confirm');
+  if (alignConfirmBtn) alignConfirmBtn.addEventListener('click', confirmAlignElements);
+  const alignModeSel = document.getElementById('align-mode');
+  if (alignModeSel) alignModeSel.addEventListener('change', syncAlignRefInputState);
+  const matchSelBtn = document.getElementById('btn-match-type-selected');
+  if (matchSelBtn) matchSelBtn.addEventListener('click', openMatchTypeModal);
+  const matchModalEl = document.getElementById('match-type-modal');
+  if (matchModalEl) matchModalEl.addEventListener('click', e => { if (e.target === matchModalEl) closeMatchTypeModal(); });
+  const matchCancelBtn = document.getElementById('btn-match-cancel');
+  if (matchCancelBtn) matchCancelBtn.addEventListener('click', closeMatchTypeModal);
+  const matchConfirmBtn = document.getElementById('btn-match-confirm');
+  if (matchConfirmBtn) matchConfirmBtn.addEventListener('click', confirmMatchTypeElements);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -4463,13 +4701,23 @@ function bindEvents() {
       closeTransformModal();
       return;
     }
+    const alignModal = document.getElementById('align-modal');
+    if (e.key === 'Escape' && alignModal && alignModal.classList.contains('open')) {
+      closeAlignModal();
+      return;
+    }
+    const matchModal = document.getElementById('match-type-modal');
+    if (e.key === 'Escape' && matchModal && matchModal.classList.contains('open')) {
+      closeMatchTypeModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

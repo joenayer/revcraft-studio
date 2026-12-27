@@ -396,7 +396,7 @@ async fn phase58_batch_delete_atomic_undo_redo_and_mcp_177() {
         json_req(addr, Method::POST, "/api/studio/elements/batch-delete", &editor_tok, Some(json!({ "element_ids": target_ids }))).await;
     assert_eq!(st_c, StatusCode::CONFLICT);
 
-    // Verify MCP tools/list reports 177 tools including #175, #176, #177.
+    // Verify MCP tools/list reports 180 tools including #175, #176, #177.
     let (st_mcp, raw_mcp) = json_req(
         addr,
         Method::POST,
@@ -408,7 +408,7 @@ async fn phase58_batch_delete_atomic_undo_redo_and_mcp_177() {
     assert_eq!(st_mcp, StatusCode::OK);
     let mcp_v: serde_json::Value = serde_json::from_slice(&raw_mcp).expect("mcp json");
     let tools = mcp_v["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 177, "expected 177 MCP tools");
+    assert_eq!(tools.len(), 180, "expected 180 MCP tools");
     for name in ["revcraft_mirror_elements", "revcraft_batch_transform_elements", "revcraft_batch_delete_elements"] {
         assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
     }
