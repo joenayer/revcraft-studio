@@ -270,6 +270,15 @@ pub(crate) enum StudioCommand {
         transforms: Vec<revcraft_rvt_writer::ElementTransformRecord>,
         parameters: Vec<revcraft_rvt_writer::ParameterEntry>,
     },
+    ElementsTransformed {
+        changes: Vec<(ElementSpec, ElementSpec)>,
+        yaw_changes: Vec<ElementYawChange>,
+        transform_changes:
+            Vec<(u32, Option<revcraft_rvt_writer::ElementTransformRecord>, Option<revcraft_rvt_writer::ElementTransformRecord>)>,
+    },
+    ElementsDeleted {
+        items: Vec<DeletedElementRecord>,
+    },
     Updated {
         before: ElementSpec,
         after: ElementSpec,
@@ -567,6 +576,16 @@ impl StudioCommand {
             Self::ElementsDuplicated { elements, .. } => {
                 for e in elements {
                     out.insert(workset_for_category(e.category));
+                }
+            }
+            Self::ElementsTransformed { changes, .. } => {
+                for (_, after) in changes {
+                    out.insert(workset_for_category(after.category));
+                }
+            }
+            Self::ElementsDeleted { items } => {
+                for item in items {
+                    out.insert(workset_for_category(item.element.category));
                 }
             }
             Self::Updated { after, .. } => {
@@ -1155,6 +1174,9 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/scene/reset", post(reset_studio_scene))
         .route("/api/studio/elements", post(create_studio_element))
         .route("/api/studio/elements/duplicate", post(duplicate_studio_elements))
+        .route("/api/studio/elements/mirror", post(mirror_studio_elements))
+        .route("/api/studio/elements/transform", post(batch_transform_studio_elements))
+        .route("/api/studio/elements/batch-delete", post(batch_delete_studio_elements))
         .route("/api/studio/elements/{id}", patch(update_studio_element).delete(delete_studio_element))
         .route("/api/studio/elements/{id}/meta", patch(update_studio_element_meta))
         .route("/api/studio/families", get(list_studio_families).post(create_studio_family))
@@ -2135,7 +2157,7 @@ pub(crate) fn duplicate_studio_elements_inner(
                 cloned.host_wall_id = None;
                 cloned.yaw_rad = if has_yaw { Some(new_yaw) } else { None };
                 created_meta.push((new_id, cloned));
-            } else if has_yaw {
+            } else if has_yaw || fresh_mark != base_mark {
                 created_meta.push((
                     new_id,
                     StudioElementMetadata {
@@ -2144,7 +2166,7 @@ pub(crate) fn duplicate_studio_elements_inner(
                         level_name: "Level 1".to_string(),
                         comments: String::new(),
                         unit_cost_override_usd: None,
-                        yaw_rad: Some(new_yaw),
+                        yaw_rad: if has_yaw { Some(new_yaw) } else { None },
                         host_wall_id: None,
                     },
                 ));
@@ -2158,7 +2180,7 @@ pub(crate) fn duplicate_studio_elements_inner(
                 cloned_tf.yaw_rad = new_yaw;
                 created_transforms.push(cloned_tf);
             } else if has_yaw {
-                let part_id = w.partition_assignments.iter().find(|(id, _)| *id == src.id).map_or(21, |(_, pid)| *pid);
+                let part_id = w.partition_assignments.iter().rfind(|(id, _)| *id == src.id).map_or(21, |(_, pid)| *pid);
                 created_transforms.push(revcraft_rvt_writer::ElementTransformRecord {
                     element_id: new_id,
                     category: src.category,
@@ -2224,6 +2246,809 @@ pub(crate) fn duplicate_studio_elements_inner(
         undo_depth,
         redo_depth,
     })
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ElementYawChange {
+    pub element_id: u32,
+    pub category: CategoryId,
+    pub before_yaw: Option<f64>,
+    pub after_yaw: Option<f64>,
+    pub meta_existed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct DeletedElementRecord {
+    pub element: ElementSpec,
+    pub phases: Vec<ElementPhaseSpec>,
+    pub meta: Option<StudioElementMetadata>,
+    pub cascade: Box<DeletedElementCascade>,
+}
+
+fn normalize_yaw_rad(rad: f64) -> f64 {
+    let two_pi = std::f64::consts::TAU;
+    let mut wrapped = rad.rem_euclid(two_pi);
+    if wrapped > std::f64::consts::PI {
+        wrapped -= two_pi;
+    }
+    if wrapped.abs() < 1e-9 { 0.0 } else { wrapped }
+}
+
+fn default_mirror_copy() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MirrorElementsRequest {
+    pub element_ids: Vec<u32>,
+    pub axis: String,
+    #[serde(default)]
+    pub axis_offset_m: Option<f64>,
+    #[serde(default)]
+    pub line_start_m: Option<[f64; 2]>,
+    #[serde(default)]
+    pub line_end_m: Option<[f64; 2]>,
+    #[serde(default = "default_mirror_copy")]
+    pub copy: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MirrorElementsResponse {
+    pub affected_element_ids: Vec<u32>,
+    pub affected_count: usize,
+    pub copy: bool,
+    pub undo_depth: usize,
+    pub redo_depth: usize,
+}
+
+async fn mirror_studio_elements(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    Json(req): Json<MirrorElementsRequest>,
+) -> Result<(StatusCode, Json<MirrorElementsResponse>), (StatusCode, String)> {
+    let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    let resp = mirror_studio_elements_inner(&state, &principal.user, req)?;
+    let status = if resp.copy { StatusCode::CREATED } else { StatusCode::OK };
+    Ok((status, Json(resp)))
+}
+
+pub(crate) fn mirror_studio_elements_inner(
+    state: &StudioState,
+    actor: &str,
+    req: MirrorElementsRequest,
+) -> Result<MirrorElementsResponse, (StatusCode, String)> {
+    if req.element_ids.is_empty() || req.element_ids.len() > MAX_DUPLICATE_SOURCES {
+        return Err((StatusCode::BAD_REQUEST, format!("element_ids count must be in 1..={MAX_DUPLICATE_SOURCES}")));
+    }
+    let mut seen = BTreeSet::new();
+    for &id in &req.element_ids {
+        if !seen.insert(id) {
+            return Err((StatusCode::BAD_REQUEST, format!("duplicate element_id {id}")));
+        }
+    }
+
+    // Resolve mirror line (p0, unit tangent u, line angle theta).
+    let axis_norm = req.axis.trim().to_ascii_lowercase();
+    let (p0, u, theta): ([f64; 2], [f64; 2], f64) = match axis_norm.as_str() {
+        "x" => {
+            let x0 = req.axis_offset_m.unwrap_or(0.0);
+            if !x0.is_finite() || x0.abs() > MAX_COORD_M {
+                return Err((StatusCode::BAD_REQUEST, format!("axis_offset_m must be finite and within +/-{MAX_COORD_M} m")));
+            }
+            ([x0, 0.0], [0.0, 1.0], std::f64::consts::FRAC_PI_2)
+        }
+        "y" => {
+            let y0 = req.axis_offset_m.unwrap_or(0.0);
+            if !y0.is_finite() || y0.abs() > MAX_COORD_M {
+                return Err((StatusCode::BAD_REQUEST, format!("axis_offset_m must be finite and within +/-{MAX_COORD_M} m")));
+            }
+            ([0.0, y0], [1.0, 0.0], 0.0)
+        }
+        "line" => {
+            let s = req.line_start_m.ok_or_else(|| (StatusCode::BAD_REQUEST, "line_start_m is required when axis='line'".to_string()))?;
+            let e = req.line_end_m.ok_or_else(|| (StatusCode::BAD_REQUEST, "line_end_m is required when axis='line'".to_string()))?;
+            for v in s.into_iter().chain(e) {
+                if !v.is_finite() || v.abs() > MAX_COORD_M {
+                    return Err((StatusCode::BAD_REQUEST, format!("mirror line endpoints must be finite and within +/-{MAX_COORD_M} m")));
+                }
+            }
+            let dx = e[0] - s[0];
+            let dy = e[1] - s[1];
+            let len = dx.hypot(dy);
+            if !len.is_finite() || len < 1e-4 {
+                return Err((StatusCode::BAD_REQUEST, "mirror line endpoints must be at least 0.0001 m apart".to_string()));
+            }
+            ([s[0], s[1]], [dx / len, dy / len], dy.atan2(dx))
+        }
+        _ => {
+            return Err((StatusCode::BAD_REQUEST, "axis must be 'x', 'y', or 'line'".to_string()));
+        }
+    };
+
+    // Resolve source worksets under short read lock BEFORE checking workset leases.
+    let checked_ws: BTreeSet<&'static str> = {
+        let w_ro = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+        let mut ws = BTreeSet::new();
+        for &id in &req.element_ids {
+            let el = w_ro
+                .elements
+                .iter()
+                .find(|e| e.id == id && e.placed && is_3d_model_category(e.category))
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("placed 3D element {id} not found")))?;
+            ws.insert(workset_for_category(el.category));
+        }
+        ws
+    };
+    for ws in &checked_ws {
+        ensure_workset_not_locked_by_other(state, actor, ws)?;
+    }
+
+    // Acquire write locks in canonical order: writer -> history -> catalog.
+    let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+    let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+    let mut cat = state.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+
+    let mut sources: Vec<ElementSpec> = Vec::with_capacity(req.element_ids.len());
+    let mut actual_ws = BTreeSet::new();
+    for &id in &req.element_ids {
+        let el = w
+            .elements
+            .iter()
+            .find(|e| e.id == id && e.placed && is_3d_model_category(e.category))
+            .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("placed 3D element {id} not found")))?
+            .clone();
+        actual_ws.insert(workset_for_category(el.category));
+        sources.push(el);
+    }
+    if !actual_ws.is_subset(&checked_ws) {
+        return Err((StatusCode::CONFLICT, "source element worksets changed concurrently; retry mirror".to_string()));
+    }
+
+    if req.copy {
+        let projected = w
+            .elements
+            .len()
+            .checked_add(sources.len())
+            .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("element limit ({MAX_STUDIO_ELEMENTS}) exceeded")))?;
+        if projected > MAX_STUDIO_ELEMENTS {
+            return Err((StatusCode::BAD_REQUEST, format!("mirror copy would exceed element limit ({MAX_STUDIO_ELEMENTS})")));
+        }
+
+        let mut used_marks: std::collections::HashSet<String> = cat.element_meta.values().map(|m| m.mark.clone()).collect();
+        for p in w.parameters.iter().filter(|p| p.name.eq_ignore_ascii_case("Mark")) {
+            if let revcraft_rvt_writer::ParameterValue::Text(s) = &p.value {
+                used_marks.insert(s.clone());
+            }
+        }
+
+        let mut next_id = w.max_used_id();
+        let mut created_elements = Vec::with_capacity(sources.len());
+        let mut created_phases = Vec::with_capacity(sources.len());
+        let mut created_meta = Vec::new();
+        let mut created_transforms = Vec::new();
+        let mut created_params = Vec::new();
+        let mut affected_ids = Vec::with_capacity(sources.len());
+
+        for src in &sources {
+            next_id =
+                next_id.checked_add(1).ok_or_else(|| (StatusCode::INTERNAL_SERVER_ERROR, "element ID space exhausted".to_string()))?;
+            let new_id = next_id;
+
+            let min_m = [ft_to_m(src.bbox.min[0]), ft_to_m(src.bbox.min[1]), ft_to_m(src.bbox.min[2])];
+            let max_m = [ft_to_m(src.bbox.max[0]), ft_to_m(src.bbox.max[1]), ft_to_m(src.bbox.max[2])];
+            let half_x = 0.5 * (max_m[0] - min_m[0]);
+            let half_y = 0.5 * (max_m[1] - min_m[1]);
+            let cx = 0.5 * (min_m[0] + max_m[0]);
+            let cy = 0.5 * (min_m[1] + max_m[1]);
+            let vx = cx - p0[0];
+            let vy = cy - p0[1];
+            let dot = vx * u[0] + vy * u[1];
+            let ncx = p0[0] + 2.0 * dot * u[0] - vx;
+            let ncy = p0[1] + 2.0 * dot * u[1] - vy;
+            let new_min_m = [ncx - half_x, ncy - half_y, min_m[2]];
+            let new_max_m = [ncx + half_x, ncy + half_y, max_m[2]];
+            for v in new_min_m.into_iter().chain(new_max_m) {
+                if !v.is_finite() || v.abs() > MAX_COORD_M {
+                    return Err((StatusCode::BAD_REQUEST, format!("mirrored element {} exceeds +/-{MAX_COORD_M} m bounds", src.id)));
+                }
+            }
+
+            let src_yaw = resolve_element_yaw_rad(&w, &cat, src.id);
+            let new_yaw = normalize_yaw_rad(2.0 * theta - src_yaw);
+            let has_yaw = new_yaw.abs() > 1e-6;
+
+            created_elements.push(ElementSpec {
+                id: new_id,
+                category: src.category,
+                placed: true,
+                bbox: FeetBox {
+                    min: [m_to_ft(new_min_m[0]), m_to_ft(new_min_m[1]), m_to_ft(new_min_m[2])],
+                    max: [m_to_ft(new_max_m[0]), m_to_ft(new_max_m[1]), m_to_ft(new_max_m[2])],
+                },
+                refs: src.refs.clone(),
+            });
+            affected_ids.push(new_id);
+
+            let (created_phase_id, demolished_phase_id) = w
+                .element_phases
+                .iter()
+                .rev()
+                .find(|ep| ep.element_id == src.id)
+                .map_or((DEFAULT_PHASE_ID, None), |ep| (ep.created_phase_id, ep.demolished_phase_id));
+            created_phases.push(ElementPhaseSpec { element_id: new_id, created_phase_id, demolished_phase_id });
+
+            let base_mark = default_mark_for_element(src.category, new_id);
+            let mut fresh_mark = base_mark.clone();
+            let mut suffix = 2u32;
+            while used_marks.contains(&fresh_mark) {
+                fresh_mark = format!("{base_mark}-{suffix}");
+                suffix = suffix.saturating_add(1);
+            }
+            used_marks.insert(fresh_mark.clone());
+
+            if let Some(src_meta) = cat.element_meta.get(&src.id) {
+                let mut cloned = src_meta.clone();
+                cloned.mark = fresh_mark;
+                cloned.host_wall_id = None;
+                cloned.yaw_rad = if has_yaw { Some(new_yaw) } else { None };
+                created_meta.push((new_id, cloned));
+            } else if has_yaw || fresh_mark != base_mark {
+                created_meta.push((
+                    new_id,
+                    StudioElementMetadata {
+                        type_id: None,
+                        mark: fresh_mark,
+                        level_name: "Level 1".to_string(),
+                        comments: String::new(),
+                        unit_cost_override_usd: None,
+                        yaw_rad: if has_yaw { Some(new_yaw) } else { None },
+                        host_wall_id: None,
+                    },
+                ));
+            }
+
+            if let Some(src_tf) = w.element_transforms.iter().find(|r| r.element_id == src.id) {
+                let mut cloned_tf = src_tf.clone();
+                cloned_tf.element_id = new_id;
+                cloned_tf.bbox_min_m = new_min_m;
+                cloned_tf.bbox_max_m = new_max_m;
+                cloned_tf.yaw_rad = new_yaw;
+                cloned_tf.arc_sagitta_m = -src_tf.arc_sagitta_m;
+                created_transforms.push(cloned_tf);
+            } else if has_yaw {
+                let part_id = w.partition_assignments.iter().rfind(|(id, _)| *id == src.id).map_or(21, |(_, pid)| *pid);
+                created_transforms.push(revcraft_rvt_writer::ElementTransformRecord {
+                    element_id: new_id,
+                    category: src.category,
+                    partition_id: part_id,
+                    bbox_min_m: new_min_m,
+                    bbox_max_m: new_max_m,
+                    yaw_rad: new_yaw,
+                    slope_deg: 0.0,
+                    arc_sagitta_m: 0.0,
+                    cantilever_m: 0.0,
+                    material_id: None,
+                    material_name: String::new(),
+                });
+            }
+
+            for p in w.parameters.iter().filter(|p| p.element_id == src.id && !p.name.eq_ignore_ascii_case("Mark")) {
+                let mut cp = p.clone();
+                cp.element_id = new_id;
+                created_params.push(cp);
+            }
+        }
+
+        for el in &created_elements {
+            w.add_element(el.clone());
+        }
+        w.element_phases.extend(created_phases.iter().copied());
+        for tf in &created_transforms {
+            w.add_element_transform(tf.clone());
+        }
+        w.parameters.extend(created_params.iter().cloned());
+        for (id, m) in &created_meta {
+            cat.element_meta.insert(*id, m.clone());
+        }
+
+        hist.push_undo(StudioCommand::ElementsDuplicated {
+            elements: created_elements,
+            phases: created_phases,
+            meta: created_meta,
+            transforms: created_transforms,
+            parameters: created_params,
+        });
+        let (undo_depth, redo_depth) = (hist.undo_stack.len(), hist.redo_stack.len());
+        drop(cat);
+        drop(hist);
+        drop(w);
+
+        state.emit_studio_event(
+            "elements_mirrored",
+            actor,
+            affected_ids.first().copied(),
+            Some(format!("mirrored (copy) {} element(s)", affected_ids.len())),
+        );
+        return Ok(MirrorElementsResponse {
+            affected_count: affected_ids.len(),
+            affected_element_ids: affected_ids,
+            copy: true,
+            undo_depth,
+            redo_depth,
+        });
+    }
+
+    // In-place mirror (copy == false).
+    let mut changes = Vec::with_capacity(sources.len());
+    let mut yaw_changes = Vec::with_capacity(sources.len());
+    let mut transform_changes = Vec::with_capacity(sources.len());
+    let mut affected_ids = Vec::with_capacity(sources.len());
+
+    for src in &sources {
+        let min_m = [ft_to_m(src.bbox.min[0]), ft_to_m(src.bbox.min[1]), ft_to_m(src.bbox.min[2])];
+        let max_m = [ft_to_m(src.bbox.max[0]), ft_to_m(src.bbox.max[1]), ft_to_m(src.bbox.max[2])];
+        let half_x = 0.5 * (max_m[0] - min_m[0]);
+        let half_y = 0.5 * (max_m[1] - min_m[1]);
+        let cx = 0.5 * (min_m[0] + max_m[0]);
+        let cy = 0.5 * (min_m[1] + max_m[1]);
+        let vx = cx - p0[0];
+        let vy = cy - p0[1];
+        let dot = vx * u[0] + vy * u[1];
+        let ncx = p0[0] + 2.0 * dot * u[0] - vx;
+        let ncy = p0[1] + 2.0 * dot * u[1] - vy;
+        let new_min_m = [ncx - half_x, ncy - half_y, min_m[2]];
+        let new_max_m = [ncx + half_x, ncy + half_y, max_m[2]];
+        for v in new_min_m.into_iter().chain(new_max_m) {
+            if !v.is_finite() || v.abs() > MAX_COORD_M {
+                return Err((StatusCode::BAD_REQUEST, format!("mirrored element {} exceeds +/-{MAX_COORD_M} m bounds", src.id)));
+            }
+        }
+
+        let src_yaw = resolve_element_yaw_rad(&w, &cat, src.id);
+        let new_yaw = normalize_yaw_rad(2.0 * theta - src_yaw);
+        let has_yaw = new_yaw.abs() > 1e-6;
+        let before_yaw = cat.element_meta.get(&src.id).and_then(|m| m.yaw_rad);
+        let after_yaw = if has_yaw { Some(new_yaw) } else { None };
+
+        let mut after_spec = src.clone();
+        after_spec.bbox = FeetBox {
+            min: [m_to_ft(new_min_m[0]), m_to_ft(new_min_m[1]), m_to_ft(new_min_m[2])],
+            max: [m_to_ft(new_max_m[0]), m_to_ft(new_max_m[1]), m_to_ft(new_max_m[2])],
+        };
+
+        let before_tf = w.element_transforms.iter().find(|r| r.element_id == src.id).cloned();
+        let after_tf = if let Some(mut tf) = before_tf.clone() {
+            tf.bbox_min_m = new_min_m;
+            tf.bbox_max_m = new_max_m;
+            tf.yaw_rad = new_yaw;
+            tf.arc_sagitta_m = -tf.arc_sagitta_m;
+            Some(tf)
+        } else if has_yaw {
+            let part_id = w.partition_assignments.iter().rfind(|(id, _)| *id == src.id).map_or(21, |(_, pid)| *pid);
+            Some(revcraft_rvt_writer::ElementTransformRecord {
+                element_id: src.id,
+                category: src.category,
+                partition_id: part_id,
+                bbox_min_m: new_min_m,
+                bbox_max_m: new_max_m,
+                yaw_rad: new_yaw,
+                slope_deg: 0.0,
+                arc_sagitta_m: 0.0,
+                cantilever_m: 0.0,
+                material_id: None,
+                material_name: String::new(),
+            })
+        } else {
+            None
+        };
+
+        changes.push((src.clone(), after_spec));
+        let meta_existed = cat.element_meta.contains_key(&src.id);
+        yaw_changes.push(ElementYawChange { element_id: src.id, category: src.category, before_yaw, after_yaw, meta_existed });
+        transform_changes.push((src.id, before_tf, after_tf));
+        affected_ids.push(src.id);
+    }
+
+    for (_, after) in &changes {
+        if let Some(el) = w.elements.iter_mut().find(|e| e.id == after.id) {
+            *el = after.clone();
+        }
+    }
+    for yc in &yaw_changes {
+        if yc.before_yaw != yc.after_yaw {
+            if let Some(entry) = cat.element_meta.get_mut(&yc.element_id) {
+                entry.yaw_rad = yc.after_yaw;
+            } else if let Some(y) = yc.after_yaw {
+                cat.element_meta.insert(
+                    yc.element_id,
+                    StudioElementMetadata {
+                        type_id: None,
+                        mark: default_mark_for_element(yc.category, yc.element_id),
+                        level_name: "Level 1".to_string(),
+                        comments: String::new(),
+                        unit_cost_override_usd: None,
+                        yaw_rad: Some(y),
+                        host_wall_id: None,
+                    },
+                );
+            }
+        }
+    }
+    for (el_id, _, after_tf) in &transform_changes {
+        w.element_transforms.retain(|r| r.element_id != *el_id);
+        if let Some(trf) = after_tf {
+            w.element_transforms.push(trf.clone());
+        }
+    }
+
+    hist.push_undo(StudioCommand::ElementsTransformed { changes, yaw_changes, transform_changes });
+    let (undo_depth, redo_depth) = (hist.undo_stack.len(), hist.redo_stack.len());
+    drop(cat);
+    drop(hist);
+    drop(w);
+
+    state.emit_studio_event(
+        "elements_mirrored",
+        actor,
+        affected_ids.first().copied(),
+        Some(format!("mirrored (in-place) {} element(s)", affected_ids.len())),
+    );
+    Ok(MirrorElementsResponse {
+        affected_count: affected_ids.len(),
+        affected_element_ids: affected_ids,
+        copy: false,
+        undo_depth,
+        redo_depth,
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BatchTransformElementsRequest {
+    pub element_ids: Vec<u32>,
+    #[serde(default)]
+    pub offset_m: [f64; 3],
+    #[serde(default)]
+    pub rotate_deg: f64,
+    #[serde(default)]
+    pub pivot_m: Option<[f64; 2]>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchTransformElementsResponse {
+    pub transformed_element_ids: Vec<u32>,
+    pub transformed_count: usize,
+    pub pivot_m: [f64; 2],
+    pub undo_depth: usize,
+    pub redo_depth: usize,
+}
+
+async fn batch_transform_studio_elements(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    Json(req): Json<BatchTransformElementsRequest>,
+) -> Result<Json<BatchTransformElementsResponse>, (StatusCode, String)> {
+    let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    let resp = batch_transform_studio_elements_inner(&state, &principal.user, req)?;
+    Ok(Json(resp))
+}
+
+pub(crate) fn batch_transform_studio_elements_inner(
+    state: &StudioState,
+    actor: &str,
+    req: BatchTransformElementsRequest,
+) -> Result<BatchTransformElementsResponse, (StatusCode, String)> {
+    if req.element_ids.is_empty() || req.element_ids.len() > MAX_DUPLICATE_SOURCES {
+        return Err((StatusCode::BAD_REQUEST, format!("element_ids count must be in 1..={MAX_DUPLICATE_SOURCES}")));
+    }
+    let mut seen = BTreeSet::new();
+    for &id in &req.element_ids {
+        if !seen.insert(id) {
+            return Err((StatusCode::BAD_REQUEST, format!("duplicate element_id {id}")));
+        }
+    }
+    for (axis, v) in ["x", "y", "z"].into_iter().zip(req.offset_m) {
+        if !v.is_finite() || v.abs() > MAX_COORD_M {
+            return Err((StatusCode::BAD_REQUEST, format!("offset_m.{axis} must be finite and within +/-{MAX_COORD_M} m")));
+        }
+    }
+    if !req.rotate_deg.is_finite() || req.rotate_deg.abs() > 360.0 {
+        return Err((StatusCode::BAD_REQUEST, "rotate_deg must be finite and within [-360, 360]".to_string()));
+    }
+    if req.offset_m.iter().all(|v| v.abs() <= 1e-9) && req.rotate_deg.abs() <= 1e-9 {
+        return Err((StatusCode::BAD_REQUEST, "transform requires a non-zero offset_m or rotate_deg".to_string()));
+    }
+    if let Some([px, py]) = req.pivot_m
+        && (!px.is_finite() || !py.is_finite() || px.abs() > MAX_COORD_M || py.abs() > MAX_COORD_M)
+    {
+        return Err((StatusCode::BAD_REQUEST, format!("pivot_m must be finite and within +/-{MAX_COORD_M} m")));
+    }
+
+    let checked_ws: BTreeSet<&'static str> = {
+        let w_ro = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+        let mut ws = BTreeSet::new();
+        for &id in &req.element_ids {
+            let el = w_ro
+                .elements
+                .iter()
+                .find(|e| e.id == id && e.placed && is_3d_model_category(e.category))
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("placed 3D element {id} not found")))?;
+            ws.insert(workset_for_category(el.category));
+        }
+        ws
+    };
+    for ws in &checked_ws {
+        ensure_workset_not_locked_by_other(state, actor, ws)?;
+    }
+
+    // Acquire write locks in canonical order: writer -> history -> catalog.
+    let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+    let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+    let mut cat = state.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+
+    let mut sources: Vec<ElementSpec> = Vec::with_capacity(req.element_ids.len());
+    let mut actual_ws = BTreeSet::new();
+    let mut sum_cx = 0.0_f64;
+    let mut sum_cy = 0.0_f64;
+    for &id in &req.element_ids {
+        let el = w
+            .elements
+            .iter()
+            .find(|e| e.id == id && e.placed && is_3d_model_category(e.category))
+            .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("placed 3D element {id} not found")))?
+            .clone();
+        actual_ws.insert(workset_for_category(el.category));
+        sum_cx += 0.5 * (ft_to_m(el.bbox.min[0]) + ft_to_m(el.bbox.max[0]));
+        sum_cy += 0.5 * (ft_to_m(el.bbox.min[1]) + ft_to_m(el.bbox.max[1]));
+        sources.push(el);
+    }
+    if !actual_ws.is_subset(&checked_ws) {
+        return Err((StatusCode::CONFLICT, "source element worksets changed concurrently; retry transform".to_string()));
+    }
+
+    let n = sources.len() as f64;
+    let pivot = req.pivot_m.unwrap_or([sum_cx / n, sum_cy / n]);
+    let rot_rad = req.rotate_deg.to_radians();
+    let (sin_r, cos_r) = rot_rad.sin_cos();
+
+    let mut changes = Vec::with_capacity(sources.len());
+    let mut yaw_changes = Vec::with_capacity(sources.len());
+    let mut transform_changes = Vec::with_capacity(sources.len());
+    let mut transformed_ids = Vec::with_capacity(sources.len());
+
+    for src in &sources {
+        let min_m = [ft_to_m(src.bbox.min[0]), ft_to_m(src.bbox.min[1]), ft_to_m(src.bbox.min[2])];
+        let max_m = [ft_to_m(src.bbox.max[0]), ft_to_m(src.bbox.max[1]), ft_to_m(src.bbox.max[2])];
+        let half_x = 0.5 * (max_m[0] - min_m[0]);
+        let half_y = 0.5 * (max_m[1] - min_m[1]);
+        let cx = 0.5 * (min_m[0] + max_m[0]);
+        let cy = 0.5 * (min_m[1] + max_m[1]);
+        let rx = cx - pivot[0];
+        let ry = cy - pivot[1];
+        let ncx = pivot[0] + rx * cos_r - ry * sin_r + req.offset_m[0];
+        let ncy = pivot[1] + rx * sin_r + ry * cos_r + req.offset_m[1];
+        let new_min_m = [ncx - half_x, ncy - half_y, min_m[2] + req.offset_m[2]];
+        let new_max_m = [ncx + half_x, ncy + half_y, max_m[2] + req.offset_m[2]];
+        for v in new_min_m.into_iter().chain(new_max_m) {
+            if !v.is_finite() || v.abs() > MAX_COORD_M {
+                return Err((StatusCode::BAD_REQUEST, format!("transformed element {} exceeds +/-{MAX_COORD_M} m bounds", src.id)));
+            }
+        }
+
+        let src_yaw = resolve_element_yaw_rad(&w, &cat, src.id);
+        let new_yaw = normalize_yaw_rad(src_yaw + rot_rad);
+        let has_yaw = new_yaw.abs() > 1e-6;
+        let before_yaw = cat.element_meta.get(&src.id).and_then(|m| m.yaw_rad);
+        let after_yaw = if has_yaw { Some(new_yaw) } else { None };
+
+        let mut after_spec = src.clone();
+        after_spec.bbox = FeetBox {
+            min: [m_to_ft(new_min_m[0]), m_to_ft(new_min_m[1]), m_to_ft(new_min_m[2])],
+            max: [m_to_ft(new_max_m[0]), m_to_ft(new_max_m[1]), m_to_ft(new_max_m[2])],
+        };
+
+        let before_tf = w.element_transforms.iter().find(|r| r.element_id == src.id).cloned();
+        let after_tf = if let Some(mut tf) = before_tf.clone() {
+            tf.bbox_min_m = new_min_m;
+            tf.bbox_max_m = new_max_m;
+            tf.yaw_rad = new_yaw;
+            Some(tf)
+        } else if has_yaw {
+            let part_id = w.partition_assignments.iter().rfind(|(id, _)| *id == src.id).map_or(21, |(_, pid)| *pid);
+            Some(revcraft_rvt_writer::ElementTransformRecord {
+                element_id: src.id,
+                category: src.category,
+                partition_id: part_id,
+                bbox_min_m: new_min_m,
+                bbox_max_m: new_max_m,
+                yaw_rad: new_yaw,
+                slope_deg: 0.0,
+                arc_sagitta_m: 0.0,
+                cantilever_m: 0.0,
+                material_id: None,
+                material_name: String::new(),
+            })
+        } else {
+            None
+        };
+
+        changes.push((src.clone(), after_spec));
+        let meta_existed = cat.element_meta.contains_key(&src.id);
+        yaw_changes.push(ElementYawChange { element_id: src.id, category: src.category, before_yaw, after_yaw, meta_existed });
+        transform_changes.push((src.id, before_tf, after_tf));
+        transformed_ids.push(src.id);
+    }
+
+    for (_, after) in &changes {
+        if let Some(el) = w.elements.iter_mut().find(|e| e.id == after.id) {
+            *el = after.clone();
+        }
+    }
+    for yc in &yaw_changes {
+        if yc.before_yaw != yc.after_yaw {
+            if let Some(entry) = cat.element_meta.get_mut(&yc.element_id) {
+                entry.yaw_rad = yc.after_yaw;
+            } else if let Some(y) = yc.after_yaw {
+                cat.element_meta.insert(
+                    yc.element_id,
+                    StudioElementMetadata {
+                        type_id: None,
+                        mark: default_mark_for_element(yc.category, yc.element_id),
+                        level_name: "Level 1".to_string(),
+                        comments: String::new(),
+                        unit_cost_override_usd: None,
+                        yaw_rad: Some(y),
+                        host_wall_id: None,
+                    },
+                );
+            }
+        }
+    }
+    for (el_id, _, after_tf) in &transform_changes {
+        w.element_transforms.retain(|r| r.element_id != *el_id);
+        if let Some(trf) = after_tf {
+            w.element_transforms.push(trf.clone());
+        }
+    }
+
+    hist.push_undo(StudioCommand::ElementsTransformed { changes, yaw_changes, transform_changes });
+    let (undo_depth, redo_depth) = (hist.undo_stack.len(), hist.redo_stack.len());
+    drop(cat);
+    drop(hist);
+    drop(w);
+
+    state.emit_studio_event(
+        "elements_transformed",
+        actor,
+        transformed_ids.first().copied(),
+        Some(format!("transformed {} element(s)", transformed_ids.len())),
+    );
+    Ok(BatchTransformElementsResponse {
+        transformed_count: transformed_ids.len(),
+        transformed_element_ids: transformed_ids,
+        pivot_m: pivot,
+        undo_depth,
+        redo_depth,
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BatchDeleteElementsRequest {
+    pub element_ids: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchDeleteElementsResponse {
+    pub deleted_element_ids: Vec<u32>,
+    pub deleted_count: usize,
+    pub undo_depth: usize,
+    pub redo_depth: usize,
+}
+
+async fn batch_delete_studio_elements(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    Json(req): Json<BatchDeleteElementsRequest>,
+) -> Result<Json<BatchDeleteElementsResponse>, (StatusCode, String)> {
+    let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    let resp = batch_delete_studio_elements_inner(&state, &principal.user, req)?;
+    Ok(Json(resp))
+}
+
+pub(crate) fn batch_delete_studio_elements_inner(
+    state: &StudioState,
+    actor: &str,
+    req: BatchDeleteElementsRequest,
+) -> Result<BatchDeleteElementsResponse, (StatusCode, String)> {
+    if req.element_ids.is_empty() || req.element_ids.len() > MAX_DUPLICATE_SOURCES {
+        return Err((StatusCode::BAD_REQUEST, format!("element_ids count must be in 1..={MAX_DUPLICATE_SOURCES}")));
+    }
+    let mut seen = BTreeSet::new();
+    for &id in &req.element_ids {
+        if !seen.insert(id) {
+            return Err((StatusCode::BAD_REQUEST, format!("duplicate element_id {id}")));
+        }
+    }
+
+    let checked_ws: BTreeSet<&'static str> = {
+        let w_ro = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+        let mut ws = BTreeSet::new();
+        for &id in &req.element_ids {
+            let el = w_ro
+                .elements
+                .iter()
+                .find(|e| e.id == id && e.placed && is_3d_model_category(e.category))
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("placed 3D element {id} not found")))?;
+            ws.insert(workset_for_category(el.category));
+        }
+        ws
+    };
+    for ws in &checked_ws {
+        ensure_workset_not_locked_by_other(state, actor, ws)?;
+    }
+
+    // Acquire write locks in canonical order: writer -> history -> catalog.
+    let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+    let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+    let mut cat = state.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+
+    // Pre-validate every target element (existence, workset TOCTOU, and hosted rebar) BEFORE deleting anything.
+    let mut actual_ws = BTreeSet::new();
+    for &id in &req.element_ids {
+        let el = w
+            .elements
+            .iter()
+            .find(|e| e.id == id && e.placed && is_3d_model_category(e.category))
+            .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("placed 3D element {id} not found")))?;
+        actual_ws.insert(workset_for_category(el.category));
+        let hosted_rebar_count = w.rebars.iter().filter(|r| r.host_element_id == id).count();
+        if hosted_rebar_count > 0 {
+            return Err((
+                StatusCode::CONFLICT,
+                format!("cannot delete element {id}: remove its {hosted_rebar_count} hosted rebar set(s) first"),
+            ));
+        }
+    }
+    if !actual_ws.is_subset(&checked_ws) {
+        return Err((StatusCode::CONFLICT, "target element worksets changed concurrently; retry batch delete".to_string()));
+    }
+
+    let mut deleted_items = Vec::with_capacity(req.element_ids.len());
+    let mut deleted_ids = Vec::with_capacity(req.element_ids.len());
+    for &id in &req.element_ids {
+        if let Some(idx) = w.elements.iter().position(|e| e.id == id) {
+            let removed = w.elements.remove(idx);
+            let mut phases = Vec::new();
+            w.element_phases.retain(|ep| {
+                if ep.element_id == id {
+                    phases.push(*ep);
+                    false
+                } else {
+                    true
+                }
+            });
+            let meta = cat.element_meta.remove(&id);
+            let cascade = cascade_prune_element_refs(&mut w, id);
+            deleted_items.push(DeletedElementRecord { element: removed, phases, meta, cascade: Box::new(cascade) });
+            deleted_ids.push(id);
+        }
+    }
+
+    hist.push_undo(StudioCommand::ElementsDeleted { items: deleted_items });
+    let (undo_depth, redo_depth) = (hist.undo_stack.len(), hist.redo_stack.len());
+    drop(cat);
+    drop(hist);
+    drop(w);
+
+    state.emit_studio_event(
+        "elements_deleted",
+        actor,
+        deleted_ids.first().copied(),
+        Some(format!("deleted {} element(s)", deleted_ids.len())),
+    );
+    Ok(BatchDeleteElementsResponse { deleted_count: deleted_ids.len(), deleted_element_ids: deleted_ids, undo_depth, redo_depth })
 }
 
 async fn update_studio_element(
@@ -2966,6 +3791,59 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             }
             elements.first().map_or(0, |e| e.id)
         }
+        StudioCommand::ElementsTransformed { changes, yaw_changes, transform_changes } => {
+            for (before, _) in changes {
+                if let Some(existing) = w.elements.iter_mut().find(|e| e.id == before.id) {
+                    *existing = before.clone();
+                } else {
+                    w.elements.push(before.clone());
+                }
+            }
+            for yc in yaw_changes {
+                if yc.before_yaw != yc.after_yaw {
+                    if !yc.meta_existed && yc.before_yaw.is_none() {
+                        cat.element_meta.remove(&yc.element_id);
+                    } else if let Some(entry) = cat.element_meta.get_mut(&yc.element_id) {
+                        entry.yaw_rad = yc.before_yaw;
+                    } else if let Some(y) = yc.before_yaw {
+                        cat.element_meta.insert(
+                            yc.element_id,
+                            StudioElementMetadata {
+                                type_id: None,
+                                mark: default_mark_for_element(yc.category, yc.element_id),
+                                level_name: "Level 1".to_string(),
+                                comments: String::new(),
+                                unit_cost_override_usd: None,
+                                yaw_rad: Some(y),
+                                host_wall_id: None,
+                            },
+                        );
+                    }
+                }
+            }
+            for (el_id, before_tf, _) in transform_changes {
+                w.element_transforms.retain(|r| r.element_id != *el_id);
+                if let Some(trf) = before_tf {
+                    w.element_transforms.push(trf.clone());
+                }
+            }
+            changes.first().map_or(0, |(b, _)| b.id)
+        }
+        StudioCommand::ElementsDeleted { items } => {
+            for item in items.iter().rev() {
+                w.elements.retain(|e| e.id != item.element.id);
+                w.elements.push(item.element.clone());
+                if !item.phases.is_empty() {
+                    w.element_phases.retain(|x| x.element_id != item.element.id);
+                    w.element_phases.extend(item.phases.iter().copied());
+                }
+                if let Some(m) = &item.meta {
+                    cat.element_meta.insert(item.element.id, m.clone());
+                }
+                restore_deleted_cascade(w, item.element.id, &item.cascade);
+            }
+            items.first().map_or(0, |it| it.element.id)
+        }
         StudioCommand::Updated { before, before_yaw, after_yaw, before_transform, .. } => {
             if let Some(existing) = w.elements.iter_mut().find(|e| e.id == before.id) {
                 *existing = before.clone();
@@ -3511,6 +4389,51 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
                 cat.element_meta.insert(*id, m.clone());
             }
             elements.first().map_or(0, |e| e.id)
+        }
+        StudioCommand::ElementsTransformed { changes, yaw_changes, transform_changes } => {
+            for (_, after) in changes {
+                if let Some(existing) = w.elements.iter_mut().find(|e| e.id == after.id) {
+                    *existing = after.clone();
+                } else {
+                    w.elements.push(after.clone());
+                }
+            }
+            for yc in yaw_changes {
+                if yc.before_yaw != yc.after_yaw {
+                    if let Some(entry) = cat.element_meta.get_mut(&yc.element_id) {
+                        entry.yaw_rad = yc.after_yaw;
+                    } else if let Some(y) = yc.after_yaw {
+                        cat.element_meta.insert(
+                            yc.element_id,
+                            StudioElementMetadata {
+                                type_id: None,
+                                mark: default_mark_for_element(yc.category, yc.element_id),
+                                level_name: "Level 1".to_string(),
+                                comments: String::new(),
+                                unit_cost_override_usd: None,
+                                yaw_rad: Some(y),
+                                host_wall_id: None,
+                            },
+                        );
+                    }
+                }
+            }
+            for (el_id, _, after_tf) in transform_changes {
+                w.element_transforms.retain(|r| r.element_id != *el_id);
+                if let Some(trf) = after_tf {
+                    w.element_transforms.push(trf.clone());
+                }
+            }
+            changes.first().map_or(0, |(_, a)| a.id)
+        }
+        StudioCommand::ElementsDeleted { items } => {
+            for item in items {
+                w.elements.retain(|e| e.id != item.element.id);
+                w.element_phases.retain(|ep| ep.element_id != item.element.id);
+                cat.element_meta.remove(&item.element.id);
+                let _ = cascade_prune_element_refs(w, item.element.id);
+            }
+            items.first().map_or(0, |it| it.element.id)
         }
         StudioCommand::Updated { after, before_yaw, after_yaw, after_transform, .. } => {
             if let Some(existing) = w.elements.iter_mut().find(|e| e.id == after.id) {
@@ -8400,7 +9323,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 174);
+        assert_eq!(tools.len(), 177);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -14612,7 +15535,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 174);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 177);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -15882,7 +16805,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 174, "expected 160 MCP tools after Phase 50");
+        assert_eq!(tools_arr.len(), 177, "expected 160 MCP tools after Phase 50");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -16223,7 +17146,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 174);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 177);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -16663,7 +17586,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 174);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 177);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -17950,7 +18873,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 174, "expected 160 MCP tools after Phase 50");
+        assert_eq!(tools_arr.len(), 177, "expected 160 MCP tools after Phase 50");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -18154,7 +19077,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 174, "expected 160 MCP tools");
+        assert_eq!(tools.len(), 177, "expected 160 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -18370,7 +19293,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 174, "expected 160 MCP tools");
+        assert_eq!(tools.len(), 177, "expected 160 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -18665,7 +19588,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 174);
+        assert_eq!(tools.len(), 177);
         for name in [
             "revcraft_design_rc_member",
             "revcraft_calculate_rebar_shape",
@@ -18963,7 +19886,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 174);
+        assert_eq!(tools.len(), 177);
         for name in [
             "revcraft_downsample_point_cloud",
             "revcraft_simulate_monthly_energy",
@@ -19244,7 +20167,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 174);
+        assert_eq!(tools.len(), 177);
         for name in [
             "revcraft_generate_ifc_guid",
             "revcraft_compute_grid_stations",
@@ -19564,7 +20487,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 174);
+        assert_eq!(tools.len(), 177);
         for name in [
             "revcraft_calculate_daylight_factor",
             "revcraft_solve_pdm_evm",
@@ -19843,7 +20766,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 174);
+        assert_eq!(tools.len(), 177);
         for name in [
             "revcraft_compute_w_shape_section",
             "revcraft_size_ashrae_duct_tree",
@@ -20137,7 +21060,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 174);
+        assert_eq!(tools.len(), 177);
         for name in [
             "revcraft_generate_ifc_swept_solid",
             "revcraft_build_ifc_spatial_tree",
@@ -20577,7 +21500,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 174);
+        assert_eq!(tools.len(), 177);
         for name in [
             "revcraft_generate_ifc_file_skeleton",
             "revcraft_generate_ifc_building_element",
@@ -21233,7 +22156,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 174);
+        assert_eq!(tools.len(), 177);
         for expected in [
             "revcraft_validate_ifc_file",
             "revcraft_inspect_ifc_schema",
@@ -21763,7 +22686,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 174);
+        assert_eq!(tools.len(), 177);
         for name in [
             "revcraft_run_revit_model_audit",
             "revcraft_preview_parameter_bulk_edit",
@@ -22205,7 +23128,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 174);
+        assert_eq!(tools.len(), 177);
         for name in [
             "revcraft_run_revit_quantity_takeoff",
             "revcraft_evaluate_room_rt60_sti",
@@ -22625,7 +23548,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 174);
+        assert_eq!(tools.len(), 177);
         for name in [
             "revcraft_plan_wasmi_plugin_fuel_budget",
             "revcraft_audit_crdt_hlc_sync",
@@ -23155,7 +24078,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&list_body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 174, "expected 160 MCP tools after Phase 49");
+        assert_eq!(tools.len(), 177, "expected 160 MCP tools after Phase 49");
         for name in [
             "revcraft_audit_structural_code_design_saf",
             "revcraft_audit_fea_solver_benchmark",
@@ -23694,7 +24617,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 174, "expected 160 MCP tools after Phase 50");
+        assert_eq!(tools.len(), 177, "expected 160 MCP tools after Phase 50");
         for name in [
             "revcraft_audit_mep_gga_duct",
             "revcraft_audit_parametric_constraints",
@@ -24081,7 +25004,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 174, "expected 168 MCP tools after Phase 51");
+        assert_eq!(tools.len(), 177, "expected 168 MCP tools after Phase 51");
         for name in [
             "revcraft_audit_rvt_cfb_binary",
             "revcraft_audit_rvt_native_geometry",
@@ -24634,7 +25557,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 174, "expected 168 MCP tools after Phase 52");
+        assert_eq!(tools.len(), 177, "expected 168 MCP tools after Phase 52");
         for name in [
             "revcraft_audit_structural_foundation_geotech",
             "revcraft_audit_fire_life_safety_egress",
@@ -24940,7 +25863,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 174, "expected 172 MCP tools after Phase 53");
+        assert_eq!(tools.len(), 177, "expected 172 MCP tools after Phase 53");
         for name in [
             "revcraft_audit_seismic_wind_lateral",
             "revcraft_audit_embodied_carbon_lca",
@@ -25438,7 +26361,7 @@ ENDSEC;\n";
 
         // Verify MCP tool revcraft_reset_scene is registered and executes cleanly via JSON-RPC
         let tools = list_mcp_tools();
-        assert_eq!(tools.len(), 174, "expected 173 MCP tools including revcraft_reset_scene");
+        assert_eq!(tools.len(), 177, "expected 173 MCP tools including revcraft_reset_scene");
         assert!(tools.iter().any(|t| t.name == "revcraft_reset_scene"), "missing revcraft_reset_scene MCP tool");
         let (st_mcp, _, b_mcp) = http_call(
             s.addr,

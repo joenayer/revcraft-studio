@@ -198,9 +198,10 @@ function updateDeleteButton() {
   const liveIds = getLiveSelectedIds();
   const dBtn = document.getElementById('btn-delete-selected');
   if (dBtn) {
-    const hasSel = state.selectedId != null && liveIds.includes(state.selectedId);
-    dBtn.disabled = !hasSel;
-    dBtn.textContent = hasSel ? ('Delete #' + state.selectedId) : 'Delete';
+    dBtn.disabled = liveIds.length === 0;
+    dBtn.textContent = liveIds.length > 1
+      ? ('Delete (' + liveIds.length + ')')
+      : (liveIds.length === 1 ? ('Delete #' + liveIds[0]) : 'Delete');
   }
   const dupBtn = document.getElementById('btn-duplicate-selected');
   if (dupBtn) {
@@ -208,6 +209,16 @@ function updateDeleteButton() {
     dupBtn.textContent = liveIds.length > 1
       ? ('Duplicate (' + liveIds.length + ')')
       : (liveIds.length === 1 ? ('Duplicate #' + liveIds[0]) : 'Duplicate / Array');
+  }
+  const mirBtn = document.getElementById('btn-mirror-selected');
+  if (mirBtn) {
+    mirBtn.disabled = liveIds.length === 0;
+    mirBtn.textContent = liveIds.length > 1 ? ('Mirror (' + liveIds.length + ')') : 'Mirror';
+  }
+  const tfBtn = document.getElementById('btn-transform-selected');
+  if (tfBtn) {
+    tfBtn.disabled = liveIds.length === 0;
+    tfBtn.textContent = liveIds.length > 1 ? ('Move / Rotate (' + liveIds.length + ')') : 'Move / Rotate';
   }
   const badge = document.getElementById('sel-count-badge');
   if (badge) {
@@ -768,6 +779,215 @@ async function confirmDuplicateElements() {
       errEl.style.display = 'block';
     }
     setStatus('Duplicate failed: ' + e.message);
+  }
+}
+
+function syncMirrorAxisFields() {
+  const axisEl = document.getElementById('mirror-axis');
+  const isLine = axisEl && axisEl.value === 'line';
+  const offWrap = document.getElementById('mirror-offset-wrap');
+  if (offWrap) offWrap.style.display = isLine ? 'none' : '';
+  for (const id of ['mirror-lsx-wrap', 'mirror-lsy-wrap', 'mirror-lex-wrap', 'mirror-ley-wrap']) {
+    const el = document.getElementById(id);
+    if (el) el.style.display = isLine ? '' : 'none';
+  }
+}
+
+function openMirrorModal() {
+  const ids = getLiveSelectedIds();
+  if (ids.length === 0) return;
+  const m = document.getElementById('mirror-modal');
+  const sum = document.getElementById('mirror-modal-summary');
+  const errEl = document.getElementById('mirror-form-err');
+  if (errEl) {
+    errEl.style.display = 'none';
+    errEl.textContent = '';
+  }
+  if (sum) {
+    sum.textContent = 'Mirroring ' + ids.length + ' selected element(s) with 1-step Undo/Redo.';
+  }
+  syncMirrorAxisFields();
+  if (m) m.classList.add('open');
+  const axisEl = document.getElementById('mirror-axis');
+  if (axisEl) axisEl.focus();
+}
+
+function closeMirrorModal() {
+  const m = document.getElementById('mirror-modal');
+  if (m) m.classList.remove('open');
+  const trigger = document.getElementById('btn-mirror-selected');
+  if (trigger && !trigger.disabled) trigger.focus();
+}
+
+async function confirmMirrorElements() {
+  const ids = getLiveSelectedIds();
+  const errEl = document.getElementById('mirror-form-err');
+  const btn = document.getElementById('btn-mirror-confirm');
+  if (ids.length === 0) {
+    closeMirrorModal();
+    return;
+  }
+  if (ids.length > 64) {
+    if (errEl) {
+      errEl.textContent = 'Select at most 64 elements to mirror at once.';
+      errEl.style.display = 'block';
+    }
+    return;
+  }
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
+  try {
+    const axis = (document.getElementById('mirror-axis') || {}).value || 'x';
+    const copy = !!(document.getElementById('mirror-copy') || {}).checked;
+    const payload = { element_ids: ids, axis, copy };
+    if (axis === 'line') {
+      const lsx = parseFiniteInput('mirror-lsx', 'Line Start X', -10000, 10000, ' m');
+      const lsy = parseFiniteInput('mirror-lsy', 'Line Start Y', -10000, 10000, ' m');
+      const lex = parseFiniteInput('mirror-lex', 'Line End X', -10000, 10000, ' m');
+      const ley = parseFiniteInput('mirror-ley', 'Line End Y', -10000, 10000, ' m');
+      if (Math.hypot(lex - lsx, ley - lsy) < 1e-4) {
+        throw new Error('Mirror line endpoints must be at least 0.0001 m apart');
+      }
+      payload.line_start_m = [lsx, lsy];
+      payload.line_end_m = [lex, ley];
+    } else {
+      payload.axis_offset_m = parseFiniteInput('mirror-offset', 'Axis Offset', -10000, 10000, ' m');
+    }
+    const res = await apiJson('/api/studio/elements/mirror', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    closeMirrorModal();
+    await refreshAll();
+    if (Array.isArray(res.affected_element_ids) && res.affected_element_ids.length > 0) {
+      const liveIds = new Set(((state.scene && state.scene.elements) || []).map(e => e.id));
+      const nextSel = res.affected_element_ids.filter(id => liveIds.has(id));
+      if (nextSel.length > 0) {
+        state.selectedIds = new Set(nextSel);
+        state.selectedId = nextSel[0];
+        renderElementList();
+        renderInspector();
+      }
+    }
+    setStatus('Mirrored ' + res.affected_count + ' element(s) (' + (res.copy ? 'copy' : 'in-place') + ', Ctrl+Z to undo)');
+  } catch (e) {
+    if (errEl) {
+      errEl.textContent = e.message;
+      errEl.style.display = 'block';
+    }
+    setStatus('Mirror failed: ' + e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function openTransformModal() {
+  const ids = getLiveSelectedIds();
+  if (ids.length === 0) return;
+  const m = document.getElementById('transform-modal');
+  const sum = document.getElementById('transform-modal-summary');
+  const errEl = document.getElementById('tf-form-err');
+  if (errEl) {
+    errEl.style.display = 'none';
+    errEl.textContent = '';
+  }
+  if (sum) {
+    sum.textContent = 'Rotates around pivot (or auto centroid) then moves ' + ids.length + ' selected element(s) (1 Undo step).';
+  }
+  if (m) m.classList.add('open');
+  const dxEl = document.getElementById('tf-dx');
+  if (dxEl) {
+    dxEl.focus();
+    dxEl.select();
+  }
+}
+
+function closeTransformModal() {
+  const m = document.getElementById('transform-modal');
+  if (m) m.classList.remove('open');
+  const trigger = document.getElementById('btn-transform-selected');
+  if (trigger && !trigger.disabled) trigger.focus();
+}
+
+async function confirmTransformElements() {
+  const ids = getLiveSelectedIds();
+  const errEl = document.getElementById('tf-form-err');
+  const btn = document.getElementById('btn-tf-confirm');
+  if (ids.length === 0) {
+    closeTransformModal();
+    return;
+  }
+  if (ids.length > 64) {
+    if (errEl) {
+      errEl.textContent = 'Select at most 64 elements to transform at once.';
+      errEl.style.display = 'block';
+    }
+    return;
+  }
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
+  try {
+    const dx = parseFiniteInput('tf-dx', 'Move dX', -10000, 10000, ' m');
+    const dy = parseFiniteInput('tf-dy', 'Move dY', -10000, 10000, ' m');
+    const dz = parseFiniteInput('tf-dz', 'Move dZ', -10000, 10000, ' m');
+    const rot = parseFiniteInput('tf-rot', 'Rotate', -360, 360, '°');
+    if (Math.abs(dx) <= 1e-9 && Math.abs(dy) <= 1e-9 && Math.abs(dz) <= 1e-9 && Math.abs(rot) <= 1e-9) {
+      throw new Error('Enter a non-zero move offset or rotation angle');
+    }
+    const pxStr = String((document.getElementById('tf-px') || {}).value || '').trim();
+    const pyStr = String((document.getElementById('tf-py') || {}).value || '').trim();
+    const payload = { element_ids: ids, offset_m: [dx, dy, dz], rotate_deg: rot };
+    if (pxStr !== '' || pyStr !== '') {
+      if (pxStr === '' || pyStr === '') {
+        throw new Error('Provide both Pivot X and Pivot Y, or leave both blank for auto centroid');
+      }
+      const px = parseFiniteInput('tf-px', 'Pivot X', -10000, 10000, ' m');
+      const py = parseFiniteInput('tf-py', 'Pivot Y', -10000, 10000, ' m');
+      payload.pivot_m = [px, py];
+    }
+    const res = await apiJson('/api/studio/elements/transform', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    closeTransformModal();
+    await refreshAll();
+    setStatus('Transformed ' + res.transformed_count + ' element(s) (Ctrl+Z to undo)');
+  } catch (e) {
+    if (errEl) {
+      errEl.textContent = e.message;
+      errEl.style.display = 'block';
+    }
+    setStatus('Transform failed: ' + e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function deleteActiveSelection() {
+  const ids = getLiveSelectedIds();
+  if (ids.length === 0) return;
+  if (ids.length > 64) {
+    setStatus('Batch delete failed: select at most 64 elements at once');
+    return;
+  }
+  if (ids.length === 1) {
+    await deleteSelectedElement(ids[0]);
+    return;
+  }
+  try {
+    const res = await apiJson('/api/studio/elements/batch-delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ element_ids: ids }),
+    });
+    state.selectedIds = new Set();
+    state.selectedId = null;
+    await refreshAll();
+    setStatus('Deleted ' + res.deleted_count + ' element(s) atomically (Ctrl+Z to undo)');
+  } catch (e) {
+    setStatus('Batch delete failed: ' + e.message);
   }
 }
 
@@ -3929,7 +4149,7 @@ function bindEvents() {
   const delSelBtn = document.getElementById('btn-delete-selected');
   if (delSelBtn) {
     delSelBtn.addEventListener('click', () => {
-      if (state.selectedId != null) deleteSelectedElement(state.selectedId);
+      deleteActiveSelection();
     });
   }
   const dupSelBtn = document.getElementById('btn-duplicate-selected');
@@ -3938,6 +4158,24 @@ function bindEvents() {
   if (dupCancelBtn) dupCancelBtn.addEventListener('click', closeDuplicateModal);
   const dupConfirmBtn = document.getElementById('btn-dup-confirm');
   if (dupConfirmBtn) dupConfirmBtn.addEventListener('click', confirmDuplicateElements);
+  const mirSelBtn = document.getElementById('btn-mirror-selected');
+  if (mirSelBtn) mirSelBtn.addEventListener('click', openMirrorModal);
+  const mirAxisSel = document.getElementById('mirror-axis');
+  if (mirAxisSel) mirAxisSel.addEventListener('change', syncMirrorAxisFields);
+  const mirModalEl = document.getElementById('mirror-modal');
+  if (mirModalEl) mirModalEl.addEventListener('click', e => { if (e.target === mirModalEl) closeMirrorModal(); });
+  const mirCancelBtn = document.getElementById('btn-mirror-cancel');
+  if (mirCancelBtn) mirCancelBtn.addEventListener('click', closeMirrorModal);
+  const mirConfirmBtn = document.getElementById('btn-mirror-confirm');
+  if (mirConfirmBtn) mirConfirmBtn.addEventListener('click', confirmMirrorElements);
+  const tfSelBtn = document.getElementById('btn-transform-selected');
+  if (tfSelBtn) tfSelBtn.addEventListener('click', openTransformModal);
+  const tfModalEl = document.getElementById('transform-modal');
+  if (tfModalEl) tfModalEl.addEventListener('click', e => { if (e.target === tfModalEl) closeTransformModal(); });
+  const tfCancelBtn = document.getElementById('btn-tf-cancel');
+  if (tfCancelBtn) tfCancelBtn.addEventListener('click', closeTransformModal);
+  const tfConfirmBtn = document.getElementById('btn-tf-confirm');
+  if (tfConfirmBtn) tfConfirmBtn.addEventListener('click', confirmTransformElements);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -4215,20 +4453,30 @@ function bindEvents() {
       closeDuplicateModal();
       return;
     }
+    const mirModal = document.getElementById('mirror-modal');
+    if (e.key === 'Escape' && mirModal && mirModal.classList.contains('open')) {
+      closeMirrorModal();
+      return;
+    }
+    const tfModal = document.getElementById('transform-modal');
+    if (e.key === 'Escape' && tfModal && tfModal.classList.contains('open')) {
+      closeTransformModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
     if (anyModalOpen) return;
-    if ((e.key === 'Delete' || e.key === 'Backspace') && state.selectedId != null) {
+    if ((e.key === 'Delete' || e.key === 'Backspace') && getLiveSelectedIds().length > 0) {
       e.preventDefault();
-      deleteSelectedElement(state.selectedId);
+      deleteActiveSelection();
       return;
     }
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {

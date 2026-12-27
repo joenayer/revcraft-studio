@@ -4872,6 +4872,107 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_mirror_elements",
+            description: "Mirrors 1..=64 placed 3D elements across an X-plane (axis='x', axis_offset_m), Y-plane (axis='y', axis_offset_m), or arbitrary 2D line (axis='line', requiring line_start_m and line_end_m at least 1e-4 m apart), Copy or Move in-place, reflecting yaw and arc_sagitta_m in a single atomic Undo step.",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["element_ids", "axis"],
+                "properties": {
+                    "element_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": { "type": "integer", "minimum": 1 }
+                    },
+                    "axis": { "type": "string", "enum": ["x", "y", "line"] },
+                    "axis_offset_m": { "type": "number", "minimum": -10000.0, "maximum": 10000.0, "default": 0.0 },
+                    "line_start_m": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 }
+                    },
+                    "line_end_m": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 }
+                    },
+                    "copy": { "type": "boolean", "default": true }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_batch_transform_elements",
+            description: "Atomically transforms 1..=64 placed 3D elements in a single Undo step: rotates by rotate_deg around pivot_m (or auto group centroid) then translates by offset_m [dx, dy, dz].",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["element_ids"],
+                "properties": {
+                    "element_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": { "type": "integer", "minimum": 1 }
+                    },
+                    "offset_m": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "default": [0.0, 0.0, 0.0],
+                        "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 }
+                    },
+                    "rotate_deg": { "type": "number", "minimum": -360.0, "maximum": 360.0, "default": 0.0 },
+                    "pivot_m": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_batch_delete_elements",
+            description: "Atomically deletes 1..=64 placed 3D elements (checking workset leases and hosted rebar before mutating) with full cascade cleanup and 1-step Undo/Redo.",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["element_ids"],
+                "properties": {
+                    "element_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": { "type": "integer", "minimum": 1 }
+                    }
+                }
+            }),
+        },
     ]
 }
 
@@ -13543,6 +13644,83 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                     tool_name,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("failed to serialize duplicate response: {e}"),
+                )
+            })?;
+            Ok((structured, summary, first_id))
+        })
+        .await,
+
+        "revcraft_mirror_elements" => (async {
+            let req: crate::MirrorElementsRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Mirror elements across an X/Y plane or 2D line",
+                "Provide element_ids (1..=64), axis ('x'|'y'|'line'), optional axis_offset_m or line_start_m/line_end_m, and optional copy (bool).",
+            )?;
+            let resp = crate::mirror_studio_elements_inner(state, actor, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let mode = if resp.copy { "copy" } else { "in-place" };
+            let summary = format!(
+                "Mirrored ({mode}) {} element(s) (first id={:?}).",
+                resp.affected_count,
+                resp.affected_element_ids.first()
+            );
+            let first_id = resp.affected_element_ids.first().copied();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize mirror response: {e}"),
+                )
+            })?;
+            Ok((structured, summary, first_id))
+        })
+        .await,
+
+        "revcraft_batch_transform_elements" => (async {
+            let req: crate::BatchTransformElementsRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Batch move and/or rotate elements",
+                "Provide element_ids (1..=64), and non-zero offset_m ([dx, dy, dz]) and/or rotate_deg with optional pivot_m.",
+            )?;
+            let resp = crate::batch_transform_studio_elements_inner(state, actor, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!(
+                "Transformed {} element(s) around pivot [{:.2}, {:.2}] m.",
+                resp.transformed_count, resp.pivot_m[0], resp.pivot_m[1]
+            );
+            let first_id = resp.transformed_element_ids.first().copied();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize batch transform response: {e}"),
+                )
+            })?;
+            Ok((structured, summary, first_id))
+        })
+        .await,
+
+        "revcraft_batch_delete_elements" => (async {
+            let req: crate::BatchDeleteElementsRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Atomically batch-delete elements",
+                "Provide element_ids (1..=64 unique placed 3D element IDs).",
+            )?;
+            let resp = crate::batch_delete_studio_elements_inner(state, actor, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!(
+                "Deleted {} element(s) atomically (undo_depth={}).",
+                resp.deleted_count, resp.undo_depth
+            );
+            let first_id = resp.deleted_element_ids.first().copied();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize batch delete response: {e}"),
                 )
             })?;
             Ok((structured, summary, first_id))

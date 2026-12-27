@@ -127,7 +127,9 @@
       <input type="file" id="import-file-input" accept=".ifc,.rvt" style="display:none" />
       <button type="button" id="btn-new-project" title="Reset scene to a clean empty project">New Project</button>
       <button type="button" id="btn-duplicate-selected" title="Duplicate or linear array selected element(s)" disabled>Duplicate / Array</button>
-      <button type="button" id="btn-delete-selected" title="Delete selected element (Delete)" disabled>Delete</button>
+      <button type="button" id="btn-mirror-selected" title="Mirror selected element(s) across X/Y plane or 2D line" disabled>Mirror</button>
+      <button type="button" id="btn-transform-selected" title="Batch move and/or rotate selected element(s)" disabled>Move / Rotate</button>
+      <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
       <button type="button" id="btn-toggle-section-box" title="Toggle 3D Section Box clipping" aria-pressed="false">Section Box: Off</button>
@@ -376,6 +378,53 @@
     <div class="modal-actions">
       <button type="button" id="btn-dup-cancel">Cancel</button>
       <button type="button" class="primary" id="btn-dup-confirm">Duplicate</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="mirror-modal" role="dialog" aria-modal="true" aria-labelledby="mirror-modal-title">
+  <div class="modal">
+    <h3 id="mirror-modal-title">Mirror Elements (MM / DM)</h3>
+    <p class="modal-desc" id="mirror-modal-summary">Reflect selected element(s) across an X/Y plane or custom 2D line with 1-step Undo/Redo.</p>
+    <div class="form-grid">
+      <label>Mirror Axis
+        <select id="mirror-axis">
+          <option value="x">Vertical Plane (X = offset)</option>
+          <option value="y">Horizontal Plane (Y = offset)</option>
+          <option value="line">Custom 2D Line (Start &rarr; End)</option>
+        </select>
+      </label>
+      <label id="mirror-offset-wrap">Axis Offset (m)<input type="number" id="mirror-offset" value="0" min="-10000" max="10000" step="0.5" /></label>
+      <label id="mirror-lsx-wrap" style="display:none">Line Start X (m)<input type="number" id="mirror-lsx" value="0" min="-10000" max="10000" step="0.5" /></label>
+      <label id="mirror-lsy-wrap" style="display:none">Line Start Y (m)<input type="number" id="mirror-lsy" value="0" min="-10000" max="10000" step="0.5" /></label>
+      <label id="mirror-lex-wrap" style="display:none">Line End X (m)<input type="number" id="mirror-lex" value="10" min="-10000" max="10000" step="0.5" /></label>
+      <label id="mirror-ley-wrap" style="display:none">Line End Y (m)<input type="number" id="mirror-ley" value="10" min="-10000" max="10000" step="0.5" /></label>
+      <label class="toggle-row full"><span>Copy originals (uncheck to move in-place)</span><input type="checkbox" id="mirror-copy" checked /></label>
+      <div class="form-err full" id="mirror-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-mirror-cancel">Cancel</button>
+      <button type="button" class="primary" id="btn-mirror-confirm">Mirror</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="transform-modal" role="dialog" aria-modal="true" aria-labelledby="transform-modal-title">
+  <div class="modal">
+    <h3 id="transform-modal-title">Move / Rotate Selection (MV / RO)</h3>
+    <p class="modal-desc" id="transform-modal-summary">Atomically move and/or rotate selected element(s) around their group centroid or a custom 2D pivot.</p>
+    <div class="form-grid">
+      <label>Move dX (m)<input type="number" id="tf-dx" value="0" min="-10000" max="10000" step="0.5" /></label>
+      <label>Move dY (m)<input type="number" id="tf-dy" value="0" min="-10000" max="10000" step="0.5" /></label>
+      <label>Move dZ (m)<input type="number" id="tf-dz" value="0" min="-10000" max="10000" step="0.5" /></label>
+      <label>Rotate (&deg;)<input type="number" id="tf-rot" value="0" min="-360" max="360" step="5" /></label>
+      <label>Pivot X (m, blank=auto)<input type="number" id="tf-px" placeholder="Auto centroid" min="-10000" max="10000" step="0.5" /></label>
+      <label>Pivot Y (m, blank=auto)<input type="number" id="tf-py" placeholder="Auto centroid" min="-10000" max="10000" step="0.5" /></label>
+      <div class="form-err full" id="tf-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-tf-cancel">Cancel</button>
+      <button type="button" class="primary" id="btn-tf-confirm">Apply Transform</button>
     </div>
   </div>
 </div>
