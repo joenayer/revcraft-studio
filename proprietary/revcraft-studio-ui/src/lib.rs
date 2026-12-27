@@ -82,6 +82,7 @@ mod phase49;
 mod phase5;
 mod phase50;
 mod phase51;
+mod phase52;
 mod phase6;
 mod phase7;
 mod phase8;
@@ -1314,6 +1315,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/rvt/native-geometry-audit", post(phase51::api_rvt_native_geometry_audit))
         .route("/api/studio/engineering/electrical-steel-audit", post(phase51::api_electrical_steel_audit))
         .route("/api/studio/ui/viewport-csp-audit", post(phase51::api_studio_viewport_csp_audit))
+        .route("/api/studio/structural/foundation-geotech-audit", post(phase52::api_foundation_geotech_audit))
+        .route("/api/studio/code/fire-life-safety-audit", post(phase52::api_fire_life_safety_audit))
+        .route("/api/studio/mep/plumbing-sanitary-storm-audit", post(phase52::api_plumbing_sanitary_storm_audit))
+        .route("/api/studio/sustainability/lighting-photometric-audit", post(phase52::api_lighting_photometric_audit))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -7097,7 +7102,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 164);
+        assert_eq!(tools.len(), 168);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13309,7 +13314,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 164);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 168);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14579,7 +14584,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 164, "expected 160 MCP tools after Phase 50");
+        assert_eq!(tools_arr.len(), 168, "expected 160 MCP tools after Phase 50");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14920,7 +14925,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 164);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 168);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15360,7 +15365,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 164);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 168);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -16647,7 +16652,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 164, "expected 160 MCP tools after Phase 50");
+        assert_eq!(tools_arr.len(), 168, "expected 160 MCP tools after Phase 50");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -16851,7 +16856,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 164, "expected 160 MCP tools");
+        assert_eq!(tools.len(), 168, "expected 160 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -17067,7 +17072,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 164, "expected 160 MCP tools");
+        assert_eq!(tools.len(), 168, "expected 160 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -17362,7 +17367,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 164);
+        assert_eq!(tools.len(), 168);
         for name in [
             "revcraft_design_rc_member",
             "revcraft_calculate_rebar_shape",
@@ -17660,7 +17665,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 164);
+        assert_eq!(tools.len(), 168);
         for name in [
             "revcraft_downsample_point_cloud",
             "revcraft_simulate_monthly_energy",
@@ -17941,7 +17946,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 164);
+        assert_eq!(tools.len(), 168);
         for name in [
             "revcraft_generate_ifc_guid",
             "revcraft_compute_grid_stations",
@@ -18261,7 +18266,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 164);
+        assert_eq!(tools.len(), 168);
         for name in [
             "revcraft_calculate_daylight_factor",
             "revcraft_solve_pdm_evm",
@@ -18540,7 +18545,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 164);
+        assert_eq!(tools.len(), 168);
         for name in [
             "revcraft_compute_w_shape_section",
             "revcraft_size_ashrae_duct_tree",
@@ -18834,7 +18839,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 164);
+        assert_eq!(tools.len(), 168);
         for name in [
             "revcraft_generate_ifc_swept_solid",
             "revcraft_build_ifc_spatial_tree",
@@ -19274,7 +19279,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 164);
+        assert_eq!(tools.len(), 168);
         for name in [
             "revcraft_generate_ifc_file_skeleton",
             "revcraft_generate_ifc_building_element",
@@ -19930,7 +19935,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 164);
+        assert_eq!(tools.len(), 168);
         for expected in [
             "revcraft_validate_ifc_file",
             "revcraft_inspect_ifc_schema",
@@ -20460,7 +20465,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 164);
+        assert_eq!(tools.len(), 168);
         for name in [
             "revcraft_run_revit_model_audit",
             "revcraft_preview_parameter_bulk_edit",
@@ -20902,7 +20907,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 164);
+        assert_eq!(tools.len(), 168);
         for name in [
             "revcraft_run_revit_quantity_takeoff",
             "revcraft_evaluate_room_rt60_sti",
@@ -21322,7 +21327,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 164);
+        assert_eq!(tools.len(), 168);
         for name in [
             "revcraft_plan_wasmi_plugin_fuel_budget",
             "revcraft_audit_crdt_hlc_sync",
@@ -21852,7 +21857,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&list_body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 164, "expected 160 MCP tools after Phase 49");
+        assert_eq!(tools.len(), 168, "expected 160 MCP tools after Phase 49");
         for name in [
             "revcraft_audit_structural_code_design_saf",
             "revcraft_audit_fea_solver_benchmark",
@@ -22391,7 +22396,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 164, "expected 160 MCP tools after Phase 50");
+        assert_eq!(tools.len(), 168, "expected 160 MCP tools after Phase 50");
         for name in [
             "revcraft_audit_mep_gga_duct",
             "revcraft_audit_parametric_constraints",
@@ -22778,7 +22783,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 164, "expected 164 MCP tools after Phase 51");
+        assert_eq!(tools.len(), 168, "expected 168 MCP tools after Phase 51");
         for name in [
             "revcraft_audit_rvt_cfb_binary",
             "revcraft_audit_rvt_native_geometry",
@@ -23145,6 +23150,468 @@ ENDSEC;\n";
             assert_eq!(st, StatusCode::OK);
             let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(rj["result"]["isError"], true, "expected MCP isError=true on domain negative case {idx} ({tool_name}): {rj}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase52_foundation_egress_plumbing_lighting() {
+        let s = spawn_test_studio().await;
+
+        // 1. Auth guard (401 without token across all 4 endpoints)
+        for path in [
+            "/api/studio/structural/foundation-geotech-audit",
+            "/api/studio/code/fire-life-safety-audit",
+            "/api/studio/mep/plumbing-sanitary-storm-audit",
+            "/api/studio/sustainability/lighting-photometric-audit",
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, None, Some("{}")).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "expected 401 on {path}");
+        }
+
+        // 2. #165 Structural Foundation Geotech, ACI 318-19 Punching/One-Way Shear & Pile Cap Auditor
+        let p165 = serde_json::json!({
+            "foundation_name": "Tower-Core-F1",
+            "spread_footing": {
+                "length_m": 3.0,
+                "width_m": 3.0,
+                "thickness_m": 0.65,
+                "cover_m": 0.075,
+                "col_x_m": 0.5,
+                "col_y_m": 0.5,
+                "fc_mpa": 35.0,
+                "service_axial_kn": 1200.0,
+                "service_moment_x_knm": 80.0,
+                "service_shear_kn": 90.0,
+                "factored_axial_kn": 1680.0,
+                "allowable_bearing_kpa": 250.0,
+                "friction_coeff": 0.45
+            },
+            "pile_cap": {
+                "pile_diameter_m": 0.5,
+                "pile_spacing_m": 1.5,
+                "rows": 2,
+                "cols": 2,
+                "pile_capacity_kn": 800.0,
+                "axial_load_kn": 2000.0,
+                "moment_x_knm": 120.0,
+                "moment_y_knm": 90.0
+            }
+        });
+        let (st, hdrs, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/structural/foundation-geotech-audit",
+            Some(&s.viewer_tok),
+            Some(&p165.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "165 failed: {}", String::from_utf8_lossy(&body));
+        assert_eq!(hdrs.get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+        let j165: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j165["overall_pass"], true);
+        assert_eq!(j165["spread_footing_result"]["pass"], true);
+        assert_eq!(j165["spread_footing_result"]["kern_ok"], true);
+        assert!(j165["spread_footing_result"]["punching_shear_ratio"].as_f64().unwrap() < 1.0);
+        assert!(j165["spread_footing_result"]["one_way_shear_ratio"].as_f64().unwrap() < 1.0);
+        assert_eq!(j165["pile_cap_result"]["pass"], true);
+        assert!(j165["pile_cap_result"]["converse_labarre_efficiency"].as_f64().unwrap() > 0.7);
+
+        // 3. #166 IBC 2024 Chapter 10 Fire & Life-Safety Egress Auditor
+        let p166 = serde_json::json!({
+            "floor_name": "Level-02-Office",
+            "egress_floor": {
+                "occupancy": "business",
+                "floor_area_m2": 1200.0,
+                "sprinklered": true,
+                "exit_count": 2,
+                "stair_clear_width_mm": 1200.0,
+                "door_clear_width_mm": 915.0,
+                "floor_diagonal_m": 50.0,
+                "exit_separation_m": 22.0,
+                "max_travel_distance_m": 75.0,
+                "common_path_m": 25.0
+            },
+            "fire_barriers": [
+                { "barrier_id": "FB-1", "wall_rating_hr": 2.0, "opening_rating_hr": 1.5, "opening_kind": "door" },
+                { "barrier_id": "FB-2", "wall_rating_hr": 1.0, "opening_rating_hr": 0.75, "opening_kind": "window" }
+            ]
+        });
+        let (st, hdrs, body) =
+            http_call(s.addr, Method::POST, "/api/studio/code/fire-life-safety-audit", Some(&s.viewer_tok), Some(&p166.to_string())).await;
+        assert_eq!(st, StatusCode::OK, "166 failed: {}", String::from_utf8_lossy(&body));
+        assert_eq!(hdrs.get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+        let j166: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j166["overall_compliant"], true);
+        assert_eq!(j166["egress_result"]["compliant"], true);
+        assert!(j166["egress_result"]["occupant_load"].as_u64().unwrap() >= 80);
+        assert_eq!(j166["fire_barriers_result"]["compliant"], true);
+
+        // 4. #167 IPC 2024 Plumbing Domestic Water, Sanitary DWV & Storm Drainage Auditor
+        let p167 = serde_json::json!({
+            "system_name": "Core-Plumbing-Stack-1",
+            "domestic_water": {
+                "total_wsfu": 80.0,
+                "flush_valve_predominant": true,
+                "hot_water": false,
+                "pipe_diameter_mm": 65.0,
+                "supply_pressure_kpa": 450.0,
+                "static_elevation_m": 15.0,
+                "friction_loss_kpa": 60.0,
+                "min_fixture_pressure_kpa": 105.0
+            },
+            "sanitary_dwv": {
+                "pipe_diameter_mm": 100.0,
+                "slope_pct": 1.5,
+                "manning_n": 0.011,
+                "total_dfu": 120.0
+            },
+            "storm_drain": {
+                "roof_area_m2": 400.0,
+                "rainfall_mm_hr": 100.0,
+                "runoff_coeff": 0.95,
+                "leader_diameter_mm": 150.0,
+                "leader_count": 2
+            }
+        });
+        let (st, hdrs, body) =
+            http_call(s.addr, Method::POST, "/api/studio/mep/plumbing-sanitary-storm-audit", Some(&s.viewer_tok), Some(&p167.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK, "167 failed: {}", String::from_utf8_lossy(&body));
+        assert_eq!(hdrs.get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+        let j167: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j167["overall_compliant"], true);
+        assert_eq!(j167["domestic_water_result"]["compliant"], true);
+        assert_eq!(j167["sanitary_dwv_result"]["compliant"], true);
+        assert!(j167["sanitary_dwv_result"]["velocity_m_s"].as_f64().unwrap() >= 0.6);
+        assert_eq!(j167["storm_drain_result"]["compliant"], true);
+
+        // 5. #168 IESNA Lumen Method Photometrics & ASHRAE 90.1-2022 LPD Auditor
+        let p168 = serde_json::json!({
+            "space_name": "Open-Office-North",
+            "photometrics": {
+                "space_type": "office",
+                "length_m": 12.0,
+                "width_m": 8.0,
+                "cavity_height_m": 2.1,
+                "luminaire_count": 16,
+                "lumens_per_luminaire": 4000.0,
+                "watts_per_luminaire": 36.0,
+                "cu": 0.72,
+                "llf": 0.80,
+                "spacing_m": 2.5,
+                "max_spacing_ratio": 1.4
+            },
+            "lpd_audit": {
+                "space_type": "office",
+                "floor_area_m2": 96.0,
+                "connected_watts": 576.0,
+                "daylight_control_credit_pct": 10.0
+            }
+        });
+        let (st, hdrs, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/sustainability/lighting-photometric-audit",
+            Some(&s.viewer_tok),
+            Some(&p168.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "168 failed: {}", String::from_utf8_lossy(&body));
+        assert_eq!(hdrs.get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+        let j168: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j168["overall_compliant"], true);
+        assert_eq!(j168["photometrics_result"]["compliant"], true);
+        assert!(j168["photometrics_result"]["avg_illuminance_lux"].as_f64().unwrap() >= 300.0);
+        assert_eq!(j168["lpd_result"]["compliant"], true);
+
+        // 6. MCP tools/list (168 tools + all 4 annotations + additionalProperties: false) & happy-path tools/call parity
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/mcp",
+            Some(&s.viewer_tok),
+            Some(r#"{"jsonrpc":"2.0","id":1050,"method":"tools/list","params":{}}"#),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let tools = lj["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 168, "expected 168 MCP tools after Phase 52");
+        for name in [
+            "revcraft_audit_structural_foundation_geotech",
+            "revcraft_audit_fire_life_safety_egress",
+            "revcraft_audit_plumbing_sanitary_storm",
+            "revcraft_audit_lighting_photometric_ashrae",
+        ] {
+            let t = tools.iter().find(|x| x["name"] == name).expect("missing Phase 52 tool");
+            assert_eq!(t["annotations"]["readOnlyHint"], true, "{name} readOnlyHint");
+            assert_eq!(t["annotations"]["destructiveHint"], false, "{name} destructiveHint");
+            assert_eq!(t["annotations"]["idempotentHint"], true, "{name} idempotentHint");
+            assert_eq!(t["annotations"]["openWorldHint"], false, "{name} openWorldHint");
+            assert_eq!(t["inputSchema"]["additionalProperties"], false, "{name} additionalProperties");
+        }
+        for (id, tool_name, payload, expected) in [
+            (1051, "revcraft_audit_structural_foundation_geotech", &p165, &j165),
+            (1052, "revcraft_audit_fire_life_safety_egress", &p166, &j166),
+            (1053, "revcraft_audit_plumbing_sanitary_storm", &p167, &j167),
+            (1054, "revcraft_audit_lighting_photometric_ashrae", &p168, &j168),
+        ] {
+            let (st, _, body) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/mcp",
+                Some(&s.viewer_tok),
+                Some(
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "method": "tools/call",
+                        "params": { "name": tool_name, "arguments": payload }
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_ne!(rj["result"]["isError"], true, "MCP {tool_name} failed: {rj}");
+            assert_eq!(&rj["result"]["structuredContent"], expected, "REST/MCP parity mismatch on {tool_name}");
+        }
+
+        // 7. Violation tests across all 4 endpoints (#165-#168)
+        let p165_v = serde_json::json!({
+            "foundation_name": "Undersized-F2",
+            "spread_footing": {
+                "length_m": 1.2, "width_m": 1.2, "thickness_m": 0.25, "cover_m": 0.075,
+                "col_x_m": 0.4, "col_y_m": 0.4, "fc_mpa": 25.0,
+                "service_axial_kn": 900.0, "service_moment_x_knm": 300.0, "service_shear_kn": 500.0,
+                "factored_axial_kn": 1350.0, "allowable_bearing_kpa": 150.0, "friction_coeff": 0.35
+            },
+            "pile_cap": {
+                "pile_diameter_m": 0.6, "pile_spacing_m": 1.0, "rows": 2, "cols": 2,
+                "pile_capacity_kn": 400.0, "axial_load_kn": 2000.0, "moment_x_knm": 250.0, "moment_y_knm": 250.0
+            }
+        });
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/structural/foundation-geotech-audit",
+            Some(&s.viewer_tok),
+            Some(&p165_v.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let j165v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j165v["overall_pass"], false);
+        assert_eq!(j165v["spread_footing_result"]["pass"], false);
+        assert_eq!(j165v["spread_footing_result"]["kern_ok"], false);
+        assert_eq!(j165v["pile_cap_result"]["pass"], false);
+
+        let p166_v = serde_json::json!({
+            "floor_name": "Unsafe-Assembly",
+            "egress_floor": {
+                "occupancy": "assembly_concentrated", "floor_area_m2": 400.0, "sprinklered": false,
+                "exit_count": 1, "stair_clear_width_mm": 900.0, "door_clear_width_mm": 750.0,
+                "floor_diagonal_m": 40.0, "exit_separation_m": 10.0,
+                "max_travel_distance_m": 80.0, "common_path_m": 30.0
+            },
+            "fire_barriers": [
+                { "barrier_id": "FB-BAD", "wall_rating_hr": 2.0, "opening_rating_hr": 0.75, "opening_kind": "door" }
+            ]
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/code/fire-life-safety-audit", Some(&s.viewer_tok), Some(&p166_v.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK);
+        let j166v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j166v["overall_compliant"], false);
+        assert_eq!(j166v["egress_result"]["compliant"], false);
+        assert_eq!(j166v["fire_barriers_result"]["compliant"], false);
+
+        let p167_v = serde_json::json!({
+            "system_name": "Undersized-Plumbing",
+            "domestic_water": {
+                "total_wsfu": 120.0, "flush_valve_predominant": true, "hot_water": true,
+                "pipe_diameter_mm": 25.0, "supply_pressure_kpa": 220.0,
+                "static_elevation_m": 20.0, "friction_loss_kpa": 50.0, "min_fixture_pressure_kpa": 105.0
+            },
+            "sanitary_dwv": { "pipe_diameter_mm": 100.0, "slope_pct": 0.25, "manning_n": 0.013, "total_dfu": 600.0 },
+            "storm_drain": { "roof_area_m2": 2000.0, "rainfall_mm_hr": 150.0, "runoff_coeff": 1.0, "leader_diameter_mm": 75.0, "leader_count": 1 }
+        });
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/mep/plumbing-sanitary-storm-audit",
+            Some(&s.viewer_tok),
+            Some(&p167_v.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let j167v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j167v["overall_compliant"], false);
+        assert_eq!(j167v["domestic_water_result"]["compliant"], false);
+        assert_eq!(j167v["sanitary_dwv_result"]["compliant"], false);
+        assert_eq!(j167v["storm_drain_result"]["compliant"], false);
+
+        let p168_v = serde_json::json!({
+            "space_name": "Dim-HighWatt-Office",
+            "photometrics": {
+                "space_type": "office", "length_m": 12.0, "width_m": 8.0, "cavity_height_m": 2.1,
+                "luminaire_count": 4, "lumens_per_luminaire": 2000.0, "watts_per_luminaire": 100.0,
+                "cu": 0.60, "llf": 0.75, "spacing_m": 5.0, "max_spacing_ratio": 1.2
+            },
+            "lpd_audit": { "space_type": "office", "floor_area_m2": 50.0, "connected_watts": 900.0, "daylight_control_credit_pct": 0.0 }
+        });
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/sustainability/lighting-photometric-audit",
+            Some(&s.viewer_tok),
+            Some(&p168_v.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let j168v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j168v["overall_compliant"], false);
+        assert_eq!(j168v["photometrics_result"]["compliant"], false);
+        assert_eq!(j168v["lpd_result"]["compliant"], false);
+
+        // 7b. Round 2 physics & branch edge-case regressions across #165-#168
+        // #165: unstable eccentricity (ecc >= L/2) + single-row pile cap out-of-plane moment
+        let p165_edge = serde_json::json!({
+            "foundation_name": "Unstable-F3",
+            "spread_footing": {
+                "length_m": 2.0, "width_m": 2.0, "thickness_m": 0.5, "cover_m": 0.075,
+                "col_x_m": 0.4, "col_y_m": 0.4, "fc_mpa": 30.0,
+                "service_axial_kn": 400.0, "service_moment_x_knm": 500.0, "service_shear_kn": 50.0,
+                "factored_axial_kn": 600.0, "allowable_bearing_kpa": 200.0, "friction_coeff": 0.4
+            },
+            "pile_cap": {
+                "pile_diameter_m": 0.5, "pile_spacing_m": 1.5, "rows": 1, "cols": 3,
+                "pile_capacity_kn": 800.0, "axial_load_kn": 900.0, "moment_x_knm": 100.0, "moment_y_knm": 0.0
+            }
+        });
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/structural/foundation-geotech-audit",
+            Some(&s.viewer_tok),
+            Some(&p165_edge.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let j165e: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j165e["overall_pass"], false);
+        assert!(j165e["spread_footing_result"]["violations"].to_string().contains("unstable"));
+        assert!(j165e["pile_cap_result"]["violations"].to_string().contains("Single-row"));
+
+        // #166: residential OL >= 11 requires 2 exits, <50 OL stair < 914mm fails, fire damper in 1h wall requires 1.5h
+        let p166_edge = serde_json::json!({
+            "floor_name": "Res-Small",
+            "egress_floor": {
+                "occupancy": "residential", "floor_area_m2": 250.0, "sprinklered": true,
+                "exit_count": 1, "stair_clear_width_mm": 850.0, "door_clear_width_mm": 915.0,
+                "floor_diagonal_m": 25.0, "exit_separation_m": 0.0,
+                "max_travel_distance_m": 40.0, "common_path_m": 20.0
+            },
+            "fire_barriers": [
+                { "barrier_id": "DMP-1", "wall_rating_hr": 1.0, "opening_rating_hr": 0.75, "opening_kind": "damper" }
+            ]
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/code/fire-life-safety-audit", Some(&s.viewer_tok), Some(&p166_edge.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK);
+        let j166e: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j166e["overall_compliant"], false);
+        assert_eq!(j166e["egress_result"]["min_exits_required"], 2);
+        assert!(j166e["egress_result"]["violations"].to_string().contains("914mm"));
+        assert_eq!(j166e["fire_barriers_result"]["compliant"], false);
+
+        // #167: slope-aware DFU (100mm @ 1% slope caps at 180 DFU, not 216) + realistic IPC Table 1106.3 storm leader (100mm ~12.06 L/s)
+        let p167_edge = serde_json::json!({
+            "system_name": "Slope-Storm-Check",
+            "sanitary_dwv": { "pipe_diameter_mm": 100.0, "slope_pct": 1.0, "manning_n": 0.011, "total_dfu": 200.0 },
+            "storm_drain": { "roof_area_m2": 800.0, "rainfall_mm_hr": 100.0, "runoff_coeff": 0.95, "leader_diameter_mm": 100.0, "leader_count": 1 }
+        });
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/mep/plumbing-sanitary-storm-audit",
+            Some(&s.viewer_tok),
+            Some(&p167_edge.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let j167e: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j167e["sanitary_dwv_result"]["compliant"], false);
+        assert_eq!(j167e["sanitary_dwv_result"]["max_dfu_capacity"], 180.0);
+        assert_eq!(j167e["storm_drain_result"]["compliant"], false);
+        assert!(j167e["storm_drain_result"]["total_leader_capacity_l_s"].as_f64().unwrap() < 13.0);
+
+        // #168: daylight control credit flips failing raw LPD (9.5 W/m2 > 7.97) to passing effective LPD (7.125 W/m2 <= 7.97)
+        let p168_credit = serde_json::json!({
+            "space_name": "Daylit-Office",
+            "lpd_audit": { "space_type": "office", "floor_area_m2": 100.0, "connected_watts": 950.0, "daylight_control_credit_pct": 25.0 }
+        });
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/sustainability/lighting-photometric-audit",
+            Some(&s.viewer_tok),
+            Some(&p168_credit.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let j168c: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j168c["overall_compliant"], true);
+        assert_eq!(j168c["lpd_result"]["compliant"], true);
+        assert!(j168c["lpd_result"]["raw_lpd_w_m2"].as_f64().unwrap() > 7.97);
+        assert!(j168c["lpd_result"]["effective_lpd_w_m2"].as_f64().unwrap() < 7.97);
+
+        // 8. Negative REST (HTTP 400) vs MCP (isError=true) parity across all 4 endpoints (16 cases: empty, unknown field, enum, domain bounds)
+        for (idx, (path, tool_name, payload)) in [
+            ("/api/studio/structural/foundation-geotech-audit", "revcraft_audit_structural_foundation_geotech", serde_json::json!({ "foundation_name": "Empty" })),
+            ("/api/studio/structural/foundation-geotech-audit", "revcraft_audit_structural_foundation_geotech", serde_json::json!({ "foundation_name": "Bad", "bogus": 1 })),
+            ("/api/studio/structural/foundation-geotech-audit", "revcraft_audit_structural_foundation_geotech", serde_json::json!({ "foundation_name": "BadCover", "spread_footing": { "length_m": 2.0, "width_m": 2.0, "thickness_m": 0.2, "cover_m": 0.2, "col_x_m": 0.4, "col_y_m": 0.4, "fc_mpa": 30.0, "service_axial_kn": 500.0, "service_moment_x_knm": 0.0, "service_shear_kn": 0.0, "factored_axial_kn": 700.0, "allowable_bearing_kpa": 200.0, "friction_coeff": 0.4 } })),
+            ("/api/studio/code/fire-life-safety-audit", "revcraft_audit_fire_life_safety_egress", serde_json::json!({ "floor_name": "Empty" })),
+            ("/api/studio/code/fire-life-safety-audit", "revcraft_audit_fire_life_safety_egress", serde_json::json!({ "floor_name": "Bad", "bogus": 1 })),
+            ("/api/studio/code/fire-life-safety-audit", "revcraft_audit_fire_life_safety_egress", serde_json::json!({ "floor_name": "EmptyBarriers", "fire_barriers": [] })),
+            ("/api/studio/code/fire-life-safety-audit", "revcraft_audit_fire_life_safety_egress", serde_json::json!({ "floor_name": "BadOcc", "egress_floor": { "occupancy": "spaceship", "floor_area_m2": 100.0, "sprinklered": true, "exit_count": 2, "stair_clear_width_mm": 1200.0, "door_clear_width_mm": 915.0, "floor_diagonal_m": 20.0, "exit_separation_m": 10.0, "max_travel_distance_m": 20.0, "common_path_m": 10.0 } })),
+            ("/api/studio/code/fire-life-safety-audit", "revcraft_audit_fire_life_safety_egress", serde_json::json!({ "floor_name": "BadKind", "fire_barriers": [{ "barrier_id": "B1", "wall_rating_hr": 2.0, "opening_rating_hr": 1.5, "opening_kind": "hatch" }] })),
+            ("/api/studio/mep/plumbing-sanitary-storm-audit", "revcraft_audit_plumbing_sanitary_storm", serde_json::json!({ "system_name": "Empty" })),
+            ("/api/studio/mep/plumbing-sanitary-storm-audit", "revcraft_audit_plumbing_sanitary_storm", serde_json::json!({ "system_name": "Bad", "bogus": 1 })),
+            ("/api/studio/mep/plumbing-sanitary-storm-audit", "revcraft_audit_plumbing_sanitary_storm", serde_json::json!({ "system_name": "BadManning", "sanitary_dwv": { "pipe_diameter_mm": 100.0, "slope_pct": 1.5, "manning_n": 0.05, "total_dfu": 50.0 } })),
+            ("/api/studio/mep/plumbing-sanitary-storm-audit", "revcraft_audit_plumbing_sanitary_storm", serde_json::json!({ "system_name": "BadSlope", "sanitary_dwv": { "pipe_diameter_mm": 100.0, "slope_pct": 0.0, "manning_n": 0.011, "total_dfu": 50.0 } })),
+            ("/api/studio/sustainability/lighting-photometric-audit", "revcraft_audit_lighting_photometric_ashrae", serde_json::json!({ "space_name": "Empty" })),
+            ("/api/studio/sustainability/lighting-photometric-audit", "revcraft_audit_lighting_photometric_ashrae", serde_json::json!({ "space_name": "Bad", "bogus": 1 })),
+            ("/api/studio/sustainability/lighting-photometric-audit", "revcraft_audit_lighting_photometric_ashrae", serde_json::json!({ "space_name": "BadSpace", "lpd_audit": { "space_type": "hangar", "floor_area_m2": 50.0, "connected_watts": 200.0, "daylight_control_credit_pct": 0.0 } })),
+            ("/api/studio/sustainability/lighting-photometric-audit", "revcraft_audit_lighting_photometric_ashrae", serde_json::json!({ "space_name": "BadCredit", "lpd_audit": { "space_type": "office", "floor_area_m2": 50.0, "connected_watts": 200.0, "daylight_control_credit_pct": 80.0 } })),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, Some(&s.viewer_tok), Some(&payload.to_string())).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected HTTP 400 on Phase 52 neg case {idx} ({path})");
+            let (st, _, body) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/mcp",
+                Some(&s.viewer_tok),
+                Some(
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 1070 + idx,
+                        "method": "tools/call",
+                        "params": { "name": tool_name, "arguments": payload }
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(rj["result"]["isError"], true, "expected MCP isError=true on Phase 52 neg case {idx} ({tool_name}): {rj}");
         }
     }
 }

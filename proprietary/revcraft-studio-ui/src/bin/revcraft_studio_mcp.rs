@@ -467,7 +467,11 @@ mod tests {
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 164);
+        assert_eq!(tools.len(), 168);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_audit_structural_foundation_geotech"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_audit_fire_life_safety_egress"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_audit_plumbing_sanitary_storm"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_audit_lighting_photometric_ashrae"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_audit_rvt_cfb_binary"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_audit_rvt_native_geometry"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_audit_electrical_panel_steel"));

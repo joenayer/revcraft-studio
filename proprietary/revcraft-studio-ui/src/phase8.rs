@@ -4724,6 +4724,54 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
             },
             input_schema: phase51_studio_viewport_csp_schema(),
         },
+        McpToolSpec {
+            name: "revcraft_audit_structural_foundation_geotech",
+            description: "Audits isolated spread footings (kern eccentricity, Terzaghi/Meyerhof bearing, overturning/sliding FS, ACI 318-19 two-way punching & one-way beam shear) and pile-cap groups (Converse-Labarre efficiency, biaxial pile reaction envelope & uplift).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase52_foundation_geotech_schema(),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_fire_life_safety_egress",
+            description: "Audits IBC 2024 Chapter 10 life-safety egress (Table 1004.5 occupant load, minimum exit count, sprinklered/unsprinklered stair & door width capacity, ADA clear width, diagonal exit separation, travel distance & common path) and Table 716.1(2) fire-barrier opening ratings.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase52_fire_life_safety_schema(),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_plumbing_sanitary_storm",
+            description: "Audits IPC 2024 domestic water supply (Hunter WSFU peak demand, hot/cold velocity caps, residual fixture pressure), sanitary DWV drainage (Manning self-scouring velocity, Table 704.1 min slope, Table 710.1(1) DFU capacity), and Rational roof storm leader sizing.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase52_plumbing_sanitary_storm_schema(),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_lighting_photometric_ashrae",
+            description: "Audits IESNA Lumen Method interior photometrics (Room Cavity Ratio, maintained average illuminance vs space targets, spacing-to-mounting-height ratio, luminaire efficacy) and ASHRAE 90.1-2022 Table 9.5.1 space-by-space Lighting Power Density with daylight control credits.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase52_lighting_photometric_schema(),
+        },
     ]
 }
 
@@ -5233,6 +5281,227 @@ fn phase51_studio_viewport_csp_schema() -> Value {
                     "box_a": obb_schema,
                     "box_b": obb_schema,
                     "clearance_tolerance_m": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+                }
+            }
+        }
+    })
+}
+
+fn phase52_foundation_geotech_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["foundation_name"],
+        "anyOf": [
+            { "required": ["spread_footing"] },
+            { "required": ["pile_cap"] }
+        ],
+        "properties": {
+            "foundation_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "spread_footing": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                    "length_m", "width_m", "thickness_m", "cover_m",
+                    "col_x_m", "col_y_m", "fc_mpa",
+                    "service_axial_kn", "service_moment_x_knm", "service_shear_kn",
+                    "factored_axial_kn", "allowable_bearing_kpa", "friction_coeff"
+                ],
+                "properties": {
+                    "length_m": { "type": "number", "exclusiveMinimum": 0.3, "maximum": 50.0 },
+                    "width_m": { "type": "number", "exclusiveMinimum": 0.3, "maximum": 50.0 },
+                    "thickness_m": { "type": "number", "exclusiveMinimum": 0.15, "maximum": 5.0 },
+                    "cover_m": { "type": "number", "minimum": 0.025, "maximum": 0.25 },
+                    "col_x_m": { "type": "number", "exclusiveMinimum": 0.1, "maximum": 50.0 },
+                    "col_y_m": { "type": "number", "exclusiveMinimum": 0.1, "maximum": 50.0 },
+                    "fc_mpa": { "type": "number", "minimum": 17.0, "maximum": 100.0 },
+                    "service_axial_kn": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1000000.0 },
+                    "service_moment_x_knm": { "type": "number", "minimum": -1000000.0, "maximum": 1000000.0, "description": "Service overturning moment in the X-Z plane acting along length_m (e = |M|/P vs length_m/6)." },
+                    "service_shear_kn": { "type": "number", "minimum": 0.0, "maximum": 1000000.0 },
+                    "factored_axial_kn": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 2000000.0 },
+                    "allowable_bearing_kpa": { "type": "number", "exclusiveMinimum": 10.0, "maximum": 5000.0 },
+                    "friction_coeff": { "type": "number", "exclusiveMinimum": 0.05, "maximum": 1.5 }
+                }
+            },
+            "pile_cap": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                    "pile_diameter_m", "pile_spacing_m", "rows", "cols",
+                    "pile_capacity_kn", "axial_load_kn", "moment_x_knm", "moment_y_knm"
+                ],
+                "properties": {
+                    "pile_diameter_m": { "type": "number", "exclusiveMinimum": 0.15, "maximum": 3.0 },
+                    "pile_spacing_m": { "type": "number", "exclusiveMinimum": 0.3, "maximum": 20.0 },
+                    "rows": { "type": "integer", "minimum": 1, "maximum": 20 },
+                    "cols": { "type": "integer", "minimum": 1, "maximum": 20 },
+                    "pile_capacity_kn": { "type": "number", "exclusiveMinimum": 10.0, "maximum": 50000.0 },
+                    "axial_load_kn": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1000000.0 },
+                    "moment_x_knm": { "type": "number", "minimum": -1000000.0, "maximum": 1000000.0, "description": "Bending moment about X-axis (induces reactions proportional to pile y-coordinate)." },
+                    "moment_y_knm": { "type": "number", "minimum": -1000000.0, "maximum": 1000000.0, "description": "Bending moment about Y-axis (induces reactions proportional to pile x-coordinate)." }
+                }
+            }
+        }
+    })
+}
+
+fn phase52_fire_life_safety_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["floor_name"],
+        "anyOf": [
+            { "required": ["egress_floor"] },
+            { "required": ["fire_barriers"] }
+        ],
+        "properties": {
+            "floor_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "egress_floor": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                    "occupancy", "floor_area_m2", "sprinklered", "exit_count",
+                    "stair_clear_width_mm", "door_clear_width_mm", "floor_diagonal_m",
+                    "exit_separation_m", "max_travel_distance_m", "common_path_m"
+                ],
+                "properties": {
+                    "occupancy": {
+                        "type": "string",
+                        "enum": [
+                            "business", "assembly_unconcentrated", "assembly_concentrated",
+                            "mercantile", "residential", "educational", "storage", "industrial"
+                        ]
+                    },
+                    "floor_area_m2": { "type": "number", "exclusiveMinimum": 1.0, "maximum": 500000.0 },
+                    "sprinklered": { "type": "boolean" },
+                    "exit_count": { "type": "integer", "minimum": 1, "maximum": 64 },
+                    "stair_clear_width_mm": { "type": "number", "exclusiveMinimum": 200.0, "maximum": 20000.0 },
+                    "door_clear_width_mm": { "type": "number", "exclusiveMinimum": 200.0, "maximum": 20000.0 },
+                    "floor_diagonal_m": { "type": "number", "exclusiveMinimum": 1.0, "maximum": 5000.0 },
+                    "exit_separation_m": { "type": "number", "minimum": 0.0, "maximum": 5000.0 },
+                    "max_travel_distance_m": { "type": "number", "minimum": 0.0, "maximum": 5000.0 },
+                    "common_path_m": { "type": "number", "minimum": 0.0, "maximum": 5000.0 }
+                }
+            },
+            "fire_barriers": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 128,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["barrier_id", "wall_rating_hr", "opening_rating_hr", "opening_kind"],
+                    "properties": {
+                        "barrier_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                        "wall_rating_hr": { "type": "number", "minimum": 0.5, "maximum": 4.0 },
+                        "opening_rating_hr": { "type": "number", "minimum": 0.0, "maximum": 4.0 },
+                        "opening_kind": { "type": "string", "enum": ["door", "window", "damper"] }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn phase52_plumbing_sanitary_storm_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["system_name"],
+        "anyOf": [
+            { "required": ["domestic_water"] },
+            { "required": ["sanitary_dwv"] },
+            { "required": ["storm_drain"] }
+        ],
+        "properties": {
+            "system_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "domestic_water": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                    "total_wsfu", "flush_valve_predominant", "hot_water", "pipe_diameter_mm",
+                    "supply_pressure_kpa", "static_elevation_m", "friction_loss_kpa", "min_fixture_pressure_kpa"
+                ],
+                "properties": {
+                    "total_wsfu": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 100000.0 },
+                    "flush_valve_predominant": { "type": "boolean" },
+                    "hot_water": { "type": "boolean" },
+                    "pipe_diameter_mm": { "type": "number", "exclusiveMinimum": 10.0, "maximum": 600.0 },
+                    "supply_pressure_kpa": { "type": "number", "exclusiveMinimum": 10.0, "maximum": 2000.0 },
+                    "static_elevation_m": { "type": "number", "minimum": -50.0, "maximum": 500.0 },
+                    "friction_loss_kpa": { "type": "number", "minimum": 0.0, "maximum": 2000.0 },
+                    "min_fixture_pressure_kpa": { "type": "number", "minimum": 20.0, "maximum": 600.0 }
+                }
+            },
+            "sanitary_dwv": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["pipe_diameter_mm", "slope_pct", "manning_n", "total_dfu"],
+                "properties": {
+                    "pipe_diameter_mm": { "type": "number", "exclusiveMinimum": 32.0, "maximum": 1200.0 },
+                    "slope_pct": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 25.0 },
+                    "manning_n": { "type": "number", "minimum": 0.008, "maximum": 0.030 },
+                    "total_dfu": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 50000.0 }
+                }
+            },
+            "storm_drain": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["roof_area_m2", "rainfall_mm_hr", "runoff_coeff", "leader_diameter_mm", "leader_count"],
+                "properties": {
+                    "roof_area_m2": { "type": "number", "exclusiveMinimum": 1.0, "maximum": 500000.0 },
+                    "rainfall_mm_hr": { "type": "number", "exclusiveMinimum": 5.0, "maximum": 500.0 },
+                    "runoff_coeff": { "type": "number", "minimum": 0.1, "maximum": 1.0 },
+                    "leader_diameter_mm": { "type": "number", "exclusiveMinimum": 50.0, "maximum": 600.0 },
+                    "leader_count": { "type": "integer", "minimum": 1, "maximum": 128 }
+                }
+            }
+        }
+    })
+}
+
+fn phase52_lighting_photometric_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["space_name"],
+        "anyOf": [
+            { "required": ["photometrics"] },
+            { "required": ["lpd_audit"] }
+        ],
+        "properties": {
+            "space_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "photometrics": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                    "space_type", "length_m", "width_m", "cavity_height_m",
+                    "luminaire_count", "lumens_per_luminaire", "watts_per_luminaire",
+                    "cu", "llf", "spacing_m", "max_spacing_ratio"
+                ],
+                "properties": {
+                    "space_type": { "type": "string", "enum": ["office", "classroom", "corridor", "warehouse", "lab", "retail"] },
+                    "length_m": { "type": "number", "exclusiveMinimum": 0.5, "maximum": 500.0 },
+                    "width_m": { "type": "number", "exclusiveMinimum": 0.5, "maximum": 500.0 },
+                    "cavity_height_m": { "type": "number", "exclusiveMinimum": 0.5, "maximum": 30.0 },
+                    "luminaire_count": { "type": "integer", "minimum": 1, "maximum": 10000 },
+                    "lumens_per_luminaire": { "type": "number", "exclusiveMinimum": 50.0, "maximum": 200000.0 },
+                    "watts_per_luminaire": { "type": "number", "exclusiveMinimum": 1.0, "maximum": 2000.0 },
+                    "cu": { "type": "number", "minimum": 0.05, "maximum": 1.0 },
+                    "llf": { "type": "number", "minimum": 0.1, "maximum": 1.0 },
+                    "spacing_m": { "type": "number", "exclusiveMinimum": 0.1, "maximum": 100.0 },
+                    "max_spacing_ratio": { "type": "number", "minimum": 0.5, "maximum": 2.5 }
+                }
+            },
+            "lpd_audit": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["space_type", "floor_area_m2", "connected_watts", "daylight_control_credit_pct"],
+                "properties": {
+                    "space_type": { "type": "string", "enum": ["office", "classroom", "corridor", "warehouse", "lab", "retail"] },
+                    "floor_area_m2": { "type": "number", "exclusiveMinimum": 1.0, "maximum": 500000.0 },
+                    "connected_watts": { "type": "number", "minimum": 0.0, "maximum": 10000000.0 },
+                    "daylight_control_credit_pct": { "type": "number", "minimum": 0.0, "maximum": 30.0 }
                 }
             }
         }
@@ -12729,6 +12998,106 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 )
             })?;
             Ok((structured, format!("Audited Studio 3D viewport CSP, WS tickets & OBB/SAT (overall_secure={ok})."), None))
+        })
+        .await,
+
+        "revcraft_audit_structural_foundation_geotech" => (async {
+            let req: crate::phase52::FoundationGeotechAuditRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Structural foundation geotech & ACI 318-19 auditor",
+                "Provide foundation_name and at least one of spread_footing or pile_cap.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase52::compute_foundation_geotech_audit(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "foundation audit task panicked".to_string())
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let ok = resp.overall_pass;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize foundation audit response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Audited structural foundation & geotech (overall_pass={ok})."), None))
+        })
+        .await,
+
+        "revcraft_audit_fire_life_safety_egress" => (async {
+            let req: crate::phase52::FireLifeSafetyAuditRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "IBC 2024 Chapter 10 fire & life-safety egress auditor",
+                "Provide floor_name and at least one of egress_floor or fire_barriers.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase52::compute_fire_life_safety_audit(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "fire/egress audit task panicked".to_string())
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let ok = resp.overall_compliant;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize fire/egress audit response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Audited IBC 2024 fire & life-safety egress (overall_compliant={ok})."), None))
+        })
+        .await,
+
+        "revcraft_audit_plumbing_sanitary_storm" => (async {
+            let req: crate::phase52::PlumbingSanitaryStormAuditRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "IPC 2024 plumbing domestic water, sanitary DWV & storm auditor",
+                "Provide system_name and at least one of domestic_water, sanitary_dwv, or storm_drain.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase52::compute_plumbing_sanitary_storm_audit(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "plumbing audit task panicked".to_string())
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let ok = resp.overall_compliant;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize plumbing audit response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Audited IPC 2024 plumbing, sanitary DWV & storm drainage (overall_compliant={ok})."), None))
+        })
+        .await,
+
+        "revcraft_audit_lighting_photometric_ashrae" => (async {
+            let req: crate::phase52::LightingPhotometricAuditRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "IESNA Lumen Method photometrics & ASHRAE 90.1-2022 LPD auditor",
+                "Provide space_name and at least one of photometrics or lpd_audit.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase52::compute_lighting_photometric_audit(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "lighting audit task panicked".to_string())
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let ok = resp.overall_compliant;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize lighting audit response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Audited IESNA photometrics & ASHRAE 90.1-2022 LPD (overall_compliant={ok})."), None))
         })
         .await,
 
