@@ -75,6 +75,7 @@ mod phase42;
 mod phase43;
 mod phase44;
 mod phase45;
+mod phase46;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -1284,6 +1285,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/ifc/schema-inspector", post(phase45::handle_studio_ifc_schema_inspector))
         .route("/api/studio/workshare/crdt-merge", post(phase45::handle_studio_workshare_crdt_merge))
         .route("/api/studio/plugins/fuel-budget", post(phase45::handle_studio_plugins_fuel_budget))
+        .route("/api/studio/revit/model-audit", post(phase46::handle_studio_revit_model_audit))
+        .route("/api/studio/revit/parameter-bulk-edit", post(phase46::handle_studio_revit_parameter_bulk_edit))
+        .route("/api/studio/revit/schedule-export", post(phase46::handle_studio_revit_schedule_export))
+        .route("/api/studio/revit/walls-from-description", post(phase46::handle_studio_revit_walls_from_description))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -7067,7 +7072,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 140);
+        assert_eq!(tools.len(), 144);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13279,7 +13284,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 140);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 144);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14549,7 +14554,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 140, "expected 140 MCP tools after Phase 45");
+        assert_eq!(tools_arr.len(), 144, "expected 144 MCP tools after Phase 46");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14890,7 +14895,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 140);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 144);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15330,7 +15335,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 140);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 144);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -16617,7 +16622,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 140, "expected 140 MCP tools after Phase 45");
+        assert_eq!(tools_arr.len(), 144, "expected 144 MCP tools after Phase 46");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -16821,7 +16826,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 140, "expected 140 MCP tools");
+        assert_eq!(tools.len(), 144, "expected 144 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -17037,7 +17042,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 140, "expected 140 MCP tools");
+        assert_eq!(tools.len(), 144, "expected 144 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -17332,7 +17337,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 140);
+        assert_eq!(tools.len(), 144);
         for name in [
             "revcraft_design_rc_member",
             "revcraft_calculate_rebar_shape",
@@ -17630,7 +17635,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 140);
+        assert_eq!(tools.len(), 144);
         for name in [
             "revcraft_downsample_point_cloud",
             "revcraft_simulate_monthly_energy",
@@ -17911,7 +17916,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 140);
+        assert_eq!(tools.len(), 144);
         for name in [
             "revcraft_generate_ifc_guid",
             "revcraft_compute_grid_stations",
@@ -18231,7 +18236,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 140);
+        assert_eq!(tools.len(), 144);
         for name in [
             "revcraft_calculate_daylight_factor",
             "revcraft_solve_pdm_evm",
@@ -18510,7 +18515,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 140);
+        assert_eq!(tools.len(), 144);
         for name in [
             "revcraft_compute_w_shape_section",
             "revcraft_size_ashrae_duct_tree",
@@ -18804,7 +18809,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 140);
+        assert_eq!(tools.len(), 144);
         for name in [
             "revcraft_generate_ifc_swept_solid",
             "revcraft_build_ifc_spatial_tree",
@@ -19244,7 +19249,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 140);
+        assert_eq!(tools.len(), 144);
         for name in [
             "revcraft_generate_ifc_file_skeleton",
             "revcraft_generate_ifc_building_element",
@@ -19900,7 +19905,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 140);
+        assert_eq!(tools.len(), 144);
         for expected in [
             "revcraft_validate_ifc_file",
             "revcraft_inspect_ifc_schema",
@@ -20122,6 +20127,421 @@ mod tests {
             assert_eq!(st, StatusCode::OK);
             let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(rj["result"]["isError"], true, "expected MCP isError=true for {tool_name} id={id}: {rj}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase46_revit_audit_bulk_edit_schedule_walls() {
+        let s = spawn_test_studio().await;
+
+        // 1. All 4 Phase 46 endpoints require authentication (Viewer+)
+        for path in [
+            "/api/studio/revit/model-audit",
+            "/api/studio/revit/parameter-bulk-edit",
+            "/api/studio/revit/schedule-export",
+            "/api/studio/revit/walls-from-description",
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, None, Some("{}")).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "expected 401 on {path}");
+        }
+
+        // 2. #141 Revit Model Audit
+        let audit_req = serde_json::json!({
+            "project_name": "Tower A",
+            "levels": [
+                { "id": "L1", "name": "Level 1", "elevation_m": 0.0 },
+                { "id": "L2", "name": "Level 2", "elevation_m": 0.0 },
+                { "id": "L3", "name": "Roof", "elevation_m": 8.0 }
+            ],
+            "views": [
+                { "id": "V1", "name": "Floor Plan L1", "placed_on": "A101" },
+                { "id": "V2", "name": "Working Section 1" }
+            ],
+            "sheets": [
+                { "id": "S1", "number": "A101", "title": "First Floor Plan" },
+                { "id": "S2", "number": "", "title": "Unnamed" }
+            ],
+            "elements": [
+                { "id": "W1", "category": "Walls", "type_name": "Generic - 200mm", "level": "Level 1", "mark": "W-01", "parameters": { "Fire Rating": "2HR" } },
+                { "id": "W2", "category": "Walls", "type_name": "Exterior Brick", "level": "", "mark": "W-01", "parameters": {} },
+                { "id": "R1", "category": "Rooms", "type_name": "Room", "level": "Level 1", "area_m2": 0.0, "placed": false }
+            ],
+            "families": [
+                { "name": "Door-Single", "instance_count": 4, "revit_says_unused": false },
+                { "name": "Desk-Executive", "instance_count": 0, "revit_says_unused": false },
+                { "name": "Legacy-Chair", "instance_count": 0, "revit_says_unused": true }
+            ],
+            "links": [
+                { "name": "STR_Model.rvt", "loaded": false, "pinned": false, "mirrored": true, "path_type": "absolute" }
+            ],
+            "warnings": [
+                { "severity": "error", "description": "Highlighted walls overlap", "element_ids": ["W1", "W2"] }
+            ],
+            "required_parameters": ["Mark", "Fire Rating"]
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/revit/model-audit", Some(&s.viewer_tok), Some(&audit_req.to_string())).await;
+        assert_eq!(st, StatusCode::OK, "audit failed: {}", String::from_utf8_lossy(&body));
+        let audit: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(audit["summary"]["errors"].as_u64().unwrap() >= 2);
+        assert!(audit["summary"]["warnings"].as_u64().unwrap() >= 5);
+        assert_eq!(audit["families_without_instances"], serde_json::json!(["Desk-Executive"]));
+        assert_eq!(audit["families_revit_unused"], serde_json::json!(["Legacy-Chair"]));
+        assert_eq!(audit["duplicate_marks"]["W-01"], serde_json::json!(["W1", "W2"]));
+        assert!(audit["suggested_fixes"].as_array().unwrap().len() >= 3);
+
+        // 3. #142 Revit Parameter Bulk Edit (dry-run preview + sequential + type-level warning + chunking)
+        let bulk_req = serde_json::json!({
+            "parameter_name": "Mark",
+            "storage_type": "text",
+            "is_type_parameter": false,
+            "filter": { "category": "Doors", "level": "Level 1" },
+            "mode": "sequential",
+            "prefix": "D-",
+            "start": 101,
+            "step": 1,
+            "elements": [
+                { "id": "D1", "category": "Doors", "level": "Level 1", "type_id": "T-DOOR-1", "type_name": "Single Flush", "current_value": "D-101", "read_only": false },
+                { "id": "D2", "category": "Doors", "level": "Level 1", "type_id": "T-DOOR-1", "type_name": "Single Flush", "current_value": "OLD-2", "read_only": false },
+                { "id": "D3", "category": "Doors", "level": "Level 1", "type_id": "T-DOOR-1", "type_name": "Single Flush", "current_value": "LOCKED", "read_only": true },
+                { "id": "W9", "category": "Walls", "level": "Level 1", "type_id": "T-WALL-1", "type_name": "Generic", "current_value": "W-9", "read_only": false }
+            ]
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/revit/parameter-bulk-edit", Some(&s.viewer_tok), Some(&bulk_req.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK, "bulk edit failed: {}", String::from_utf8_lossy(&body));
+        let bulk: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(bulk["matched_count"], 3);
+        assert_eq!(bulk["will_modify_count"], 1);
+        assert_eq!(bulk["skipped_already_matching"], 1);
+        assert_eq!(bulk["skipped_read_only"], 1);
+        assert_eq!(bulk["skipped_duplicate_type_targets"], 0);
+        assert_eq!(bulk["chunk_plan"]["chunking_required"], false);
+        assert_eq!(bulk["preview_rows"][0]["element_id"], "D2");
+        assert_eq!(bulk["preview_rows"][0]["proposed_value"], "D-101");
+        assert_eq!(bulk["mark_collisions"], serde_json::json!(["D-101"]));
+
+        // 3b. #141 edge case: >10 ID cap truncation (+2 more) & empty warning element_ids count == 0
+        let many_views: Vec<serde_json::Value> =
+            (1..=12).map(|i| serde_json::json!({ "id": format!("V{i:02}"), "name": format!("Scratch {i}") })).collect();
+        let audit_cap_req = serde_json::json!({
+            "project_name": "Cap Test",
+            "views": many_views,
+            "warnings": [{ "severity": "info", "description": "General note", "element_ids": [] }]
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/revit/model-audit", Some(&s.viewer_tok), Some(&audit_cap_req.to_string())).await;
+        assert_eq!(st, StatusCode::OK);
+        let audit_cap: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let unplaced = audit_cap["findings"].as_array().unwrap().iter().find(|f| f["code"] == "UNPLACED_VIEWS").unwrap();
+        assert_eq!(unplaced["count"], 12);
+        assert_eq!(unplaced["example_ids"].as_array().unwrap().len(), 10);
+        assert_eq!(unplaced["overflow_note"], "+2 more");
+        let empty_warn = audit_cap["findings"].as_array().unwrap().iter().find(|f| f["code"] == "MODEL_WARNING").unwrap();
+        assert_eq!(empty_warn["count"], 0);
+
+        // 3c. #142 edge cases: type-level edit dedup without sequential gap, >500 chunking, constant yes_no & element_id
+        let type_bulk_req = serde_json::json!({
+            "parameter_name": "Type Mark",
+            "storage_type": "text",
+            "is_type_parameter": true,
+            "mode": "sequential",
+            "prefix": "TM-",
+            "start": 1,
+            "step": 1,
+            "elements": [
+                { "id": "E0", "category": "Doors", "type_id": "T0", "current_value": "RO", "read_only": true },
+                { "id": "E1", "category": "Doors", "type_id": "T1", "current_value": "OLD-A" },
+                { "id": "E2", "category": "Doors", "type_id": "T1", "current_value": "OLD-A" },
+                { "id": "E3", "category": "Doors", "type_id": "T2", "current_value": "OLD-B" }
+            ]
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/revit/parameter-bulk-edit", Some(&s.viewer_tok), Some(&type_bulk_req.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK);
+        let type_bulk: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(type_bulk["target_scope"], "type_id");
+        assert_eq!(type_bulk["will_modify_count"], 2);
+        assert_eq!(type_bulk["skipped_read_only"], 1);
+        assert_eq!(type_bulk["skipped_duplicate_type_targets"], 1);
+        assert_eq!(type_bulk["preview_rows"][0]["proposed_value"], "TM-1");
+        assert_eq!(type_bulk["preview_rows"][1]["proposed_value"], "TM-2");
+
+        let chunk_elems: Vec<serde_json::Value> =
+            (0..505).map(|i| serde_json::json!({ "id": format!("W{i}"), "category": "Walls", "current_value": "false" })).collect();
+        let chunk_bulk_req = serde_json::json!({
+            "parameter_name": "Room Bounding",
+            "storage_type": "yes_no",
+            "mode": "constant",
+            "value": "true",
+            "elements": chunk_elems
+        });
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/revit/parameter-bulk-edit",
+            Some(&s.viewer_tok),
+            Some(&chunk_bulk_req.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let chunk_bulk: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(chunk_bulk["will_modify_count"], 505);
+        assert_eq!(chunk_bulk["chunk_plan"]["chunking_required"], true);
+        assert_eq!(chunk_bulk["chunk_plan"]["chunk_count"], 3);
+        assert_eq!(chunk_bulk["preview_truncated"], true);
+
+        let eid_bulk_req = serde_json::json!({
+            "parameter_name": "Phase Created",
+            "storage_type": "element_id",
+            "mode": "constant",
+            "value": "42001",
+            "elements": [{ "id": "W1", "category": "Walls", "current_value": "10001" }]
+        });
+        let (st, _, _) =
+            http_call(s.addr, Method::POST, "/api/studio/revit/parameter-bulk-edit", Some(&s.viewer_tok), Some(&eid_bulk_req.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK);
+
+        // 4. #143 Revit Schedule Export (Markdown + RFC 4180 CSV + formula guard + attached units + >40 row truncation + mixed units)
+        let sched_req = serde_json::json!({
+            "schedule_name": "Door Schedule",
+            "headers": ["Mark", "Width", "Comments"],
+            "rows": [
+                ["D-101", "0.90 m", "Main, \"North\" entry"],
+                ["D-102", "0.90m", "=CMD|' /C calc'!A0"],
+                ["D-101", "1.20 m", "Pipe \\| test"]
+            ],
+            "mark_column": "Mark",
+            "model_element_count": 5
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/revit/schedule-export", Some(&s.viewer_tok), Some(&sched_req.to_string())).await;
+        assert_eq!(st, StatusCode::OK, "schedule export failed: {}", String::from_utf8_lossy(&body));
+        let sched: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(sched["row_count"], 3);
+        assert_eq!(sched["markdown_truncated"], false);
+        assert!(sched["csv_text"].as_str().unwrap().contains("\"Main, \"\"North\"\" entry\""));
+        assert!(sched["csv_text"].as_str().unwrap().contains("'=CMD|' /C calc'!A0"));
+        assert!(sched["markdown_table"].as_str().unwrap().contains("Pipe \\\\\\| test"));
+        assert!((sched["column_totals"]["Width"]["sum"].as_f64().unwrap() - 3.0).abs() < 1e-6);
+        assert_eq!(sched["column_totals"]["Width"]["unit"], "m");
+        assert_eq!(sched["quality_audit"]["blank_cell_count"], 0);
+        assert_eq!(sched["quality_audit"]["duplicate_marks"], serde_json::json!(["D-101"]));
+        assert_eq!(sched["model_cross_check"]["delta"], -2);
+
+        let mixed_rows: Vec<serde_json::Value> =
+            (0..45).map(|i| serde_json::json!([format!("R{i}"), if i % 2 == 0 { "100mm" } else { "1.0 m" }])).collect();
+        let sched_trunc_req = serde_json::json!({
+            "schedule_name": "Large Mixed Schedule",
+            "headers": ["Mark", "Length"],
+            "rows": mixed_rows
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/revit/schedule-export", Some(&s.viewer_tok), Some(&sched_trunc_req.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK);
+        let sched_trunc: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(sched_trunc["markdown_truncated"], true);
+        assert_eq!(sched_trunc["quality_audit"]["unit_mixed_columns"], serde_json::json!(["Length"]));
+        assert!(sched_trunc["column_totals"]["Length"].is_null());
+
+        // 5. #144 Revit Walls From Description (rectangle + l_shape + u_shape + imperial ft + self-intersecting T-junction segments)
+        let walls_req = serde_json::json!({
+            "shape": "rectangle",
+            "unit": "m",
+            "width": 10.0,
+            "depth": 6.0,
+            "height": 3.0,
+            "thickness": 0.2,
+            "level": "Level 1",
+            "wall_type": "Generic - 200mm"
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/revit/walls-from-description", Some(&s.viewer_tok), Some(&walls_req.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK, "walls planner failed: {}", String::from_utf8_lossy(&body));
+        let walls: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(walls["wall_count"], 4);
+        assert_eq!(walls["is_closed_loop"], true);
+        assert!((walls["total_length_m"].as_f64().unwrap() - 32.0).abs() < 1e-6);
+        assert!((walls["enclosed_area_m2"].as_f64().unwrap() - 60.0).abs() < 1e-6);
+
+        let l_req = serde_json::json!({
+            "shape": "l_shape",
+            "unit": "ft",
+            "width": 20.0,
+            "depth": 20.0,
+            "wing_width": 10.0,
+            "wing_depth": 10.0,
+            "height": 10.0
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/revit/walls-from-description", Some(&s.viewer_tok), Some(&l_req.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK);
+        let l_walls: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(l_walls["wall_count"], 6);
+        assert_eq!(l_walls["is_closed_loop"], true);
+        assert!((l_walls["enclosed_area_m2"].as_f64().unwrap() - 300.0 * 0.3048 * 0.3048).abs() < 1e-3);
+
+        let u_req = serde_json::json!({
+            "shape": "u_shape",
+            "unit": "in",
+            "width": 400.0,
+            "depth": 300.0,
+            "wing_width": 100.0,
+            "wing_depth": 100.0,
+            "height": 120.0
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/revit/walls-from-description", Some(&s.viewer_tok), Some(&u_req.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK);
+        let u_walls: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(u_walls["wall_count"], 8);
+        assert_eq!(u_walls["is_closed_loop"], true);
+
+        let tjunc_req = serde_json::json!({
+            "shape": "segments",
+            "unit": "m",
+            "height": 3.0,
+            "segments": [
+                { "start": [0.0, 0.0], "end": [10.0, 0.0] },
+                { "start": [10.0, 0.0], "end": [10.0, 10.0] },
+                { "start": [10.0, 10.0], "end": [5.0, 0.0] },
+                { "start": [5.0, 0.0], "end": [0.0, 0.0] }
+            ]
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/revit/walls-from-description", Some(&s.viewer_tok), Some(&tjunc_req.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK);
+        let tjunc: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(tjunc["self_intersection_count"].as_u64().unwrap() >= 1);
+        assert!(tjunc["enclosed_area_m2"].is_null());
+
+        // 6. MCP tools/list exposes 144 tools including #141-#144 + tools/call E2E
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/mcp",
+            Some(&s.viewer_tok),
+            Some(&serde_json::json!({ "jsonrpc": "2.0", "id": 600, "method": "tools/list", "params": {} }).to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let tools = list_j["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 144);
+        for name in [
+            "revcraft_run_revit_model_audit",
+            "revcraft_preview_parameter_bulk_edit",
+            "revcraft_export_revit_schedule",
+            "revcraft_plan_walls_from_description",
+        ] {
+            assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
+        }
+
+        for (id, tool_name, args) in [
+            (601, "revcraft_run_revit_model_audit", audit_req),
+            (602, "revcraft_preview_parameter_bulk_edit", bulk_req),
+            (603, "revcraft_export_revit_schedule", sched_req),
+            (604, "revcraft_plan_walls_from_description", walls_req),
+        ] {
+            let (st, _, body) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/mcp",
+                Some(&s.viewer_tok),
+                Some(&serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool_name, "arguments": args } }).to_string()),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(rj["result"]["isError"], false, "MCP tool {tool_name} failed: {rj}");
+        }
+
+        // 7. 1:1 HTTP 400 vs MCP isError=true negative parity on identical invalid payloads (incl. nested unknown keys & bounds)
+        for (idx, (path, tool_name, payload)) in [
+            (
+                "/api/studio/revit/model-audit",
+                "revcraft_run_revit_model_audit",
+                serde_json::json!({ "project_name": "   " }),
+            ),
+            (
+                "/api/studio/revit/model-audit",
+                "revcraft_run_revit_model_audit",
+                serde_json::json!({ "project_name": "T", "levels": [{ "id": "L1", "name": "L1", "elevation_m": 1e16 }] }),
+            ),
+            (
+                "/api/studio/revit/model-audit",
+                "revcraft_run_revit_model_audit",
+                serde_json::json!({ "project_name": "T", "levels": [{ "id": "L1", "name": "L1", "elevation_m": 0.0, "bogus": 1 }] }),
+            ),
+            (
+                "/api/studio/revit/parameter-bulk-edit",
+                "revcraft_preview_parameter_bulk_edit",
+                serde_json::json!({ "parameter_name": "", "storage_type": "text", "mode": "constant", "value": "A", "elements": [] }),
+            ),
+            (
+                "/api/studio/revit/parameter-bulk-edit",
+                "revcraft_preview_parameter_bulk_edit",
+                serde_json::json!({ "parameter_name": "Mark", "storage_type": "text", "mode": "constant", "value": "A", "filter": { "bogus": 1 }, "elements": [] }),
+            ),
+            (
+                "/api/studio/revit/parameter-bulk-edit",
+                "revcraft_preview_parameter_bulk_edit",
+                serde_json::json!({ "parameter_name": "Fire Rating", "storage_type": "number", "mode": "constant", "value": "not-a-num", "elements": [{ "id": "E1", "category": "Walls" }] }),
+            ),
+            (
+                "/api/studio/revit/schedule-export",
+                "revcraft_export_revit_schedule",
+                serde_json::json!({ "schedule_name": "Empty", "headers": [], "rows": [] }),
+            ),
+            (
+                "/api/studio/revit/schedule-export",
+                "revcraft_export_revit_schedule",
+                serde_json::json!({ "schedule_name": "Mismatch", "headers": ["A", "B"], "rows": [["only-one"]] }),
+            ),
+            (
+                "/api/studio/revit/walls-from-description",
+                "revcraft_plan_walls_from_description",
+                serde_json::json!({ "shape": "rectangle", "unit": "m", "width": 0.0, "depth": 5.0, "height": 3.0 }),
+            ),
+            (
+                "/api/studio/revit/walls-from-description",
+                "revcraft_plan_walls_from_description",
+                serde_json::json!({ "shape": "segments", "unit": "m", "height": 3.0, "segments": [{ "start": [0.0, 0.0], "end": [1.0, 0.0], "bogus": true }] }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, Some(&s.viewer_tok), Some(&payload.to_string())).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected HTTP 400 on {path} case {idx} with {payload}");
+
+            let (st, _, body) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/mcp",
+                Some(&s.viewer_tok),
+                Some(
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 610 + idx,
+                        "method": "tools/call",
+                        "params": { "name": tool_name, "arguments": payload }
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(rj["result"]["isError"], true, "expected MCP isError=true on {tool_name} case {idx}: {rj}");
         }
     }
 }

@@ -3939,6 +3939,259 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_run_revit_model_audit",
+            description: "Run a deterministic Revit model quality audit over levels, views, sheets, elements, families (distinguishing without-instances from Revit-unused), links, and warnings with capped example IDs and suggested non-destructive fixes (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["project_name"],
+                "properties": {
+                    "project_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "levels": {
+                        "type": "array",
+                        "maxItems": 256,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "name", "elevation_m"],
+                            "properties": {
+                                "id": { "type": "string", "maxLength": 128 },
+                                "name": { "type": "string", "maxLength": 256 },
+                                "elevation_m": { "type": "number", "minimum": -100000, "maximum": 100000 }
+                            }
+                        }
+                    },
+                    "views": {
+                        "type": "array",
+                        "maxItems": 2000,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "name"],
+                            "properties": {
+                                "id": { "type": "string", "maxLength": 128 },
+                                "name": { "type": "string", "maxLength": 256 },
+                                "placed_on": { "type": "string", "maxLength": 256 }
+                            }
+                        }
+                    },
+                    "sheets": {
+                        "type": "array",
+                        "maxItems": 1000,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "number", "title"],
+                            "properties": {
+                                "id": { "type": "string", "maxLength": 128 },
+                                "number": { "type": "string", "maxLength": 128 },
+                                "title": { "type": "string", "maxLength": 256 }
+                            }
+                        }
+                    },
+                    "elements": {
+                        "type": "array",
+                        "maxItems": 5000,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "category"],
+                            "properties": {
+                                "id": { "type": "string", "maxLength": 128 },
+                                "category": { "type": "string", "maxLength": 256 },
+                                "type_name": { "type": "string", "maxLength": 256 },
+                                "level": { "type": "string", "maxLength": 256 },
+                                "mark": { "type": "string", "maxLength": 128 },
+                                "area_m2": { "type": "number" },
+                                "placed": { "type": "boolean" },
+                                "parameters": {
+                                    "type": "object",
+                                    "maxProperties": 64,
+                                    "additionalProperties": { "type": "string", "maxLength": 512 }
+                                }
+                            }
+                        }
+                    },
+                    "families": {
+                        "type": "array",
+                        "maxItems": 2000,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["name", "instance_count"],
+                            "properties": {
+                                "name": { "type": "string", "maxLength": 256 },
+                                "instance_count": { "type": "integer", "minimum": 0 },
+                                "revit_says_unused": { "type": "boolean" }
+                            }
+                        }
+                    },
+                    "links": {
+                        "type": "array",
+                        "maxItems": 256,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["name", "loaded", "pinned"],
+                            "properties": {
+                                "name": { "type": "string", "maxLength": 256 },
+                                "loaded": { "type": "boolean" },
+                                "pinned": { "type": "boolean" },
+                                "mirrored": { "type": "boolean" },
+                                "path_type": { "type": "string", "maxLength": 128 }
+                            }
+                        }
+                    },
+                    "warnings": {
+                        "type": "array",
+                        "maxItems": 2000,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["severity", "description"],
+                            "properties": {
+                                "severity": { "type": "string", "enum": ["error", "warning", "info"] },
+                                "description": { "type": "string", "maxLength": 1024 },
+                                "element_ids": {
+                                    "type": "array",
+                                    "maxItems": 256,
+                                    "items": { "type": "string", "maxLength": 128 }
+                                }
+                            }
+                        }
+                    },
+                    "required_parameters": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": { "type": "string", "maxLength": 256 }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_preview_parameter_bulk_edit",
+            description: "Dry-run preview and validation planner for Revit bulk parameter edits supporting constant/sequential modes, storage-type validation, type-level parameter targeting, Mark collision detection, and 200-element chunking above 500 targets (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["parameter_name", "storage_type", "mode", "elements"],
+                "properties": {
+                    "parameter_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "storage_type": { "type": "string", "enum": ["text", "number", "yes_no", "element_id"] },
+                    "is_type_parameter": { "type": "boolean" },
+                    "filter": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "category": { "type": "string", "maxLength": 256 },
+                            "level": { "type": "string", "maxLength": 256 },
+                            "type_name": { "type": "string", "maxLength": 256 },
+                            "current_value": { "type": "string", "maxLength": 512 },
+                            "name_contains": { "type": "string", "maxLength": 256 }
+                        }
+                    },
+                    "mode": { "type": "string", "enum": ["constant", "sequential"] },
+                    "value": { "type": "string", "maxLength": 512 },
+                    "prefix": { "type": "string", "maxLength": 128 },
+                    "start": { "type": "integer" },
+                    "step": { "type": "integer" },
+                    "elements": {
+                        "type": "array",
+                        "maxItems": 5000,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "category"],
+                            "properties": {
+                                "id": { "type": "string", "maxLength": 128 },
+                                "category": { "type": "string", "maxLength": 256 },
+                                "level": { "type": "string", "maxLength": 256 },
+                                "type_id": { "type": "string", "maxLength": 128 },
+                                "type_name": { "type": "string", "maxLength": 256 },
+                                "current_value": { "type": "string", "maxLength": 512 },
+                                "read_only": { "type": "boolean" }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_export_revit_schedule",
+            description: "Format Revit schedule rows into a 40-row-capped Markdown table and RFC 4180 CSV, compute unit-consistent numeric column totals, audit blank/zero/duplicate cells, and cross-check row count against model elements (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["schedule_name", "headers", "rows"],
+                "properties": {
+                    "schedule_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "headers": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": { "type": "string", "maxLength": 256 }
+                    },
+                    "rows": {
+                        "type": "array",
+                        "maxItems": 5000,
+                        "items": {
+                            "type": "array",
+                            "maxItems": 64,
+                            "items": { "type": "string", "maxLength": 1024 }
+                        }
+                    },
+                    "mark_column": { "type": "string", "maxLength": 256 },
+                    "model_element_count": { "type": "integer", "minimum": 0, "maximum": 10000000 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_plan_walls_from_description",
+            description: "Generate a deterministic straight-wall Revit layout plan (rectangle, l_shape, u_shape, or explicit segments) with unit normalization to meters, closed-loop & self-intersection validation, total length, and shoelace enclosed area (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["shape", "unit", "height"],
+                "properties": {
+                    "shape": { "type": "string", "enum": ["rectangle", "l_shape", "u_shape", "segments"] },
+                    "unit": { "type": "string", "enum": ["mm", "cm", "m", "ft", "in"] },
+                    "width": { "type": "number", "exclusiveMinimum": 0 },
+                    "depth": { "type": "number", "exclusiveMinimum": 0 },
+                    "wing_width": { "type": "number", "exclusiveMinimum": 0 },
+                    "wing_depth": { "type": "number", "exclusiveMinimum": 0 },
+                    "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 100000 },
+                    "thickness": { "type": "number", "exclusiveMinimum": 0, "maximum": 5000 },
+                    "origin_x": { "type": "number" },
+                    "origin_y": { "type": "number" },
+                    "level": { "type": "string", "maxLength": 256 },
+                    "wall_type": { "type": "string", "maxLength": 256 },
+                    "segments": {
+                        "type": "array",
+                        "maxItems": 256,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["start", "end"],
+                            "properties": {
+                                "start": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } },
+                                "end": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } }
+                            }
+                        }
+                    },
+                    "has_curved_walls": { "type": "boolean" },
+                    "has_openings": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -10187,6 +10440,205 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             Ok((
                 structured,
                 format!("Estimated WASM fuel utilization: {pct:.2}% (within_budget={ok})."),
+                None,
+            ))
+        })
+        .await,
+
+        "revcraft_run_revit_model_audit" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "project_name",
+                    "levels",
+                    "views",
+                    "sheets",
+                    "elements",
+                    "families",
+                    "links",
+                    "warnings",
+                    "required_parameters",
+                ],
+            )?;
+            let req: crate::phase46::RevitModelAuditRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Revit model audit",
+                "Pass project_name and optional levels, views, sheets, elements, families, links, warnings, required_parameters.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase46::run_revit_model_audit_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Revit model audit task panicked".to_string(),
+                    )
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let errs = resp.summary.errors;
+            let warns = resp.summary.warnings;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize Revit model audit response: {e}"),
+                )
+            })?;
+            Ok((
+                structured,
+                format!("Revit model audit complete: {errs} error(s), {warns} warning(s)."),
+                None,
+            ))
+        })
+        .await,
+
+        "revcraft_preview_parameter_bulk_edit" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "parameter_name",
+                    "storage_type",
+                    "is_type_parameter",
+                    "filter",
+                    "mode",
+                    "value",
+                    "prefix",
+                    "start",
+                    "step",
+                    "elements",
+                ],
+            )?;
+            let req: crate::phase46::ParameterBulkEditRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Revit parameter bulk-edit preview",
+                "Pass parameter_name, storage_type, mode, elements, and optional filter/value/prefix/start/step.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase46::preview_parameter_bulk_edit_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "parameter bulk-edit task panicked".to_string(),
+                    )
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let matched = resp.matched_count;
+            let modify = resp.will_modify_count;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize parameter bulk-edit response: {e}"),
+                )
+            })?;
+            Ok((
+                structured,
+                format!("Parameter bulk-edit preview: {modify} of {matched} matched element(s) will change."),
+                None,
+            ))
+        })
+        .await,
+
+        "revcraft_export_revit_schedule" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "schedule_name",
+                    "headers",
+                    "rows",
+                    "mark_column",
+                    "model_element_count",
+                ],
+            )?;
+            let req: crate::phase46::RevitScheduleExportRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Revit schedule export",
+                "Pass schedule_name, headers, rows, and optional mark_column / model_element_count.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase46::export_revit_schedule_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "schedule export task panicked".to_string(),
+                    )
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let rows = resp.row_count;
+            let cols = resp.column_count;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize schedule export response: {e}"),
+                )
+            })?;
+            Ok((
+                structured,
+                format!("Exported Revit schedule ({rows} rows x {cols} cols) to Markdown & RFC 4180 CSV."),
+                None,
+            ))
+        })
+        .await,
+
+        "revcraft_plan_walls_from_description" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "shape",
+                    "unit",
+                    "width",
+                    "depth",
+                    "wing_width",
+                    "wing_depth",
+                    "height",
+                    "thickness",
+                    "origin_x",
+                    "origin_y",
+                    "level",
+                    "wall_type",
+                    "segments",
+                    "has_curved_walls",
+                    "has_openings",
+                ],
+            )?;
+            let req: crate::phase46::WallsFromDescriptionRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Revit walls-from-description planner",
+                "Pass shape (rectangle|l_shape|u_shape|segments), unit (mm|cm|m|ft|in), height, and shape dimensions or segments.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase46::plan_walls_from_description_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "walls planner task panicked".to_string(),
+                    )
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let cnt = resp.wall_count;
+            let len = resp.total_length_m;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize walls planner response: {e}"),
+                )
+            })?;
+            Ok((
+                structured,
+                format!("Planned {cnt} straight wall(s) totaling {len:.2} m."),
                 None,
             ))
         })

@@ -467,7 +467,11 @@ mod tests {
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 140);
+        assert_eq!(tools.len(), 144);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_run_revit_model_audit"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_preview_parameter_bulk_edit"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_export_revit_schedule"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_plan_walls_from_description"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_validate_ifc_file"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_inspect_ifc_schema"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_simulate_crdt_merge"));
