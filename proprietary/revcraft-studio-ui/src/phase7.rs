@@ -330,6 +330,7 @@ pub(crate) async fn get_studio_scene_chunks(
                     material_name,
                     mesh_triangles_m,
                     pinned: cat.pinned_elements.contains(&e.id),
+                    hidden: cat.hidden_elements.contains(&e.id),
                     group_id,
                     group_name,
                 })

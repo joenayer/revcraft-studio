@@ -277,6 +277,30 @@ function updateDeleteButton() {
     scaleBtn.disabled = liveIds.length === 0 || liveIds.length > 64;
     scaleBtn.textContent = liveIds.length > 1 ? ('Scale (' + liveIds.length + ')') : 'Scale';
   }
+  const csBtn = document.getElementById('btn-create-similar-selected');
+  if (csBtn) {
+    csBtn.disabled = liveIds.length !== 1;
+  }
+  const tbBtn = document.getElementById('btn-trim-boundary-selected');
+  if (tbBtn) {
+    tbBtn.disabled = liveIds.length < 2 || liveIds.length > 65;
+  }
+  const hideBtn = document.getElementById('btn-hide-selected');
+  if (hideBtn) {
+    hideBtn.disabled = liveIds.length === 0 || liveIds.length > 64;
+  }
+  const isoBtn = document.getElementById('btn-isolate-selected');
+  if (isoBtn) {
+    isoBtn.disabled = liveIds.length === 0 || liveIds.length > 64;
+  }
+  const resetVisBtn = document.getElementById('btn-reset-visibility');
+  if (resetVisBtn) {
+    const hiddenCount = state.scene && Array.isArray(state.scene.elements)
+      ? state.scene.elements.filter(e => e.hidden).length
+      : 0;
+    resetVisBtn.disabled = hiddenCount === 0;
+    resetVisBtn.textContent = hiddenCount > 0 ? ('Unhide All (' + hiddenCount + ')') : 'Unhide All';
+  }
   const badge = document.getElementById('sel-count-badge');
   if (badge) {
     badge.textContent = liveIds.length + ' selected';
@@ -542,6 +566,7 @@ function disciplineOf(cat) {
 }
 
 function isVisible(el) {
+  if (el && el.hidden) return false;
   const d = disciplineOf(el.category);
   const cb = document.getElementById('vis-' + d);
   return !cb || cb.checked;
@@ -1610,6 +1635,115 @@ async function confirmScaleElements() {
     if (err) err.textContent = e.message;
   } finally {
     if (confirmBtn) confirmBtn.disabled = false;
+  }
+}
+
+function openCreateSimilarModal() {
+  const ids = getLiveSelectedIds();
+  if (ids.length !== 1) return;
+  const src = state.scene && Array.isArray(state.scene.elements)
+    ? state.scene.elements.find(e => e.id === ids[0])
+    : null;
+  const err = document.getElementById('cs-form-err');
+  if (err) err.textContent = '';
+  const summary = document.getElementById('create-similar-modal-summary');
+  if (summary && src) {
+    summary.textContent = 'Clone ' + src.category + ' #' + src.id + ' (' + (src.mark || 'no mark') + ') at new XY coordinates.';
+  }
+  if (src && Array.isArray(src.bbox_min_m) && Array.isArray(src.bbox_max_m)) {
+    const cx = 0.5 * (src.bbox_min_m[0] + src.bbox_max_m[0]);
+    const cy = 0.5 * (src.bbox_min_m[1] + src.bbox_max_m[1]);
+    const xEl = document.getElementById('cs-x');
+    const yEl = document.getElementById('cs-y');
+    if (xEl) xEl.value = (cx + 2.0).toFixed(2);
+    if (yEl) yEl.value = cy.toFixed(2);
+  }
+  const yawEl = document.getElementById('cs-yaw');
+  if (yawEl) yawEl.value = '';
+  const m = document.getElementById('create-similar-modal');
+  if (m) m.classList.add('open');
+  const inp = document.getElementById('cs-x');
+  if (inp) inp.focus();
+}
+
+function closeCreateSimilarModal() {
+  const m = document.getElementById('create-similar-modal');
+  if (m) m.classList.remove('open');
+  const trigger = document.getElementById('btn-create-similar-selected');
+  if (trigger && !trigger.disabled) trigger.focus();
+}
+
+async function confirmCreateSimilar() {
+  const ids = getLiveSelectedIds();
+  if (ids.length !== 1) return;
+  const err = document.getElementById('cs-form-err');
+  const confirmBtn = document.getElementById('btn-cs-confirm');
+  if (err) err.textContent = '';
+  let payload;
+  try {
+    const x = parseFiniteInput('cs-x', 'Target X', -10000, 10000, ' m');
+    const y = parseFiniteInput('cs-y', 'Target Y', -10000, 10000, ' m');
+    payload = { source_element_id: ids[0], x_m: x, y_m: y };
+    const yawEl = document.getElementById('cs-yaw');
+    if (yawEl && yawEl.value.trim() !== '') {
+      payload.yaw_deg = parseFiniteInput('cs-yaw', 'Yaw Override', -360, 360, ' deg');
+    }
+  } catch (e) {
+    if (err) err.textContent = e.message;
+    return;
+  }
+  if (confirmBtn) confirmBtn.disabled = true;
+  try {
+    const res = await apiJson('/api/studio/elements/create-similar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    closeCreateSimilarModal();
+    await refreshAll();
+    setStatus('Created similar ' + res.category + ' #' + res.created_element_id + ' (Ctrl+Z to undo)');
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (confirmBtn) confirmBtn.disabled = false;
+  }
+}
+
+async function trimBoundaryActiveSelection() {
+  const ids = getLiveSelectedIds();
+  if (ids.length < 2 || ids.length > 65) return;
+  const btn = document.getElementById('btn-trim-boundary-selected');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiJson('/api/studio/elements/trim-boundary', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ boundary_element_id: ids[0], target_element_ids: ids.slice(1) }),
+    });
+    await refreshAll();
+    setStatus('Trimmed/extended ' + res.affected_count + ' element(s) to boundary #' + res.boundary_element_id + ' (Ctrl+Z to undo)');
+  } catch (e) {
+    setStatus('Trim to Boundary failed: ' + e.message, true);
+  } finally {
+    updateDeleteButton();
+  }
+}
+
+async function applyVisibilityAction(action) {
+  const ids = action === 'reset' ? [] : getLiveSelectedIds();
+  if (action !== 'reset' && (ids.length === 0 || ids.length > 64)) return;
+  try {
+    const res = await apiJson('/api/studio/elements/visibility', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, element_ids: ids }),
+    });
+    await refreshAll();
+    setStatus('Visibility ' + res.action + ': ' + res.hidden_count + ' hidden, ' + res.visible_count + ' visible (Ctrl+Z to undo)');
+  } catch (e) {
+    setStatus('Visibility action failed: ' + e.message, true);
+  } finally {
+    updateDeleteButton();
   }
 }
 
@@ -4890,6 +5024,22 @@ function bindEvents() {
   if (scaleCancelBtn) scaleCancelBtn.addEventListener('click', closeScaleModal);
   const scaleConfirmBtn = document.getElementById('btn-scale-confirm');
   if (scaleConfirmBtn) scaleConfirmBtn.addEventListener('click', confirmScaleElements);
+  const csSelBtn = document.getElementById('btn-create-similar-selected');
+  if (csSelBtn) csSelBtn.addEventListener('click', openCreateSimilarModal);
+  const csModalEl = document.getElementById('create-similar-modal');
+  if (csModalEl) csModalEl.addEventListener('click', e => { if (e.target === csModalEl) closeCreateSimilarModal(); });
+  const csCancelBtn = document.getElementById('btn-cs-cancel');
+  if (csCancelBtn) csCancelBtn.addEventListener('click', closeCreateSimilarModal);
+  const csConfirmBtn = document.getElementById('btn-cs-confirm');
+  if (csConfirmBtn) csConfirmBtn.addEventListener('click', confirmCreateSimilar);
+  const tbSelBtn = document.getElementById('btn-trim-boundary-selected');
+  if (tbSelBtn) tbSelBtn.addEventListener('click', trimBoundaryActiveSelection);
+  const hideSelBtn = document.getElementById('btn-hide-selected');
+  if (hideSelBtn) hideSelBtn.addEventListener('click', () => applyVisibilityAction('hide'));
+  const isoSelBtn = document.getElementById('btn-isolate-selected');
+  if (isoSelBtn) isoSelBtn.addEventListener('click', () => applyVisibilityAction('isolate'));
+  const resetVisBtn = document.getElementById('btn-reset-visibility');
+  if (resetVisBtn) resetVisBtn.addEventListener('click', () => applyVisibilityAction('reset'));
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -5212,13 +5362,18 @@ function bindEvents() {
       closeScaleModal();
       return;
     }
+    const csModal = document.getElementById('create-similar-modal');
+    if (e.key === 'Escape' && csModal && csModal.classList.contains('open')) {
+      closeCreateSimilarModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

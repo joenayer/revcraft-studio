@@ -140,6 +140,11 @@
       <button type="button" id="btn-trim-corner-selected" title="Trim or extend 2 intersecting linear elements to a corner (TR)" disabled>Trim Corner</button>
       <button type="button" id="btn-radial-array-selected" title="Create radial/polar array around a 2D center (AR-R)" disabled>Radial Array</button>
       <button type="button" id="btn-scale-selected" title="Scale selected element(s) in XY or 3D (RE)" disabled>Scale</button>
+      <button type="button" id="btn-create-similar-selected" title="Create a new element similar to the selected element (CS)" disabled>Create Similar</button>
+      <button type="button" id="btn-trim-boundary-selected" title="Trim/extend selected targets to first selected boundary element (TR-E)" disabled>Trim Boundary</button>
+      <button type="button" id="btn-hide-selected" title="Hide selected element(s) in view (EH)" disabled>Hide</button>
+      <button type="button" id="btn-isolate-selected" title="Isolate selected element(s) in view (HI)" disabled>Isolate</button>
+      <button type="button" id="btn-reset-visibility" title="Unhide all hidden elements in view (HR)" disabled>Unhide All</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -589,6 +594,29 @@
     <div class="modal-actions">
       <button type="button" id="btn-scale-cancel">Cancel</button>
       <button type="button" class="primary" id="btn-scale-confirm">Apply Scale</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="create-similar-modal" role="dialog" aria-modal="true" aria-labelledby="create-similar-modal-title">
+  <div class="modal">
+    <h3 id="create-similar-modal-title">Create Similar (CS)</h3>
+    <p class="modal-desc" id="create-similar-modal-summary">Place a new element cloning category, family type, dimensions, and parameters.</p>
+    <div class="form-grid">
+      <label>Target Center X (m)
+        <input type="number" id="cs-x" value="5" step="any" min="-10000" max="10000" />
+      </label>
+      <label>Target Center Y (m)
+        <input type="number" id="cs-y" value="5" step="any" min="-10000" max="10000" />
+      </label>
+      <label class="full">Yaw Override (deg, optional)
+        <input type="number" id="cs-yaw" value="" placeholder="Keep source yaw" step="any" min="-360" max="360" />
+      </label>
+      <div class="form-err full" id="cs-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-cs-cancel">Cancel</button>
+      <button type="button" class="primary" id="btn-cs-confirm">Create Similar</button>
     </div>
   </div>
 </div>

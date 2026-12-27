@@ -5218,6 +5218,86 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_create_similar",
+            description: "Creates a new placed 3D element cloning the source element's category, family type, dimensions, yaw, phase, and non-Mark parameters at (x_m, y_m) with optional overrides (Revit CS). 1-step Undo/Redo.",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["source_element_id", "x_m", "y_m"],
+                "properties": {
+                    "source_element_id": { "type": "integer", "minimum": 1 },
+                    "x_m": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 },
+                    "y_m": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 },
+                    "z_m": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 },
+                    "yaw_deg": { "type": "number", "minimum": -360.0, "maximum": 360.0 },
+                    "length_x_m": { "type": "number", "minimum": 0.01, "maximum": 500.0 },
+                    "width_y_m": { "type": "number", "minimum": 0.01, "maximum": 500.0 },
+                    "height_z_m": { "type": "number", "minimum": 0.01, "maximum": 500.0 },
+                    "level_name": { "type": "string", "minLength": 1, "maxLength": 64 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_trim_extend_boundary",
+            description: "Trims or extends 1..=64 linear elements (Wall, Beam, Duct, Pipe, Railing, CurtainPanel) to a single read-only boundary element (Revit TR-E). Supports keep_side='far' (default) or 'near', yaw-rotated axes, hosted-opening / pin / group / workset guards, and 1-step Undo/Redo.",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["boundary_element_id", "target_element_ids"],
+                "properties": {
+                    "boundary_element_id": { "type": "integer", "minimum": 1 },
+                    "target_element_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "uniqueItems": true,
+                        "items": { "type": "integer", "minimum": 1 }
+                    },
+                    "keep_side": { "type": "string", "enum": ["far", "near"], "default": "far" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_element_visibility",
+            description: "Controls view visibility for placed 3D elements: hide (EH), unhide (EU), isolate (HI), or reset (HR) with 1-step Undo/Redo.",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["hide", "unhide", "isolate", "reset"] },
+                    "element_ids": {
+                        "type": "array",
+                        "minItems": 0,
+                        "maxItems": 64,
+                        "uniqueItems": true,
+                        "items": { "type": "integer", "minimum": 1 }
+                    }
+                }
+            }),
+        },
     ]
 }
 
@@ -14208,6 +14288,81 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                     tool_name,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("failed to serialize scale response: {e}"),
+                )
+            })?;
+            Ok((structured, summary, first_id))
+        })
+        .await,
+
+        "revcraft_create_similar" => (async {
+            let req: crate::phase62::CreateSimilarRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Create a new element similar to a source element",
+                "Provide source_element_id, x_m, y_m, and optional z_m/yaw_deg/dims/level_name.",
+            )?;
+            let resp = crate::phase62::create_similar_inner(state, actor, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!(
+                "Created similar {} #{} (Mark '{}') from #{} (undo_depth={}).",
+                resp.category, resp.created_element_id, resp.mark, resp.source_element_id, resp.undo_depth
+            );
+            let created_id = Some(resp.created_element_id);
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize create-similar response: {e}"),
+                )
+            })?;
+            Ok((structured, summary, created_id))
+        })
+        .await,
+
+        "revcraft_trim_extend_boundary" => (async {
+            let req: crate::phase62::TrimBoundaryRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Trim or extend 1..=64 linear elements to a boundary element",
+                "Provide boundary_element_id, 1..=64 target_element_ids, and optional keep_side ('far'|'near').",
+            )?;
+            let resp = crate::phase62::trim_extend_boundary_inner(state, actor, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!(
+                "Trimmed/extended {} element(s) to boundary #{} (undo_depth={}).",
+                resp.affected_count, resp.boundary_element_id, resp.undo_depth
+            );
+            let first_id = resp.affected_element_ids.first().copied();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize trim-boundary response: {e}"),
+                )
+            })?;
+            Ok((structured, summary, first_id))
+        })
+        .await,
+
+        "revcraft_element_visibility" => (async {
+            let req: crate::phase62::ElementVisibilityRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Hide, unhide, isolate, or reset visibility of placed 3D elements",
+                "Provide action ('hide'|'unhide'|'isolate'|'reset') and element_ids (empty for reset).",
+            )?;
+            let resp = crate::phase62::element_visibility_inner(state, actor, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!(
+                "Visibility {:?}: {} hidden, {} visible (undo_depth={}).",
+                resp.action, resp.hidden_count, resp.visible_count, resp.undo_depth
+            );
+            let first_id = resp.hidden_element_ids.first().copied();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize visibility response: {e}"),
                 )
             })?;
             Ok((structured, summary, first_id))
