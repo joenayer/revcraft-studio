@@ -80,6 +80,7 @@ mod phase47;
 mod phase48;
 mod phase49;
 mod phase5;
+mod phase50;
 mod phase6;
 mod phase7;
 mod phase8;
@@ -1304,6 +1305,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/structural/fea-solver-audit", post(phase49::api_fea_solver_audit))
         .route("/api/studio/scan/pointcloud-bim-audit", post(phase49::api_pointcloud_bim_audit))
         .route("/api/studio/bim/4d5d-cost-schedule-audit", post(phase49::api_bim_4d5d_cost_schedule_audit))
+        .route("/api/studio/mep/gga-duct-audit", post(phase50::api_mep_gga_duct_audit))
+        .route("/api/studio/constraints/parametric-audit", post(phase50::api_parametric_constraints_audit))
+        .route("/api/studio/cloud/workshare-security-audit", post(phase50::api_cloud_workshare_security_audit))
+        .route("/api/studio/interchange/openbim-fabrication-audit", post(phase50::api_openbim_fabrication_audit))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -7087,7 +7092,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 156);
+        assert_eq!(tools.len(), 160);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13299,7 +13304,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 156);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 160);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14569,7 +14574,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 156, "expected 156 MCP tools after Phase 47");
+        assert_eq!(tools_arr.len(), 160, "expected 160 MCP tools after Phase 50");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14910,7 +14915,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 156);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 160);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15350,7 +15355,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 156);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 160);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -16637,7 +16642,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 156, "expected 156 MCP tools after Phase 47");
+        assert_eq!(tools_arr.len(), 160, "expected 160 MCP tools after Phase 50");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -16841,7 +16846,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 156, "expected 156 MCP tools");
+        assert_eq!(tools.len(), 160, "expected 160 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -17057,7 +17062,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 156, "expected 156 MCP tools");
+        assert_eq!(tools.len(), 160, "expected 160 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -17352,7 +17357,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 156);
+        assert_eq!(tools.len(), 160);
         for name in [
             "revcraft_design_rc_member",
             "revcraft_calculate_rebar_shape",
@@ -17650,7 +17655,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 156);
+        assert_eq!(tools.len(), 160);
         for name in [
             "revcraft_downsample_point_cloud",
             "revcraft_simulate_monthly_energy",
@@ -17931,7 +17936,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 156);
+        assert_eq!(tools.len(), 160);
         for name in [
             "revcraft_generate_ifc_guid",
             "revcraft_compute_grid_stations",
@@ -18251,7 +18256,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 156);
+        assert_eq!(tools.len(), 160);
         for name in [
             "revcraft_calculate_daylight_factor",
             "revcraft_solve_pdm_evm",
@@ -18530,7 +18535,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 156);
+        assert_eq!(tools.len(), 160);
         for name in [
             "revcraft_compute_w_shape_section",
             "revcraft_size_ashrae_duct_tree",
@@ -18824,7 +18829,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 156);
+        assert_eq!(tools.len(), 160);
         for name in [
             "revcraft_generate_ifc_swept_solid",
             "revcraft_build_ifc_spatial_tree",
@@ -19264,7 +19269,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 156);
+        assert_eq!(tools.len(), 160);
         for name in [
             "revcraft_generate_ifc_file_skeleton",
             "revcraft_generate_ifc_building_element",
@@ -19920,7 +19925,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 156);
+        assert_eq!(tools.len(), 160);
         for expected in [
             "revcraft_validate_ifc_file",
             "revcraft_inspect_ifc_schema",
@@ -20450,7 +20455,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 156);
+        assert_eq!(tools.len(), 160);
         for name in [
             "revcraft_run_revit_model_audit",
             "revcraft_preview_parameter_bulk_edit",
@@ -20892,7 +20897,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 156);
+        assert_eq!(tools.len(), 160);
         for name in [
             "revcraft_run_revit_quantity_takeoff",
             "revcraft_evaluate_room_rt60_sti",
@@ -21312,7 +21317,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 156);
+        assert_eq!(tools.len(), 160);
         for name in [
             "revcraft_plan_wasmi_plugin_fuel_budget",
             "revcraft_audit_crdt_hlc_sync",
@@ -21842,7 +21847,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&list_body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 156, "expected 156 MCP tools after Phase 49");
+        assert_eq!(tools.len(), 160, "expected 160 MCP tools after Phase 49");
         for name in [
             "revcraft_audit_structural_code_design_saf",
             "revcraft_audit_fea_solver_benchmark",
@@ -21994,6 +21999,539 @@ ENDSEC;\n";
                     &serde_json::json!({
                         "jsonrpc": "2.0",
                         "id": 820 + idx,
+                        "method": "tools/call",
+                        "params": { "name": tool_name, "arguments": payload }
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(rj["result"]["isError"], true, "expected MCP isError=true on {tool_name} case {idx}: {rj}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase50_mep_constraints_cloud_openbim() {
+        let s = spawn_test_studio().await;
+
+        // 1. Auth guard (401 without token on all 4 Phase 50 endpoints)
+        for path in [
+            "/api/studio/mep/gga-duct-audit",
+            "/api/studio/constraints/parametric-audit",
+            "/api/studio/cloud/workshare-security-audit",
+            "/api/studio/interchange/openbim-fabrication-audit",
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, None, Some("{}")).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "expected 401 on {path}");
+        }
+
+        // 2. #157 MEP GGA Pipe Network & ASHRAE Equal-Friction Duct Auditor
+        let p157 = serde_json::json!({
+            "system_name": "Tower A Hydronic & Supply Duct",
+            "pipe_network": {
+                "nodes": [
+                    { "id": "R1", "kind": "reservoir", "fixed_head_m": 50.0 },
+                    { "id": "J1", "kind": "junction", "demand_m3_s": 0.02 },
+                    { "id": "J2", "kind": "junction", "demand_m3_s": 0.03 }
+                ],
+                "links": [
+                    { "id": "P1", "kind": "pipe", "from_node": "R1", "to_node": "J1", "length_m": 120.0, "diameter_mm": 150.0, "roughness_mm": 0.26, "minor_loss_k": 1.5 },
+                    { "id": "P2", "kind": "pipe", "from_node": "J1", "to_node": "J2", "length_m": 80.0, "diameter_mm": 100.0, "roughness_mm": 0.26, "minor_loss_k": 0.5 },
+                    { "id": "P3", "kind": "pipe", "from_node": "R1", "to_node": "J2", "length_m": 150.0, "diameter_mm": 125.0, "roughness_mm": 0.26, "minor_loss_k": 1.0 }
+                ],
+                "max_iterations": 50
+            },
+            "duct_tree": {
+                "segments": [
+                    { "id": "M1", "kind": "main", "shape": "rectangular", "flow_m3_s": 1.2, "length_m": 15.0, "fitting_c0": 0.6, "target_aspect_ratio": 2.0 },
+                    { "id": "B1", "parent_id": "M1", "kind": "branch", "shape": "round", "flow_m3_s": 0.7, "length_m": 12.0, "fitting_c0": 1.1, "terminal_dp_pa": 35.0 },
+                    { "id": "B2", "parent_id": "M1", "kind": "branch", "shape": "round", "flow_m3_s": 0.5, "length_m": 6.0, "fitting_c0": 0.8, "terminal_dp_pa": 25.0 }
+                ],
+                "target_dp_per_m_pa": 0.8,
+                "max_main_vel_m_s": 7.5,
+                "max_branch_vel_m_s": 4.5,
+                "increment_mm": 25.0
+            }
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/mep/gga-duct-audit", Some(&s.viewer_tok), Some(&p157.to_string())).await;
+        assert_eq!(st, StatusCode::OK, "157 failed: {}", String::from_utf8_lossy(&body));
+        let j157: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j157["pipe_result"]["converged"], true);
+        assert!(j157["pipe_result"]["max_mass_residual_m3_s"].as_f64().unwrap() < 1e-6);
+        assert!(j157["pipe_result"]["junction_heads_m"]["J1"].as_f64().unwrap() < 50.0);
+        assert!(j157["pipe_result"]["junction_heads_m"]["J2"].as_f64().unwrap() < 50.0);
+        assert_eq!(j157["duct_result"]["sized_segments"].as_array().unwrap().len(), 3);
+        assert_eq!(j157["duct_result"]["critical_index_run"], serde_json::json!(["M1", "B1"]));
+        assert!(j157["duct_result"]["fan_total_pressure_pa"].as_f64().unwrap() > 40.0);
+        assert_eq!(j157["duct_result"]["balancing_damper_dp_pa"]["B1"], 0.0);
+        assert!(j157["duct_result"]["balancing_damper_dp_pa"]["B2"].as_f64().unwrap() > 0.0);
+
+        // #157 Pump link test (booster pump lifts head above reservoir)
+        let p157_pump = serde_json::json!({
+            "system_name": "Booster Pump Loop",
+            "pipe_network": {
+                "nodes": [
+                    { "id": "R1", "kind": "reservoir", "fixed_head_m": 10.0 },
+                    { "id": "J1", "kind": "junction", "demand_m3_s": 0.0 },
+                    { "id": "J2", "kind": "junction", "demand_m3_s": 0.015 }
+                ],
+                "links": [
+                    { "id": "PMP1", "kind": "pump", "from_node": "R1", "to_node": "J1", "pump_a_m": 35.0, "pump_b_coeff": 10000.0, "pump_c_exp": 2.0 },
+                    { "id": "P1", "kind": "pipe", "from_node": "J1", "to_node": "J2", "length_m": 100.0, "diameter_mm": 150.0, "roughness_mm": 0.26, "minor_loss_k": 1.0 }
+                ],
+                "max_iterations": 60
+            }
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/mep/gga-duct-audit", Some(&s.viewer_tok), Some(&p157_pump.to_string())).await;
+        assert_eq!(st, StatusCode::OK, "157 pump failed: {}", String::from_utf8_lossy(&body));
+        let j157_p: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j157_p["pipe_result"]["converged"], true);
+        assert!(j157_p["pipe_result"]["junction_heads_m"]["J1"].as_f64().unwrap() > 35.0);
+        assert!(j157_p["pipe_result"]["link_flows_m3_s"]["PMP1"].as_f64().unwrap() > 0.014);
+
+        // 3. #158 Parametric 2D/3D Geometric Constraint Solver
+        let p158 = serde_json::json!({
+            "model_name": "Core Grid Layout",
+            "elements": [
+                { "id": "C1", "min_m": [0.0, 0.0, 0.0], "max_m": [0.6, 0.6, 3.0] },
+                { "id": "C2", "min_m": [3.5, 0.2, 0.0], "max_m": [4.1, 0.8, 3.0] },
+                { "id": "C3", "min_m": [9.4, 0.0, 0.0], "max_m": [10.0, 0.6, 3.0] }
+            ],
+            "constraints": [
+                { "id": "PIN_C1", "kind": "pin", "target_id": "C1" },
+                { "id": "PIN_C3", "kind": "pin", "target_id": "C3" },
+                { "id": "ALIGN_Y", "kind": "align", "axis": "y", "face": "min", "reference_id": "C1", "target_id": "C2" },
+                { "id": "EQ_X", "kind": "equality_chain", "axis": "x", "element_ids": ["C1", "C2", "C3"] }
+            ],
+            "max_iterations": 100,
+            "tolerance_m": 1e-4,
+            "damping": 0.8
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/constraints/parametric-audit", Some(&s.viewer_tok), Some(&p158.to_string())).await;
+        assert_eq!(st, StatusCode::OK, "158 failed: {}", String::from_utf8_lossy(&body));
+        let j158: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j158["converged"], true);
+        assert!(j158["conflicts"].as_array().unwrap().is_empty());
+        let c2 = j158["elements"].as_array().unwrap().iter().find(|e| e["id"] == "C2").unwrap();
+        // Equal spacing between C1 (center x=0.3) and C3 (center x=9.7) -> C2 center x=5.0 -> min_x=4.7
+        assert!((c2["min_m"][0].as_f64().unwrap() - 4.7).abs() < 1e-3);
+        assert!((c2["min_m"][1].as_f64().unwrap() - 0.0).abs() < 1e-3);
+
+        // #158 locked_dimension + dimension_size constraint test
+        let p158_dim = serde_json::json!({
+            "model_name": "Locked & Sized Bay",
+            "elements": [
+                { "id": "W1", "min_m": [0.0, 0.0, 0.0], "max_m": [0.5, 0.3, 3.0] },
+                { "id": "W2", "min_m": [2.0, 0.0, 0.0], "max_m": [2.5, 0.3, 3.0] }
+            ],
+            "constraints": [
+                { "id": "PIN_W1", "kind": "pin", "target_id": "W1" },
+                { "id": "SIZE_W2", "kind": "dimension_size", "axis": "x", "target_id": "W2", "value_m": 1.0 },
+                { "id": "LOCK_DIST", "kind": "locked_dimension", "axis": "x", "reference_id": "W1", "target_id": "W2", "value_m": 4.0 }
+            ],
+            "max_iterations": 120,
+            "tolerance_m": 1e-4,
+            "damping": 0.8
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/constraints/parametric-audit", Some(&s.viewer_tok), Some(&p158_dim.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK, "158 dim failed: {}", String::from_utf8_lossy(&body));
+        let j158_d: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j158_d["converged"], true);
+        let w2 = j158_d["elements"].as_array().unwrap().iter().find(|e| e["id"] == "W2").unwrap();
+        let w2_min = w2["min_m"][0].as_f64().unwrap();
+        let w2_max = w2["max_m"][0].as_f64().unwrap();
+        assert!(((w2_max - w2_min) - 1.0).abs() < 1e-3);
+        assert!((0.5 * (w2_min + w2_max) - 4.25).abs() < 1e-3);
+
+        // Over-constrained conflict detection test
+        let p158_conflict = serde_json::json!({
+            "model_name": "Conflict Model",
+            "elements": [
+                { "id": "A", "min_m": [0.0, 0.0, 0.0], "max_m": [1.0, 1.0, 1.0] },
+                { "id": "B", "min_m": [2.0, 0.0, 0.0], "max_m": [3.0, 1.0, 1.0] }
+            ],
+            "constraints": [
+                { "id": "P_A", "kind": "pin", "target_id": "A" },
+                { "id": "P_B", "kind": "pin", "target_id": "B" },
+                { "id": "BAD_OFF", "kind": "offset", "axis": "x", "face": "min", "reference_id": "A", "target_id": "B", "value_m": 5.0 }
+            ]
+        });
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/constraints/parametric-audit",
+            Some(&s.viewer_tok),
+            Some(&p158_conflict.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let j158_c: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j158_c["converged"], false);
+        assert!(!j158_c["conflicts"].as_array().unwrap().is_empty());
+
+        // 4. #159 Cloud Workshare Security, ISO 19650 CDE & BCFzip Guardrail Auditor
+        let p159 = serde_json::json!({
+            "deployment_name": "Prod-EU-West-1",
+            "jwt_audit": {
+                "alg": "HS256",
+                "typ": "JWT",
+                "secret_bytes_len": 32,
+                "expected_iss": "https://auth.revcraft.io",
+                "token_iss": "https://auth.revcraft.io",
+                "now_unix": 1700000100,
+                "exp_unix": 1700003700,
+                "iat_unix": 1700000000,
+                "jwk_public_key_used": false
+            },
+            "ssrf_urls": [
+                "https://models.revcraft.io/v1/pack.ifc",
+                "http://169.254.169.254/latest/meta-data/",
+                "https://[::ffff:127.0.0.1]/admin"
+            ],
+            "submittal_audit": {
+                "current_state": "shared",
+                "target_state": "published",
+                "actor_role": "admin",
+                "required_approvers": ["bim-lead"],
+                "approvals": { "bim-lead": "approved" }
+            },
+            "bcfzip_audit": {
+                "bcf_version": "2.1",
+                "total_compressed_bytes": 10240,
+                "entries": [
+                    { "name": "bcf.version", "compressed_bytes": 120, "decompressed_bytes": 240, "xml_snippet": "<Version VersionId=\"2.1\"/>" },
+                    { "name": "topic-1/markup.bcf", "compressed_bytes": 500, "decompressed_bytes": 1500, "xml_snippet": "<Markup><Topic/></Markup>" }
+                ],
+                "clipping_plane_count": 2
+            }
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/cloud/workshare-security-audit", Some(&s.viewer_tok), Some(&p159.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK, "159 failed: {}", String::from_utf8_lossy(&body));
+        let j159: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j159["overall_secure"], false); // 2 SSRF URLs blocked
+        assert!(j159["jwt_violations"].as_array().unwrap().is_empty());
+        assert_eq!(j159["ssrf_verdicts"][0]["safe"], true);
+        assert_eq!(j159["ssrf_verdicts"][1]["safe"], false);
+        assert_eq!(j159["ssrf_verdicts"][2]["safe"], false);
+        assert_eq!(j159["submittal_allowed"], true);
+        assert_eq!(j159["submittal_viewer_can_read_target"], true);
+        assert!(j159["bcfzip_violations"].as_array().unwrap().is_empty());
+
+        // #159 Violation path test (JWT alg/exp/nbf/aud, hex+zone+NAT64+6to4+Teredo SSRF, ISO 19650, BCFzip)
+        let p159_bad = serde_json::json!({
+            "deployment_name": "Audit-Violations",
+            "jwt_audit": {
+                "alg": "HS256",
+                "typ": "JWT",
+                "secret_bytes_len": 16,
+                "expected_iss": "https://auth.revcraft.io",
+                "token_iss": "https://auth.revcraft.io",
+                "expected_aud": "revcraft-api",
+                "token_aud": "wrong-aud",
+                "now_unix": 1700000100,
+                "exp_unix": 1700000000,
+                "iat_unix": 1700000050,
+                "nbf_unix": 1700000200,
+                "jwk_public_key_used": true
+            },
+            "ssrf_urls": [
+                "https://0x7f000001/secret",
+                "https://[fe80::1%25eth0]/meta",
+                "https://[64:ff9b::127.0.0.1]/nat64",
+                "https://[2002:7f00:0001::1]/6to4",
+                "https://[2001:0::1]/teredo"
+            ],
+            "submittal_audit": {
+                "current_state": "wip",
+                "target_state": "published",
+                "actor_role": "viewer",
+                "required_approvers": ["bim-lead"],
+                "approvals": {}
+            },
+            "bcfzip_audit": {
+                "bcf_version": "2.1",
+                "total_compressed_bytes": 2048,
+                "entries": [
+                    { "name": "C:evil.xml", "compressed_bytes": 100, "decompressed_bytes": 200 },
+                    { "name": "Topic/Markup.bcf", "compressed_bytes": 100, "decompressed_bytes": 200, "xml_snippet": "<!DOCTYPE foo><x/>" },
+                    { "name": "topic/markup.bcf", "compressed_bytes": 10, "decompressed_bytes": 20000 }
+                ],
+                "clipping_plane_count": 70
+            }
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/cloud/workshare-security-audit", Some(&s.viewer_tok), Some(&p159_bad.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK, "159 bad failed: {}", String::from_utf8_lossy(&body));
+        let j159_b: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j159_b["overall_secure"], false);
+        assert!(j159_b["jwt_violations"].as_array().unwrap().len() >= 6);
+        for i in 0..5 {
+            assert_eq!(j159_b["ssrf_verdicts"][i]["safe"], false, "ssrf index {i} should be blocked");
+        }
+        assert_eq!(j159_b["submittal_allowed"], false);
+        assert!(j159_b["submittal_violations"].as_array().unwrap().len() >= 3);
+        assert!(j159_b["bcfzip_violations"].as_array().unwrap().len() >= 4);
+
+        // 5. #160 OpenBIM COBie 2.4, DXF R12, Fabrication Spool & Renovation Delta Auditor
+        let p160 = serde_json::json!({
+            "package_name": "Handover Pkg 04",
+            "cobie_audit": {
+                "sheets": ["Facility", "Floor", "Space", "Zone", "Type", "Component", "System", "Assembly", "Attribute", "Coordinate"],
+                "sample_cells": ["AHU-01", "-42.5", "=CMD|' /C calc'!A0", "  +SUM(A1:A2)"]
+            },
+            "dxf_r12_audit": {
+                "dxf_version": "AC1009",
+                "measurement_flag": 1,
+                "has_insunits": false,
+                "has_ltype_continuous": true,
+                "text_entities": ["LEVEL 01 PLAN", "GRID A-1"]
+            },
+            "fabrication_spools": [
+                {
+                    "spool_code": "SP-101",
+                    "unit_weight_kg_per_m": 18.5,
+                    "weld_count": 4,
+                    "members": [
+                        { "element_id": "PIPE-01", "length_m": 3.0 },
+                        { "element_id": "PIPE-02", "length_m": 2.0 }
+                    ]
+                }
+            ],
+            "renovation_delta": {
+                "ordered_phases": ["Existing", "Phase 1", "Phase 2"],
+                "target_phase": "Phase 1",
+                "elements": [
+                    { "id": "W1", "category": "Walls", "created_phase": "Existing", "volume_m3": 12.0 },
+                    { "id": "W2", "category": "Walls", "created_phase": "Existing", "demolished_phase": "Phase 1", "volume_m3": 4.0 },
+                    { "id": "W3", "category": "Walls", "created_phase": "Phase 1", "volume_m3": 10.0 },
+                    { "id": "W4", "category": "Walls", "created_phase": "Phase 1", "demolished_phase": "Phase 1", "volume_m3": 1.5 }
+                ]
+            }
+        });
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/interchange/openbim-fabrication-audit",
+            Some(&s.viewer_tok),
+            Some(&p160.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "160 failed: {}", String::from_utf8_lossy(&body));
+        let j160: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j160["overall_valid"], false); // 2 formula-injection cells flagged
+        assert_eq!(j160["cobie_result"]["valid"], false);
+        assert!(j160["cobie_result"]["missing_sheets"].as_array().unwrap().is_empty());
+        assert_eq!(j160["cobie_result"]["formula_injection_flags"], 2);
+        assert!(j160["cobie_result"]["neutralized_csv_row"].as_str().unwrap().contains("'=CMD"));
+        assert_eq!(j160["dxf_r12_result"]["valid"], true);
+        assert_eq!(j160["fabrication_result"]["grand_total_length_m"], 5.0);
+        assert_eq!(j160["fabrication_result"]["grand_total_mass_kg"], 92.5);
+        assert_eq!(j160["fabrication_result"]["grand_total_welds"], 4);
+        assert_eq!(j160["renovation_result"]["existing_count"], 1);
+        assert_eq!(j160["renovation_result"]["demolished_count"], 1);
+        assert_eq!(j160["renovation_result"]["new_construction_count"], 1);
+        assert_eq!(j160["renovation_result"]["temporary_count"], 1);
+        assert_eq!(j160["renovation_result"]["net_volume_delta_m3"], 6.0);
+
+        // #160 COBie missing sheets & DXF R12 violations test
+        let p160_bad = serde_json::json!({
+            "package_name": "Bad OpenBIM Pkg",
+            "cobie_audit": {
+                "sheets": ["Facility", "Floor"],
+                "sample_cells": ["-12.34"]
+            },
+            "dxf_r12_audit": {
+                "dxf_version": "AC1015",
+                "measurement_flag": 0,
+                "has_insunits": true,
+                "has_ltype_continuous": false,
+                "text_entities": ["BAD\u{0007}BELL"]
+            }
+        });
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/interchange/openbim-fabrication-audit",
+            Some(&s.viewer_tok),
+            Some(&p160_bad.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let j160_b: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j160_b["overall_valid"], false);
+        assert_eq!(j160_b["cobie_result"]["missing_sheets"].as_array().unwrap().len(), 8);
+        assert_eq!(j160_b["cobie_result"]["formula_injection_flags"], 0);
+        assert_eq!(j160_b["dxf_r12_result"]["valid"], false);
+        assert_eq!(j160_b["dxf_r12_result"]["violations"].as_array().unwrap().len(), 5);
+
+        // 6. MCP tools/list (160 tools + readOnlyHint: true + additionalProperties: false) & happy-path tools/call parity
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/mcp",
+            Some(&s.viewer_tok),
+            Some(r#"{"jsonrpc":"2.0","id":900,"method":"tools/list","params":{}}"#),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let tools = lj["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 160, "expected 160 MCP tools after Phase 50");
+        for name in [
+            "revcraft_audit_mep_gga_duct",
+            "revcraft_audit_parametric_constraints",
+            "revcraft_audit_cloud_workshare_security",
+            "revcraft_audit_openbim_fabrication",
+        ] {
+            let t = tools.iter().find(|x| x["name"] == name).expect("missing Phase 50 tool");
+            assert_eq!(t["annotations"]["readOnlyHint"], true, "{name} readOnlyHint");
+            assert_eq!(t["annotations"]["destructiveHint"], false, "{name} destructiveHint");
+            assert_eq!(t["annotations"]["idempotentHint"], true, "{name} idempotentHint");
+            assert_eq!(t["annotations"]["openWorldHint"], false, "{name} openWorldHint");
+            assert_eq!(t["inputSchema"]["additionalProperties"], false, "{name} additionalProperties");
+        }
+
+        for (id, tool_name, payload, expected) in [
+            (901, "revcraft_audit_mep_gga_duct", &p157, &j157),
+            (902, "revcraft_audit_parametric_constraints", &p158, &j158),
+            (903, "revcraft_audit_cloud_workshare_security", &p159, &j159),
+            (904, "revcraft_audit_openbim_fabrication", &p160, &j160),
+        ] {
+            let (st, _, body) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/mcp",
+                Some(&s.viewer_tok),
+                Some(
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "method": "tools/call",
+                        "params": { "name": tool_name, "arguments": payload }
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_ne!(rj["result"]["isError"], true, "MCP {tool_name} failed: {rj}");
+            let sc = &rj["result"]["structuredContent"];
+            assert_eq!(sc, expected, "REST/MCP parity mismatch on {tool_name}");
+        }
+
+        // 7. Negative parity (HTTP 400 vs MCP isError=true across all 4 endpoints + unknown fields)
+        for (idx, (path, tool_name, payload)) in [
+            (
+                "/api/studio/mep/gga-duct-audit",
+                "revcraft_audit_mep_gga_duct",
+                serde_json::json!({ "system_name": "Empty" }),
+            ),
+            (
+                "/api/studio/mep/gga-duct-audit",
+                "revcraft_audit_mep_gga_duct",
+                serde_json::json!({ "system_name": "Bad", "pipe_network": { "nodes": [{ "id": "J1", "kind": "junction", "demand_m3_s": 0.01 }], "links": [] } }),
+            ),
+            (
+                "/api/studio/mep/gga-duct-audit",
+                "revcraft_audit_mep_gga_duct",
+                serde_json::json!({ "system_name": "Bad", "bogus": 1 }),
+            ),
+            (
+                "/api/studio/constraints/parametric-audit",
+                "revcraft_audit_parametric_constraints",
+                serde_json::json!({ "model_name": "Empty", "elements": [], "constraints": [] }),
+            ),
+            (
+                "/api/studio/constraints/parametric-audit",
+                "revcraft_audit_parametric_constraints",
+                serde_json::json!({ "model_name": "Bad", "elements": [{ "id": "A", "min_m": [0.0,0.0,0.0], "max_m": [1.0,1.0,1.0] }], "constraints": [{ "id": "C1", "kind": "bogus_kind", "target_id": "A" }] }),
+            ),
+            (
+                "/api/studio/constraints/parametric-audit",
+                "revcraft_audit_parametric_constraints",
+                serde_json::json!({ "model_name": "Bad", "elements": [{ "id": "A", "min_m": [0.0,0.0,0.0], "max_m": [1.0,1.0,1.0] }], "constraints": [], "bogus": 1 }),
+            ),
+            (
+                "/api/studio/cloud/workshare-security-audit",
+                "revcraft_audit_cloud_workshare_security",
+                serde_json::json!({ "deployment_name": "Empty" }),
+            ),
+            (
+                "/api/studio/cloud/workshare-security-audit",
+                "revcraft_audit_cloud_workshare_security",
+                serde_json::json!({ "deployment_name": "Bad", "ssrf_urls": ["https://ok.example.com"], "bogus": 1 }),
+            ),
+            (
+                "/api/studio/interchange/openbim-fabrication-audit",
+                "revcraft_audit_openbim_fabrication",
+                serde_json::json!({ "package_name": "Empty" }),
+            ),
+            (
+                "/api/studio/interchange/openbim-fabrication-audit",
+                "revcraft_audit_openbim_fabrication",
+                serde_json::json!({ "package_name": "Bad", "cobie_audit": { "sheets": ["Instruction"] }, "bogus": 1 }),
+            ),
+            (
+                "/api/studio/interchange/openbim-fabrication-audit",
+                "revcraft_audit_openbim_fabrication",
+                serde_json::json!({
+                    "package_name": "DupRenov",
+                    "renovation_delta": {
+                        "ordered_phases": ["Existing"],
+                        "target_phase": "Existing",
+                        "elements": [
+                            { "id": "W1", "category": "Walls", "created_phase": "Existing", "volume_m3": 1.0 },
+                            { "id": "W1", "category": "Walls", "created_phase": "Existing", "volume_m3": 2.0 }
+                        ]
+                    }
+                }),
+            ),
+            (
+                "/api/studio/cloud/workshare-security-audit",
+                "revcraft_audit_cloud_workshare_security",
+                serde_json::json!({
+                    "deployment_name": "TooManyClips",
+                    "bcfzip_audit": { "bcf_version": "2.1", "total_compressed_bytes": 100, "entries": [], "clipping_plane_count": 1001 }
+                }),
+            ),
+            (
+                "/api/studio/cloud/workshare-security-audit",
+                "revcraft_audit_cloud_workshare_security",
+                serde_json::json!({
+                    "deployment_name": "HugeSecret",
+                    "jwt_audit": {
+                        "alg": "HS256", "typ": "JWT", "secret_bytes_len": 4097,
+                        "expected_iss": "https://a", "token_iss": "https://a",
+                        "now_unix": 10, "exp_unix": 100, "iat_unix": 5
+                    }
+                }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, Some(&s.viewer_tok), Some(&payload.to_string())).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected HTTP 400 on {path} case {idx}");
+            let (st, _, body) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/mcp",
+                Some(&s.viewer_tok),
+                Some(
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 920 + idx,
                         "method": "tools/call",
                         "params": { "name": tool_name, "arguments": payload }
                     })

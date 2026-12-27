@@ -4628,6 +4628,54 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
             },
             input_schema: phase49_4d5d_schema(),
         },
+        McpToolSpec {
+            name: "revcraft_audit_mep_gga_duct",
+            description: "Solves pressurized pipe networks using EPANET 2.2 Todini-Pilati Global Gradient Algorithm (3-regime Darcy-Weisbach, parabolic pumps, dense Cholesky) and sizes ASHRAE Ch. 21 equal-friction HVAC duct trees with Altshul-Tsal friction, Huebscher rectangular equivalence, and critical index run fan static pressure.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase50_mep_gga_duct_schema(),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_parametric_constraints",
+            description: "Solves 2D/3D Revit-style parametric geometric constraints (Pin, Align, Offset, LockedDimension, EqualityChain, DimensionSize) using damped Gauss-Seidel projection with strict coordinate/size bounds and fail-closed conflict reporting.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase50_parametric_constraints_schema(),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_cloud_workshare_security",
+            description: "Audits RevCraft Cloud Worksharing security invariants: HS256/RS256/ES256 JWT & OIDC claims, webhook/OIDC SSRF URL safety, ISO 19650 CDE submittal lifecycle & approver rules, and BCF 2.1/3.0 .bcfzip archive decompression/XXE/path-traversal guards.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase50_cloud_security_schema(),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_openbim_fabrication",
+            description: "Audits OpenBIM COBie 2.4 10-sheet completeness & CSV formula-injection neutralization, AutoCAD DXF R12 (AC1009) compliance, fabrication spool cut-list mass/weld rollups, and Revit 4-state phased renovation volume/count deltas.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase50_openbim_fabrication_schema(),
+        },
     ]
 }
 
@@ -4846,6 +4894,326 @@ fn phase49_4d5d_schema() -> Value {
                         "quantity": { "type": "number", "minimum": 0.0, "maximum": 1000000000.0 },
                         "opening_deduction_qty": { "type": "number", "minimum": 0.0, "maximum": 1000000000.0 },
                         "unit_rate": { "type": "number", "minimum": 0.0, "maximum": 1000000000.0 }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn phase50_mep_gga_duct_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["system_name"],
+        "anyOf": [
+            { "required": ["pipe_network"] },
+            { "required": ["duct_tree"] }
+        ],
+        "properties": {
+            "system_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "pipe_network": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["nodes", "links"],
+                "properties": {
+                    "max_iterations": { "type": "integer", "minimum": 1, "maximum": 200 },
+                    "nodes": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 128,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "kind"],
+                            "properties": {
+                                "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "kind": { "type": "string", "enum": ["reservoir", "junction"] },
+                                "fixed_head_m": { "type": "number", "minimum": -500.0, "maximum": 5000.0 },
+                                "demand_m3_s": { "type": "number", "minimum": -10.0, "maximum": 10.0 }
+                            }
+                        }
+                    },
+                    "links": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 256,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "kind", "from_node", "to_node"],
+                            "properties": {
+                                "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "kind": { "type": "string", "enum": ["pipe", "pump"] },
+                                "from_node": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "to_node": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "length_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 100000.0 },
+                                "diameter_mm": { "type": "number", "exclusiveMinimum": 1.0, "maximum": 10000.0 },
+                                "roughness_mm": { "type": "number", "minimum": 0.0, "maximum": 50.0 },
+                                "minor_loss_k": { "type": "number", "minimum": 0.0, "maximum": 1000.0 },
+                                "pump_a_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1000.0 },
+                                "pump_b_coeff": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1000000000.0 },
+                                "pump_c_exp": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 10.0 }
+                            }
+                        }
+                    }
+                }
+            },
+            "duct_tree": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["segments"],
+                "properties": {
+                    "target_dp_per_m_pa": { "type": "number", "exclusiveMinimum": 0.05, "maximum": 20.0 },
+                    "max_main_vel_m_s": { "type": "number", "exclusiveMinimum": 0.5, "maximum": 30.0 },
+                    "max_branch_vel_m_s": { "type": "number", "exclusiveMinimum": 0.5, "maximum": 30.0 },
+                    "increment_mm": { "type": "number", "exclusiveMinimum": 1.0, "maximum": 200.0 },
+                    "segments": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 128,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "kind", "shape", "flow_m3_s", "length_m"],
+                            "properties": {
+                                "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "parent_id": { "type": ["string", "null"], "minLength": 1, "maxLength": 64 },
+                                "kind": { "type": "string", "enum": ["main", "branch"] },
+                                "shape": { "type": "string", "enum": ["round", "rectangular"] },
+                                "flow_m3_s": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 500.0 },
+                                "length_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 5000.0 },
+                                "fitting_c0": { "type": "number", "minimum": 0.0, "maximum": 50.0 },
+                                "terminal_dp_pa": { "type": "number", "minimum": 0.0, "maximum": 5000.0 },
+                                "target_aspect_ratio": { "type": "number", "minimum": 1.0, "maximum": 4.0 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn phase50_parametric_constraints_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["model_name", "elements", "constraints"],
+        "properties": {
+            "model_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "max_iterations": { "type": "integer", "minimum": 1, "maximum": 500 },
+            "tolerance_m": { "type": "number", "minimum": 0.000001, "maximum": 0.05 },
+            "damping": { "type": "number", "minimum": 0.1, "maximum": 1.0 },
+            "elements": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 128,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id", "min_m", "max_m"],
+                    "properties": {
+                        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                        "min_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+                        "max_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } }
+                    }
+                }
+            },
+            "constraints": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 256,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id", "kind"],
+                    "properties": {
+                        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                        "kind": { "type": "string", "enum": ["pin", "align", "offset", "locked_dimension", "equality_chain", "dimension_size"] },
+                        "axis": { "type": "string", "enum": ["x", "y", "z"] },
+                        "face": { "type": "string", "enum": ["min", "center", "max"] },
+                        "reference_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                        "target_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                        "element_ids": { "type": "array", "minItems": 3, "maxItems": 128, "items": { "type": "string", "minLength": 1, "maxLength": 64 } },
+                        "value_m": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn phase50_cloud_security_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["deployment_name"],
+        "anyOf": [
+            { "required": ["jwt_audit"] },
+            { "required": ["ssrf_urls"] },
+            { "required": ["submittal_audit"] },
+            { "required": ["bcfzip_audit"] }
+        ],
+        "properties": {
+            "deployment_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "jwt_audit": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["alg", "typ", "expected_iss", "token_iss", "now_unix", "exp_unix", "iat_unix"],
+                "properties": {
+                    "alg": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "typ": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "secret_bytes_len": { "type": "integer", "minimum": 0, "maximum": 4096 },
+                    "rsa_modulus_bits": { "type": "integer", "minimum": 0, "maximum": 16384 },
+                    "expected_iss": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "token_iss": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "expected_aud": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "token_aud": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "now_unix": { "type": "integer" },
+                    "exp_unix": { "type": "integer" },
+                    "iat_unix": { "type": "integer" },
+                    "nbf_unix": { "type": "integer" },
+                    "jwk_public_key_used": { "type": "boolean" }
+                }
+            },
+            "ssrf_urls": {
+                "type": "array",
+                "maxItems": 64,
+                "items": { "type": "string", "minLength": 1, "maxLength": 512 }
+            },
+            "submittal_audit": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["current_state", "target_state", "actor_role", "required_approvers", "approvals"],
+                "properties": {
+                    "current_state": { "type": "string", "enum": ["wip", "shared", "published", "archived", "rejected"] },
+                    "target_state": { "type": "string", "enum": ["wip", "shared", "published", "archived", "rejected"] },
+                    "actor_role": { "type": "string", "enum": ["viewer", "editor", "admin"] },
+                    "required_approvers": { "type": "array", "maxItems": 64, "items": { "type": "string", "minLength": 1, "maxLength": 64 } },
+                    "approvals": {
+                        "type": "object",
+                        "maxProperties": 64,
+                        "propertyNames": { "minLength": 1, "maxLength": 64 },
+                        "additionalProperties": { "type": "string", "maxLength": 64 }
+                    }
+                }
+            },
+            "bcfzip_audit": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["bcf_version", "total_compressed_bytes", "entries"],
+                "properties": {
+                    "bcf_version": { "type": "string", "minLength": 1, "maxLength": 16 },
+                    "total_compressed_bytes": { "type": "integer", "minimum": 0 },
+                    "clipping_plane_count": { "type": "integer", "minimum": 0, "maximum": 1000 },
+                    "entries": {
+                        "type": "array",
+                        "maxItems": 512,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["name", "compressed_bytes", "decompressed_bytes"],
+                            "properties": {
+                                "name": { "type": "string", "maxLength": 256 },
+                                "compressed_bytes": { "type": "integer", "minimum": 0 },
+                                "decompressed_bytes": { "type": "integer", "minimum": 0 },
+                                "xml_snippet": { "type": "string", "maxLength": 4096 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn phase50_openbim_fabrication_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["package_name"],
+        "anyOf": [
+            { "required": ["cobie_audit"] },
+            { "required": ["dxf_r12_audit"] },
+            { "required": ["fabrication_spools"] },
+            { "required": ["renovation_delta"] }
+        ],
+        "properties": {
+            "package_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "cobie_audit": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["sheets"],
+                "properties": {
+                    "sheets": { "type": "array", "maxItems": 64, "items": { "type": "string", "minLength": 1, "maxLength": 64 } },
+                    "sample_cells": { "type": "array", "maxItems": 256, "items": { "type": "string", "maxLength": 512 } }
+                }
+            },
+            "dxf_r12_audit": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["dxf_version", "measurement_flag"],
+                "properties": {
+                    "dxf_version": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "measurement_flag": { "type": "integer" },
+                    "has_insunits": { "type": "boolean" },
+                    "has_ltype_continuous": { "type": "boolean" },
+                    "text_entities": { "type": "array", "maxItems": 256, "items": { "type": "string", "maxLength": 512 } }
+                }
+            },
+            "fabrication_spools": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["spool_code", "unit_weight_kg_per_m", "members"],
+                    "properties": {
+                        "spool_code": { "type": "string", "minLength": 1, "maxLength": 64 },
+                        "unit_weight_kg_per_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 10000.0 },
+                        "weld_count": { "type": "integer", "minimum": 0 },
+                        "members": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 128,
+                            "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": ["element_id", "length_m"],
+                                "properties": {
+                                    "element_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                    "length_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1000.0 }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "renovation_delta": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["ordered_phases", "target_phase", "elements"],
+                "properties": {
+                    "ordered_phases": { "type": "array", "minItems": 1, "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 64 } },
+                    "target_phase": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "elements": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 512,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "category", "created_phase", "volume_m3"],
+                            "properties": {
+                                "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "category": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "created_phase": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "demolished_phase": { "type": ["string", "null"], "minLength": 1, "maxLength": 64 },
+                                "volume_m3": { "type": "number", "minimum": 0.0, "maximum": 100000000.0 }
+                            }
+                        }
                     }
                 }
             }
@@ -11814,6 +12182,111 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 )
             })?;
             Ok((structured, format!("Audited 4D/5D BIM schedule ({dur:.1} d) & cost ({cost:.2} adjusted)."), None))
+        })
+        .await,
+
+        "revcraft_audit_mep_gga_duct" => (async {
+            let req: crate::phase50::MepGgaDuctAuditRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "MEP GGA & ASHRAE duct auditor",
+                "Provide system_name and at least one of pipe_network or duct_tree.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase50::compute_mep_gga_duct_audit(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "MEP audit task panicked".to_string())
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let sys = resp.system_name.clone();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("failed to serialize MEP audit response: {e}"))
+            })?;
+            Ok((structured, format!("Audited MEP hydraulics & ASHRAE duct sizing for '{sys}'."), None))
+        })
+        .await,
+
+        "revcraft_audit_parametric_constraints" => (async {
+            let req: crate::phase50::ParametricConstraintsAuditRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "parametric geometric constraint solver auditor",
+                "Provide model_name, elements[], and constraints[].",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase50::compute_parametric_constraints_audit(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "parametric constraint audit task panicked".to_string(),
+                    )
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let conv = resp.converged;
+            let conflicts = resp.conflicts.len();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize constraint audit response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Solved parametric constraints (converged={conv}, conflicts={conflicts})."), None))
+        })
+        .await,
+
+        "revcraft_audit_cloud_workshare_security" => (async {
+            let req: crate::phase50::CloudWorkshareSecurityAuditRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "cloud workshare security & ISO 19650 auditor",
+                "Provide deployment_name and at least one of jwt_audit, ssrf_urls, submittal_audit, or bcfzip_audit.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase50::compute_cloud_workshare_security_audit(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "cloud security audit task panicked".to_string(),
+                    )
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let ok = resp.overall_secure;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize cloud security audit response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Audited Cloud Worksharing security & ISO 19650 (overall_secure={ok})."), None))
+        })
+        .await,
+
+        "revcraft_audit_openbim_fabrication" => (async {
+            let req: crate::phase50::OpenBimFabricationAuditRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "OpenBIM interchange, fabrication & renovation auditor",
+                "Provide package_name and at least one of cobie_audit, dxf_r12_audit, fabrication_spools, or renovation_delta.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase50::compute_openbim_fabrication_audit(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "OpenBIM audit task panicked".to_string())
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let ok = resp.overall_valid;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize OpenBIM audit response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Audited OpenBIM COBie/DXF R12/fabrication/renovation (overall_valid={ok})."), None))
         })
         .await,
 
