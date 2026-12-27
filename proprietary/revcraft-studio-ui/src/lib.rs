@@ -78,6 +78,7 @@ mod phase45;
 mod phase46;
 mod phase47;
 mod phase48;
+mod phase49;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -1299,6 +1300,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/sync/crdt-hlc-audit", post(phase48::api_crdt_hlc_audit))
         .route("/api/studio/arch/stair-curtainwall-detail", post(phase48::api_stair_curtainwall_detail))
         .route("/api/studio/bem/daylight-thermal", post(phase48::api_bem_daylight_thermal))
+        .route("/api/studio/structural/code-design-saf-audit", post(phase49::api_structural_code_design_saf_audit))
+        .route("/api/studio/structural/fea-solver-audit", post(phase49::api_fea_solver_audit))
+        .route("/api/studio/scan/pointcloud-bim-audit", post(phase49::api_pointcloud_bim_audit))
+        .route("/api/studio/bim/4d5d-cost-schedule-audit", post(phase49::api_bim_4d5d_cost_schedule_audit))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -7082,7 +7087,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 152);
+        assert_eq!(tools.len(), 156);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13294,7 +13299,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 152);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 156);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14564,7 +14569,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 152, "expected 152 MCP tools after Phase 47");
+        assert_eq!(tools_arr.len(), 156, "expected 156 MCP tools after Phase 47");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14905,7 +14910,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 152);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 156);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15345,7 +15350,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 152);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 156);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -16632,7 +16637,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 152, "expected 152 MCP tools after Phase 47");
+        assert_eq!(tools_arr.len(), 156, "expected 156 MCP tools after Phase 47");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -16836,7 +16841,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 152, "expected 152 MCP tools");
+        assert_eq!(tools.len(), 156, "expected 156 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -17052,7 +17057,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 152, "expected 152 MCP tools");
+        assert_eq!(tools.len(), 156, "expected 156 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -17347,7 +17352,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 152);
+        assert_eq!(tools.len(), 156);
         for name in [
             "revcraft_design_rc_member",
             "revcraft_calculate_rebar_shape",
@@ -17645,7 +17650,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 152);
+        assert_eq!(tools.len(), 156);
         for name in [
             "revcraft_downsample_point_cloud",
             "revcraft_simulate_monthly_energy",
@@ -17926,7 +17931,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 152);
+        assert_eq!(tools.len(), 156);
         for name in [
             "revcraft_generate_ifc_guid",
             "revcraft_compute_grid_stations",
@@ -18246,7 +18251,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 152);
+        assert_eq!(tools.len(), 156);
         for name in [
             "revcraft_calculate_daylight_factor",
             "revcraft_solve_pdm_evm",
@@ -18525,7 +18530,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 152);
+        assert_eq!(tools.len(), 156);
         for name in [
             "revcraft_compute_w_shape_section",
             "revcraft_size_ashrae_duct_tree",
@@ -18819,7 +18824,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 152);
+        assert_eq!(tools.len(), 156);
         for name in [
             "revcraft_generate_ifc_swept_solid",
             "revcraft_build_ifc_spatial_tree",
@@ -19259,7 +19264,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 152);
+        assert_eq!(tools.len(), 156);
         for name in [
             "revcraft_generate_ifc_file_skeleton",
             "revcraft_generate_ifc_building_element",
@@ -19915,7 +19920,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 152);
+        assert_eq!(tools.len(), 156);
         for expected in [
             "revcraft_validate_ifc_file",
             "revcraft_inspect_ifc_schema",
@@ -20445,7 +20450,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 152);
+        assert_eq!(tools.len(), 156);
         for name in [
             "revcraft_run_revit_model_audit",
             "revcraft_preview_parameter_bulk_edit",
@@ -20887,7 +20892,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 152);
+        assert_eq!(tools.len(), 156);
         for name in [
             "revcraft_run_revit_quantity_takeoff",
             "revcraft_evaluate_room_rt60_sti",
@@ -21307,7 +21312,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 152);
+        assert_eq!(tools.len(), 156);
         for name in [
             "revcraft_plan_wasmi_plugin_fuel_budget",
             "revcraft_audit_crdt_hlc_sync",
@@ -21467,6 +21472,528 @@ ENDSEC;\n";
                     &serde_json::json!({
                         "jsonrpc": "2.0",
                         "id": 760 + idx,
+                        "method": "tools/call",
+                        "params": { "name": tool_name, "arguments": payload }
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(rj["result"]["isError"], true, "expected MCP isError=true on {tool_name} case {idx}: {rj}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase49_structural_fea_pointcloud_4d5d() {
+        let s = spawn_test_studio().await;
+
+        // 1. Auth guard (401 without token on all 4 Phase 49 endpoints)
+        for path in [
+            "/api/studio/structural/code-design-saf-audit",
+            "/api/studio/structural/fea-solver-audit",
+            "/api/studio/scan/pointcloud-bim-audit",
+            "/api/studio/bim/4d5d-cost-schedule-audit",
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, None, Some("{}")).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "expected 401 on {path}");
+        }
+
+        // 2. #153 Structural Code Design (EC2 / ACI 318-19) & SAF v2.1.0 Workbook Audit
+        let p153 = serde_json::json!({
+            "project_name": "Tower Core",
+            "design_code": "ec2",
+            "beam": {
+                "width_mm": 300.0,
+                "depth_mm": 600.0,
+                "effective_depth_mm": 540.0,
+                "span_m": 6.0,
+                "fck_or_fc_mpa": 30.0,
+                "fyk_or_fy_mpa": 500.0,
+                "as_tension_mm2": 1570.0,
+                "asw_over_s_mm2_per_mm": 0.785,
+                "cot_theta": 2.0,
+                "m_ed_knm": 250.0,
+                "v_ed_kn": 180.0,
+                "support_condition": "simply_supported"
+            },
+            "column": {
+                "width_mm": 400.0,
+                "depth_mm": 400.0,
+                "fck_or_fc_mpa": 35.0,
+                "fyk_or_fy_mpa": 500.0,
+                "as_total_mm2": 2400.0,
+                "n_ed_kn": 1800.0
+            },
+            "saf_workbook": {
+                "saf_version": "2.1.0",
+                "global_coord_system": "Z vertical",
+                "lcs_cross_section": "ZYX",
+                "unit_system": "Metric",
+                "worksheets": [
+                    "Model",
+                    "StructuralMaterial",
+                    "StructuralCrossSection",
+                    "StructuralPointConnection",
+                    "StructuralCurveMember",
+                    "StructuralSurfaceMember",
+                    "StructuralPointSupport",
+                    "StructuralLoadCase"
+                ],
+                "sample_cell_values": ["C30/37", "B500B", "M1"]
+            }
+        });
+        let (st, hdrs, body) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/code-design-saf-audit", Some(&s.viewer_tok), Some(&p153.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK, "153 failed: {}", String::from_utf8_lossy(&body));
+        assert_eq!(hdrs.get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+        let j153: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j153["overall_compliant"], true);
+        assert_eq!(j153["beam_result"]["flexure_ok"], true);
+        assert_eq!(j153["beam_result"]["shear_ok"], true);
+        assert_eq!(j153["column_result"]["axial_ok"], true);
+        assert_eq!(j153["saf_audit"]["valid"], true);
+
+        // 2b. ACI 318-19 beam + column + SAF formula injection (whitespace/control triggers vs numeric literal exemption)
+        let p153_aci = serde_json::json!({
+            "project_name": "ACI Podium",
+            "design_code": "aci318_19",
+            "beam": {
+                "width_mm": 300.0,
+                "depth_mm": 600.0,
+                "effective_depth_mm": 540.0,
+                "span_m": 6.0,
+                "fck_or_fc_mpa": 28.0,
+                "fyk_or_fy_mpa": 420.0,
+                "as_tension_mm2": 1600.0,
+                "asw_over_s_mm2_per_mm": 0.65,
+                "m_ed_knm": 220.0,
+                "v_ed_kn": 150.0,
+                "support_condition": "simply_supported"
+            },
+            "column": {
+                "width_mm": 400.0,
+                "depth_mm": 400.0,
+                "fck_or_fc_mpa": 35.0,
+                "fyk_or_fy_mpa": 420.0,
+                "as_total_mm2": 2400.0,
+                "n_ed_kn": 1800.0
+            },
+            "saf_workbook": {
+                "saf_version": "2.1.0",
+                "global_coord_system": "Z vertical",
+                "lcs_cross_section": "ZYX",
+                "unit_system": "Metric",
+                "worksheets": ["Model", "StructuralMaterial"],
+                "sample_cell_values": [" =CMD|' /C calc'!A0", "+1+1", "@SUM(A1)", "\t=1", "-12.5"]
+            }
+        });
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/structural/code-design-saf-audit",
+            Some(&s.viewer_tok),
+            Some(&p153_aci.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let j153_aci: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j153_aci["beam_result"]["flexure_ok"], true);
+        assert_eq!(j153_aci["column_result"]["axial_ok"], true);
+        assert_eq!(j153_aci["saf_audit"]["valid"], false);
+        assert_eq!(j153_aci["saf_audit"]["formula_injection_flags"], 4);
+
+        // 2c. EC2 High-Strength Concrete (fc=70 MPa -> lambda=0.75, eta=0.90, max x/d=0.35) ductility failure
+        let p153_hsc = serde_json::json!({
+            "project_name": "HSC Transfer Beam",
+            "design_code": "ec2",
+            "beam": {
+                "width_mm": 300.0,
+                "depth_mm": 600.0,
+                "effective_depth_mm": 540.0,
+                "span_m": 6.0,
+                "fck_or_fc_mpa": 70.0,
+                "fyk_or_fy_mpa": 500.0,
+                "as_tension_mm2": 4000.0,
+                "asw_over_s_mm2_per_mm": 0.8,
+                "m_ed_knm": 500.0,
+                "v_ed_kn": 200.0
+            }
+        });
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/structural/code-design-saf-audit",
+            Some(&s.viewer_tok),
+            Some(&p153_hsc.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let j153_hsc: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let xd_hsc = j153_hsc["beam_result"]["ductility_ratio"].as_f64().unwrap();
+        assert!(xd_hsc > 0.35 && xd_hsc < 0.45, "expected HSC x/d in (0.35, 0.45), got {xd_hsc}");
+        assert_eq!(j153_hsc["beam_result"]["ductility_ok"], false);
+        assert_eq!(j153_hsc["overall_compliant"], false);
+
+        // 3. #154 FEA Structural Solver Benchmark, RCM Skyline & SAF Node-Split Auditor
+        let p154 = serde_json::json!({
+            "model_name": "Frame+Plate Benchmark",
+            "target_arch": "native",
+            "dofs_per_node": 6,
+            "max_diag_stiffness": 1.0e9,
+            "node_count": 6,
+            "edges": [[0, 5], [5, 1], [1, 4], [4, 2], [2, 3]],
+            "benchmarks": [
+                {
+                    "kind": "navier_square_plate",
+                    "span_m": 6.0,
+                    "thickness_m": 0.20,
+                    "e_mpa": 30000.0,
+                    "nu": 0.20,
+                    "load_value": 10.0,
+                    "computed_deflection_mm": 2.53,
+                    "computed_reaction_kn": 360.0,
+                    "tolerance_pct": 3.0
+                },
+                {
+                    "kind": "euler_bernoulli_cantilever",
+                    "span_m": 4.0,
+                    "e_mpa": 200000.0,
+                    "i_m4": 0.0002,
+                    "load_value": 10.0,
+                    "computed_deflection_mm": 5.333,
+                    "tolerance_pct": 1.0
+                }
+            ],
+            "curve_members": [
+                { "id": "C1", "start": [0.0, 0.0, 0.0], "end": [0.0, 0.0, 6.0] },
+                { "id": "B1", "start": [0.0, 0.0, 3.0], "end": [5.0, 0.0, 3.0] }
+            ],
+            "split_tol_m": 0.01
+        });
+        let (st, hdrs, body) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/fea-solver-audit", Some(&s.viewer_tok), Some(&p154.to_string())).await;
+        assert_eq!(st, StatusCode::OK, "154 failed: {}", String::from_utf8_lossy(&body));
+        assert_eq!(hdrs.get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+        let j154: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j154["all_benchmarks_passed"], true);
+        assert_eq!(j154["skyline"]["within_dof_cap"], true);
+        assert_eq!(j154["skyline"]["within_memory_cap"], true);
+        assert!(
+            j154["skyline"]["rcm_half_bandwidth"].as_u64().unwrap() < j154["skyline"]["raw_half_bandwidth"].as_u64().unwrap(),
+            "expected strict RCM bandwidth improvement"
+        );
+        assert!((j154["benchmarks"][1]["exact_deflection_mm"].as_f64().unwrap() - 5.3333).abs() < 0.01);
+        assert_eq!(j154["saf_splits"].as_array().unwrap().len(), 1);
+        assert_eq!(j154["saf_splits"][0]["member_id"], "C1");
+
+        // 3b. wasm32 DOF cap exceeded boundary check
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/structural/fea-solver-audit",
+            Some(&s.viewer_tok),
+            Some(r#"{"model_name":"WasmCap","target_arch":"wasm32","dofs_per_node":10,"node_count":500}"#),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let j154_cap: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j154_cap["skyline"]["total_dofs"], 5000);
+        assert_eq!(j154_cap["skyline"]["within_dof_cap"], false);
+
+        // 4. #155 Point-Cloud Scan-to-BIM (LAS 1.2/1.4 + Voxel + SplitMix64 RANSAC/PCA + USIBD LOA)
+        let mut pts = Vec::new();
+        // Floor plane z = 0.0 (16 points)
+        for ix in 0..4 {
+            for iy in 0..4 {
+                pts.push([ix as f64 * 0.5, iy as f64 * 0.5, 0.0]);
+            }
+        }
+        // Vertical wall x = 3.0 (16 points)
+        for iy in 0..4 {
+            for iz in 0..4 {
+                pts.push([3.0, iy as f64 * 0.5, 0.5 + iz as f64 * 0.5]);
+            }
+        }
+        let p155 = serde_json::json!({
+            "scan_name": "Lobby Scan",
+            "voxel_m": 0.1,
+            "max_planes": 4,
+            "dist_tol_m": 0.02,
+            "min_inliers": 6,
+            "las_header": {
+                "magic": "LASF",
+                "version_major": 1,
+                "version_minor": 4,
+                "header_size": 375,
+                "point_data_record_format": 6,
+                "point_data_record_length": 30,
+                "offset_to_point_data": 375,
+                "point_count": 32,
+                "file_size_bytes": 1335,
+                "scale": [0.001, 0.001, 0.001],
+                "offset": [0.0, 0.0, 0.0]
+            },
+            "points": pts
+        });
+        let (st, hdrs, body) =
+            http_call(s.addr, Method::POST, "/api/studio/scan/pointcloud-bim-audit", Some(&s.viewer_tok), Some(&p155.to_string())).await;
+        assert_eq!(st, StatusCode::OK, "155 failed: {}", String::from_utf8_lossy(&body));
+        assert_eq!(hdrs.get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+        let j155: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j155["las_audit"]["valid"], true);
+        assert_eq!(j155["input_point_count"], 32);
+        assert_eq!(j155["voxel_point_count"], 32);
+        assert!(j155["planes"].as_array().unwrap().len() >= 2);
+        assert_eq!(j155["planes"][0]["usibd_loa"], "LOA 50");
+        let dsl = j155["dsl_statements"].as_array().unwrap();
+        assert!(dsl.iter().any(|v| v.as_str().is_some_and(|s| s.starts_with("level(") || s.starts_with("wall("))));
+
+        // 4b. Coarser voxel downsampling (voxel_point_count < input_point_count) + truncated LAS header detection
+        let p155_coarse = serde_json::json!({
+            "scan_name": "Coarse+BadLAS",
+            "voxel_m": 0.6,
+            "las_header": {
+                "magic": "LASF",
+                "version_major": 1,
+                "version_minor": 4,
+                "header_size": 375,
+                "point_data_record_format": 6,
+                "point_data_record_length": 30,
+                "offset_to_point_data": 375,
+                "point_count": 32,
+                "file_size_bytes": 400,
+                "scale": [0.001, 0.001, 0.001],
+                "offset": [0.0, 0.0, 0.0]
+            },
+            "points": pts
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/scan/pointcloud-bim-audit", Some(&s.viewer_tok), Some(&p155_coarse.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK);
+        let j155_c: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j155_c["las_audit"]["valid"], false);
+        assert!(j155_c["voxel_point_count"].as_u64().unwrap() < 32);
+
+        // 5. #156 4D/5D BIM Cost & Schedule Auditor (CPM + CSI QTO + AACE + EVM)
+        let p156 = serde_json::json!({
+            "project_name": "East Wing",
+            "aace_class": 3,
+            "cci": 1.15,
+            "tasks": [
+                { "id": "T1", "name": "Foundations", "duration_days": 10.0, "phase": "New Construction", "planned_cost": 100000.0, "percent_complete": 100.0, "actual_cost": 98000.0 },
+                { "id": "T2", "name": "Superstructure", "duration_days": 20.0, "phase": "New Construction", "planned_cost": 200000.0, "percent_complete": 50.0, "actual_cost": 105000.0 },
+                { "id": "T3", "name": "MEP Rough-In", "duration_days": 8.0, "phase": "New Construction", "planned_cost": 80000.0, "percent_complete": 0.0, "actual_cost": 0.0 }
+            ],
+            "dependencies": [
+                { "pred_id": "T1", "succ_id": "T2", "kind": "FS", "lag_days": 0.0 },
+                { "pred_id": "T1", "succ_id": "T3", "kind": "FS", "lag_days": 2.0 }
+            ],
+            "data_date_days": 20.0,
+            "qto_items": [
+                { "csi_division": "03 Concrete", "description": "Slab on Grade", "uom": "m3", "quantity": 120.0, "opening_deduction_qty": 0.0, "unit_rate": 250.0 },
+                { "csi_division": "04 Masonry", "description": "Exterior Wall", "uom": "m2", "quantity": 200.0, "opening_deduction_qty": 20.0, "unit_rate": 150.0 }
+            ]
+        });
+        let (st, hdrs, body) =
+            http_call(s.addr, Method::POST, "/api/studio/bim/4d5d-cost-schedule-audit", Some(&s.viewer_tok), Some(&p156.to_string())).await;
+        assert_eq!(st, StatusCode::OK, "156 failed: {}", String::from_utf8_lossy(&body));
+        assert_eq!(hdrs.get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+        let j156: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j156["cpm"]["project_duration_days"], 30.0);
+        assert_eq!(j156["cpm"]["critical_path"], serde_json::json!(["T1", "T2"]));
+        assert_eq!(j156["qto"]["aace_class"], 3);
+        assert!((j156["qto"]["total_cost_adjusted"].as_f64().unwrap() - 65550.0).abs() < 0.1);
+        assert_eq!(j156["evm"]["bac"], 380000.0);
+        assert_eq!(j156["evm"]["ev"], 200000.0);
+        assert_eq!(j156["evm"]["ac"], 203000.0);
+        assert!((j156["evm"]["cpi"].as_f64().unwrap() - (200000.0 / 203000.0)).abs() < 0.001);
+        assert!((j156["evm"]["eac_typical"].as_f64().unwrap() - (380000.0 / (200000.0 / 203000.0))).abs() < 50.0);
+
+        // 5b. Zero-denominator EVM (PV=0, AC=0 -> null indices) + AACE Class 1 tighter than Class 5
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/bim/4d5d-cost-schedule-audit",
+            Some(&s.viewer_tok),
+            Some(r#"{"project_name":"ZeroEvm","aace_class":1,"data_date_days":0.0,"tasks":[{"id":"A","name":"A","duration_days":5.0,"planned_cost":1000.0}],"qto_items":[{"csi_division":"03","description":"C","uom":"m3","quantity":10.0,"unit_rate":100.0}]}"#),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let j156_z: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(j156_z["evm"]["cpi"].is_null());
+        assert!(j156_z["evm"]["spi"].is_null());
+        assert!(j156_z["evm"]["eac_typical"].is_null());
+        assert_eq!(j156_z["qto"]["aace_low_estimate"], 900.0);
+        assert_eq!(j156_z["qto"]["aace_high_estimate"], 1150.0);
+
+        // 6. MCP tools/list (156 tools + readOnlyHint: true + additionalProperties: false) & happy-path tools/call parity
+        let (st, _, list_body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/mcp",
+            Some(&s.viewer_tok),
+            Some(r#"{"jsonrpc":"2.0","id":800,"method":"tools/list","params":{}}"#),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let list_j: serde_json::Value = serde_json::from_slice(&list_body).unwrap();
+        let tools = list_j["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 156, "expected 156 MCP tools after Phase 49");
+        for name in [
+            "revcraft_audit_structural_code_design_saf",
+            "revcraft_audit_fea_solver_benchmark",
+            "revcraft_audit_pointcloud_scan_to_bim",
+            "revcraft_audit_bim_4d5d_cost_schedule",
+        ] {
+            let t = tools.iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("missing MCP tool {name}"));
+            assert_eq!(t["annotations"]["readOnlyHint"], true);
+            assert_eq!(t["inputSchema"]["additionalProperties"], false);
+        }
+
+        for (id, tool_name, payload, expected) in [
+            (801, "revcraft_audit_structural_code_design_saf", &p153, &j153),
+            (802, "revcraft_audit_fea_solver_benchmark", &p154, &j154),
+            (803, "revcraft_audit_pointcloud_scan_to_bim", &p155, &j155),
+            (804, "revcraft_audit_bim_4d5d_cost_schedule", &p156, &j156),
+        ] {
+            let (st, _, body) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/mcp",
+                Some(&s.viewer_tok),
+                Some(
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "method": "tools/call",
+                        "params": { "name": tool_name, "arguments": payload }
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(rj["result"]["isError"], false, "MCP call failed for {tool_name}: {rj}");
+            assert_eq!(&rj["result"]["structuredContent"], expected, "HTTP/MCP parity mismatch for {tool_name}");
+        }
+
+        // 7. 1:1 HTTP 400 vs MCP isError=true negative parity across 16 invalid payloads
+        for (idx, (path, tool_name, payload)) in [
+            (
+                "/api/studio/structural/code-design-saf-audit",
+                "revcraft_audit_structural_code_design_saf",
+                serde_json::json!({ "project_name": "P", "design_code": "ec2" }),
+            ),
+            (
+                "/api/studio/structural/code-design-saf-audit",
+                "revcraft_audit_structural_code_design_saf",
+                serde_json::json!({ "project_name": "P", "design_code": "bs8110", "column": { "width_mm": 400.0, "depth_mm": 400.0, "fck_or_fc_mpa": 30.0, "fyk_or_fy_mpa": 500.0, "as_total_mm2": 2000.0, "n_ed_kn": 500.0 } }),
+            ),
+            (
+                "/api/studio/structural/code-design-saf-audit",
+                "revcraft_audit_structural_code_design_saf",
+                serde_json::json!({ "project_name": "P", "design_code": "ec2", "beam": { "width_mm": 300.0, "depth_mm": 500.0, "effective_depth_mm": 550.0, "span_m": 6.0, "fck_or_fc_mpa": 30.0, "fyk_or_fy_mpa": 500.0, "as_tension_mm2": 1000.0, "m_ed_knm": 100.0, "v_ed_kn": 50.0 } }),
+            ),
+            (
+                "/api/studio/structural/code-design-saf-audit",
+                "revcraft_audit_structural_code_design_saf",
+                serde_json::json!({ "project_name": "P", "design_code": "ec2", "bogus": 1 }),
+            ),
+            (
+                "/api/studio/structural/fea-solver-audit",
+                "revcraft_audit_fea_solver_benchmark",
+                serde_json::json!({ "model_name": "M", "target_arch": "arm99", "node_count": 2, "edges": [[0, 1]] }),
+            ),
+            (
+                "/api/studio/structural/fea-solver-audit",
+                "revcraft_audit_fea_solver_benchmark",
+                serde_json::json!({ "model_name": "M", "target_arch": "native", "node_count": 2, "edges": [[0, 5]] }),
+            ),
+            (
+                "/api/studio/structural/fea-solver-audit",
+                "revcraft_audit_fea_solver_benchmark",
+                serde_json::json!({ "model_name": "M", "target_arch": "native", "node_count": 2, "edges": [[0, 1]], "benchmarks": [{ "kind": "unknown_bench", "span_m": 4.0, "e_mpa": 30000.0, "load_value": 10.0, "computed_deflection_mm": 1.0 }] }),
+            ),
+            (
+                "/api/studio/structural/fea-solver-audit",
+                "revcraft_audit_fea_solver_benchmark",
+                serde_json::json!({ "model_name": "M", "target_arch": "native", "node_count": 0, "edges": [] }),
+            ),
+            (
+                "/api/studio/scan/pointcloud-bim-audit",
+                "revcraft_audit_pointcloud_scan_to_bim",
+                serde_json::json!({ "scan_name": "S", "voxel_m": 0.0, "points": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] }),
+            ),
+            (
+                "/api/studio/scan/pointcloud-bim-audit",
+                "revcraft_audit_pointcloud_scan_to_bim",
+                serde_json::json!({ "scan_name": "S", "voxel_m": 0.1, "points": [[0.0, 0.0, 0.0]] }),
+            ),
+            (
+                "/api/studio/scan/pointcloud-bim-audit",
+                "revcraft_audit_pointcloud_scan_to_bim",
+                serde_json::json!({ "scan_name": "S", "voxel_m": 0.1, "las_header": { "magic": "LASF", "version_major": 1, "version_minor": 4, "header_size": 375, "point_data_record_format": 134, "point_data_record_length": 30, "offset_to_point_data": 375, "point_count": 10, "file_size_bytes": 1000, "scale": [0.001, 0.001, 0.001], "offset": [0.0, 0.0, 0.0] }, "points": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] }),
+            ),
+            (
+                "/api/studio/scan/pointcloud-bim-audit",
+                "revcraft_audit_pointcloud_scan_to_bim",
+                serde_json::json!({ "scan_name": "", "voxel_m": 0.1, "points": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] }),
+            ),
+            (
+                "/api/studio/bim/4d5d-cost-schedule-audit",
+                "revcraft_audit_bim_4d5d_cost_schedule",
+                serde_json::json!({ "project_name": "C", "aace_class": 3, "tasks": [{ "id": "A", "name": "A", "duration_days": 5.0 }, { "id": "B", "name": "B", "duration_days": 5.0 }], "dependencies": [{ "pred_id": "A", "succ_id": "B", "kind": "FS" }, { "pred_id": "B", "succ_id": "A", "kind": "FS" }] }),
+            ),
+            (
+                "/api/studio/bim/4d5d-cost-schedule-audit",
+                "revcraft_audit_bim_4d5d_cost_schedule",
+                serde_json::json!({ "project_name": "C", "aace_class": 9, "tasks": [{ "id": "A", "name": "A", "duration_days": 5.0 }] }),
+            ),
+            (
+                "/api/studio/bim/4d5d-cost-schedule-audit",
+                "revcraft_audit_bim_4d5d_cost_schedule",
+                serde_json::json!({ "project_name": "C", "aace_class": 3, "tasks": [{ "id": "A", "name": "A", "duration_days": 5.0 }], "qto_items": [{ "csi_division": "03", "description": "Wall", "uom": "m2", "quantity": 10.0, "opening_deduction_qty": 15.0, "unit_rate": 100.0 }] }),
+            ),
+            (
+                "/api/studio/bim/4d5d-cost-schedule-audit",
+                "revcraft_audit_bim_4d5d_cost_schedule",
+                serde_json::json!({ "project_name": "C", "aace_class": 3, "tasks": [] }),
+            ),
+            (
+                "/api/studio/structural/fea-solver-audit",
+                "revcraft_audit_fea_solver_benchmark",
+                serde_json::json!({ "model_name": "M", "node_count": 2, "bogus": 1 }),
+            ),
+            (
+                "/api/studio/scan/pointcloud-bim-audit",
+                "revcraft_audit_pointcloud_scan_to_bim",
+                serde_json::json!({ "scan_name": "S", "voxel_m": 0.1, "points": [[0.0,0.0,0.0],[1.0,0.0,0.0],[0.0,1.0,0.0]], "bogus": 1 }),
+            ),
+            (
+                "/api/studio/bim/4d5d-cost-schedule-audit",
+                "revcraft_audit_bim_4d5d_cost_schedule",
+                serde_json::json!({ "project_name": "C", "tasks": [{ "id": "A", "name": "A", "duration_days": 5.0 }], "bogus": 1 }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, Some(&s.viewer_tok), Some(&payload.to_string())).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected HTTP 400 on {path} case {idx}");
+            let (st, _, body) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/mcp",
+                Some(&s.viewer_tok),
+                Some(
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 820 + idx,
                         "method": "tools/call",
                         "params": { "name": tool_name, "arguments": payload }
                     })

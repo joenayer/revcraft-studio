@@ -4580,7 +4580,277 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
             },
             input_schema: phase48_bem_input_schema(),
         },
+        McpToolSpec {
+            name: "revcraft_audit_structural_code_design_saf",
+            description: "Evaluates Eurocode 2 (EN 1992-1-1) or ACI 318-19 ULS flexure/shear/axial and SLS deflection checks for RC beams/columns plus Nemetschek SAF v2.1.0 workbook schema & formula-injection compliance.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase49_code_design_saf_schema(),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_fea_solver_benchmark",
+            description: "Audits FEA skyline LDL^T DOF/memory caps (native vs wasm32) with Reverse Cuthill-McKee bandwidth reduction, closed-form analytical benchmarks (Euler-Bernoulli, Navier plate), and 3D SAF intermediate curve-member node splits.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase49_fea_solver_schema(),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_pointcloud_scan_to_bim",
+            description: "Audits ASPRS LAS 1.2/1.4 headers (rejecting compressed LAZ), performs deterministic BTreeMap voxel downsampling and SplitMix64 RANSAC + 3x3 Jacobi PCA plane extraction, grades USIBD LOA 10-50, and synthesizes RevCraft-Pipe DSL statements.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase49_pointcloud_schema(),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_bim_4d5d_cost_schedule",
+            description: "Runs Kahn-validated 4D CPM forward/backward pass (FS/SS/FF/SF + lags), 5D CSI MasterFormat net QTO with opening deductions, CCI scaling, AACE Class 1-5 cost accuracy bands, and Earned Value Management (SPI/CPI/EAC/TCPI).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase49_4d5d_schema(),
+        },
     ]
+}
+
+fn phase49_code_design_saf_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["project_name", "design_code"],
+        "anyOf": [
+            { "required": ["beam"] },
+            { "required": ["column"] },
+            { "required": ["saf_workbook"] }
+        ],
+        "properties": {
+            "project_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "design_code": { "type": "string", "enum": ["ec2", "en1992", "aci318_19", "aci318-19"] },
+            "beam": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["width_mm", "depth_mm", "effective_depth_mm", "span_m", "fck_or_fc_mpa", "fyk_or_fy_mpa", "as_tension_mm2", "m_ed_knm", "v_ed_kn"],
+                "properties": {
+                    "width_mm": { "type": "number", "exclusiveMinimum": 50.0, "maximum": 10000.0 },
+                    "depth_mm": { "type": "number", "exclusiveMinimum": 50.0, "maximum": 10000.0 },
+                    "effective_depth_mm": { "type": "number", "exclusiveMinimum": 30.0, "maximum": 10000.0 },
+                    "span_m": { "type": "number", "exclusiveMinimum": 0.2, "maximum": 100.0 },
+                    "fck_or_fc_mpa": { "type": "number", "minimum": 12.0, "maximum": 90.0 },
+                    "fyk_or_fy_mpa": { "type": "number", "minimum": 200.0, "maximum": 700.0 },
+                    "as_tension_mm2": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 500000.0 },
+                    "asw_over_s_mm2_per_mm": { "type": "number", "minimum": 0.0, "maximum": 50.0 },
+                    "cot_theta": { "type": "number", "minimum": 1.0, "maximum": 2.5 },
+                    "m_ed_knm": { "type": "number", "minimum": 0.0, "maximum": 1000000.0 },
+                    "v_ed_kn": { "type": "number", "minimum": 0.0, "maximum": 1000000.0 },
+                    "support_condition": { "type": "string", "enum": ["simply_supported", "one_end_continuous", "both_ends_continuous", "cantilever"] }
+                }
+            },
+            "column": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["width_mm", "depth_mm", "fck_or_fc_mpa", "fyk_or_fy_mpa", "as_total_mm2", "n_ed_kn"],
+                "properties": {
+                    "width_mm": { "type": "number", "exclusiveMinimum": 100.0, "maximum": 10000.0 },
+                    "depth_mm": { "type": "number", "exclusiveMinimum": 100.0, "maximum": 10000.0 },
+                    "fck_or_fc_mpa": { "type": "number", "minimum": 12.0, "maximum": 90.0 },
+                    "fyk_or_fy_mpa": { "type": "number", "minimum": 200.0, "maximum": 700.0 },
+                    "as_total_mm2": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1000000.0 },
+                    "n_ed_kn": { "type": "number", "minimum": 0.0, "maximum": 10000000.0 }
+                }
+            },
+            "saf_workbook": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["saf_version", "global_coord_system", "lcs_cross_section", "unit_system", "worksheets"],
+                "properties": {
+                    "saf_version": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "global_coord_system": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "lcs_cross_section": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "unit_system": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "worksheets": { "type": "array", "maxItems": 64, "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+                    "sample_cell_values": { "type": "array", "maxItems": 256, "items": { "type": "string", "maxLength": 512 } }
+                }
+            }
+        }
+    })
+}
+
+fn phase49_fea_solver_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["model_name", "node_count"],
+        "properties": {
+            "model_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "target_arch": { "type": "string", "enum": ["native", "wasm32"] },
+            "dofs_per_node": { "type": "integer", "minimum": 1, "maximum": 12 },
+            "max_diag_stiffness": { "type": "number", "exclusiveMinimum": 0.0 },
+            "node_count": { "type": "integer", "minimum": 1, "maximum": 512 },
+            "edges": {
+                "type": "array",
+                "maxItems": 2048,
+                "items": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "integer", "minimum": 0 } }
+            },
+            "benchmarks": {
+                "type": "array",
+                "maxItems": 32,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind", "span_m", "e_mpa", "load_value", "computed_deflection_mm"],
+                    "properties": {
+                        "kind": { "type": "string", "enum": ["euler_bernoulli_cantilever", "simply_supported_udl", "fixed_fixed_udl", "navier_square_plate"] },
+                        "span_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 200.0 },
+                        "thickness_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 10.0 },
+                        "e_mpa": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 10000000.0 },
+                        "nu": { "type": "number", "minimum": 0.0, "maximum": 0.49 },
+                        "i_m4": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1000.0 },
+                        "load_value": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 10000000.0 },
+                        "computed_deflection_mm": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1000000.0 },
+                        "computed_reaction_kn": { "type": "number", "minimum": 0.0, "maximum": 1000000000.0 },
+                        "tolerance_pct": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 50.0 }
+                    }
+                }
+            },
+            "curve_members": {
+                "type": "array",
+                "maxItems": 128,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id", "start", "end"],
+                    "properties": {
+                        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                        "start": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -1000000.0, "maximum": 1000000.0 } },
+                        "end": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -1000000.0, "maximum": 1000000.0 } }
+                    }
+                }
+            },
+            "split_tol_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0 }
+        }
+    })
+}
+
+fn phase49_pointcloud_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["scan_name", "voxel_m", "points"],
+        "properties": {
+            "scan_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "voxel_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 10.0 },
+            "max_planes": { "type": "integer", "minimum": 1, "maximum": 16 },
+            "dist_tol_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 2.0 },
+            "min_inliers": { "type": "integer", "minimum": 3, "maximum": 5000 },
+            "las_header": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["magic", "version_major", "version_minor", "header_size", "point_data_record_format", "point_data_record_length", "offset_to_point_data", "point_count", "file_size_bytes", "scale", "offset"],
+                "properties": {
+                    "magic": { "type": "string", "minLength": 1, "maxLength": 16 },
+                    "version_major": { "type": "integer", "minimum": 0, "maximum": 255 },
+                    "version_minor": { "type": "integer", "minimum": 0, "maximum": 255 },
+                    "header_size": { "type": "integer", "minimum": 0, "maximum": 65535 },
+                    "point_data_record_format": { "type": "integer", "minimum": 0, "maximum": 63 },
+                    "point_data_record_length": { "type": "integer", "minimum": 0, "maximum": 65535 },
+                    "offset_to_point_data": { "type": "integer", "minimum": 0 },
+                    "point_count": { "type": "integer", "minimum": 0 },
+                    "file_size_bytes": { "type": "integer", "minimum": 0 },
+                    "scale": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "exclusiveMinimum": 0.0 } },
+                    "offset": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } }
+                }
+            },
+            "points": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 5000,
+                "items": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -1000000.0, "maximum": 1000000.0 } }
+            }
+        }
+    })
+}
+
+fn phase49_4d5d_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["project_name", "tasks"],
+        "properties": {
+            "project_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "aace_class": { "type": "integer", "minimum": 1, "maximum": 5 },
+            "cci": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 10.0 },
+            "data_date_days": { "type": "number", "minimum": 0.0, "maximum": 100000.0 },
+            "tasks": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 256,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id", "name", "duration_days"],
+                    "properties": {
+                        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                        "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                        "duration_days": { "type": "number", "minimum": 0.0, "maximum": 10000.0 },
+                        "phase": { "type": "string", "minLength": 1, "maxLength": 128 },
+                        "planned_cost": { "type": "number", "minimum": 0.0, "maximum": 1000000000000.0 },
+                        "percent_complete": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+                        "actual_cost": { "type": "number", "minimum": 0.0, "maximum": 1000000000000.0 }
+                    }
+                }
+            },
+            "dependencies": {
+                "type": "array",
+                "maxItems": 1024,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["pred_id", "succ_id"],
+                    "properties": {
+                        "pred_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                        "succ_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                        "kind": { "type": "string", "enum": ["FS", "SS", "FF", "SF"] },
+                        "lag_days": { "type": "number", "minimum": -1000.0, "maximum": 1000.0 }
+                    }
+                }
+            },
+            "qto_items": {
+                "type": "array",
+                "maxItems": 512,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["csi_division", "description", "uom", "quantity", "unit_rate"],
+                    "properties": {
+                        "csi_division": { "type": "string", "minLength": 1, "maxLength": 128 },
+                        "description": { "type": "string", "minLength": 1, "maxLength": 128 },
+                        "uom": { "type": "string", "minLength": 1, "maxLength": 32 },
+                        "quantity": { "type": "number", "minimum": 0.0, "maximum": 1000000000.0 },
+                        "opening_deduction_qty": { "type": "number", "minimum": 0.0, "maximum": 1000000000.0 },
+                        "unit_rate": { "type": "number", "minimum": 0.0, "maximum": 1000000000.0 }
+                    }
+                }
+            }
+        }
+    })
 }
 
 fn phase48_bem_input_schema() -> Value {
@@ -11426,6 +11696,124 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 format!("Evaluated BEM ISO 13790 thermal & daylight balance: EUI={eui:.1} kWh/(m²·yr) (envelope_compliant={env_ok})."),
                 None,
             ))
+        })
+        .await,
+
+        "revcraft_audit_structural_code_design_saf" => (async {
+            let req: crate::phase49::StructuralCodeDesignSafRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "structural code design & SAF v2.1.0 auditor",
+                "Provide project_name, design_code ('ec2' or 'aci318_19'), and at least one of beam, column, or saf_workbook.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase49::compute_structural_code_design_saf(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "structural code design & SAF auditor task panicked".to_string(),
+                    )
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let ok = resp.overall_compliant;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize structural code design response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Audited structural code design & SAF v2.1.0 (overall_compliant={ok})."), None))
+        })
+        .await,
+
+        "revcraft_audit_fea_solver_benchmark" => (async {
+            let req: crate::phase49::FeaSolverAuditRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "FEA solver benchmark & skyline auditor",
+                "Provide model_name, node_count, and optional edges, benchmarks, or curve_members.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase49::compute_fea_solver_audit(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "FEA solver auditor task panicked".to_string(),
+                    )
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let dofs = resp.skyline.total_dofs;
+            let ok = resp.all_benchmarks_passed;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize FEA solver audit response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Audited FEA skyline ({dofs} DOFs) & analytical benchmarks (passed={ok})."), None))
+        })
+        .await,
+
+        "revcraft_audit_pointcloud_scan_to_bim" => (async {
+            let req: crate::phase49::PointCloudBimAuditRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "point-cloud scan-to-BIM auditor",
+                "Provide scan_name, voxel_m, points (3..=5000 3D coords), and optional las_header.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase49::compute_pointcloud_bim_audit(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "point-cloud scan-to-BIM auditor task panicked".to_string(),
+                    )
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let n_planes = resp.planes.len();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize point-cloud audit response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Audited point-cloud scan-to-BIM: extracted {n_planes} planes with USIBD LOA grading."), None))
+        })
+        .await,
+
+        "revcraft_audit_bim_4d5d_cost_schedule" => (async {
+            let req: crate::phase49::Bim4d5dCostScheduleRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "4D/5D BIM cost & schedule auditor",
+                "Provide project_name, tasks[], and optional dependencies[], qto_items[], aace_class, cci, data_date_days.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase49::compute_bim_4d5d_cost_schedule(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "4D/5D BIM auditor task panicked".to_string(),
+                    )
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let dur = resp.cpm.project_duration_days;
+            let cost = resp.qto.total_cost_adjusted;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize 4D/5D BIM response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Audited 4D/5D BIM schedule ({dur:.1} d) & cost ({cost:.2} adjusted)."), None))
         })
         .await,
 
