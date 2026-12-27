@@ -15,15 +15,16 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/target}"
 
 echo "==> [1/6] Upstream isolation check (crates/core, crates/rvt, crates/cowork, Cargo.toml)"
 if git -C "$REPO_ROOT" rev-parse --verify upstream/main >/dev/null 2>&1; then
+  UPSTREAM_BASE="$(git -C "$REPO_ROOT" merge-base HEAD upstream/main)"
   for p in crates/core crates/rvt crates/cowork Cargo.toml; do
-    diff_lines="$(git -C "$REPO_ROOT" diff upstream/main -- "$p" | wc -l)"
+    diff_lines="$(git -C "$REPO_ROOT" diff "$UPSTREAM_BASE" -- "$p" | wc -l)"
     untracked_lines="$(git -C "$REPO_ROOT" status --porcelain -- "$p" | wc -l)"
     if [[ "$diff_lines" -ne 0 || "$untracked_lines" -ne 0 ]]; then
-      echo "FAIL: $p diverges from upstream/main (diff=$diff_lines, untracked=$untracked_lines)" >&2
+      echo "FAIL: $p diverges from upstream merge-base $UPSTREAM_BASE (diff=$diff_lines, untracked=$untracked_lines)" >&2
       exit 1
     fi
   done
-  echo "PASS: 0 diff and 0 untracked files vs upstream/main across crates/core, crates/rvt, crates/cowork, Cargo.toml"
+  echo "PASS: 0 diff and 0 untracked files vs upstream merge-base $UPSTREAM_BASE across crates/core, crates/rvt, crates/cowork, Cargo.toml"
 else
   echo "FAIL: upstream/main remote ref not present (cannot verify upstream isolation)" >&2
   exit 1
