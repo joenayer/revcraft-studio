@@ -19,7 +19,8 @@ use crate::{
 };
 
 pub const MAX_STUDIO_ROOFS: usize = 64;
-pub const DEFAULT_FLAT_SLOPE_DEG: f64 = 1.5;
+pub const DEFAULT_FLAT_SLOPE_DEG: f64 = 0.0;
+pub const DEFAULT_FLAT_EAVE_OVERHANG_M: f64 = 0.0;
 pub const DEFAULT_PITCHED_SLOPE_DEG: f64 = 25.0;
 pub const DEFAULT_EAVE_OVERHANG_M: f64 = 0.60;
 pub const DEFAULT_ROOF_THICKNESS_M: f64 = 0.28;
@@ -221,7 +222,10 @@ pub(crate) async fn create_studio_roof_inner(
         RoofKind::Gable | RoofKind::Hip => DEFAULT_PITCHED_SLOPE_DEG,
     });
     let ridge_axis = req.ridge_axis.unwrap_or(RidgeAxis::X);
-    let eave_overhang_m = req.eave_overhang_m.unwrap_or(DEFAULT_EAVE_OVERHANG_M);
+    let eave_overhang_m = req.eave_overhang_m.unwrap_or(match req.kind {
+        RoofKind::Flat => DEFAULT_FLAT_EAVE_OVERHANG_M,
+        RoofKind::Gable | RoofKind::Hip => DEFAULT_EAVE_OVERHANG_M,
+    });
     let thickness_m = req.thickness_m.unwrap_or(DEFAULT_ROOF_THICKNESS_M);
     let base_offset_m = req.base_offset_m.unwrap_or(0.0);
 
@@ -361,20 +365,7 @@ pub(crate) async fn create_studio_roof_inner(
     }
 
     // Allocate collision-free IDs across all writer namespaces (including sketch_lines).
-    let mut next_id = w
-        .elements
-        .iter()
-        .map(|e| e.id)
-        .chain(w.levels.iter().map(|l| l.id))
-        .chain(w.grids.iter().map(|g| g.id))
-        .chain(w.views.iter().map(|v| v.id))
-        .chain(w.sheets.iter().map(|s| s.id))
-        .chain(w.symbol_names.iter().map(|s| s.symbol_id))
-        .chain(w.annotation_tags.iter().map(|t| t.id))
-        .chain(w.sketch_lines.iter().map(|sl| sl.id))
-        .chain(w.types.iter().map(|t| t.id))
-        .max()
-        .unwrap_or(2000);
+    let mut next_id = w.max_used_id().max(2000);
     let mut alloc_id = || -> Result<u32, (StatusCode, String)> {
         next_id = next_id.checked_add(1).ok_or_else(|| (StatusCode::CONFLICT, "element ID space exhausted".to_string()))?;
         Ok(next_id)

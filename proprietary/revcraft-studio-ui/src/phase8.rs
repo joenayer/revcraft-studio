@@ -4820,6 +4820,26 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
             },
             input_schema: phase53_vertical_transport_ada_schema(),
         },
+        McpToolSpec {
+            name: "revcraft_reset_scene",
+            description: "Resets the active RevCraft Studio scene to a clean blank project with a single base level, default phases, and seeded family catalog so a new building can be authored from scratch.",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "project_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "base_level_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "base_level_elevation_m": { "type": "number", "minimum": -1000.0, "maximum": 10000.0 }
+                }
+            }),
+        },
     ]
 }
 
@@ -13439,6 +13459,30 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 )
             })?;
             Ok((structured, format!("Audited CIBSE Guide D Elevator & ADA 2010 Site (overall_compliant={ok})."), None))
+        })
+        .await,
+
+        "revcraft_reset_scene" => (async {
+            let req: crate::ResetSceneRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Studio scene reset",
+                "Optional project_name, base_level_name, and base_level_elevation_m.",
+            )?;
+            let resp = crate::reset_studio_scene_inner(state, actor, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!(
+                "Reset Studio scene to blank project '{}' (levels={}, elements={}).",
+                resp.project_name, resp.level_count, resp.element_count
+            );
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize reset scene response: {e}"),
+                )
+            })?;
+            Ok((structured, summary, None))
         })
         .await,
 

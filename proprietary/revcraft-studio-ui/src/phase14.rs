@@ -426,18 +426,7 @@ pub(crate) async fn create_studio_stair_inner(
     let name = validate_label("name", req.name.as_deref(), &default_name)?;
 
     // Allocate collision-free IDs across all writer namespaces.
-    let mut next_id = w
-        .elements
-        .iter()
-        .map(|e| e.id)
-        .chain(w.levels.iter().map(|l| l.id))
-        .chain(w.grids.iter().map(|g| g.id))
-        .chain(w.views.iter().map(|v| v.id))
-        .chain(w.sheets.iter().map(|s| s.id))
-        .chain(w.symbol_names.iter().map(|s| s.symbol_id))
-        .chain(w.annotation_tags.iter().map(|t| t.id))
-        .max()
-        .unwrap_or(2000);
+    let mut next_id = w.max_used_id().max(2000);
     let mut alloc_id = || -> Result<u32, (StatusCode, String)> {
         next_id = next_id.checked_add(1).ok_or_else(|| (StatusCode::CONFLICT, "element ID space exhausted".to_string()))?;
         Ok(next_id)

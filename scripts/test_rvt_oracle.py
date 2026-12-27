@@ -213,35 +213,77 @@ def validate_rvt_ole2(rvt_path: Path) -> dict[str, Any]:
                 basic_info_preview = lines[:10]
                 if "Format:" not in decoded and "Revit" not in decoded:
                     errors.append("BasicFileInfo stream missing expected UTF-16LE Revit metadata ('Format:' / 'Revit')")
+                if "IsSingleUserCloudModel: False" not in decoded:
+                    errors.append("BasicFileInfo stream missing clean UTF-16LE 'IsSingleUserCloudModel: False' (check odd-byte alignment)")
+                if any("\u4000" <= ch <= "\u9fff" for ch in decoded):
+                    errors.append("BasicFileInfo stream contains UTF-16LE odd-byte CJK mojibake")
 
             elif name == "TransmissionData":
-                decoded = data.decode("utf-16-le", errors="replace")
-                if "<TransmissionData" not in decoded:
-                    errors.append("TransmissionData stream missing expected '<TransmissionData' XML root")
+                if len(data) < 4:
+                    errors.append("TransmissionData stream shorter than 4-byte char-count prefix")
+                else:
+                    char_count = int.from_bytes(data[:4], "little")
+                    payload = data[4:]
+                    if len(payload) != char_count * 2:
+                        errors.append(f"TransmissionData char_count={char_count} mismatches payload bytes={len(payload)}")
+                    decoded = payload.decode("utf-16-le", errors="replace")
+                    if "<TransmissionData" not in decoded or 'version="5"' not in decoded:
+                        errors.append("TransmissionData stream missing expected '<TransmissionData' XML root with version=\"5\"")
 
             elif name == "RevitPreview4.0":
-                if b"\x89PNG\r\n\x1a\n" not in data:
-                    errors.append("RevitPreview4.0 stream missing embedded PNG signature")
+                if len(data) < 8 or data[:4] != b"\x62\x19\x22\x05":
+                    errors.append("RevitPreview4.0 stream missing Revit 0x05221962 FilePreview magic header")
+                if b"FilePreview" not in data or b"ARasterImage" not in data:
+                    errors.append("RevitPreview4.0 stream missing FilePreview/ARasterImage schema markers")
+                png_idx = data.find(b"\x89PNG\r\n\x1a\n")
+                if png_idx < 4:
+                    errors.append("RevitPreview4.0 stream missing embedded PNG signature with u32 length prefix")
+                else:
+                    png_len = int.from_bytes(data[png_idx - 4 : png_idx], "little")
+                    if png_len == 0 or png_idx + png_len > len(data):
+                        errors.append(f"RevitPreview4.0 u32 PNG length prefix ({png_len}) out of bounds")
+
+            elif name == "Contents":
+                if (
+                    len(data) < 27
+                    or data[:4] != b"\x62\x19\x22\x05"
+                    or data[16:20] != b"\x62\x19\x22\x05"
+                    or data[24:27] != b"\x1f\x8b\x08"
+                ):
+                    errors.append("Contents stream missing Revit 0x05221962 header + GZIP@24 framing")
+                else:
+                    try:
+                        unpacked = gzip.decompress(data[24:])
+                        if not unpacked:
+                            errors.append("Contents stream GZIP@24 decompressed to 0 bytes")
+                        elif "GLOBAL".encode("utf-16-le") not in unpacked:
+                            errors.append("Contents stream GZIP@24 payload missing UTF-16LE GLOBAL marker")
+                        gzip_streams_checked.append(name)
+                    except Exception as exc:  # noqa: BLE001
+                        errors.append(f"Contents stream failed GZIP@24 decompression: {exc}")
 
             elif name.startswith("Partitions/"):
                 partition_streams.append(name)
                 if len(data) == 0:
                     errors.append(f"partition stream '{name}' is empty")
 
-            elif name in {"Global/History", "Global/PartitionTable"}:
-                if data[:2] == b"\x1f\x8b":
+            elif name in {"Global/History", "Global/PartitionTable", "Global/Latest", "Global/DocumentIncrementTable", "Global/ContentDocuments"}:
+                if len(data) >= 11 and data[8:11] == b"\x1f\x8b\x08":
                     try:
-                        unpacked = gzip.decompress(data)
+                        unpacked = gzip.decompress(data[8:])
                         if not unpacked:
-                            errors.append(f"gzip stream '{name}' decompressed to 0 bytes")
+                            errors.append(f"gzip stream '{name}' (8-byte u64 prefix + GZIP@8) decompressed to 0 bytes")
                         gzip_streams_checked.append(name)
                     except Exception as exc:  # noqa: BLE001
-                        errors.append(f"gzip stream '{name}' failed decompression: {exc}")
+                        errors.append(f"gzip stream '{name}' failed GZIP@8 decompression: {exc}")
+                elif data[:2] == b"\x1f\x8b":
+                    warnings.append(f"stream '{name}' uses legacy raw GZIP without 8-byte u64 Revit prefix")
                 else:
-                    warnings.append(f"stream '{name}' is not gzip-framed (header={data[:2].hex()})")
+                    errors.append(f"stream '{name}' is not Revit 8-byte-prefixed GZIP@8 framed (header={data[:10].hex()})")
 
     required_streams = [
         "BasicFileInfo",
+        "Contents",
         "TransmissionData",
         "RevitPreview4.0",
         "ProjectInformation",
@@ -249,6 +291,9 @@ def validate_rvt_ole2(rvt_path: Path) -> dict[str, Any]:
         "Global/ElemTable",
         "Global/History",
         "Global/PartitionTable",
+        "Global/Latest",
+        "Global/DocumentIncrementTable",
+        "Global/ContentDocuments",
     ]
     for req in required_streams:
         if req not in streams:

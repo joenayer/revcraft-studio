@@ -67,29 +67,7 @@ fn balance_status(cut_m3: f64, fill_m3: f64) -> &'static str {
 }
 
 fn alloc_next_writer_id(w: &revcraft_rvt_writer::RvtWriter) -> Result<u32, (StatusCode, String)> {
-    let max_id = w
-        .elements
-        .iter()
-        .map(|e| e.id)
-        .chain(w.levels.iter().map(|l| l.id))
-        .chain(w.grids.iter().map(|g| g.id))
-        .chain(w.views.iter().map(|v| v.id))
-        .chain(w.sheets.iter().map(|s| s.id))
-        .chain(w.symbol_names.iter().map(|s| s.symbol_id))
-        .chain(w.annotation_tags.iter().map(|t| t.id))
-        .chain(w.sketch_lines.iter().map(|sl| sl.id))
-        .chain(w.types.iter().map(|t| t.id))
-        .chain(w.materials.iter().map(|m| m.id))
-        .chain(w.ducts.iter().map(|d| d.id))
-        .chain(w.pipes.iter().map(|p| p.id))
-        .chain(w.rebar_bar_types.iter().map(|bt| bt.id))
-        .chain(w.rebars.iter().map(|r| r.id))
-        .chain(w.toposurfaces.iter().map(|t| t.id))
-        .chain(w.building_pads.iter().map(|p| p.id))
-        .chain(w.direct_geometry_elements.iter().map(|d| d.id))
-        .max()
-        .unwrap_or(2000);
-    max_id.checked_add(1).ok_or_else(|| (StatusCode::CONFLICT, "element ID space exhausted".to_string()))
+    w.max_used_id().max(2000).checked_add(1).ok_or_else(|| (StatusCode::CONFLICT, "element ID space exhausted".to_string()))
 }
 
 #[derive(Debug, Clone, Deserialize)]

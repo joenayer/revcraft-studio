@@ -283,14 +283,7 @@ pub(crate) fn create_studio_level_inner(
         return Err((StatusCode::CONFLICT, format!("level '{name}' already exists")));
     }
 
-    let next_id = w
-        .levels
-        .iter()
-        .map(|l| l.id)
-        .max()
-        .unwrap_or(1000)
-        .checked_add(1)
-        .ok_or_else(|| (StatusCode::CONFLICT, "level ID space exhausted".to_string()))?;
+    let next_id = w.max_used_id().max(1000).checked_add(1).ok_or_else(|| (StatusCode::CONFLICT, "level ID space exhausted".to_string()))?;
     let level = LevelSpec { id: next_id, name, elevation_feet: m_to_ft(elev_m), building_story: req.building_story };
     w.add_level(level.clone());
     let dto = level_dto(&w, &cat, &level);
@@ -482,14 +475,7 @@ pub(crate) fn create_studio_grid_inner(
         return Err((StatusCode::CONFLICT, format!("grid '{label}' already exists")));
     }
 
-    let next_id = w
-        .grids
-        .iter()
-        .map(|g| g.id)
-        .max()
-        .unwrap_or(1200)
-        .checked_add(1)
-        .ok_or_else(|| (StatusCode::CONFLICT, "grid ID space exhausted".to_string()))?;
+    let next_id = w.max_used_id().max(1200).checked_add(1).ok_or_else(|| (StatusCode::CONFLICT, "grid ID space exhausted".to_string()))?;
     let grid = GridSpec {
         id: next_id,
         label: label.clone(),
@@ -647,14 +633,8 @@ pub(crate) fn create_studio_hosted_opening_inner(
         }
     }
 
-    let next_id = w
-        .elements
-        .iter()
-        .map(|e| e.id)
-        .max()
-        .unwrap_or(2000)
-        .checked_add(1)
-        .ok_or_else(|| (StatusCode::CONFLICT, "element ID space exhausted".to_string()))?;
+    let next_id =
+        w.max_used_id().max(2000).checked_add(1).ok_or_else(|| (StatusCode::CONFLICT, "element ID space exhausted".to_string()))?;
     let level_id = host_wall
         .refs
         .iter()

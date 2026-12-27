@@ -337,7 +337,8 @@ pub fn unpage_cfb_stream(stream: &[u8]) -> Result<Vec<u8>, WriteError> {
     Ok(out)
 }
 
-/// Encodes `/Global/History` with `EPIS` + 16-byte MS-DTYP mixed-endian GUID records, gzip-compressed.
+/// Encodes `/Global/History` with an 8-byte `u64` Revit 2026 stream prefix followed by
+/// gzip-compressed `EPIS` + 16-byte MS-DTYP mixed-endian GUID records.
 pub fn encode_global_history(episode_guids: &[String]) -> Result<Vec<u8>, WriteError> {
     let mut raw = Vec::with_capacity(episode_guids.len() * 20);
     for g in episode_guids {
@@ -345,12 +346,16 @@ pub fn encode_global_history(episode_guids: &[String]) -> Result<Vec<u8>, WriteE
         raw.extend_from_slice(b"EPIS");
         raw.extend_from_slice(&ms);
     }
-    gzip(&raw)
+    let mut out = Vec::with_capacity(8 + raw.len());
+    out.extend_from_slice(&1u64.to_le_bytes());
+    out.extend_from_slice(&gzip(&raw)?);
+    Ok(out)
 }
 
-/// Decodes `EPIS` + 16-byte MS-DTYP episode GUIDs from a gzip-compressed (paged or unpaged) `/Global/History` stream.
+/// Decodes `EPIS` + 16-byte MS-DTYP episode GUIDs from a gzip-compressed (8-byte-prefixed or legacy unprefixed,
+/// paged or unpaged) `/Global/History` stream.
 pub fn decode_global_history(stream: &[u8]) -> Result<Vec<String>, WriteError> {
-    let data = inflate_gzip_bounded(stream)?;
+    let data = inflate_global_gzip_bounded(stream)?;
     let mut guids = Vec::new();
     let mut i = 0usize;
     while i + 20 <= data.len() {
@@ -366,7 +371,8 @@ pub fn decode_global_history(stream: &[u8]) -> Result<Vec<String>, WriteError> {
     Ok(guids)
 }
 
-/// Encodes `/Global/PartitionTable` with `Workset:` (`.rvt`) or `Partition:` (`.rfa`) lines, gzip-compressed.
+/// Encodes `/Global/PartitionTable` with an 8-byte `u64` Revit 2026 stream prefix followed by
+/// gzip-compressed `Workset:` (`.rvt`) or `Partition:` (`.rfa`) lines.
 pub fn encode_partition_table(kind: DocumentKind, names: &[String]) -> Result<Vec<u8>, WriteError> {
     let prefix = match kind {
         DocumentKind::ProjectRvt => "Workset",
@@ -386,12 +392,17 @@ pub fn encode_partition_table(kind: DocumentKind, names: &[String]) -> Result<Ve
             text.push_str("\r\n");
         }
     }
-    gzip(text.as_bytes())
+    let gz = gzip(text.as_bytes())?;
+    let mut out = Vec::with_capacity(8 + gz.len());
+    out.extend_from_slice(&0u64.to_le_bytes());
+    out.extend_from_slice(&gz);
+    Ok(out)
 }
 
-/// Decodes workset / partition names from a gzip-compressed (paged or unpaged) `/Global/PartitionTable` stream.
+/// Decodes workset / partition names from a gzip-compressed (8-byte-prefixed or legacy unprefixed,
+/// paged or unpaged) `/Global/PartitionTable` stream.
 pub fn decode_partition_table(stream: &[u8]) -> Result<Vec<String>, WriteError> {
-    let data = inflate_gzip_bounded(stream)?;
+    let data = inflate_global_gzip_bounded(stream)?;
     let text = String::from_utf8_lossy(&data);
     let mut out = Vec::new();
     for line in text.lines() {
@@ -653,6 +664,19 @@ pub(crate) fn inflate_gzip_bounded(stream: &[u8]) -> Result<Vec<u8>, WriteError>
     }
     // Fail closed on framing errors (truncated 16-byte page trailers or oversized paged streams).
     let unpaged = unpage_cfb_stream(stream)?;
+    if let Ok(decoded) = inflate_single_gzip_strict(&unpaged) {
+        return Ok(decoded);
+    }
+    inflate_single_gzip_strict(stream)
+}
+
+/// Inflates a Revit 2026 `/Global/*` stream prefixed with an 8-byte `u64` header before the GZIP member
+/// (with fallback to legacy unprefixed GZIP@0 streams for backward compatibility).
+pub(crate) fn inflate_global_gzip_bounded(stream: &[u8]) -> Result<Vec<u8>, WriteError> {
+    let unpaged = if stream.len() < PAGE_PAYLOAD { stream.to_vec() } else { unpage_cfb_stream(stream)? };
+    if unpaged.len() >= 26 && unpaged[8] == 0x1f && unpaged[9] == 0x8b && unpaged[10] == 0x08 {
+        return inflate_single_gzip_strict(&unpaged[8..]);
+    }
     if let Ok(decoded) = inflate_single_gzip_strict(&unpaged) {
         return Ok(decoded);
     }

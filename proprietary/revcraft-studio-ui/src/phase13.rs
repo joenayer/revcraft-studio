@@ -271,18 +271,7 @@ pub(crate) async fn create_studio_curtain_wall_inner(
     let name = validate_label("name", req.name.as_deref(), &default_name)?;
 
     // Allocate collision-free IDs across all writer namespaces.
-    let max_id = w
-        .elements
-        .iter()
-        .map(|e| e.id)
-        .chain(w.levels.iter().map(|l| l.id))
-        .chain(w.grids.iter().map(|g| g.id))
-        .chain(w.views.iter().map(|v| v.id))
-        .chain(w.sheets.iter().map(|s| s.id))
-        .chain(w.symbol_names.iter().map(|s| s.symbol_id))
-        .chain(w.annotation_tags.iter().map(|t| t.id))
-        .max()
-        .unwrap_or(2000);
+    let max_id = w.max_used_id().max(2000);
     let mullion_symbol_id = max_id.checked_add(1).ok_or_else(|| (StatusCode::CONFLICT, "element ID space exhausted".to_string()))?;
     let panel_symbol_id =
         mullion_symbol_id.checked_add(1).ok_or_else(|| (StatusCode::CONFLICT, "element ID space exhausted".to_string()))?;

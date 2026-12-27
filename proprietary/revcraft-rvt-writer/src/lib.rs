@@ -1506,11 +1506,19 @@ impl RvtWriter {
 
         let mut file = cfb::CompoundFile::create(Cursor::new(Vec::new()))?;
         file.create_stream("/BasicFileInfo")?.write_all(&basic)?;
+        let contents = encode_contents_stream(&self.info)?;
+        file.create_stream("/Contents")?.write_all(&contents)?;
 
         file.create_storage("/Formats")?;
         file.create_stream("/Formats/Latest")?.write_all(&formats)?;
 
         file.create_storage("/Global")?;
+        let global_latest = paged(&self.encode_global_latest()?);
+        file.create_stream("/Global/Latest")?.write_all(&global_latest)?;
+        let doc_inc = paged(&self.encode_document_increment_table()?);
+        file.create_stream("/Global/DocumentIncrementTable")?.write_all(&doc_inc)?;
+        let content_docs = paged(&self.encode_content_documents()?);
+        file.create_stream("/Global/ContentDocuments")?.write_all(&content_docs)?;
         file.create_stream("/Global/ElemTable")?.write_all(&elem_table)?;
         if !self.history_episodes.is_empty() {
             let hist = paged(&phase2::encode_global_history(&self.history_episodes)?);
@@ -1588,7 +1596,7 @@ impl RvtWriter {
             file.create_stream("/ProjectInformation")?.write_all(&zip_bytes)?;
         }
         if self.include_preview {
-            let preview = encode_clean_room_preview_png(16, 16)?;
+            let preview = encode_revit_preview_stream(16, 16)?;
             file.create_stream("/RevitPreview4.0")?.write_all(&preview)?;
         }
         if self.include_transmission_data {
@@ -1605,6 +1613,123 @@ impl RvtWriter {
     pub fn write_to_path(&self, path: &Path) -> Result<usize, WriteError> {
         let bytes = self.to_bytes()?;
         write_bytes_atomically(path, &bytes)
+    }
+
+    /// Returns the maximum element/entity ID currently used across ALL ID-bearing collections
+    /// on this `RvtWriter` (0 if empty). Callers allocating new IDs should always start above
+    /// `max_used_id()` to prevent cross-collection duplicate ID collisions on `.rvt` export.
+    pub fn max_used_id(&self) -> u32 {
+        let mut max_id: u32 = 0;
+        for id in self
+            .elements
+            .iter()
+            .map(|e| e.id)
+            .chain(self.levels.iter().map(|l| l.id))
+            .chain(self.types.iter().map(|t| t.id))
+            .chain(self.materials.iter().map(|m| m.id))
+            .chain(self.sketch_lines.iter().map(|sl| sl.id))
+            .chain(self.grids.iter().map(|g| g.id))
+            .chain(self.phases.iter().map(|p| p.id))
+            .chain(self.mep_system_types.iter().map(|st| st.id))
+            .chain(self.mep_systems.iter().map(|s| s.id))
+            .chain(self.views.iter().map(|v| v.id))
+            .chain(self.sheets.iter().map(|s| s.id))
+            .chain(self.sheets.iter().flat_map(|s| s.viewports.iter().map(|vp| vp.id)))
+            .chain(self.family_geometry_symbols.iter().map(|s| s.symbol_id))
+            .chain(self.placed_family_geometries.iter().map(|p| p.id))
+            .chain(self.direct_geometry_elements.iter().map(|d| d.id))
+            .chain(self.schedules.iter().map(|s| s.id))
+            .chain(self.annotation_tags.iter().map(|t| t.id))
+            .chain(self.dimensions.iter().map(|d| d.id))
+            .chain(self.rebar_bar_types.iter().map(|bt| bt.id))
+            .chain(self.rebars.iter().map(|r| r.id))
+            .chain(self.toposurfaces.iter().map(|t| t.id))
+            .chain(self.building_pads.iter().map(|p| p.id))
+            .chain(self.design_option_sets.iter().map(|s| s.id))
+            .chain(self.design_options.iter().map(|o| o.id))
+            .chain(self.rvt_links.iter().flat_map(|lk| [lk.id, lk.link_type_id]))
+            .chain(self.view_filters.iter().map(|f| f.id))
+            .chain(self.view_templates.iter().map(|t| t.id))
+            .chain(self.filled_regions.iter().map(|fr| fr.id))
+            .chain(self.detail_lines.iter().map(|dl| dl.id))
+            .chain(self.keynote_tags.iter().map(|kt| kt.id))
+            .chain(self.revisions.iter().map(|r| r.id))
+            .chain(self.revision_clouds.iter().map(|rc| rc.id))
+            .chain(self.revision_clouds.iter().filter_map(|rc| rc.tag_id))
+            .chain(self.family_constraints.iter().map(|c| c.id))
+            .chain(self.electrical_circuit_loads.iter().map(|e| e.id))
+            .chain(self.analytical_nodes.iter().map(|n| n.id))
+            .chain(self.analytical_members.iter().map(|m| m.id))
+            .chain(self.load_cases.iter().map(|lc| lc.id))
+            .chain(self.structural_loads.iter().map(|sl| sl.id))
+            .chain(self.title_blocks.iter().map(|tb| tb.id))
+            .chain(self.energy_spaces.iter().map(|sp| sp.id))
+            .chain(self.hvac_zones.iter().map(|z| z.id))
+            .chain(self.area_schemes.iter().map(|sc| sc.id))
+            .chain(self.areas.iter().map(|a| a.id))
+            .chain(self.color_fill_schemes.iter().map(|cf| cf.id))
+            .chain(self.model_group_types.iter().map(|gt| gt.id))
+            .chain(self.model_group_instances.iter().map(|gi| gi.id))
+            .chain(self.assemblies.iter().map(|asm| asm.id))
+            .chain(self.detail_components.iter().map(|dc| dc.id))
+            .chain(self.structural_connections.iter().map(|sc| sc.id))
+            .chain(self.cost_rates.iter().map(|cr| cr.id))
+            .chain(self.schedule_tasks_4d.iter().map(|t| t.id))
+            .chain(self.point_clouds.iter().map(|pc| pc.id))
+            .chain(self.fabrication_spools.iter().map(|sp| sp.id))
+            .chain(self.coordination_views.iter().map(|cv| cv.id))
+            .chain(self.ducts.iter().map(|d| d.id))
+            .chain(self.pipes.iter().map(|p| p.id))
+            .chain(self.mep_fittings.iter().map(|mf| mf.id))
+            .chain(self.symbol_names.iter().map(|sn| sn.symbol_id))
+            .chain(self.compound_types.iter().map(|ct| ct.type_id))
+        {
+            if id > max_id {
+                max_id = id;
+            }
+        }
+        if let Some(ref pc) = self.project_coordinates {
+            max_id = max_id.max(pc.project_base_point_id).max(pc.survey_point_id);
+        }
+        max_id
+    }
+
+    fn encode_global_latest(&self) -> Result<Vec<u8>, WriteError> {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"RGLB");
+        raw.extend_from_slice(&self.info.release.to_le_bytes());
+        raw.extend_from_slice(&self.info.increments.to_le_bytes());
+        raw.extend_from_slice(&(self.elements.len() as u32).to_le_bytes());
+        raw.extend_from_slice(&(self.levels.len() as u32).to_le_bytes());
+        raw.extend_from_slice(&(self.worksets.len() as u32).to_le_bytes());
+        let mut out = Vec::new();
+        out.extend_from_slice(&5u64.to_le_bytes());
+        out.extend_from_slice(&gzip(&raw)?);
+        Ok(out)
+    }
+
+    fn encode_document_increment_table(&self) -> Result<Vec<u8>, WriteError> {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"RDIT");
+        raw.extend_from_slice(&self.info.increments.to_le_bytes());
+        let guid_w = wide_utf16(&self.info.guid);
+        raw.extend_from_slice(&(self.info.guid.encode_utf16().count() as u32).to_le_bytes());
+        raw.extend_from_slice(&guid_w);
+        let mut out = Vec::new();
+        out.extend_from_slice(&1u64.to_le_bytes());
+        out.extend_from_slice(&gzip(&raw)?);
+        Ok(out)
+    }
+
+    fn encode_content_documents(&self) -> Result<Vec<u8>, WriteError> {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"RCDS");
+        raw.extend_from_slice(&(self.rvt_links.len() as u32).to_le_bytes());
+        raw.extend_from_slice(&(self.family_geometry_symbols.len() as u32).to_le_bytes());
+        let mut out = Vec::new();
+        out.extend_from_slice(&1u64.to_le_bytes());
+        out.extend_from_slice(&gzip(&raw)?);
+        Ok(out)
     }
 
     fn encode_element_table(&self) -> Vec<u8> {
@@ -2534,7 +2659,7 @@ fn encode_basic_file_info(info: &BasicInfoSpec) -> Vec<u8> {
         out.extend_from_slice(&(field.encode_utf16().count() as u32).to_le_bytes());
         out.extend_from_slice(&wide_utf16(&field));
     }
-    let mut lines: Vec<Vec<u8>> = vec![
+    let lines: Vec<Vec<u8>> = vec![
         wide_utf16(&format!("Worksharing: {}", info.worksharing)),
         wide_utf16(&format!("Username: {}", info.username)),
         wide_utf16(&format!("Central Model Path: {}", info.central_model_path)),
@@ -2545,19 +2670,39 @@ fn encode_basic_file_info(info: &BasicInfoSpec) -> Vec<u8> {
         wide_utf16(&format!("Locale when saved: {}", info.locale)),
         wide_utf16(&format!("Unique Document GUID: {}", info.guid)),
         wide_utf16(&format!("Unique Document Increments: {}", info.increments)),
+        wide_utf16("IsSingleUserCloudModel: False"),
+        wide_utf16(&format!("Author: {}", info.author)),
+        wide_utf16(&format!("ClientAppName: {}", info.client_app)),
     ];
-    let mut cloud = wide_utf16("IsSingleUserCloudModel: ");
-    cloud.extend_from_slice(b"\0False\0");
-    lines.push(cloud);
-    lines.push(wide_utf16(&format!("Author: {}", info.author)));
-    lines.push(wide_utf16(&format!("ClientAppName: {}", info.client_app)));
 
-    let last = lines.len().saturating_sub(1);
-    for (i, line) in lines.into_iter().enumerate() {
+    for line in lines {
         out.extend_from_slice(&line);
-        out.extend_from_slice(if i == last { &[0x0d, 0x0a] } else { &[0x0d, 0, 0x0a, 0] });
+        out.extend_from_slice(&[0x0d, 0, 0x0a, 0]);
     }
     out
+}
+
+/// Clean-room Revit 2026 `/Contents` stream (`0x05221962` chunk framing + GZIP@24 with UTF-16LE `GLOBAL` & build).
+fn encode_contents_stream(info: &BasicInfoSpec) -> Result<Vec<u8>, WriteError> {
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&0x0000_053eu32.to_le_bytes());
+    raw.extend_from_slice(&[0u8; 10]);
+    let global_u16 = wide_utf16("GLOBAL");
+    raw.extend_from_slice(&6u32.to_le_bytes());
+    raw.extend_from_slice(&global_u16);
+    let build_u16 = wide_utf16(&info.build);
+    raw.extend_from_slice(&(info.build.encode_utf16().count() as u32).to_le_bytes());
+    raw.extend_from_slice(&build_u16);
+    let gz = gzip(&raw)?;
+    let mut out = Vec::with_capacity(24 + gz.len());
+    out.extend_from_slice(&0x0522_1962u32.to_le_bytes());
+    out.extend_from_slice(&28u32.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0x0522_1962u32.to_le_bytes());
+    out.extend_from_slice(&(gz.len() as u32).to_le_bytes());
+    out.extend_from_slice(&gz);
+    Ok(out)
 }
 
 fn encode_schema() -> Vec<u8> {
@@ -2841,12 +2986,16 @@ fn encode_global(data: &[u8]) -> Result<Vec<u8>, WriteError> {
 }
 
 fn encode_partition(chunks: &[&[u8]]) -> Result<Vec<u8>, WriteError> {
-    let mut out = vec![9, 0, 0, 0, 0, 0, 0, 0];
-    out.resize(44, 0x5a);
+    let total_uncompressed: u32 = chunks.iter().map(|c| c.len() as u32).fold(0u32, u32::saturating_add);
+    let mut out = Vec::with_capacity(44 + chunks.len() * 64);
+    out.extend_from_slice(&9u64.to_le_bytes());
+    out.extend_from_slice(&(chunks.len() as u32).to_le_bytes());
+    out.extend_from_slice(&total_uncompressed.to_le_bytes());
+    out.resize(44, 0u8);
     for (i, chunk) in chunks.iter().enumerate() {
         out.extend_from_slice(&gzip(chunk)?);
         if i + 1 < chunks.len() {
-            out.extend_from_slice(&[0x77; 32]);
+            out.extend_from_slice(&[0u8; 32]);
         }
     }
     Ok(out)
@@ -2854,13 +3003,66 @@ fn encode_partition(chunks: &[&[u8]]) -> Result<Vec<u8>, WriteError> {
 
 fn paged(payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(payload.len() + payload.len() / PAGE_PAYLOAD * (PAGE_STORED - PAGE_PAYLOAD));
-    for chunk in payload.chunks(PAGE_PAYLOAD) {
+    for (page_idx, chunk) in payload.chunks(PAGE_PAYLOAD).enumerate() {
         out.extend_from_slice(chunk);
         if chunk.len() == PAGE_PAYLOAD {
-            out.resize(out.len() + PAGE_STORED - PAGE_PAYLOAD, 0xa5);
+            let mut crc = Crc::new();
+            crc.update(chunk);
+            out.extend_from_slice(&(page_idx as u32).to_le_bytes());
+            out.extend_from_slice(&(PAGE_PAYLOAD as u32).to_le_bytes());
+            out.extend_from_slice(&crc.sum().to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
         }
     }
     out
+}
+
+/// Wraps the clean-room PNG thumbnail in a Revit 2026 `0x05221962` `FilePreview`/`ARasterImage`
+/// header + `u32 png_len` prefix + 40-byte image metrics trailer for `/RevitPreview4.0`.
+fn encode_revit_preview_stream(width: u32, height: u32) -> Result<Vec<u8>, WriteError> {
+    let w = width.clamp(1, 64);
+    let h = height.clamp(1, 64);
+    let png = encode_clean_room_preview_png(w, h)?;
+    let mut out = Vec::with_capacity(240 + png.len() + 40);
+    let push_ascii_field = |buf: &mut Vec<u8>, name: &str, kind: [u8; 4]| {
+        buf.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        buf.extend_from_slice(name.as_bytes());
+        buf.extend_from_slice(&kind);
+    };
+    out.extend_from_slice(&0x0522_1962u32.to_le_bytes());
+    out.extend_from_slice(&28u32.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0x0522_1962u32.to_le_bytes());
+    out.extend_from_slice(&[0x0c, 0x80, 0x00, 0x00]);
+    out.extend_from_slice(&(11u16).to_le_bytes());
+    out.extend_from_slice(b"FilePreview");
+    out.extend_from_slice(&[0, 0, 7, 0, 0, 0, 1, 0, 0, 0]);
+    push_ascii_field(&mut out, "m_pAImage", [0x0e, 0x01, 0x00, 0x00]);
+    out.extend_from_slice(&[0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0x0d, 0x80, 0x00, 0x00]);
+    out.extend_from_slice(&(12u16).to_le_bytes());
+    out.extend_from_slice(b"ARasterImage");
+    out.extend_from_slice(&[0, 0, 3, 0, 0, 0, 7, 0, 0, 0]);
+    push_ascii_field(&mut out, "m_compressedImage", [0x02, 0x50, 0x00, 0x00]);
+    push_ascii_field(&mut out, "m_dpiX", [0x07, 0x00, 0x00, 0x00]);
+    push_ascii_field(&mut out, "m_dpiY", [0x07, 0x00, 0x00, 0x00]);
+    push_ascii_field(&mut out, "m_widthInFeet", [0x07, 0x00, 0x00, 0x00]);
+    push_ascii_field(&mut out, "m_heightInFeet", [0x07, 0x00, 0x00, 0x00]);
+    push_ascii_field(&mut out, "m_width", [0x04, 0x00, 0x00, 0x00]);
+    push_ascii_field(&mut out, "m_height", [0x04, 0x00, 0x00, 0x00]);
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(png.len() as u32).to_le_bytes());
+    out.extend_from_slice(&png);
+    let dpi: f64 = 96.0;
+    let w_ft = f64::from(w) / (dpi * 12.0);
+    let h_ft = f64::from(h) / (dpi * 12.0);
+    out.extend_from_slice(&dpi.to_le_bytes());
+    out.extend_from_slice(&dpi.to_le_bytes());
+    out.extend_from_slice(&w_ft.to_le_bytes());
+    out.extend_from_slice(&h_ft.to_le_bytes());
+    out.extend_from_slice(&w.to_le_bytes());
+    out.extend_from_slice(&h.to_le_bytes());
+    Ok(out)
 }
 
 /// Generates a minimal, clean-room PNG thumbnail (solid slate-blue tile, zero external assets).
@@ -2914,7 +3116,7 @@ pub(crate) fn xml_escape_attr(s: &str) -> String {
     out
 }
 
-/// Clean-room UTF-16LE XML manifest for `/TransmissionData`.
+/// Clean-room Revit 2026 UTF-16LE XML manifest for `/TransmissionData` (4-byte LE char count prefix, no BOM, `version="5"`).
 fn encode_transmission_data(guid: &str, kind: DocumentKind) -> Vec<u8> {
     let kind_str = match kind {
         DocumentKind::ProjectRvt => "Project",
@@ -2922,9 +3124,11 @@ fn encode_transmission_data(guid: &str, kind: DocumentKind) -> Vec<u8> {
     };
     let escaped_guid = xml_escape_attr(guid);
     let xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n<TransmissionData version=\"4\" isTransmitted=\"false\" documentKind=\"{kind_str}\" documentGuid=\"{escaped_guid}\"/>\r\n"
+        "<?xml version=\"1.0\"?>\r\n<TransmissionData isTransmitted=\"false\" userData=\"\" version=\"5\" documentKind=\"{kind_str}\" documentGuid=\"{escaped_guid}\"/>\r\n"
     );
-    let mut out = vec![0xff, 0xfe]; // UTF-16LE BOM
+    let utf16_units = xml.encode_utf16().count() as u32;
+    let mut out = Vec::with_capacity(4 + (utf16_units as usize) * 2);
+    out.extend_from_slice(&utf16_units.to_le_bytes());
     out.extend_from_slice(&wide_utf16(&xml));
     out
 }
@@ -3120,11 +3324,13 @@ mod tests {
         let png_slice = bimcraft_rvt::preview::find(&preview_bytes).expect("valid PNG in /RevitPreview4.0");
         assert!(png_slice.png.starts_with(b"\x89PNG\r\n\x1a\n"));
 
-        // Verify /TransmissionData UTF-16LE XML escapes special chars properly
+        // Verify /TransmissionData UTF-16LE XML escapes special chars properly (u32 char count prefix, no BOM, version="5")
         let td_bytes = rvt.read_stream("TransmissionData").unwrap();
-        assert_eq!(&td_bytes[..2], &[0xff, 0xfe]);
-        let u16s: Vec<u16> = td_bytes[2..].as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).collect();
+        let td_chars = u32::from_le_bytes([td_bytes[0], td_bytes[1], td_bytes[2], td_bytes[3]]) as usize;
+        assert_eq!(td_bytes.len(), 4 + td_chars * 2);
+        let u16s: Vec<u16> = td_bytes[4..].as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).collect();
         let xml = String::from_utf16(&u16s).unwrap();
+        assert!(xml.contains("version=\"5\""));
         assert!(xml.contains("documentGuid=\"guid-&quot;&lt;&gt;&amp;&apos;-test\""));
 
         // Verify 32-bit multi-ref and zero-ref elements round-trip cleanly
@@ -3132,12 +3338,14 @@ mod tests {
         assert!(inv.elements.iter().any(|e| e.id == 20 && e.category == CategoryId::Wall.as_i64()));
         assert!(inv.elements.iter().any(|e| e.id == 21 && e.category == CategoryId::Column.as_i64()));
 
-        // Verify paged() interleaves 16-byte trailers after every 32,768-byte payload page
+        // Verify paged() interleaves deterministic 16-byte page trailers (page_idx, payload_len, crc32, 0)
         let big = vec![0x42u8; PAGE_PAYLOAD * 2 + 123];
         let p = paged(&big);
         assert_eq!(p.len(), PAGE_STORED * 2 + 123);
-        assert_eq!(&p[PAGE_PAYLOAD..PAGE_STORED], &[0xa5; 16]);
-        assert_eq!(&p[PAGE_STORED + PAGE_PAYLOAD..PAGE_STORED * 2], &[0xa5; 16]);
+        assert_eq!(&p[PAGE_PAYLOAD..PAGE_PAYLOAD + 4], &0u32.to_le_bytes());
+        assert_eq!(&p[PAGE_PAYLOAD + 4..PAGE_PAYLOAD + 8], &(PAGE_PAYLOAD as u32).to_le_bytes());
+        assert_eq!(&p[PAGE_STORED + PAGE_PAYLOAD..PAGE_STORED + PAGE_PAYLOAD + 4], &1u32.to_le_bytes());
+        assert_ne!(&p[PAGE_PAYLOAD..PAGE_STORED], &[0xa5; 16]);
     }
 
     #[test]
@@ -12858,5 +13066,116 @@ mod tests {
             });
             assert!(w_bad_view.to_bytes().is_err());
         }
+    }
+
+    #[test]
+    fn revit_2026_binary_framing_and_required_streams_parity() {
+        use std::io::Read;
+        let mut w = RvtWriter::new_project(2026, "C:\\Projects\\Fallingwater2026.rvt");
+        w.add_workset("Architecture")
+            .add_workset("Structure")
+            .add_history_episode("12345678-9abc-4def-8123-456789abcdef")
+            .add_level(LevelSpec::from_meters(1001, "Level 1", 0.0).unwrap())
+            .add_element(ElementSpec {
+                id: 2001,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox::from_meters([0.0, 0.0, 0.0], [10.0, 0.3, 3.0]).unwrap(),
+                refs: vec![1001],
+            });
+        w.include_preview = true;
+        w.include_transmission_data = true;
+        let bytes = w.to_bytes().unwrap();
+
+        let mut cfb_doc = cfb::CompoundFile::open(Cursor::new(&bytes)).unwrap();
+
+        // 1. /BasicFileInfo UTF-16LE clean (no odd-byte shift / mojibake on Author: / ClientAppName:)
+        let mut bfi = Vec::new();
+        cfb_doc.open_stream("/BasicFileInfo").unwrap().read_to_end(&mut bfi).unwrap();
+        let needle = wide_utf16("Worksharing: ");
+        let start = bfi.windows(needle.len()).position(|win| win == needle.as_slice()).expect("UTF-16LE text start");
+        let text_bytes = &bfi[start..];
+        let u16s: Vec<u16> = text_bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        let bfi_text = String::from_utf16(&u16s).expect("valid UTF-16LE BasicFileInfo");
+        assert!(bfi_text.contains("IsSingleUserCloudModel: False\r\n"), "BasicFileInfo cloud line corrupted: {bfi_text}");
+        assert!(bfi_text.contains("Author: RevCraft Studio"), "BasicFileInfo Author mojibake: {bfi_text}");
+        assert!(bfi_text.contains("ClientAppName: RevCraft"), "BasicFileInfo ClientAppName mojibake: {bfi_text}");
+
+        // 2. /Contents present with 0x05221962 framing + GZIP@24 containing UTF-16LE GLOBAL
+        assert!(cfb_doc.exists("/Contents"), "missing /Contents stream");
+        let mut contents = Vec::new();
+        cfb_doc.open_stream("/Contents").unwrap().read_to_end(&mut contents).unwrap();
+        assert!(contents.len() > 24);
+        assert_eq!(&contents[0..4], &[0x62, 0x19, 0x22, 0x05], "/Contents missing 0x05221962 magic");
+        assert_eq!(&contents[16..20], &[0x62, 0x19, 0x22, 0x05], "/Contents missing inner 0x05221962 magic");
+        assert_eq!(&contents[24..27], &[0x1f, 0x8b, 0x08], "/Contents missing GZIP@24");
+        let mut contents_raw = Vec::new();
+        flate2::read::GzDecoder::new(&contents[24..]).read_to_end(&mut contents_raw).unwrap();
+        let global_w = wide_utf16("GLOBAL");
+        assert!(
+            contents_raw.windows(global_w.len()).any(|win| win == global_w.as_slice()),
+            "/Contents GZIP@24 payload missing UTF-16LE GLOBAL"
+        );
+
+        // 3. /Global/Latest, /Global/DocumentIncrementTable, /Global/ContentDocuments present with u64 + GZIP@8
+        for stream_name in ["/Global/Latest", "/Global/DocumentIncrementTable", "/Global/ContentDocuments"] {
+            assert!(cfb_doc.exists(stream_name), "missing {stream_name}");
+            let mut s = Vec::new();
+            cfb_doc.open_stream(stream_name).unwrap().read_to_end(&mut s).unwrap();
+            assert!(s.len() > 18, "{stream_name} too short");
+            assert_eq!(&s[8..11], &[0x1f, 0x8b, 0x08], "{stream_name} missing GZIP@8");
+        }
+
+        // 4. /Global/History and /Global/PartitionTable have 8-byte u64 prefix + GZIP@8 and still decode
+        let mut hist = Vec::new();
+        cfb_doc.open_stream("/Global/History").unwrap().read_to_end(&mut hist).unwrap();
+        assert_eq!(&hist[8..11], &[0x1f, 0x8b, 0x08], "/Global/History must have 8-byte u64 prefix before GZIP@8");
+        let decoded_hist = phase2::decode_global_history(&hist).unwrap();
+        assert!(decoded_hist.iter().any(|g| g == "12345678-9abc-4def-8123-456789abcdef"));
+
+        let mut pt = Vec::new();
+        cfb_doc.open_stream("/Global/PartitionTable").unwrap().read_to_end(&mut pt).unwrap();
+        assert_eq!(&pt[8..11], &[0x1f, 0x8b, 0x08], "/Global/PartitionTable must have 8-byte u64 prefix before GZIP@8");
+        let decoded_pt = phase2::decode_partition_table(&pt).unwrap();
+        assert!(decoded_pt.iter().any(|ws| ws == "Architecture"));
+        assert!(decoded_pt.iter().any(|ws| ws == "Structure"));
+        assert_eq!(w.max_used_id(), 2001);
+        // max_used_id() must also account for compound_types
+        w.compound_types.push(CompoundTypeData { type_id: 9876, name: "Exterior Core".into(), layers: vec![] });
+        assert_eq!(w.max_used_id(), 9876);
+
+        // 5. /TransmissionData: 4-byte LE u32 UTF-16LE char count prefix, NO BOM, version="5"
+        let mut td = Vec::new();
+        cfb_doc.open_stream("/TransmissionData").unwrap().read_to_end(&mut td).unwrap();
+        assert_ne!(&td[..2], &[0xff, 0xfe], "/TransmissionData must not start with UTF-16LE BOM");
+        let char_count = u32::from_le_bytes([td[0], td[1], td[2], td[3]]) as usize;
+        assert_eq!(td.len(), 4 + char_count * 2, "/TransmissionData length must equal 4 + u32_chars * 2");
+        let td_u16: Vec<u16> = td[4..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        let td_xml = String::from_utf16(&td_u16).unwrap();
+        assert!(td_xml.contains("version=\"5\""), "/TransmissionData must declare version=\"5\": {td_xml}");
+
+        // 6. /RevitPreview4.0: 0x05221962 FilePreview/ARasterImage wrapper + u32 png_len before PNG
+        let mut prev = Vec::new();
+        cfb_doc.open_stream("/RevitPreview4.0").unwrap().read_to_end(&mut prev).unwrap();
+        assert_eq!(&prev[0..4], &[0x62, 0x19, 0x22, 0x05], "/RevitPreview4.0 missing 0x05221962 header");
+        assert!(prev.windows(b"FilePreview".len()).any(|win| win == b"FilePreview"));
+        assert!(prev.windows(b"ARasterImage".len()).any(|win| win == b"ARasterImage"));
+        let png_off = prev.windows(8).position(|win| win == b"\x89PNG\r\n\x1a\n").expect("PNG signature inside /RevitPreview4.0");
+        assert!(png_off > 4, "PNG must be preceded by FilePreview header + u32 length");
+        let png_found = bimcraft_rvt::preview::find(&prev).expect("bimcraft_rvt::preview::find must still decode PNG");
+        assert!(png_found.png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let declared_png_len = u32::from_le_bytes([prev[png_off - 4], prev[png_off - 3], prev[png_off - 2], prev[png_off - 1]]) as usize;
+        assert_eq!(declared_png_len, png_found.png.len(), "/RevitPreview4.0 u32 PNG length prefix mismatch");
+
+        // 7. /Partitions/21 header has zero 0x5A placeholder bytes; paged() trailer has valid CRC32 and zero 0xA5 fill
+        let mut part = Vec::new();
+        cfb_doc.open_stream("/Partitions/21").unwrap().read_to_end(&mut part).unwrap();
+        assert!(!part[8..44].contains(&0x5a), "/Partitions/21 header must not contain 0x5A placeholders");
+        let p = paged(&vec![0x42u8; PAGE_PAYLOAD + 16]);
+        assert_ne!(&p[PAGE_PAYLOAD..PAGE_STORED], &[0xa5; 16], "paged() trailer must not be 0xA5 placeholder fill");
+        let mut expected_crc = Crc::new();
+        expected_crc.update(&p[..PAGE_PAYLOAD]);
+        let stored_crc = u32::from_le_bytes([p[PAGE_PAYLOAD + 8], p[PAGE_PAYLOAD + 9], p[PAGE_PAYLOAD + 10], p[PAGE_PAYLOAD + 11]]);
+        assert_eq!(stored_crc, expected_crc.sum(), "paged() trailer CRC32 mismatch");
     }
 }

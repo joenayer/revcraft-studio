@@ -120,32 +120,7 @@ fn parse_category_filter(raw: &str) -> Result<CategoryId, (StatusCode, String)> 
 }
 
 fn allocate_phase24_id(w: &revcraft_rvt_writer::RvtWriter) -> Result<u32, (StatusCode, String)> {
-    let max_id = w
-        .elements
-        .iter()
-        .map(|e| e.id)
-        .chain(w.levels.iter().map(|l| l.id))
-        .chain(w.grids.iter().map(|g| g.id))
-        .chain(w.phases.iter().map(|p| p.id))
-        .chain(w.views.iter().map(|v| v.id))
-        .chain(w.sheets.iter().map(|s| s.id))
-        .chain(w.rebars.iter().map(|r| r.id))
-        .chain(w.toposurfaces.iter().map(|t| t.id))
-        .chain(w.building_pads.iter().map(|p| p.id))
-        .chain(w.schedule_tasks_4d.iter().map(|t| t.id))
-        .chain(w.cost_rates.iter().map(|c| c.id))
-        .chain(w.energy_spaces.iter().map(|sp| sp.id))
-        .chain(w.hvac_zones.iter().map(|z| z.id))
-        .chain(w.point_clouds.iter().map(|pc| pc.id))
-        .chain(w.fabrication_spools.iter().map(|sp| sp.id))
-        .chain(w.coordination_views.iter().map(|cv| cv.id))
-        .chain(w.design_option_sets.iter().map(|s| s.id))
-        .chain(w.design_options.iter().map(|o| o.id))
-        .chain(w.revisions.iter().map(|r| r.id))
-        .chain(w.revision_clouds.iter().map(|c| c.id))
-        .max()
-        .unwrap_or(5_000);
-    max_id.checked_add(1).map(|n| n.max(5_001)).ok_or_else(|| (StatusCode::CONFLICT, "element ID space exhausted".to_string()))
+    w.max_used_id().max(5_000).checked_add(1).ok_or_else(|| (StatusCode::CONFLICT, "element ID space exhausted".to_string()))
 }
 
 fn format_param_value(val: &ParameterValue) -> String {

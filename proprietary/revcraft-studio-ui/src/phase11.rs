@@ -693,8 +693,8 @@ pub(crate) async fn detect_studio_rooms_inner(
     }
 
     // Pre-allocate IDs with checked_add(1) before mutating.
-    let mut next_el_id = w.elements.iter().map(|e| e.id).max().unwrap_or(2000);
-    let mut next_tag_id = w.annotation_tags.iter().map(|t| t.id).max().unwrap_or(8000);
+    let mut next_el_id = w.max_used_id().max(2000);
+    let mut next_tag_id = next_el_id.saturating_add(u32::try_from(to_create.len()).unwrap_or(0)).max(8000);
     let mut allocated_ids: Vec<(u32, Option<u32>)> = Vec::with_capacity(to_create.len());
     for room in &to_create {
         next_el_id = next_el_id.checked_add(1).ok_or_else(|| (StatusCode::CONFLICT, "element ID space exhausted".to_string()))?;

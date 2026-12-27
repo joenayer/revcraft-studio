@@ -35,35 +35,7 @@ fn escape_md_cell(s: &str) -> String {
 }
 
 fn next_phase26_id(w: &RvtWriter) -> Result<u32, (StatusCode, String)> {
-    let mut max_id = 4000u32;
-    for e in &w.elements {
-        max_id = max_id.max(e.id);
-    }
-    for s in &w.area_schemes {
-        max_id = max_id.max(s.id);
-    }
-    for a in &w.areas {
-        max_id = max_id.max(a.id);
-    }
-    for asm in &w.assemblies {
-        max_id = max_id.max(asm.id);
-    }
-    for t in &w.keynote_tags {
-        max_id = max_id.max(t.id);
-    }
-    for sc in &w.structural_connections {
-        max_id = max_id.max(sc.id);
-    }
-    for l in &w.levels {
-        max_id = max_id.max(l.id);
-    }
-    for v in &w.views {
-        max_id = max_id.max(v.id);
-    }
-    for sh in &w.sheets {
-        max_id = max_id.max(sh.id);
-    }
-    max_id.checked_add(1).ok_or_else(|| (StatusCode::CONFLICT, "element ID space exhausted".to_string()))
+    w.max_used_id().max(4000).checked_add(1).ok_or_else(|| (StatusCode::CONFLICT, "element ID space exhausted".to_string()))
 }
 
 // ============================================================================

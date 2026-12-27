@@ -177,25 +177,7 @@ fn parse_service_kind(raw: &str) -> Result<HvacServiceKind, (StatusCode, String)
 }
 
 fn alloc_next_writer_id(w: &revcraft_rvt_writer::RvtWriter) -> Result<u32, (StatusCode, String)> {
-    let max_id = w
-        .elements
-        .iter()
-        .map(|e| e.id)
-        .chain(w.levels.iter().map(|l| l.id))
-        .chain(w.grids.iter().map(|g| g.id))
-        .chain(w.views.iter().map(|v| v.id))
-        .chain(w.sheets.iter().map(|s| s.id))
-        .chain(w.rebar_bar_types.iter().map(|b| b.id))
-        .chain(w.rebars.iter().map(|r| r.id))
-        .chain(w.toposurfaces.iter().map(|t| t.id))
-        .chain(w.building_pads.iter().map(|p| p.id))
-        .chain(w.schedule_tasks_4d.iter().map(|t| t.id))
-        .chain(w.cost_rates.iter().map(|c| c.id))
-        .chain(w.energy_spaces.iter().map(|sp| sp.id))
-        .chain(w.hvac_zones.iter().map(|z| z.id))
-        .max()
-        .unwrap_or(100);
-    max_id.checked_add(1).ok_or_else(|| (StatusCode::INTERNAL_SERVER_ERROR, "element id space exhausted".to_string()))
+    w.max_used_id().max(100).checked_add(1).ok_or_else(|| (StatusCode::INTERNAL_SERVER_ERROR, "element id space exhausted".to_string()))
 }
 
 fn default_occupant_count() -> f64 {

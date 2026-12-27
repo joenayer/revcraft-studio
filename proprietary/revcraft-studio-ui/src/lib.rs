@@ -98,7 +98,7 @@ pub use phase9::{StudioConstraintSolveResponse, StudioSheetMeta};
 const FT_PER_M: f64 = 1.0 / 0.3048;
 const M_PER_FT: f64 = 0.3048;
 pub const MAX_STUDIO_BODY_BYTES: usize = 512 * 1024;
-pub const MAX_IMPORT_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_IMPORT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_IMPORT_SKIPPED_NOTES: usize = 25;
 pub(crate) const MAX_STUDIO_ELEMENTS: usize = 10_000;
 const MAX_COORD_M: f64 = 10_000.0;
@@ -137,6 +137,13 @@ pub(crate) fn m_to_ft(m: f64) -> f64 {
 
 pub(crate) fn ft_to_m(ft: f64) -> f64 {
     ft * M_PER_FT
+}
+
+/// Allocates the next globally unused Revit element/entity ID across every
+/// collection in `RvtWriter`, preventing cross-collection ID collisions
+/// (e.g., Toposurface vs Wall or Framing Bay vs Roof).
+pub(crate) fn allocate_next_id(w: &RvtWriter, min_id: u32) -> u32 {
+    w.max_used_id().saturating_add(1).max(min_id)
 }
 
 pub(crate) fn is_3d_model_category(cat: CategoryId) -> bool {
@@ -268,10 +275,13 @@ pub(crate) enum StudioCommand {
         element: ElementSpec,
         phase: Option<ElementPhaseSpec>,
         meta: Option<StudioElementMetadata>,
+        cascade: Box<DeletedElementCascade>,
     },
     Imported {
         replaced_elements: Vec<ElementSpec>,
         replaced_phases: Vec<ElementPhaseSpec>,
+        replaced_meta: Vec<(u32, StudioElementMetadata)>,
+        replaced_cascades: Vec<(u32, DeletedElementCascade)>,
         added_elements: Vec<ElementSpec>,
         added_phases: Vec<ElementPhaseSpec>,
     },
@@ -1124,6 +1134,7 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/health", get(studio_health))
         .route("/api/studio/scene", get(get_studio_scene))
         .route("/api/studio/scene/chunks", get(get_studio_scene_chunks))
+        .route("/api/studio/scene/reset", post(reset_studio_scene))
         .route("/api/studio/elements", post(create_studio_element))
         .route("/api/studio/elements/{id}", patch(update_studio_element).delete(delete_studio_element))
         .route("/api/studio/elements/{id}/meta", patch(update_studio_element_meta))
@@ -1633,7 +1644,7 @@ pub(crate) fn create_studio_element_inner(
             }
             id
         }
-        None => w.elements.iter().map(|e| e.id).max().unwrap_or(2000).saturating_add(1),
+        None => allocate_next_id(&w, 2001),
     };
 
     let min_m = [req.x_m, req.y_m, req.z_m];
@@ -1999,13 +2010,432 @@ pub(crate) fn delete_studio_element_inner(
     let removed = w.elements.remove(idx);
     let phase = w.element_phases.iter().position(|ep| ep.element_id == id).map(|p_idx| w.element_phases.remove(p_idx));
     let meta = cat.element_meta.remove(&id);
-    hist.push_undo(StudioCommand::Deleted { element: removed, phase, meta });
+    let cascade = cascade_prune_element_refs(&mut w, id);
+    hist.push_undo(StudioCommand::Deleted { element: removed, phase, meta, cascade: Box::new(cascade) });
     let (undo_depth, redo_depth) = (hist.undo_stack.len(), hist.redo_stack.len());
     drop(cat);
     drop(hist);
     drop(w);
     state.emit_studio_event("element_deleted", actor, Some(id), None);
     Ok(DeleteElementResponse { deleted_id: id, undo_depth, redo_depth })
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DeletedElementCascade {
+    pub removed_parameters: Vec<revcraft_rvt_writer::ParameterEntry>,
+    pub removed_wall_geometries: Vec<revcraft_rvt_writer::WallGeometrySpec>,
+    pub removed_room_identities: Vec<revcraft_rvt_writer::RoomIdentitySpec>,
+    pub removed_geometry_entries: Vec<revcraft_rvt_writer::GeometryEntry>,
+    pub removed_symbol_names: Vec<revcraft_rvt_writer::SymbolNameSpec>,
+    pub removed_sketch_lines: Vec<revcraft_rvt_writer::SketchLineSpec>,
+    pub removed_ducts: Vec<revcraft_rvt_writer::DuctSpec>,
+    pub removed_pipes: Vec<revcraft_rvt_writer::PipeSpec>,
+    pub removed_mep_fittings: Vec<revcraft_rvt_writer::MepFittingSpec>,
+    pub removed_mep_system_edges: Vec<revcraft_rvt_writer::MepSystemEdgeSpec>,
+    pub removed_placed_family_geometries: Vec<revcraft_rvt_writer::PlacedFamilyGeometrySpec>,
+    pub removed_direct_geometry_elements: Vec<revcraft_rvt_writer::DirectGeometryElementSpec>,
+    pub removed_annotation_tags: Vec<revcraft_rvt_writer::AnnotationTagSpec>,
+    pub removed_element_design_options: Vec<revcraft_rvt_writer::ElementDesignOptionSpec>,
+    pub removed_keynote_tags: Vec<revcraft_rvt_writer::KeynoteTagSpec>,
+    pub removed_mep_fitting_hydraulics: Vec<revcraft_rvt_writer::MepFittingHydraulicSpec>,
+    pub removed_structural_connections: Vec<revcraft_rvt_writer::StructuralConnectionSpec>,
+    pub removed_assemblies: Vec<revcraft_rvt_writer::AssemblySpec>,
+    pub pruned_assembly_ids: Vec<u32>,
+    pub pruned_schedule_task_ids: Vec<u32>,
+    pub removed_fabrication_spools: Vec<FabricationSpoolSpec>,
+    pub pruned_fabrication_spool_ids: Vec<u32>,
+    pub removed_required_level_refs: Vec<(u32, u32)>,
+    pub removed_required_type_refs: Vec<(u32, u32)>,
+    pub removed_class_tag_overrides: Vec<(u32, u16)>,
+    pub removed_partition_assignments: Vec<(u32, u32)>,
+    pub removed_roof_predefined_type: Option<String>,
+}
+
+pub(crate) fn cascade_prune_element_refs(w: &mut RvtWriter, id: u32) -> DeletedElementCascade {
+    let mut c = DeletedElementCascade::default();
+    let mut i = 0;
+    while i < w.parameters.len() {
+        if w.parameters[i].element_id == id {
+            c.removed_parameters.push(w.parameters.remove(i));
+        } else {
+            i += 1;
+        }
+    }
+    w.wall_geometries.retain(|x| {
+        if x.element_id == id {
+            c.removed_wall_geometries.push(*x);
+            false
+        } else {
+            true
+        }
+    });
+    w.room_identities.retain(|x| {
+        if x.element_id == id {
+            c.removed_room_identities.push(x.clone());
+            false
+        } else {
+            true
+        }
+    });
+    w.geometry_entries.retain(|x| {
+        if x.element_id == id {
+            c.removed_geometry_entries.push(x.clone());
+            false
+        } else {
+            true
+        }
+    });
+    w.symbol_names.retain(|x| {
+        if x.symbol_id == id {
+            c.removed_symbol_names.push(x.clone());
+            false
+        } else {
+            true
+        }
+    });
+    w.sketch_lines.retain(|x| {
+        if x.owner_id == id {
+            c.removed_sketch_lines.push(x.clone());
+            false
+        } else {
+            true
+        }
+    });
+    w.ducts.retain(|x| {
+        if x.id == id {
+            c.removed_ducts.push(x.clone());
+            false
+        } else {
+            true
+        }
+    });
+    w.pipes.retain(|x| {
+        if x.id == id {
+            c.removed_pipes.push(x.clone());
+            false
+        } else {
+            true
+        }
+    });
+    w.mep_fittings.retain(|x| {
+        if x.id == id {
+            c.removed_mep_fittings.push(x.clone());
+            false
+        } else {
+            true
+        }
+    });
+    w.mep_system_edges.retain(|x| {
+        if x.from_element_id == id || x.to_element_id == id {
+            c.removed_mep_system_edges.push(x.clone());
+            false
+        } else {
+            true
+        }
+    });
+    w.placed_family_geometries.retain(|x| {
+        if x.id == id {
+            c.removed_placed_family_geometries.push(x.clone());
+            false
+        } else {
+            true
+        }
+    });
+    w.direct_geometry_elements.retain(|x| {
+        if x.id == id {
+            c.removed_direct_geometry_elements.push(x.clone());
+            false
+        } else {
+            true
+        }
+    });
+    w.annotation_tags.retain(|x| {
+        if x.host_element_id == id {
+            c.removed_annotation_tags.push(x.clone());
+            false
+        } else {
+            true
+        }
+    });
+    w.element_design_options.retain(|x| {
+        if x.element_id == id {
+            c.removed_element_design_options.push(*x);
+            false
+        } else {
+            true
+        }
+    });
+    w.keynote_tags.retain(|x| {
+        if x.host_element_id == Some(id) {
+            c.removed_keynote_tags.push(x.clone());
+            false
+        } else {
+            true
+        }
+    });
+    w.mep_fitting_hydraulics.retain(|x| {
+        if x.fitting_id == id {
+            c.removed_mep_fitting_hydraulics.push(x.clone());
+            false
+        } else {
+            true
+        }
+    });
+    w.structural_connections.retain(|x| {
+        if x.primary_member_id == id || x.secondary_member_id == Some(id) {
+            c.removed_structural_connections.push(x.clone());
+            false
+        } else {
+            true
+        }
+    });
+    let mut kept_assemblies = Vec::with_capacity(w.assemblies.len());
+    for mut asm in w.assemblies.drain(..) {
+        if asm.member_ids.contains(&id) {
+            let orig = asm.clone();
+            asm.member_ids.retain(|&m| m != id);
+            if asm.member_ids.is_empty() {
+                c.removed_assemblies.push(orig);
+            } else {
+                c.pruned_assembly_ids.push(asm.id);
+                kept_assemblies.push(asm);
+            }
+        } else {
+            kept_assemblies.push(asm);
+        }
+    }
+    w.assemblies = kept_assemblies;
+    for task in &mut w.schedule_tasks_4d {
+        if task.element_ids.contains(&id) {
+            task.element_ids.retain(|&m| m != id);
+            c.pruned_schedule_task_ids.push(task.id);
+        }
+    }
+    let mut kept_spools = Vec::with_capacity(w.fabrication_spools.len());
+    for mut sp in w.fabrication_spools.drain(..) {
+        if sp.member_element_ids.contains(&id) {
+            let orig = sp.clone();
+            sp.member_element_ids.retain(|&m| m != id);
+            if sp.member_element_ids.is_empty() {
+                c.removed_fabrication_spools.push(orig);
+            } else {
+                c.pruned_fabrication_spool_ids.push(sp.id);
+                kept_spools.push(sp);
+            }
+        } else {
+            kept_spools.push(sp);
+        }
+    }
+    w.fabrication_spools = kept_spools;
+    w.required_level_refs.retain(|x| {
+        if x.0 == id {
+            c.removed_required_level_refs.push(*x);
+            false
+        } else {
+            true
+        }
+    });
+    w.required_type_refs.retain(|x| {
+        if x.0 == id {
+            c.removed_required_type_refs.push(*x);
+            false
+        } else {
+            true
+        }
+    });
+    w.class_tag_overrides.retain(|x| {
+        if x.0 == id {
+            c.removed_class_tag_overrides.push(*x);
+            false
+        } else {
+            true
+        }
+    });
+    w.partition_assignments.retain(|x| {
+        if x.0 == id {
+            c.removed_partition_assignments.push(*x);
+            false
+        } else {
+            true
+        }
+    });
+    c.removed_roof_predefined_type = w.roof_predefined_types.remove(&id);
+    c
+}
+
+fn restore_deleted_cascade(w: &mut RvtWriter, id: u32, c: &DeletedElementCascade) {
+    w.parameters.extend(c.removed_parameters.iter().cloned());
+    w.wall_geometries.extend(c.removed_wall_geometries.iter().cloned());
+    w.room_identities.extend(c.removed_room_identities.iter().cloned());
+    w.geometry_entries.extend(c.removed_geometry_entries.iter().cloned());
+    w.symbol_names.extend(c.removed_symbol_names.iter().cloned());
+    w.sketch_lines.extend(c.removed_sketch_lines.iter().cloned());
+    w.ducts.extend(c.removed_ducts.iter().cloned());
+    w.pipes.extend(c.removed_pipes.iter().cloned());
+    w.mep_fittings.extend(c.removed_mep_fittings.iter().cloned());
+    w.mep_system_edges.extend(c.removed_mep_system_edges.iter().cloned());
+    w.placed_family_geometries.extend(c.removed_placed_family_geometries.iter().cloned());
+    w.direct_geometry_elements.extend(c.removed_direct_geometry_elements.iter().cloned());
+    w.annotation_tags.extend(c.removed_annotation_tags.iter().cloned());
+    w.element_design_options.extend(c.removed_element_design_options.iter().cloned());
+    w.keynote_tags.extend(c.removed_keynote_tags.iter().cloned());
+    w.mep_fitting_hydraulics.extend(c.removed_mep_fitting_hydraulics.iter().cloned());
+    w.structural_connections.extend(c.removed_structural_connections.iter().cloned());
+    w.assemblies.extend(c.removed_assemblies.iter().cloned());
+    for &aid in &c.pruned_assembly_ids {
+        if let Some(asm) = w.assemblies.iter_mut().find(|a| a.id == aid)
+            && !asm.member_ids.contains(&id)
+        {
+            asm.member_ids.push(id);
+        }
+    }
+    for &tid in &c.pruned_schedule_task_ids {
+        if let Some(task) = w.schedule_tasks_4d.iter_mut().find(|t| t.id == tid)
+            && !task.element_ids.contains(&id)
+        {
+            task.element_ids.push(id);
+        }
+    }
+    w.fabrication_spools.extend(c.removed_fabrication_spools.iter().cloned());
+    for &sid in &c.pruned_fabrication_spool_ids {
+        if let Some(sp) = w.fabrication_spools.iter_mut().find(|s| s.id == sid)
+            && !sp.member_element_ids.contains(&id)
+        {
+            sp.member_element_ids.push(id);
+        }
+    }
+    w.required_level_refs.extend(c.removed_required_level_refs.iter().copied());
+    w.required_type_refs.extend(c.removed_required_type_refs.iter().copied());
+    w.class_tag_overrides.extend(c.removed_class_tag_overrides.iter().copied());
+    w.partition_assignments.extend(c.removed_partition_assignments.iter().copied());
+    if let Some(pt) = &c.removed_roof_predefined_type {
+        w.roof_predefined_types.insert(id, pt.clone());
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResetSceneRequest {
+    #[serde(default)]
+    pub project_name: Option<String>,
+    #[serde(default)]
+    pub base_level_name: Option<String>,
+    #[serde(default)]
+    pub base_level_elevation_m: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResetSceneResponse {
+    pub project_name: String,
+    pub element_count: usize,
+    pub level_count: usize,
+    pub base_level_id: u32,
+    pub base_level_name: String,
+}
+
+/// Builds a clean empty Studio project with a single base level, default phases,
+/// and default view/sheet so new buildings can be authored from scratch.
+pub fn build_blank_writer(project_name: &str, base_level_name: &str, base_level_elevation_m: f64) -> RvtWriter {
+    let slug: String = project_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+        .collect::<String>()
+        .trim_matches('_')
+        .to_string();
+    let file_name = if slug.is_empty() { "revcraft_project.rvt".to_string() } else { format!("{slug}.rvt") };
+    let mut w = RvtWriter::new_project(2026, file_name);
+    w.add_level(LevelSpec {
+        id: 1001,
+        name: base_level_name.to_string(),
+        elevation_feet: m_to_ft(base_level_elevation_m),
+        building_story: true,
+    });
+    let _ = w.add_phase(PhaseSpec { id: 5001, name: "Existing".to_string(), description: "Existing site".to_string() });
+    let _ = w.add_phase(PhaseSpec {
+        id: DEFAULT_PHASE_ID,
+        name: "New Construction".to_string(),
+        description: "Primary project phase".to_string(),
+    });
+    let _ = w.add_view(ViewSpec {
+        id: DEFAULT_VIEW_ID,
+        name: format!("{base_level_name} Plan"),
+        kind: ViewKind::FloorPlan,
+        discipline: ViewDiscipline::Architectural,
+        scale: 100,
+        level_id: Some(1001),
+        phase_id: Some(DEFAULT_PHASE_ID),
+        crop_box_m: Some(([-50.0, -50.0, -5.0], [50.0, 50.0, 50.0])),
+    });
+    let _ = w.add_sheet(SheetSpec {
+        id: DEFAULT_SHEET_ID,
+        sheet_number: "A101".to_string(),
+        sheet_name: format!("{project_name} - Plan"),
+        title_block_name: "A2 Metric".to_string(),
+        width_mm: 594.0,
+        height_mm: 420.0,
+        viewports: vec![ViewportPlacementSpec {
+            id: 7011,
+            view_id: DEFAULT_VIEW_ID,
+            detail_number: "1".to_string(),
+            title_on_sheet: format!("{base_level_name} Plan"),
+            center_mm: [297.0, 210.0],
+        }],
+    });
+    w
+}
+
+async fn reset_studio_scene(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    body: Option<Json<ResetSceneRequest>>,
+) -> Result<Response, (StatusCode, String)> {
+    let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    let req = body.map(|Json(r)| r).unwrap_or_default();
+    let resp = reset_studio_scene_inner(&state, &principal.user, req)?;
+    Ok((StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], Json(resp)).into_response())
+}
+
+pub(crate) fn reset_studio_scene_inner(
+    state: &StudioState,
+    actor: &str,
+    req: ResetSceneRequest,
+) -> Result<ResetSceneResponse, (StatusCode, String)> {
+    let project_name = req.project_name.unwrap_or_else(|| "Untitled Project".to_string()).trim().to_string();
+    if project_name.is_empty() || project_name.chars().count() > 128 {
+        return Err((StatusCode::BAD_REQUEST, "project_name must be 1..=128 characters".to_string()));
+    }
+    let base_level_name = req.base_level_name.unwrap_or_else(|| "Level 1".to_string()).trim().to_string();
+    if base_level_name.is_empty() || base_level_name.chars().count() > 64 {
+        return Err((StatusCode::BAD_REQUEST, "base_level_name must be 1..=64 characters".to_string()));
+    }
+    let base_level_elevation_m = req.base_level_elevation_m.unwrap_or(0.0);
+    if !base_level_elevation_m.is_finite() || !(-1_000.0..=10_000.0).contains(&base_level_elevation_m) {
+        return Err((StatusCode::BAD_REQUEST, "base_level_elevation_m must be finite in [-1000.0, 10000.0] m".to_string()));
+    }
+
+    let mut fresh_writer = build_blank_writer(&project_name, &base_level_name, base_level_elevation_m);
+    let fresh_catalog = seed_default_catalog(&mut fresh_writer);
+
+    let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+    let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+    let mut cat = state.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+    let mut sb = state.section_box.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "section_box lock poisoned".to_string()))?;
+
+    *w = fresh_writer;
+    *cat = fresh_catalog;
+    hist.undo_stack.clear();
+    hist.redo_stack.clear();
+    *sb = StudioSectionBox::default();
+
+    let level_count = w.levels.len();
+    let element_count = w.elements.iter().filter(|e| e.placed && is_3d_model_category(e.category)).count();
+    drop(sb);
+    drop(cat);
+    drop(hist);
+    drop(w);
+
+    state.emit_studio_event("scene_reset", actor, None, Some(project_name.clone()));
+    Ok(ResetSceneResponse { project_name, element_count, level_count, base_level_id: 1001, base_level_name })
 }
 
 fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &StudioCommand) -> u32 {
@@ -2052,7 +2482,7 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             }
             changes.first().map_or(0, |(b, _)| b.id)
         }
-        StudioCommand::Deleted { element, phase, meta } => {
+        StudioCommand::Deleted { element, phase, meta, cascade } => {
             w.elements.retain(|e| e.id != element.id);
             w.elements.push(element.clone());
             if let Some(ep) = phase {
@@ -2062,9 +2492,10 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             if let Some(m) = meta {
                 cat.element_meta.insert(element.id, m.clone());
             }
+            restore_deleted_cascade(w, element.id, cascade);
             element.id
         }
-        StudioCommand::Imported { replaced_elements, replaced_phases, added_elements, .. } => {
+        StudioCommand::Imported { replaced_elements, replaced_phases, replaced_meta, replaced_cascades, added_elements, .. } => {
             let added_ids: BTreeSet<u32> = added_elements.iter().map(|e| e.id).collect();
             w.elements.retain(|e| !added_ids.contains(&e.id));
             w.element_phases.retain(|ep| !added_ids.contains(&ep.element_id));
@@ -2078,6 +2509,12 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             for ep in replaced_phases {
                 w.element_phases.retain(|x| x.element_id != ep.element_id);
                 w.element_phases.push(*ep);
+            }
+            for (id, meta) in replaced_meta {
+                cat.element_meta.insert(*id, meta.clone());
+            }
+            for (id, cascade) in replaced_cascades.iter().rev() {
+                restore_deleted_cascade(w, *id, cascade);
             }
             added_elements.first().map_or(0, |e| e.id)
         }
@@ -2565,6 +3002,7 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             w.elements.retain(|e| e.id != element.id);
             w.element_phases.retain(|ep| ep.element_id != element.id);
             cat.element_meta.remove(&element.id);
+            let _ = cascade_prune_element_refs(w, element.id);
             element.id
         }
         StudioCommand::Imported { replaced_elements, added_elements, added_phases, .. } => {
@@ -2573,6 +3011,7 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             w.element_phases.retain(|ep| !replaced_ids.contains(&ep.element_id));
             for id in &replaced_ids {
                 cat.element_meta.remove(id);
+                let _ = cascade_prune_element_refs(w, *id);
             }
             for e in added_elements {
                 w.elements.retain(|x| x.id != e.id);
@@ -3576,18 +4015,38 @@ pub(crate) fn get_studio_analytics_inner(state: &StudioState) -> Result<StudioAn
     let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
 
     let qto = w.evaluate_4d_5d_qto().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("4d/5d qto failed: {e}")))?;
-    let scan = w
-        .analyze_scan_deviations(DEFAULT_SCAN_ID, 0.02)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("scan analysis failed: {e}")))?;
+    let (scan_total_points, scan_occupied_voxels, scan_out_of_tolerance_points, scan_all_within_tolerance) = if let Some(scan_id) =
+        w.point_clouds.iter().find(|s| s.id == DEFAULT_SCAN_ID).or_else(|| w.point_clouds.first()).map(|s| s.id)
+    {
+        let scan = w
+            .analyze_scan_deviations(scan_id, 0.02)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("scan analysis failed: {e}")))?;
+        (scan.voxel_summary.total_points, scan.voxel_summary.occupied_voxels, scan.total_out_of_tolerance_points, scan.all_within_tolerance)
+    } else {
+        (0, 0, 0, true)
+    };
     let fab = w
         .evaluate_all_fabrication_cut_lists()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("fabrication cut lists failed: {e}")))?;
-    let reno = w
-        .evaluate_phased_renovation_delta(DEFAULT_PHASE_ID)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("renovation delta failed: {e}")))?;
-    let cv = w
-        .evaluate_coordination_view(DEFAULT_COORD_VIEW_ID)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("coordination view failed: {e}")))?;
+    let (renovation_phase_name, renovation_existing, renovation_new, renovation_demolished, renovation_net_volume_m3) =
+        if let Some(phase_id) = w.phases.iter().find(|p| p.id == DEFAULT_PHASE_ID).or_else(|| w.phases.last()).map(|p| p.id) {
+            let reno = w
+                .evaluate_phased_renovation_delta(phase_id)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("renovation delta failed: {e}")))?;
+            (reno.target_phase_name, reno.total_existing, reno.total_new, reno.total_demolished, reno.total_net_volume_delta_m3)
+        } else {
+            ("None".to_string(), 0, 0, 0, 0.0)
+        };
+    let (coordination_checked_elements, coordination_clash_count, coordination_clash_free) = if let Some(cv_id) =
+        w.coordination_views.iter().find(|c| c.id == DEFAULT_COORD_VIEW_ID).or_else(|| w.coordination_views.first()).map(|c| c.id)
+    {
+        let cv = w
+            .evaluate_coordination_view(cv_id)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("coordination view failed: {e}")))?;
+        (cv.checked_elements, cv.findings.len(), cv.clash_free)
+    } else {
+        (0, 0, true)
+    };
 
     let cost_summary = qto.totals_by_currency.iter().map(|(cur, amt)| format!("{cur} {amt:.2}")).collect::<Vec<_>>().join(", ");
 
@@ -3595,24 +4054,24 @@ pub(crate) fn get_studio_analytics_inner(state: &StudioState) -> Result<StudioAn
         schedule_duration_days: qto.project_duration_days,
         critical_task_count: qto.critical_task_ids.len(),
         qto_total_cost_summary: cost_summary,
-        scan_total_points: scan.voxel_summary.total_points,
-        scan_occupied_voxels: scan.voxel_summary.occupied_voxels,
-        scan_out_of_tolerance_points: scan.total_out_of_tolerance_points,
-        scan_all_within_tolerance: scan.all_within_tolerance,
+        scan_total_points,
+        scan_occupied_voxels,
+        scan_out_of_tolerance_points,
+        scan_all_within_tolerance,
         fabrication_spool_count: fab.spools.len(),
         fabrication_piece_count: fab.total_pieces,
         fabrication_total_length_m: fab.total_length_m,
         fabrication_total_mass_kg: fab.total_mass_kg,
         fabrication_shop_welds: fab.total_shop_welds,
         fabrication_field_welds: fab.total_field_welds,
-        renovation_phase_name: reno.target_phase_name,
-        renovation_existing: reno.total_existing,
-        renovation_new: reno.total_new,
-        renovation_demolished: reno.total_demolished,
-        renovation_net_volume_m3: reno.total_net_volume_delta_m3,
-        coordination_checked_elements: cv.checked_elements,
-        coordination_clash_count: cv.findings.len(),
-        coordination_clash_free: cv.clash_free,
+        renovation_phase_name,
+        renovation_existing,
+        renovation_new,
+        renovation_demolished,
+        renovation_net_volume_m3,
+        coordination_checked_elements,
+        coordination_clash_count,
+        coordination_clash_free,
     })
 }
 
@@ -4382,13 +4841,15 @@ impl StudioState {
             return Err((StatusCode::BAD_REQUEST, format!("import would exceed element limit ({MAX_STUDIO_ELEMENTS})")));
         }
 
-        let mut next_id = w.elements.iter().map(|e| e.id).max().unwrap_or(2000).max(2000);
+        let mut next_id = allocate_next_id(&w, 2001).saturating_sub(1);
         if next_id.checked_add(u32::try_from(parsed.len()).unwrap_or(u32::MAX)).is_none() {
             return Err((StatusCode::BAD_REQUEST, "element ID space exhausted".to_string()));
         }
 
         let mut replaced_elements = Vec::new();
         let mut replaced_phases = Vec::new();
+        let mut replaced_meta = Vec::new();
+        let mut replaced_cascades = Vec::new();
         if replace {
             let mut removed_ids = BTreeSet::new();
             let mut kept = Vec::with_capacity(w.elements.len());
@@ -4410,9 +4871,14 @@ impl StudioState {
                 }
             }
             w.element_phases = kept_phases;
+            for &id in &removed_ids {
+                replaced_cascades.push((id, cascade_prune_element_refs(&mut w, id)));
+            }
             let mut cat = self.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
             for id in &removed_ids {
-                cat.element_meta.remove(id);
+                if let Some(meta) = cat.element_meta.remove(id) {
+                    replaced_meta.push((*id, meta));
+                }
             }
         }
 
@@ -4432,7 +4898,14 @@ impl StudioState {
         }
 
         let imported_count = added_elements.len();
-        hist.push_undo(StudioCommand::Imported { replaced_elements, replaced_phases, added_elements, added_phases });
+        hist.push_undo(StudioCommand::Imported {
+            replaced_elements,
+            replaced_phases,
+            replaced_meta,
+            replaced_cascades,
+            added_elements,
+            added_phases,
+        });
         let undo_depth = hist.undo_stack.len();
         let redo_depth = hist.redo_stack.len();
         let total_elements = w.elements.iter().filter(|e| e.placed && is_3d_model_category(e.category)).count();
@@ -7107,7 +7580,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 172);
+        assert_eq!(tools.len(), 173);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13319,7 +13792,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 172);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 173);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14589,7 +15062,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 172, "expected 160 MCP tools after Phase 50");
+        assert_eq!(tools_arr.len(), 173, "expected 160 MCP tools after Phase 50");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14930,7 +15403,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 172);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 173);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15370,7 +15843,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 172);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 173);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -16657,7 +17130,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 172, "expected 160 MCP tools after Phase 50");
+        assert_eq!(tools_arr.len(), 173, "expected 160 MCP tools after Phase 50");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -16861,7 +17334,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 172, "expected 160 MCP tools");
+        assert_eq!(tools.len(), 173, "expected 160 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -17077,7 +17550,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 172, "expected 160 MCP tools");
+        assert_eq!(tools.len(), 173, "expected 160 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -17372,7 +17845,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 172);
+        assert_eq!(tools.len(), 173);
         for name in [
             "revcraft_design_rc_member",
             "revcraft_calculate_rebar_shape",
@@ -17670,7 +18143,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 172);
+        assert_eq!(tools.len(), 173);
         for name in [
             "revcraft_downsample_point_cloud",
             "revcraft_simulate_monthly_energy",
@@ -17951,7 +18424,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 172);
+        assert_eq!(tools.len(), 173);
         for name in [
             "revcraft_generate_ifc_guid",
             "revcraft_compute_grid_stations",
@@ -18271,7 +18744,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 172);
+        assert_eq!(tools.len(), 173);
         for name in [
             "revcraft_calculate_daylight_factor",
             "revcraft_solve_pdm_evm",
@@ -18550,7 +19023,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 172);
+        assert_eq!(tools.len(), 173);
         for name in [
             "revcraft_compute_w_shape_section",
             "revcraft_size_ashrae_duct_tree",
@@ -18844,7 +19317,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 172);
+        assert_eq!(tools.len(), 173);
         for name in [
             "revcraft_generate_ifc_swept_solid",
             "revcraft_build_ifc_spatial_tree",
@@ -19284,7 +19757,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 172);
+        assert_eq!(tools.len(), 173);
         for name in [
             "revcraft_generate_ifc_file_skeleton",
             "revcraft_generate_ifc_building_element",
@@ -19940,7 +20413,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 172);
+        assert_eq!(tools.len(), 173);
         for expected in [
             "revcraft_validate_ifc_file",
             "revcraft_inspect_ifc_schema",
@@ -20470,7 +20943,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 172);
+        assert_eq!(tools.len(), 173);
         for name in [
             "revcraft_run_revit_model_audit",
             "revcraft_preview_parameter_bulk_edit",
@@ -20912,7 +21385,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 172);
+        assert_eq!(tools.len(), 173);
         for name in [
             "revcraft_run_revit_quantity_takeoff",
             "revcraft_evaluate_room_rt60_sti",
@@ -21332,7 +21805,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 172);
+        assert_eq!(tools.len(), 173);
         for name in [
             "revcraft_plan_wasmi_plugin_fuel_budget",
             "revcraft_audit_crdt_hlc_sync",
@@ -21862,7 +22335,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&list_body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 172, "expected 160 MCP tools after Phase 49");
+        assert_eq!(tools.len(), 173, "expected 160 MCP tools after Phase 49");
         for name in [
             "revcraft_audit_structural_code_design_saf",
             "revcraft_audit_fea_solver_benchmark",
@@ -22401,7 +22874,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 172, "expected 160 MCP tools after Phase 50");
+        assert_eq!(tools.len(), 173, "expected 160 MCP tools after Phase 50");
         for name in [
             "revcraft_audit_mep_gga_duct",
             "revcraft_audit_parametric_constraints",
@@ -22788,7 +23261,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 172, "expected 168 MCP tools after Phase 51");
+        assert_eq!(tools.len(), 173, "expected 168 MCP tools after Phase 51");
         for name in [
             "revcraft_audit_rvt_cfb_binary",
             "revcraft_audit_rvt_native_geometry",
@@ -23341,7 +23814,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 172, "expected 168 MCP tools after Phase 52");
+        assert_eq!(tools.len(), 173, "expected 168 MCP tools after Phase 52");
         for name in [
             "revcraft_audit_structural_foundation_geotech",
             "revcraft_audit_fire_life_safety_egress",
@@ -23647,7 +24120,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 172, "expected 172 MCP tools after Phase 53");
+        assert_eq!(tools.len(), 173, "expected 172 MCP tools after Phase 53");
         for name in [
             "revcraft_audit_seismic_wind_lateral",
             "revcraft_audit_embodied_carbon_lca",
@@ -24001,5 +24474,237 @@ ENDSEC;\n";
             let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(rj["result"]["isError"], true, "expected MCP isError=true on Phase 53 neg case {idx} ({tool_name}): {rj}");
         }
+    }
+
+    #[tokio::test]
+    async fn phase54_authoring_blockers_cascade_delete_id_unification_reset_flat_roof_and_import_cap() {
+        // 1. MAX_IMPORT_BYTES must support real Revit 2026 files (>= 64 MiB)
+        const { assert!(MAX_IMPORT_BYTES >= 64 * 1024 * 1024) };
+
+        let s = spawn_test_studio().await;
+
+        // 2. Cascade-delete: deleting showcase element 2010 (referenced by 4D task 14010 and fabrication spool 15010)
+        //    must clean dangling refs so /api/studio/export/rvt stays 200 OK, and undo/redo must preserve validity!
+        {
+            let w = s.state.writer.read().unwrap();
+            assert!(
+                w.schedule_tasks_4d.iter().any(|t| t.id == 14010 && t.element_ids.contains(&2010)),
+                "showcase fixture must reference 2010 in 4D task 14010"
+            );
+            assert!(
+                w.fabrication_spools.iter().any(|sp| sp.id == 15010 && sp.member_element_ids.contains(&2010)),
+                "showcase fixture must reference 2010 in fabrication spool 15010"
+            );
+        }
+        let (st_del, _, b_del) = http_call(s.addr, Method::DELETE, "/api/studio/elements/2010", Some(&s.admin_tok), None).await;
+        assert_eq!(st_del, StatusCode::OK, "delete 2010 failed: {}", String::from_utf8_lossy(&b_del));
+        {
+            let w = s.state.writer.read().unwrap();
+            assert!(
+                !w.schedule_tasks_4d.iter().any(|t| t.id == 14010 && t.element_ids.contains(&2010)),
+                "delete 2010 must prune 2010 from 4D task 14010"
+            );
+            assert!(
+                !w.fabrication_spools.iter().any(|sp| sp.id == 15010 && sp.member_element_ids.contains(&2010)),
+                "delete 2010 must prune 2010 from fabrication spool 15010"
+            );
+        }
+        let (st_rvt1, _, b_rvt1) = http_call(s.addr, Method::GET, "/api/studio/export/rvt", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_rvt1, StatusCode::OK, "export/rvt failed after deleting element 2010: {}", String::from_utf8_lossy(&b_rvt1));
+        let (st_u, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_u, StatusCode::OK);
+        {
+            let w = s.state.writer.read().unwrap();
+            assert!(
+                w.schedule_tasks_4d.iter().any(|t| t.id == 14010 && t.element_ids.contains(&2010)),
+                "undo delete 2010 must restore 2010 in 4D task 14010"
+            );
+            assert!(
+                w.fabrication_spools.iter().any(|sp| sp.id == 15010 && sp.member_element_ids.contains(&2010)),
+                "undo delete 2010 must restore 2010 in fabrication spool 15010"
+            );
+        }
+        let (st_rvt_u, _, b_rvt_u) = http_call(s.addr, Method::GET, "/api/studio/export/rvt", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_rvt_u, StatusCode::OK, "export/rvt failed after undo: {}", String::from_utf8_lossy(&b_rvt_u));
+        let (st_rd, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_rd, StatusCode::OK);
+        let (st_rvt_rd, _, b_rvt_rd) = http_call(s.addr, Method::GET, "/api/studio/export/rvt", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_rvt_rd, StatusCode::OK, "export/rvt failed after redo: {}", String::from_utf8_lossy(&b_rvt_rd));
+
+        // 2b. Replace-import (> 4 MiB IFC payload) + undo/redo must preserve cascade symmetry and support > 4 MiB files
+        let (st_u2, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_u2, StatusCode::OK);
+        let (st_ifc_exp, _, b_ifc_exp) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_ifc_exp, StatusCode::OK);
+        let mut big_ifc = String::from_utf8(b_ifc_exp.to_vec()).unwrap();
+        let pad_line = "/* revcraft-phase54-4mib-padding-line-0123456789abcdef0123456789abcdef */\n";
+        while big_ifc.len() <= 4 * 1024 * 1024 + 65_536 {
+            big_ifc.push_str(pad_line);
+        }
+        let (st_imp, _, b_imp) =
+            http_call(s.addr, Method::POST, "/api/studio/import/ifc?mode=replace", Some(&s.editor_tok), Some(&big_ifc)).await;
+        assert_eq!(st_imp, StatusCode::OK, ">4 MiB replace-import failed: {}", String::from_utf8_lossy(&b_imp));
+        let (st_rvt_imp, _, b_rvt_imp) = http_call(s.addr, Method::GET, "/api/studio/export/rvt", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_rvt_imp, StatusCode::OK, "export/rvt after replace-import failed: {}", String::from_utf8_lossy(&b_rvt_imp));
+        let (st_imp_u, _, _) = http_call(s.addr, Method::POST, "/api/studio/undo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_imp_u, StatusCode::OK);
+        {
+            let w = s.state.writer.read().unwrap();
+            assert!(
+                w.schedule_tasks_4d.iter().any(|t| t.id == 14010 && t.element_ids.contains(&2010)),
+                "undo of replace-import must restore 2010 in 4D task 14010"
+            );
+            assert!(
+                w.fabrication_spools.iter().any(|sp| sp.id == 15010 && sp.member_element_ids.contains(&2010)),
+                "undo of replace-import must restore 2010 in fabrication spool 15010"
+            );
+        }
+        let (st_imp_rd, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
+        assert_eq!(st_imp_rd, StatusCode::OK);
+        let (st_rvt_imp_rd, _, b_rvt_imp_rd) = http_call(s.addr, Method::GET, "/api/studio/export/rvt", Some(&s.viewer_tok), None).await;
+        assert_eq!(
+            st_rvt_imp_rd,
+            StatusCode::OK,
+            "export/rvt after redo replace-import failed: {}",
+            String::from_utf8_lossy(&b_rvt_imp_rd)
+        );
+
+        // 3. Reset scene RBAC (Viewer denied 403 on REST & MCP) + Editor/Admin success
+        let (st_rst_v, _, _) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/scene/reset",
+            Some(&s.viewer_tok),
+            Some(&serde_json::json!({ "project_name": "Denied" }).to_string()),
+        )
+        .await;
+        assert_eq!(st_rst_v, StatusCode::FORBIDDEN, "Viewer must be denied POST /api/studio/scene/reset");
+        let (st_mcp_v, _, b_mcp_v) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/mcp",
+            Some(&s.viewer_tok),
+            Some(
+                &serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 5400,
+                    "method": "tools/call",
+                    "params": { "name": "revcraft_reset_scene", "arguments": { "project_name": "Denied MCP" } }
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(st_mcp_v, StatusCode::OK);
+        let mj_v: serde_json::Value = serde_json::from_slice(&b_mcp_v).unwrap();
+        assert_eq!(mj_v["result"]["isError"], true, "Viewer must be denied MCP revcraft_reset_scene: {mj_v}");
+
+        let (st_rst, hdr_rst, b_rst) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/scene/reset",
+            Some(&s.admin_tok),
+            Some(&serde_json::json!({ "project_name": "Fallingwater" }).to_string()),
+        )
+        .await;
+        assert_eq!(st_rst, StatusCode::OK, "scene reset failed: {}", String::from_utf8_lossy(&b_rst));
+        assert_eq!(hdr_rst.get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+        let rst: serde_json::Value = serde_json::from_slice(&b_rst).unwrap();
+        assert_eq!(rst["element_count"], 0);
+        assert_eq!(rst["level_count"], 1);
+        // Analytics summary must succeed cleanly on a blank/reset scene without point clouds or coord views
+        let (st_an, _, b_an) = http_call(s.addr, Method::GET, "/api/studio/analytics/summary", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_an, StatusCode::OK, "analytics/summary failed on blank scene: {}", String::from_utf8_lossy(&b_an));
+
+        // Verify MCP tool revcraft_reset_scene is registered and executes cleanly via JSON-RPC
+        let tools = list_mcp_tools();
+        assert_eq!(tools.len(), 173, "expected 173 MCP tools including revcraft_reset_scene");
+        assert!(tools.iter().any(|t| t.name == "revcraft_reset_scene"), "missing revcraft_reset_scene MCP tool");
+        let (st_mcp, _, b_mcp) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/mcp",
+            Some(&s.admin_tok),
+            Some(
+                &serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 5401,
+                    "method": "tools/call",
+                    "params": { "name": "revcraft_reset_scene", "arguments": { "project_name": "Fallingwater MCP" } }
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(st_mcp, StatusCode::OK);
+        let mj: serde_json::Value = serde_json::from_slice(&b_mcp).unwrap();
+        assert_ne!(mj["result"]["isError"], true, "revcraft_reset_scene MCP failed: {mj}");
+
+        // 4. Unified ID allocation: Toposurface + Wall + Structural Framing Bay + Flat Roof must never collide
+        let topo_req = serde_json::json!({
+            "name": "Bear Run Gorge",
+            "points_m": [[0.0, 0.0, 0.0], [20.0, 0.0, 1.0], [20.0, 20.0, 3.0], [0.0, 20.0, 2.0]]
+        })
+        .to_string();
+        let (st_t, _, b_t) = http_call(s.addr, Method::POST, "/api/studio/site/toposurfaces", Some(&s.admin_tok), Some(&topo_req)).await;
+        assert_eq!(st_t, StatusCode::CREATED, "toposurface failed: {}", String::from_utf8_lossy(&b_t));
+
+        let wall_req = serde_json::json!({
+            "category": "Wall",
+            "x_m": 2.0,
+            "y_m": 2.0,
+            "z_m": 0.0,
+            "length_x_m": 8.0,
+            "width_y_m": 0.3,
+            "height_z_m": 3.0
+        })
+        .to_string();
+        let (st_w, _, b_w) = http_call(s.addr, Method::POST, "/api/studio/elements", Some(&s.admin_tok), Some(&wall_req)).await;
+        assert_eq!(st_w, StatusCode::CREATED, "wall failed: {}", String::from_utf8_lossy(&b_w));
+
+        let bay_req = serde_json::json!({
+            "origin_m": [2.0, 2.0],
+            "bays_x": 1,
+            "bays_y": 1,
+            "bay_spacing_x_m": 6.0,
+            "bay_spacing_y_m": 5.0,
+            "story_height_m": 3.0
+        })
+        .to_string();
+        let (st_b, _, b_b) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/framing-bays", Some(&s.admin_tok), Some(&bay_req)).await;
+        assert_eq!(st_b, StatusCode::CREATED, "framing bay failed: {}", String::from_utf8_lossy(&b_b));
+
+        // 5. Flat roof with slope_deg & eave_overhang_m omitted defaults to 0.0 deg and 0.0 m overhang
+        let flat_req = serde_json::json!({
+            "origin_m": [2.0, 2.0],
+            "width_x_m": 10.0,
+            "depth_y_m": 8.0,
+            "kind": "flat",
+            "name": "Cantilever Slab Roof"
+        })
+        .to_string();
+        let (st_r, _, b_r) = http_call(s.addr, Method::POST, "/api/studio/roofs", Some(&s.admin_tok), Some(&flat_req)).await;
+        assert_eq!(st_r, StatusCode::CREATED, "flat roof failed: {}", String::from_utf8_lossy(&b_r));
+        let rj: serde_json::Value = serde_json::from_slice(&b_r).unwrap();
+        assert!((rj["roof"]["slope_deg"].as_f64().unwrap() - 0.0).abs() < 1e-9, "flat roof default slope must be 0.0 deg, got {rj}");
+        assert!(
+            (rj["roof"]["eave_overhang_m"].as_f64().unwrap() - 0.0).abs() < 1e-9,
+            "flat roof default eave overhang must be 0.0 m, got {rj}"
+        );
+
+        // Verify all created IDs across toposurface, wall, framing bay, and flat roof are pairwise distinct
+        {
+            let w = s.state.writer.read().unwrap();
+            let mut all_ids: Vec<u32> = w.elements.iter().map(|e| e.id).collect();
+            all_ids.extend(w.toposurfaces.iter().map(|t| t.id));
+            assert!(all_ids.len() >= 10, "expected >=10 distinct authored IDs, got {all_ids:?}");
+            let unique_ids: BTreeSet<u32> = all_ids.iter().copied().collect();
+            assert_eq!(unique_ids.len(), all_ids.len(), "duplicate ID collision across mixed authoring: {all_ids:?}");
+        }
+
+        // .rvt export after all of the above must succeed with 0 duplicate IDs!
+        let (st_rvt2, _, b_rvt2) = http_call(s.addr, Method::GET, "/api/studio/export/rvt", Some(&s.viewer_tok), None).await;
+        assert_eq!(st_rvt2, StatusCode::OK, "export/rvt failed after mixed authoring: {}", String::from_utf8_lossy(&b_rvt2));
     }
 }

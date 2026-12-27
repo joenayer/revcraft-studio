@@ -64,26 +64,7 @@ fn validate_clean_str(field: &str, raw: &str, max_len: usize) -> Result<String, 
 }
 
 fn next_phase25_id(w: &RvtWriter) -> Result<u32, (StatusCode, String)> {
-    let mut max_id = 4000u32;
-    for e in &w.elements {
-        max_id = max_id.max(e.id);
-    }
-    for s in &w.area_schemes {
-        max_id = max_id.max(s.id);
-    }
-    for a in &w.areas {
-        max_id = max_id.max(a.id);
-    }
-    for asm in &w.assemblies {
-        max_id = max_id.max(asm.id);
-    }
-    for l in &w.levels {
-        max_id = max_id.max(l.id);
-    }
-    for sh in &w.sheets {
-        max_id = max_id.max(sh.id);
-    }
-    max_id.checked_add(1).ok_or_else(|| (StatusCode::CONFLICT, "element ID space exhausted".to_string()))
+    w.max_used_id().max(4000).checked_add(1).ok_or_else(|| (StatusCode::CONFLICT, "element ID space exhausted".to_string()))
 }
 
 fn parse_area_scheme_kind(raw: Option<&str>) -> Result<AreaSchemeKind, (StatusCode, String)> {
