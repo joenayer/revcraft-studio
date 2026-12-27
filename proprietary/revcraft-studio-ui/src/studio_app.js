@@ -37,6 +37,7 @@ const state = {
   renderedPins: [],
   sectionBox: { enabled: false, min_m: [-1, -1, -1], max_m: [12, 10, 5] },
   selectedId: null,
+  elemFilter: '',
   activeView: '3D Isometric',
   cam: { yaw: -0.68, pitch: 0.52, zoom: 34, panX: 0, panY: 0, target: [5, 4, 1.5] },
   useWebGl: true,
@@ -156,6 +157,12 @@ function syncSectionBoxInputs() {
   const sb = state.sectionBox;
   const en = document.getElementById('sb-enabled');
   if (en) en.checked = Boolean(sb.enabled);
+  const tb = document.getElementById('btn-toggle-section-box');
+  if (tb) {
+    tb.textContent = sb.enabled ? 'Section Box: On' : 'Section Box: Off';
+    tb.setAttribute('aria-pressed', sb.enabled ? 'true' : 'false');
+    tb.classList.toggle('primary', Boolean(sb.enabled));
+  }
   const ids = [
     ['sb-min-x', sb.min_m[0]], ['sb-max-x', sb.max_m[0]],
     ['sb-min-y', sb.min_m[1]], ['sb-max-y', sb.max_m[1]],
@@ -458,12 +465,37 @@ function selectElement(id) {
   sendPresenceHeartbeat();
 }
 
+function parseMaterialInput(id) {
+  const inp = document.getElementById(id);
+  if (!inp) return undefined;
+  const val = String(inp.value || '').trim();
+  const byteLen = typeof TextEncoder === 'function' ? new TextEncoder().encode(val).length : val.length;
+  if (byteLen > 128) {
+    throw new Error('Material name must be <= 128 UTF-8 bytes');
+  }
+  for (let i = 0; i < val.length; i++) {
+    const code = val.charCodeAt(i);
+    if (code < 32 || (code >= 127 && code <= 159)) {
+      throw new Error('Material name must not contain control characters');
+    }
+  }
+  return val;
+}
+
 function renderElementList() {
   const list = document.getElementById('element-list');
   list.textContent = '';
   if (!state.scene) return;
-  document.getElementById('elem-count').textContent = String(state.scene.elements.length);
-  for (const el of state.scene.elements) {
+  const query = String(state.elemFilter || '').trim().toLowerCase();
+  const total = state.scene.elements.length;
+  const filtered = query
+    ? state.scene.elements.filter(el => {
+        const hay = (el.category + ' #' + el.id + ' ' + el.id + ' ' + (el.material_name || '')).toLowerCase();
+        return hay.includes(query);
+      })
+    : state.scene.elements;
+  document.getElementById('elem-count').textContent = query ? (filtered.length + '/' + total) : String(total);
+  for (const el of filtered) {
     const row = document.createElement('div');
     row.className = 'elem-row' + (el.id === state.selectedId ? ' selected' : '');
     row.setAttribute('role', 'button');
@@ -475,6 +507,12 @@ function renderElementList() {
     sw.style.background = el.color_hex;
     left.appendChild(sw);
     left.appendChild(document.createTextNode(el.category + ' #' + el.id));
+    if (el.material_name) {
+      const mtag = document.createElement('span');
+      mtag.className = 'mat-tag';
+      mtag.textContent = el.material_name;
+      left.appendChild(mtag);
+    }
     const right = document.createElement('span');
     right.style.color = 'var(--muted)';
     right.style.fontSize = '11px';
@@ -507,6 +545,7 @@ async function applySelectedTransform(elId) {
       slope_deg: document.getElementById('edit-slope') ? parseFiniteInput('edit-slope', 'Slope', -60, 60) : 0,
       arc_sagitta_m: document.getElementById('edit-arc') ? parseFiniteInput('edit-arc', 'Arc Sagitta', -25, 25) : 0,
       cantilever_m: document.getElementById('edit-cantilever') ? parseFiniteInput('edit-cantilever', 'Cantilever', 0, 25) : 0,
+      material_name: parseMaterialInput('edit-material'),
     };
     await apiJson('/api/studio/elements/' + elId, {
       method: 'PATCH',
@@ -549,6 +588,9 @@ async function confirmResetScene() {
     });
     closeResetSceneModal();
     state.selectedId = null;
+    state.elemFilter = '';
+    const filterInp = document.getElementById('elem-filter-input');
+    if (filterInp) filterInp.value = '';
     await refreshAll();
     setStatus('Started new empty project "' + res.project_name + '" (' + res.element_count + ' elements)');
   } catch (e) {
@@ -670,6 +712,18 @@ function renderProperties() {
     lbl.appendChild(inp);
     grid.appendChild(lbl);
   }
+  const matLbl = document.createElement('label');
+  matLbl.className = 'full';
+  matLbl.textContent = 'Material';
+  const matInp = document.createElement('input');
+  matInp.type = 'text';
+  matInp.id = 'edit-material';
+  matInp.maxLength = 128;
+  matInp.placeholder = 'e.g. Cast-in-Place Concrete';
+  matInp.value = el.material_name || '';
+  matLbl.appendChild(matInp);
+  grid.appendChild(matLbl);
+
   const applyBtn = document.createElement('button');
   applyBtn.type = 'button';
   applyBtn.className = 'primary';
@@ -1614,9 +1668,27 @@ function readSectionBoxFromInputs() {
 function previewSectionBoxLocal() {
   try {
     state.sectionBox = readSectionBoxFromInputs();
+    syncSectionBoxInputs();
     render3d();
   } catch (_e) {
     // Wait for valid user input
+  }
+}
+
+async function toggleSectionBoxToolbar() {
+  const prev = { ...state.sectionBox };
+  state.sectionBox = { ...state.sectionBox, enabled: !state.sectionBox.enabled };
+  syncSectionBoxInputs();
+  render3d();
+  if (state.token) {
+    const ok = await syncSectionBox();
+    if (!ok) {
+      state.sectionBox = prev;
+      syncSectionBoxInputs();
+      render3d();
+    }
+  } else {
+    setStatus('3D Section Box ' + (state.sectionBox.enabled ? 'Enabled' : 'Disabled'));
   }
 }
 
@@ -1631,8 +1703,10 @@ async function syncSectionBox() {
     syncSectionBoxInputs();
     render3d();
     setStatus('Synced 3D Section Box (' + (state.sectionBox.enabled ? 'Enabled' : 'Disabled') + ')');
+    return true;
   } catch (e) {
     setStatus('Section Box error: ' + e.message);
+    return false;
   }
 }
 
@@ -1660,6 +1734,7 @@ async function addElement() {
       slope_deg: document.getElementById('add-slope') ? parseFiniteInput('add-slope', 'Slope', -60, 60) : 0,
       arc_sagitta_m: document.getElementById('add-arc') ? parseFiniteInput('add-arc', 'Arc Sagitta', -25, 25) : 0,
       cantilever_m: document.getElementById('add-cantilever') ? parseFiniteInput('add-cantilever', 'Cantilever', 0, 25) : 0,
+      material_name: parseMaterialInput('add-material'),
     };
     const created = await apiJson('/api/studio/elements', {
       method: 'POST',
@@ -3491,6 +3566,15 @@ function bindEvents() {
   }
   document.getElementById('btn-undo').addEventListener('click', undoAction);
   document.getElementById('btn-redo').addEventListener('click', redoAction);
+  const sbToggleBtn = document.getElementById('btn-toggle-section-box');
+  if (sbToggleBtn) sbToggleBtn.addEventListener('click', toggleSectionBoxToolbar);
+  const elemFilterInp = document.getElementById('elem-filter-input');
+  if (elemFilterInp) {
+    elemFilterInp.addEventListener('input', () => {
+      state.elemFilter = elemFilterInp.value || '';
+      renderElementList();
+    });
+  }
   document.getElementById('btn-sync-cloud').addEventListener('click', syncToCloud);
   document.getElementById('btn-open-auth').addEventListener('click', openAuthModal);
   document.getElementById('btn-auth-cancel').addEventListener('click', closeAuthModal);

@@ -217,3 +217,153 @@ fn phase16_transform_catalog_rejects_malformed_and_out_of_bounds_inputs() {
     assert!(read_rvt_roundtrip(b"not-an-ole2-cfb-file").is_err());
     assert!(read_rvt_roundtrip(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0x00]).is_err());
 }
+
+#[test]
+fn phase56_ifc4_emits_triangulated_faceset_materials_and_pset_roundtrip() {
+    let mut w = RvtWriter::new_project(2026, "phase56_ifc4_fidelity.rvt");
+    w.add_level(LevelSpec::from_meters(1001, "Level 1", 0.0).expect("level"));
+
+    // Curved wall with yaw + material
+    w.add_element(elem(2101, CategoryId::Wall, [0.0, 0.0, 0.0], [6.0, 0.25, 3.0]));
+    w.add_element_transform(ElementTransformRecord {
+        element_id: 2101,
+        category: CategoryId::Wall,
+        partition_id: 21,
+        bbox_min_m: [0.0, 0.0, 0.0],
+        bbox_max_m: [6.0, 0.25, 3.0],
+        yaw_rad: 0.35,
+        slope_deg: 0.0,
+        arc_sagitta_m: 0.9,
+        cantilever_m: 0.0,
+        material_id: None,
+        material_name: "Architectural Concrete 'A'".to_string(),
+    });
+
+    // Cantilevered floor slab with shared material
+    w.add_element(elem(2102, CategoryId::Floor, [0.0, 0.0, 3.0], [6.0, 4.0, 3.25]));
+    w.add_element_transform(ElementTransformRecord {
+        element_id: 2102,
+        category: CategoryId::Floor,
+        partition_id: 21,
+        bbox_min_m: [0.0, 0.0, 3.0],
+        bbox_max_m: [6.0, 4.0, 3.25],
+        yaw_rad: 0.0,
+        slope_deg: 0.0,
+        arc_sagitta_m: 0.0,
+        cantilever_m: 1.5,
+        material_id: None,
+        material_name: "Architectural Concrete 'A'".to_string(),
+    });
+
+    // Sloped roof with distinct material
+    w.add_element(elem(2103, CategoryId::Roof, [0.0, 0.0, 6.0], [6.0, 4.0, 6.3]));
+    w.add_element_transform(ElementTransformRecord {
+        element_id: 2103,
+        category: CategoryId::Roof,
+        partition_id: 21,
+        bbox_min_m: [0.0, 0.0, 6.0],
+        bbox_max_m: [6.0, 4.0, 6.3],
+        yaw_rad: -0.25,
+        slope_deg: 22.5,
+        arc_sagitta_m: 0.0,
+        cantilever_m: 0.0,
+        material_id: None,
+        material_name: "Standing Seam Zinc".to_string(),
+    });
+
+    let res = w.export_ifc4().expect("export_ifc4");
+    let step_text = &res.step_text;
+    assert!(res.element_count >= 3);
+    assert!(step_text.contains("IFCTRIANGULATEDFACESET("), "IFC4 must emit IFCTRIANGULATEDFACESET for non-default shapes");
+    assert!(step_text.contains("IFCCARTESIANPOINTLIST3D("), "IFC4 must emit IFCCARTESIANPOINTLIST3D");
+    assert!(step_text.contains("'Body','Tessellation'"), "IFC4 tessellation must use standard 'Body' RepresentationIdentifier");
+    assert!(!step_text.contains("'Tessellation','Tessellation'"), "must not emit non-standard 'Tessellation' RepresentationIdentifier");
+    assert!(step_text.contains("IFCMATERIAL('Architectural Concrete ''A''',$,$)"), "IFC4 must STEP-escape IFCMATERIAL");
+    assert!(step_text.contains("IFCMATERIAL('Standing Seam Zinc',$,$)"));
+    assert!(step_text.contains("IFCRELASSOCIATESMATERIAL("));
+    assert!(step_text.contains("'Pset_RevCraftGeometry'"));
+    // Deduplication: Architectural Concrete 'A' should appear only once as IFCMATERIAL
+    assert_eq!(step_text.matches("IFCMATERIAL('Architectural Concrete ''A''',$,$)").count(), 1);
+
+    let extracted = revcraft_rvt_writer::extract_ifc4_revcraft_metadata(step_text).expect("extract_ifc4_revcraft_metadata");
+    assert_eq!(extracted.len(), 3);
+    let wall = extracted.iter().find(|m| m.element_id == Some(2101)).expect("wall 2101");
+    assert!((wall.yaw_rad - 0.35).abs() < 1e-4);
+    assert!((wall.arc_sagitta_m - 0.9).abs() < 1e-4);
+    assert_eq!(wall.material_name, "Architectural Concrete 'A'");
+
+    let slab = extracted.iter().find(|m| m.element_id == Some(2102)).expect("slab 2102");
+    assert!((slab.cantilever_m - 1.5).abs() < 1e-4);
+    assert_eq!(slab.material_name, "Architectural Concrete 'A'");
+
+    let roof = extracted.iter().find(|m| m.element_id == Some(2103)).expect("roof 2103");
+    assert!((roof.yaw_rad - (-0.25)).abs() < 1e-4);
+    assert!((roof.slope_deg - 22.5).abs() < 1e-4);
+    assert_eq!(roof.material_name, "Standing Seam Zinc");
+}
+
+#[test]
+fn phase56_ifc4_metadata_extractor_handles_multiline_comments_case_and_escapes() {
+    let multiline = r#"ISO-10303-21;
+/* header comment */
+DATA;
+#10 = IfcWall(
+  'g1', $, 'W', $, $, #1, #2, 'RVT-42', .STANDARD.
+);
+#11 = IfcMaterial(
+  'B\X2\00E9\X0\ton \\ ''A''' /* inline comment */, $, $
+);
+#12 = IfcRelAssociatesMaterial('g2', $, $, $, (#10), #11);
+#13 = IfcPropertySingleValue('SlopeDeg', $, IFCREAL(15.5), $);
+#14 = IfcPropertySet('g3', $, 'Pset_RevCraftGeometry', $, (#13));
+#15 = IfcRelDefinesByProperties('g4', $, $, $, (#10), #14);
+ENDSEC;
+END-ISO-10303-21;
+"#;
+    let metas = revcraft_rvt_writer::extract_ifc4_revcraft_metadata(multiline).expect("multiline mixed-case IFC4");
+    assert_eq!(metas.len(), 1);
+    assert_eq!(metas[0].element_id, Some(42));
+    assert_eq!(metas[0].ifc_type, "IFCWALL");
+    assert_eq!(metas[0].material_name, "Béton \\ 'A'");
+    assert!((metas[0].slope_deg - 15.5).abs() < 1e-6);
+}
+
+#[test]
+fn phase56_ifc4_metadata_extractor_rejects_out_of_bounds_and_malformed() {
+    assert!(revcraft_rvt_writer::extract_ifc4_revcraft_metadata("").is_err());
+
+    let cases = [
+        // SlopeDeg > MAX_SLOPE_DEG
+        "#10=IFCWALL('g',$,'W',$,$,#1,#2,'RVT-1',.STANDARD.);\n#11=IFCPROPERTYSINGLEVALUE('SlopeDeg',$,IFCREAL(95.0),$);\n#12=IFCPROPERTYSET('g2',$,'Pset_RevCraftGeometry',$,(#11));\n#13=IFCRELDEFINESBYPROPERTIES('g3',$,$,$,(#10),#12);",
+        // ArcSagittaM out of bounds
+        "#10=IFCWALL('g',$,'W',$,$,#1,#2,'RVT-1',.STANDARD.);\n#11=IFCPROPERTYSINGLEVALUE('ArcSagittaM',$,IFCREAL(30.0),$);\n#12=IFCPROPERTYSET('g2',$,'Pset_RevCraftGeometry',$,(#11));\n#13=IFCRELDEFINESBYPROPERTIES('g3',$,$,$,(#10),#12);",
+        // CantileverM negative
+        "#10=IFCSLAB('g',$,'S',$,$,#1,#2,'RVT-1',.FLOOR.);\n#11=IFCPROPERTYSINGLEVALUE('CantileverM',$,IFCREAL(-0.5),$);\n#12=IFCPROPERTYSET('g2',$,'Pset_RevCraftGeometry',$,(#11));\n#13=IFCRELDEFINESBYPROPERTIES('g3',$,$,$,(#10),#12);",
+        // YawRad NaN
+        "#10=IFCWALL('g',$,'W',$,$,#1,#2,'RVT-1',.STANDARD.);\n#11=IFCPROPERTYSINGLEVALUE('YawRad',$,IFCREAL(NaN),$);\n#12=IFCPROPERTYSET('g2',$,'Pset_RevCraftGeometry',$,(#11));\n#13=IFCRELDEFINESBYPROPERTIES('g3',$,$,$,(#10),#12);",
+        // YawRad out of magnitude bound
+        "#10=IFCWALL('g',$,'W',$,$,#1,#2,'RVT-1',.STANDARD.);\n#11=IFCPROPERTYSINGLEVALUE('YawRad',$,IFCREAL(200.0),$);\n#12=IFCPROPERTYSET('g2',$,'Pset_RevCraftGeometry',$,(#11));\n#13=IFCRELDEFINESBYPROPERTIES('g3',$,$,$,(#10),#12);",
+        // BboxMinM > BboxMaxM
+        "#10=IFCWALL('g',$,'W',$,$,#1,#2,'RVT-1',.STANDARD.);\n#11=IFCPROPERTYSINGLEVALUE('BboxMinM',$,IFCTEXT('5.0,0.0,0.0'),$);\n#12=IFCPROPERTYSINGLEVALUE('BboxMaxM',$,IFCTEXT('1.0,1.0,1.0'),$);\n#13=IFCPROPERTYSET('g2',$,'Pset_RevCraftGeometry',$,(#11,#12));\n#14=IFCRELDEFINESBYPROPERTIES('g3',$,$,$,(#10),#13);",
+        // Control char in MaterialName
+        "#10=IFCWALL('g',$,'W',$,$,#1,#2,'RVT-1',.STANDARD.);\n#11=IFCMATERIAL('Bad\x07Mat',$,$);\n#12=IFCRELASSOCIATESMATERIAL('g2',$,$,$,(#10),#11);",
+        // Unclosed comment
+        "/* unclosed comment #10=IFCWALL();",
+        // Malformed Pset_RevCraftGeometry raw value (not typed)
+        "#10=IFCWALL('g',$,'W',$,$,#1,#2,'RVT-1',.STANDARD.);\n#11=IFCPROPERTYSINGLEVALUE('SlopeDeg',$,15.0,$);\n#12=IFCPROPERTYSET('g2',$,'Pset_RevCraftGeometry',$,(#11));\n#13=IFCRELDEFINESBYPROPERTIES('g3',$,$,$,(#10),#12);",
+        // Dangling property reference
+        "#10=IFCWALL('g',$,'W',$,$,#1,#2,'RVT-1',.STANDARD.);\n#12=IFCPROPERTYSET('g2',$,'Pset_RevCraftGeometry',$,(#999));\n#13=IFCRELDEFINESBYPROPERTIES('g3',$,$,$,(#10),#12);",
+        // Non-parenthesized ref list
+        "#10=IFCWALL('g',$,'W',$,$,#1,#2,'RVT-1',.STANDARD.);\n#11=IFCMATERIAL('Steel',$,$);\n#12=IFCRELASSOCIATESMATERIAL('g2',$,$,$,#10,#11);",
+    ];
+    for (idx, step) in cases.iter().enumerate() {
+        assert!(revcraft_rvt_writer::extract_ifc4_revcraft_metadata(step).is_err(), "case {idx} must fail closed");
+    }
+
+    // MaterialName > 128 UTF-8 bytes
+    let long_mat = "M".repeat(129);
+    let long_step = format!(
+        "#10=IFCWALL('g',$,'W',$,$,#1,#2,'RVT-1',.STANDARD.);\n#11=IFCMATERIAL('{long_mat}',$,$);\n#12=IFCRELASSOCIATESMATERIAL('g2',$,$,$,(#10),#11);"
+    );
+    assert!(revcraft_rvt_writer::extract_ifc4_revcraft_metadata(&long_step).is_err());
+}

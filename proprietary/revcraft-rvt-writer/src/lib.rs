@@ -109,9 +109,10 @@ pub use phase15::{
     decode_fabrication_scan_catalog, encode_fabrication_scan_catalog, validate_fabrication_scan_catalog,
 };
 pub use phase16::{
-    ElementTransformRecord, MAX_ARC_SAGITTA_M, MAX_CANTILEVER_M, MAX_SLOPE_DEG, MAX_TRANSFORM_CATALOG_DECOMPRESSED_BYTES,
-    RvtRoundTripElement, RvtRoundTripModel, decode_element_transform_catalog, encode_element_transform_catalog, read_rvt_roundtrip,
-    tessellate_cantilevered_slab_m, tessellate_curved_wall_m, tessellate_sloped_element_m, triangles_to_trimesh,
+    ElementTransformRecord, Ifc4RevCraftElementMeta, MAX_ARC_SAGITTA_M, MAX_CANTILEVER_M, MAX_IFC4_METADATA_BYTES, MAX_SLOPE_DEG,
+    MAX_TRANSFORM_CATALOG_DECOMPRESSED_BYTES, RvtRoundTripElement, RvtRoundTripModel, decode_element_transform_catalog,
+    encode_element_transform_catalog, extract_ifc4_revcraft_metadata, read_rvt_roundtrip, tessellate_cantilevered_slab_m,
+    tessellate_curved_wall_m, tessellate_sloped_element_m, triangles_to_trimesh,
 };
 
 use std::collections::{BTreeMap, BTreeSet};

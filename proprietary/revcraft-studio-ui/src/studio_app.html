@@ -101,6 +101,9 @@
   .clash-badge { font-size: 10px; font-weight: 600; padding: 1px 5px; border-radius: 3px; text-transform: uppercase; }
   .clash-badge.hard { background: rgba(239,68,68,0.22); color: #fca5a5; border: 1px solid rgba(239,68,68,0.5); }
   .clash-badge.clearance { background: rgba(245,158,11,0.22); color: #fcd34d; border: 1px solid rgba(245,158,11,0.5); }
+  .filter-bar { padding: 6px 10px; border-bottom: 1px solid var(--border); }
+  .filter-bar input { width: 100%; }
+  .mat-tag { font-size: 10px; color: var(--muted); margin-left: 6px; }
 </style>
 </head>
 <body>
@@ -123,6 +126,7 @@
       <button type="button" id="btn-delete-selected" title="Delete selected element (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
+      <button type="button" id="btn-toggle-section-box" title="Toggle 3D Section Box clipping" aria-pressed="false">Section Box: Off</button>
       <button type="button" data-export-kind="rvt" data-export-filename="revcraft-studio.rvt">Export .RVT</button>
       <button type="button" data-export-kind="ifc4" data-export-filename="revcraft-studio.ifc">IFC4</button>
       <button type="button" data-export-kind="dxf" data-export-filename="revcraft-plan.dxf">DXF R12</button>
@@ -157,6 +161,7 @@
         </div>
       </div>
       <div class="section-title">Elements (<span id="elem-count">0</span>)</div>
+      <div class="filter-bar"><input type="search" id="elem-filter-input" placeholder="Filter by ID, category, or material..." aria-label="Filter elements" /></div>
       <div class="scroll" id="element-list"></div>
       <div class="section-title">Quick-Add Parametric Element</div>
       <div style="padding:8px 10px;border-top:1px solid var(--border);">
@@ -184,6 +189,7 @@
           <label>Slope (&deg;)<input type="number" id="add-slope" value="0.0" step="1" min="-60" max="60" /></label>
           <label>Arc Sagitta (m)<input type="number" id="add-arc" value="0.0" step="0.1" min="-25" max="25" /></label>
           <label>Cantilever (m)<input type="number" id="add-cantilever" value="0.0" step="0.25" min="0" max="25" /></label>
+          <label class="full">Material<input type="text" id="add-material" placeholder="e.g. Cast-in-Place Concrete" maxlength="128" /></label>
           <div class="form-err full" id="add-form-err" role="alert"></div>
           <button type="button" class="primary full" id="btn-place-elem">Place Element</button>
         </div>

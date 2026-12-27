@@ -721,31 +721,95 @@ impl RvtWriter {
         let mut storey_spaces: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         let mut elem_id_to_step: BTreeMap<u32, usize> = BTreeMap::new();
         let mut element_count = 0usize;
+        let (effective_transforms, _) = self.build_effective_transforms_and_geometry();
+        let trf_by_id: BTreeMap<u32, &crate::ElementTransformRecord> = effective_transforms.iter().map(|r| (r.element_id, r)).collect();
 
-        // Helper closure to emit extruded bounding-box shape representation in meters.
-        let emit_bbox_shape =
-            |min_m: [f64; 3], max_m: [f64; 3], lines: &mut Vec<String>, alloc: &mut dyn FnMut() -> usize| -> (usize, usize) {
-                let dx = (max_m[0] - min_m[0]).max(0.01);
-                let dy = (max_m[1] - min_m[1]).max(0.01);
-                let dz = (max_m[2] - min_m[2]).max(0.01);
-                let cx = 0.5 * (min_m[0] + max_m[0]);
-                let cy = 0.5 * (min_m[1] + max_m[1]);
-                let z0 = min_m[2];
-                let pt = alloc();
-                lines.push(format!("#{pt}=IFCCARTESIANPOINT(({cx:.4},{cy:.4},{z0:.4}));"));
-                let ax = alloc();
-                lines.push(format!("#{ax}=IFCAXIS2PLACEMENT3D(#{pt},#{dir_z},#{dir_x});"));
-                let lp = alloc();
-                lines.push(format!("#{lp}=IFCLOCALPLACEMENT(#{bldg_pl},#{ax});"));
+        // Helper closure to emit extruded bounding-box shape representation in meters,
+        // plus an IFC4 IFCTRIANGULATEDFACESET ('Tessellation') representation for curved,
+        // sloped, or cantilevered elements so both SweptSolid and mesh viewers get exact geometry.
+        let emit_shape_with_trf = |min_m: [f64; 3],
+                                   max_m: [f64; 3],
+                                   trf: Option<&crate::ElementTransformRecord>,
+                                   lines: &mut Vec<String>,
+                                   alloc: &mut dyn FnMut() -> usize|
+         -> (usize, usize) {
+            let dx = (max_m[0] - min_m[0]).max(0.01);
+            let dy = (max_m[1] - min_m[1]).max(0.01);
+            let dz = (max_m[2] - min_m[2]).max(0.01);
+            let cx = 0.5 * (min_m[0] + max_m[0]);
+            let cy = 0.5 * (min_m[1] + max_m[1]);
+            let z0 = min_m[2];
+            let pt = alloc();
+            lines.push(format!("#{pt}=IFCCARTESIANPOINT(({cx:.4},{cy:.4},{z0:.4}));"));
+            let ax = alloc();
+            lines.push(format!("#{ax}=IFCAXIS2PLACEMENT3D(#{pt},#{dir_z},#{dir_x});"));
+            let lp = alloc();
+            lines.push(format!("#{lp}=IFCLOCALPLACEMENT(#{bldg_pl},#{ax});"));
+            let mut reps = Vec::new();
+            let mut emitted_tess_body = false;
+            if let Some(rec) = trf {
+                let tris = if rec.arc_sagitta_m.abs() > 1e-4 {
+                    crate::tessellate_curved_wall_m(min_m, max_m, rec.yaw_rad, rec.arc_sagitta_m)
+                } else if rec.cantilever_m > 1e-4 {
+                    crate::tessellate_cantilevered_slab_m(min_m, max_m, rec.yaw_rad, rec.cantilever_m)
+                } else if rec.slope_deg.abs() > 1e-4 {
+                    crate::tessellate_sloped_element_m(min_m, max_m, rec.yaw_rad, rec.slope_deg, rec.category == CategoryId::Roof)
+                } else {
+                    Vec::new()
+                };
+                if !tris.is_empty() {
+                    let mut verts: Vec<[f64; 3]> = Vec::new();
+                    let mut vmap: BTreeMap<[i64; 3], usize> = BTreeMap::new();
+                    let mut faces: Vec<[usize; 3]> = Vec::with_capacity(tris.len());
+                    for tri in tris {
+                        let mut idxs = [0usize; 3];
+                        for (k, p) in tri.iter().enumerate() {
+                            let local = [p[0] - cx, p[1] - cy, p[2] - z0];
+                            let key = [
+                                (local[0] * 10_000.0).round() as i64,
+                                (local[1] * 10_000.0).round() as i64,
+                                (local[2] * 10_000.0).round() as i64,
+                            ];
+                            let idx = *vmap.entry(key).or_insert_with(|| {
+                                verts.push(local);
+                                verts.len() // 1-based STEP index
+                            });
+                            idxs[k] = idx;
+                        }
+                        if idxs[0] != idxs[1] && idxs[1] != idxs[2] && idxs[0] != idxs[2] {
+                            faces.push(idxs);
+                        }
+                    }
+                    if !faces.is_empty() {
+                        let pts_str = verts.iter().map(|v| format!("({:.4},{:.4},{:.4})", v[0], v[1], v[2])).collect::<Vec<_>>().join(",");
+                        let faces_str = faces.iter().map(|f| format!("({},{},{})", f[0], f[1], f[2])).collect::<Vec<_>>().join(",");
+                        let ptlist = alloc();
+                        lines.push(format!("#{ptlist}=IFCCARTESIANPOINTLIST3D(({pts_str}));"));
+                        let tfs = alloc();
+                        lines.push(format!("#{tfs}=IFCTRIANGULATEDFACESET(#{ptlist},$,.T.,({faces_str}),$);"));
+                        let tess_rep = alloc();
+                        lines.push(format!("#{tess_rep}=IFCSHAPEREPRESENTATION(#{geom_ctx},'Body','Tessellation',(#{tfs}));"));
+                        reps.push(format!("#{tess_rep}"));
+                        emitted_tess_body = true;
+                    }
+                }
+            }
+            if !emitted_tess_body {
                 let prof = alloc();
                 lines.push(format!("#{prof}=IFCRECTANGLEPROFILEDEF(.AREA.,$,$,{dx:.4},{dy:.4});"));
                 let solid = alloc();
                 lines.push(format!("#{solid}=IFCEXTRUDEDAREASOLID(#{prof},#{world_cs},#{dir_z},{dz:.4});"));
                 let rep = alloc();
                 lines.push(format!("#{rep}=IFCSHAPEREPRESENTATION(#{geom_ctx},'Body','SweptSolid',(#{solid}));"));
-                let pds = alloc();
-                lines.push(format!("#{pds}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{rep}));"));
-                (lp, pds)
+                reps.push(format!("#{rep}"));
+            }
+            let pds = alloc();
+            lines.push(format!("#{pds}=IFCPRODUCTDEFINITIONSHAPE($,$,({}));", reps.join(",")));
+            (lp, pds)
+        };
+        let emit_bbox_shape =
+            |min_m: [f64; 3], max_m: [f64; 3], lines: &mut Vec<String>, alloc: &mut dyn FnMut() -> usize| -> (usize, usize) {
+                emit_shape_with_trf(min_m, max_m, None, lines, alloc)
             };
 
         // Emit standard placed physical/spatial elements (skipping datum, documentation & non-physical categories)
@@ -768,7 +832,7 @@ impl RvtWriter {
             }
             let min_m = [el.bbox.min[0] * METERS_PER_FOOT, el.bbox.min[1] * METERS_PER_FOOT, el.bbox.min[2] * METERS_PER_FOOT];
             let max_m = [el.bbox.max[0] * METERS_PER_FOOT, el.bbox.max[1] * METERS_PER_FOOT, el.bbox.max[2] * METERS_PER_FOOT];
-            let (lp, pds) = emit_bbox_shape(min_m, max_m, &mut lines, &mut alloc);
+            let (lp, pds) = emit_shape_with_trf(min_m, max_m, trf_by_id.get(&el.id).copied(), &mut lines, &mut alloc);
             let guid = deterministic_ifc_guid(doc_guid, "ELEM", el.id);
             let tag = format!("RVT-{}", el.id);
             let step_id = alloc();
@@ -1018,12 +1082,99 @@ impl RvtWriter {
             ));
         }
 
+        // Emit deduplicated IFC4 IFCMATERIAL + IFCRELASSOCIATESMATERIAL for elements with assigned materials
+        let mut mat_to_steps: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for rec in &effective_transforms {
+            if !rec.material_name.is_empty()
+                && let Some(&target_step) = elem_id_to_step.get(&rec.element_id)
+            {
+                mat_to_steps.entry(rec.material_name.as_str()).or_default().push(target_step);
+            }
+        }
+        for (mat_name, step_ids) in mat_to_steps {
+            let mid = alloc();
+            lines.push(format!("#{mid}=IFCMATERIAL('{}',$,$);", escape_step_str(mat_name)));
+            let refs = step_ids.iter().map(|s| format!("#{s}")).collect::<Vec<_>>().join(",");
+            let mut mat_hash: u32 = 2_166_136_261;
+            for b in mat_name.as_bytes() {
+                mat_hash ^= u32::from(*b);
+                mat_hash = mat_hash.wrapping_mul(16_777_619);
+            }
+            let rel_m = alloc();
+            lines.push(format!(
+                "#{rel_m}=IFCRELASSOCIATESMATERIAL('{}',$,'MaterialAssociation',$,({refs}),#{mid});",
+                deterministic_ifc_guid(doc_guid, "REL_MAT", mat_hash)
+            ));
+        }
+
         // Emit IFCPROPERTYSET per element from ParameterEntry
         let mut params_by_elem: BTreeMap<u32, Vec<&crate::ParameterEntry>> = BTreeMap::new();
         for p in &self.parameters {
             params_by_elem.entry(p.element_id).or_default().push(p);
         }
         let mut property_set_count = 0usize;
+        // Emit Pset_RevCraftGeometry for elements with non-default transform/shape or material
+        for rec in &effective_transforms {
+            let Some(&target_step) = elem_id_to_step.get(&rec.element_id) else {
+                continue;
+            };
+            if rec.yaw_rad.abs() <= 1e-6
+                && rec.slope_deg.abs() <= 1e-6
+                && rec.arc_sagitta_m.abs() <= 1e-6
+                && rec.cantilever_m.abs() <= 1e-6
+                && rec.material_name.is_empty()
+            {
+                continue;
+            }
+            let mut g_props = Vec::new();
+            let p_id = alloc();
+            lines.push(format!("#{p_id}=IFCPROPERTYSINGLEVALUE('RevCraftElementId',$,IFCINTEGER({}),$);", rec.element_id));
+            g_props.push(format!("#{p_id}"));
+            let p_yaw = alloc();
+            lines.push(format!("#{p_yaw}=IFCPROPERTYSINGLEVALUE('YawRad',$,IFCREAL({:.6}),$);", rec.yaw_rad));
+            g_props.push(format!("#{p_yaw}"));
+            let p_slope = alloc();
+            lines.push(format!("#{p_slope}=IFCPROPERTYSINGLEVALUE('SlopeDeg',$,IFCREAL({:.6}),$);", rec.slope_deg));
+            g_props.push(format!("#{p_slope}"));
+            let p_arc = alloc();
+            lines.push(format!("#{p_arc}=IFCPROPERTYSINGLEVALUE('ArcSagittaM',$,IFCREAL({:.6}),$);", rec.arc_sagitta_m));
+            g_props.push(format!("#{p_arc}"));
+            let p_cant = alloc();
+            lines.push(format!("#{p_cant}=IFCPROPERTYSINGLEVALUE('CantileverM',$,IFCREAL({:.6}),$);", rec.cantilever_m));
+            g_props.push(format!("#{p_cant}"));
+            if !rec.material_name.is_empty() {
+                let p_mat = alloc();
+                lines.push(format!(
+                    "#{p_mat}=IFCPROPERTYSINGLEVALUE('MaterialName',$,IFCTEXT('{}'),$);",
+                    escape_step_str(&rec.material_name)
+                ));
+                g_props.push(format!("#{p_mat}"));
+            }
+            let p_bmin = alloc();
+            lines.push(format!(
+                "#{p_bmin}=IFCPROPERTYSINGLEVALUE('BboxMinM',$,IFCTEXT('{:.4},{:.4},{:.4}'),$);",
+                rec.bbox_min_m[0], rec.bbox_min_m[1], rec.bbox_min_m[2]
+            ));
+            g_props.push(format!("#{p_bmin}"));
+            let p_bmax = alloc();
+            lines.push(format!(
+                "#{p_bmax}=IFCPROPERTYSINGLEVALUE('BboxMaxM',$,IFCTEXT('{:.4},{:.4},{:.4}'),$);",
+                rec.bbox_max_m[0], rec.bbox_max_m[1], rec.bbox_max_m[2]
+            ));
+            g_props.push(format!("#{p_bmax}"));
+            let pset = alloc();
+            lines.push(format!(
+                "#{pset}=IFCPROPERTYSET('{}',$,'Pset_RevCraftGeometry',$,({}));",
+                deterministic_ifc_guid(doc_guid, "PSET_GEOM", rec.element_id),
+                g_props.join(",")
+            ));
+            let rel = alloc();
+            lines.push(format!(
+                "#{rel}=IFCRELDEFINESBYPROPERTIES('{}',$,$,$,(#{target_step}),#{pset});",
+                deterministic_ifc_guid(doc_guid, "REL_GEOM", rec.element_id)
+            ));
+            property_set_count += 1;
+        }
         for (eid, plist) in params_by_elem {
             let Some(&target_step) = elem_id_to_step.get(&eid) else {
                 continue;

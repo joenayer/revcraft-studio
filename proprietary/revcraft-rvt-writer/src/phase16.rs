@@ -709,3 +709,562 @@ impl crate::RvtWriter {
         (transforms, geoms)
     }
 }
+
+/// Maximum IFC4 STEP text size accepted by [`extract_ifc4_revcraft_metadata`] (64 MiB).
+pub const MAX_IFC4_METADATA_BYTES: usize = 64 * 1024 * 1024;
+
+/// Clean-room geometry, transform, and material metadata extracted from an IFC4 STEP file
+/// (`Pset_RevCraftGeometry` + `IFCMATERIAL`/`IFCRELASSOCIATESMATERIAL`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ifc4RevCraftElementMeta {
+    pub element_id: Option<u32>,
+    pub global_id: String,
+    pub ifc_type: String,
+    pub tag: String,
+    pub yaw_rad: f64,
+    pub slope_deg: f64,
+    pub arc_sagitta_m: f64,
+    pub cantilever_m: f64,
+    pub material_name: String,
+    pub bbox_min_m: Option<[f64; 3]>,
+    pub bbox_max_m: Option<[f64; 3]>,
+}
+
+const MAX_IFC4_ENTITIES: usize = 250_000;
+const MAX_IFC4_TARGETS_PER_REL: usize = 65_536;
+const MAX_IFC4_PROPS_PER_PSET: usize = 64;
+const MAX_IFC4_TOTAL_PROP_EVALS: usize = 500_000;
+const MAX_IFC4_YAW_RAD: f64 = 100.0;
+const MAX_IFC4_BBOX_COORD_M: f64 = 1_000_000.0;
+
+fn is_ifc_building_element(etype_upper: &str) -> bool {
+    matches!(
+        etype_upper,
+        "IFCWALL"
+            | "IFCWALLSTANDARDCASE"
+            | "IFCSLAB"
+            | "IFCROOF"
+            | "IFCCOVERING"
+            | "IFCDOOR"
+            | "IFCWINDOW"
+            | "IFCCOLUMN"
+            | "IFCBEAM"
+            | "IFCSTAIR"
+            | "IFCSTAIRFLIGHT"
+            | "IFCRAILING"
+            | "IFCFURNISHINGELEMENT"
+            | "IFCCURTAINWALL"
+            | "IFCBUILDINGELEMENTPROXY"
+            | "IFCMEMBER"
+            | "IFCPLATE"
+            | "IFCFOOTING"
+            | "IFCSPACE"
+    )
+}
+
+fn strip_step_comments_and_split_statements(step_text: &str) -> Result<Vec<String>, WriteError> {
+    let mut statements = Vec::new();
+    let mut current = String::new();
+    let mut chars = step_text.chars().peekable();
+    let mut in_str = false;
+    let mut in_comment = false;
+
+    while let Some(c) = chars.next() {
+        if in_comment {
+            if c == '*' && chars.peek() == Some(&'/') {
+                chars.next();
+                in_comment = false;
+                current.push(' ');
+            }
+            continue;
+        }
+        if in_str {
+            current.push(c);
+            if c == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    if let Some(next_q) = chars.next() {
+                        current.push(next_q);
+                    }
+                } else {
+                    in_str = false;
+                }
+            }
+            continue;
+        }
+        if c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            in_comment = true;
+            continue;
+        }
+        if c == '\'' {
+            in_str = true;
+            current.push(c);
+            continue;
+        }
+        if c == ';' {
+            let trimmed = current.trim();
+            if !trimmed.is_empty() {
+                statements.push(trimmed.to_string());
+                if statements.len() > MAX_IFC4_ENTITIES + 64 {
+                    return Err(WriteError::InvalidField(
+                        "ifc4.step_text",
+                        format!("IFC4 STEP statements exceed {MAX_IFC4_ENTITIES} limit"),
+                    ));
+                }
+            }
+            current.clear();
+        } else if c == '\r' || c == '\n' {
+            current.push(' ');
+        } else {
+            current.push(c);
+        }
+    }
+    if in_comment {
+        return Err(WriteError::InvalidField("ifc4.step_text", "unclosed STEP /* comment */".to_string()));
+    }
+    if in_str {
+        return Err(WriteError::InvalidField("ifc4.step_text", "unclosed STEP string literal".to_string()));
+    }
+    Ok(statements)
+}
+
+fn split_step_args(args: &str) -> Result<Vec<&str>, WriteError> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let bytes = args.as_bytes();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\'' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                    i += 2;
+                    continue;
+                }
+                in_str = false;
+            }
+        } else {
+            match b {
+                b'\'' => in_str = true,
+                b'(' => depth += 1,
+                b')' => {
+                    if depth == 0 {
+                        return Err(WriteError::InvalidField("ifc4.step_args", "unbalanced ')' in STEP arguments".to_string()));
+                    }
+                    depth -= 1;
+                }
+                b',' if depth == 0 => {
+                    out.push(args[start..i].trim());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    if in_str {
+        return Err(WriteError::InvalidField("ifc4.step_args", "unclosed string literal in STEP arguments".to_string()));
+    }
+    if depth != 0 {
+        return Err(WriteError::InvalidField("ifc4.step_args", "unbalanced '(' in STEP arguments".to_string()));
+    }
+    if start <= args.len() {
+        let tail = args[start..].trim();
+        if !tail.is_empty() || !out.is_empty() {
+            out.push(tail);
+        }
+    }
+    Ok(out)
+}
+
+fn unescape_step_string(tok: &str) -> Result<String, WriteError> {
+    let t = tok.trim();
+    if t.len() < 2 || !t.starts_with('\'') || !t.ends_with('\'') {
+        return Err(WriteError::InvalidField("ifc4.string", format!("expected quoted STEP string, got '{t}'")));
+    }
+    let inner = &t[1..t.len() - 1];
+    let mut out = String::with_capacity(inner.len());
+    let chars: Vec<char> = inner.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\'' {
+            if i + 1 < chars.len() && chars[i + 1] == '\'' {
+                out.push('\'');
+                i += 2;
+            } else {
+                return Err(WriteError::InvalidField("ifc4.string", "unescaped single quote in STEP string".to_string()));
+            }
+        } else if c == '\\' {
+            if i + 1 < chars.len() && chars[i + 1] == '\\' {
+                out.push('\\');
+                i += 2;
+            } else if i + 4 <= chars.len() && chars[i + 1] == 'X' && (chars[i + 2] == '2' || chars[i + 2] == '4') && chars[i + 3] == '\\' {
+                let width = if chars[i + 2] == '2' { 4usize } else { 8usize };
+                let hex_start = i + 4;
+                let mut end_pos = None;
+                let mut j = hex_start;
+                while j + 4 <= chars.len() {
+                    if chars[j] == '\\' && chars[j + 1] == 'X' && chars[j + 2] == '0' && chars[j + 3] == '\\' {
+                        end_pos = Some(j);
+                        break;
+                    }
+                    j += 1;
+                }
+                let Some(hex_end) = end_pos else {
+                    return Err(WriteError::InvalidField("ifc4.string", "unterminated STEP \\X2\\/\\X4\\ escape".to_string()));
+                };
+                let hex_slice = &chars[hex_start..hex_end];
+                if hex_slice.is_empty() || !hex_slice.len().is_multiple_of(width) {
+                    return Err(WriteError::InvalidField("ifc4.string", "malformed STEP \\X2\\/\\X4\\ hex length".to_string()));
+                }
+                if width == 4 {
+                    let mut u16s = Vec::with_capacity(hex_slice.len() / 4);
+                    for chunk in hex_slice.chunks(4) {
+                        let s: String = chunk.iter().collect();
+                        let code = u16::from_str_radix(&s, 16)
+                            .map_err(|_| WriteError::InvalidField("ifc4.string", "invalid hex in STEP \\X2\\ escape".to_string()))?;
+                        u16s.push(code);
+                    }
+                    for decoded in char::decode_utf16(u16s) {
+                        let ch = decoded
+                            .map_err(|_| WriteError::InvalidField("ifc4.string", "invalid UTF-16 in STEP \\X2\\ escape".to_string()))?;
+                        out.push(ch);
+                    }
+                } else {
+                    for chunk in hex_slice.chunks(8) {
+                        let s: String = chunk.iter().collect();
+                        let code = u32::from_str_radix(&s, 16)
+                            .map_err(|_| WriteError::InvalidField("ifc4.string", "invalid hex in STEP \\X4\\ escape".to_string()))?;
+                        let ch = char::from_u32(code)
+                            .ok_or_else(|| WriteError::InvalidField("ifc4.string", "invalid Unicode scalar in STEP \\X4\\".to_string()))?;
+                        out.push(ch);
+                    }
+                }
+                i = hex_end + 4;
+            } else {
+                out.push(c);
+                i += 1;
+            }
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    Ok(out)
+}
+
+fn parse_step_ref(tok: &str) -> Option<usize> {
+    let id = tok.trim().strip_prefix('#')?.parse::<usize>().ok()?;
+    (id > 0).then_some(id)
+}
+
+fn parse_step_ref_list(tok: &str, max_len: usize, field: &'static str) -> Result<Vec<usize>, WriteError> {
+    let t = tok.trim();
+    let Some(inner) = t.strip_prefix('(').and_then(|s| s.strip_suffix(')')) else {
+        return Err(WriteError::InvalidField(field, format!("expected parenthesized STEP ref list, got '{t}'")));
+    };
+    let inner = inner.trim();
+    if inner.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for part in inner.split(',') {
+        let id =
+            parse_step_ref(part).ok_or_else(|| WriteError::InvalidField(field, format!("malformed STEP reference '{}'", part.trim())))?;
+        out.push(id);
+        if out.len() > max_len {
+            return Err(WriteError::InvalidField(field, format!("STEP ref list exceeds {max_len} entries")));
+        }
+    }
+    Ok(out)
+}
+
+fn parse_step_typed_inner(tok: &str) -> Option<(&str, &str)> {
+    let t = tok.trim();
+    let open = t.find('(')?;
+    if !t.ends_with(')') {
+        return None;
+    }
+    Some((t[..open].trim(), t[open + 1..t.len() - 1].trim()))
+}
+
+fn parse_bbox_csv(s: &str) -> Result<[f64; 3], WriteError> {
+    let parts: Vec<&str> = s.split(',').map(str::trim).collect();
+    if parts.len() != 3 {
+        return Err(WriteError::InvalidField("ifc4.bbox", format!("expected 3 comma-separated coords, got '{s}'")));
+    }
+    let mut out = [0.0f64; 3];
+    for (idx, p) in parts.iter().enumerate() {
+        let v = p.parse::<f64>().map_err(|_| WriteError::InvalidField("ifc4.bbox", format!("invalid float '{p}'")))?;
+        if !v.is_finite() || v.abs() > MAX_IFC4_BBOX_COORD_M {
+            return Err(WriteError::InvalidField(
+                "ifc4.bbox",
+                format!("bbox coordinate must be finite and within +/-{MAX_IFC4_BBOX_COORD_M} m"),
+            ));
+        }
+        out[idx] = v;
+    }
+    Ok(out)
+}
+
+/// Extracts clean-room `Pset_RevCraftGeometry` and `IFCMATERIAL`/`IFCRELASSOCIATESMATERIAL`
+/// metadata from an IFC4 STEP file for lossless Studio round-trip.
+///
+/// Supports multi-line ISO-10303-21 statements, `/* ... */` comments, and case-insensitive
+/// IFC entity names. Fails closed on empty, oversized, DoS-amplified, or malformed inputs.
+pub fn extract_ifc4_revcraft_metadata(step_text: &str) -> Result<Vec<Ifc4RevCraftElementMeta>, WriteError> {
+    if step_text.trim().is_empty() {
+        return Err(WriteError::InvalidField("ifc4.step_text", "empty IFC4 STEP text".to_string()));
+    }
+    if step_text.len() > MAX_IFC4_METADATA_BYTES {
+        return Err(WriteError::InvalidField("ifc4.step_text", format!("IFC4 STEP text exceeds {MAX_IFC4_METADATA_BYTES} bytes")));
+    }
+
+    let statements = strip_step_comments_and_split_statements(step_text)?;
+
+    let mut props: BTreeMap<usize, (String, String)> = BTreeMap::new();
+    let mut geom_psets: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut rel_props: Vec<(Vec<usize>, usize)> = Vec::new();
+    let mut materials: BTreeMap<usize, String> = BTreeMap::new();
+    let mut rel_mats: Vec<(Vec<usize>, usize)> = Vec::new();
+    let mut entity_info: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
+    let mut entity_count = 0usize;
+
+    for stmt in &statements {
+        let Some(rest) = stmt.strip_prefix('#') else {
+            continue;
+        };
+        let Some((id_str, rhs)) = rest.split_once('=') else {
+            continue;
+        };
+        let Ok(step_id) = id_str.trim().parse::<usize>() else {
+            continue;
+        };
+        if step_id == 0 {
+            continue;
+        }
+        entity_count += 1;
+        if entity_count > MAX_IFC4_ENTITIES {
+            return Err(WriteError::InvalidField("ifc4.step_text", format!("IFC4 entity count exceeds {MAX_IFC4_ENTITIES} limit")));
+        }
+        let Some((etype_raw, args_str)) = parse_step_typed_inner(rhs.trim()) else {
+            continue;
+        };
+        let etype_upper = etype_raw.to_ascii_uppercase();
+        match etype_upper.as_str() {
+            "IFCPROPERTYSINGLEVALUE" => {
+                let args = split_step_args(args_str)?;
+                if args.len() >= 3 && args[0] != "$" {
+                    let name = unescape_step_string(args[0])?;
+                    props.insert(step_id, (name, args[2].to_string()));
+                }
+            }
+            "IFCPROPERTYSET" => {
+                let args = split_step_args(args_str)?;
+                if args.len() >= 5 && args[2] != "$" && unescape_step_string(args[2]).ok().as_deref() == Some("Pset_RevCraftGeometry") {
+                    let plist = parse_step_ref_list(args[4], MAX_IFC4_PROPS_PER_PSET, "ifc4.Pset_RevCraftGeometry")?;
+                    geom_psets.insert(step_id, plist);
+                }
+            }
+            "IFCRELDEFINESBYPROPERTIES" => {
+                let args = split_step_args(args_str)?;
+                if args.len() >= 6
+                    && let Some(pset_id) = parse_step_ref(args[5])
+                {
+                    let targets = parse_step_ref_list(args[4], MAX_IFC4_TARGETS_PER_REL, "ifc4.IFCRELDEFINESBYPROPERTIES")?;
+                    rel_props.push((targets, pset_id));
+                }
+            }
+            "IFCMATERIAL" => {
+                let args = split_step_args(args_str)?;
+                if !args.is_empty() && args[0] != "$" {
+                    let mat_name = unescape_step_string(args[0])?;
+                    materials.insert(step_id, mat_name);
+                }
+            }
+            "IFCRELASSOCIATESMATERIAL" => {
+                let args = split_step_args(args_str)?;
+                if args.len() >= 6
+                    && let Some(mat_id) = parse_step_ref(args[5])
+                {
+                    let targets = parse_step_ref_list(args[4], MAX_IFC4_TARGETS_PER_REL, "ifc4.IFCRELASSOCIATESMATERIAL")?;
+                    rel_mats.push((targets, mat_id));
+                }
+            }
+            _ if is_ifc_building_element(&etype_upper) => {
+                let args = split_step_args(args_str)?;
+                let gid = args.first().and_then(|a| if *a == "$" { None } else { unescape_step_string(a).ok() }).unwrap_or_default();
+                // On IfcSpace, attr 7 is LongName rather than Tag.
+                let tag = if etype_upper == "IFCSPACE" {
+                    String::new()
+                } else {
+                    args.get(7).and_then(|a| if *a == "$" { None } else { unescape_step_string(a).ok() }).unwrap_or_default()
+                };
+                entity_info.insert(step_id, (gid, etype_upper, tag));
+            }
+            _ => {}
+        }
+    }
+
+    let mut by_target: BTreeMap<usize, Ifc4RevCraftElementMeta> = BTreeMap::new();
+    let mut total_evals = 0usize;
+
+    let make_default_meta = |target: usize| -> Ifc4RevCraftElementMeta {
+        let (gid, itype, tag) = entity_info.get(&target).cloned().unwrap_or_default();
+        let element_id = tag.strip_prefix("RVT-").and_then(|n| n.parse::<u32>().ok());
+        Ifc4RevCraftElementMeta {
+            element_id,
+            global_id: gid,
+            ifc_type: itype,
+            tag,
+            yaw_rad: 0.0,
+            slope_deg: 0.0,
+            arc_sagitta_m: 0.0,
+            cantilever_m: 0.0,
+            material_name: String::new(),
+            bbox_min_m: None,
+            bbox_max_m: None,
+        }
+    };
+
+    for (targets, mat_id) in rel_mats {
+        let Some(mat_name) = materials.get(&mat_id) else {
+            continue;
+        };
+        if mat_name.len() > 128 || mat_name.chars().any(char::is_control) {
+            return Err(WriteError::InvalidField(
+                "ifc4.material_name",
+                "IFCMATERIAL name must be <= 128 bytes with no control chars".to_string(),
+            ));
+        }
+        for target in targets {
+            total_evals += 1;
+            if total_evals > MAX_IFC4_TOTAL_PROP_EVALS {
+                return Err(WriteError::InvalidField(
+                    "ifc4.step_text",
+                    format!("IFC4 metadata evaluation limit ({MAX_IFC4_TOTAL_PROP_EVALS}) exceeded"),
+                ));
+            }
+            let entry = by_target.entry(target).or_insert_with(|| make_default_meta(target));
+            entry.material_name.clone_from(mat_name);
+        }
+    }
+
+    for (targets, pset_id) in rel_props {
+        let Some(prop_ids) = geom_psets.get(&pset_id) else {
+            continue;
+        };
+        for target in targets {
+            let entry = by_target.entry(target).or_insert_with(|| make_default_meta(target));
+            for pid in prop_ids {
+                total_evals += 1;
+                if total_evals > MAX_IFC4_TOTAL_PROP_EVALS {
+                    return Err(WriteError::InvalidField(
+                        "ifc4.step_text",
+                        format!("IFC4 metadata evaluation limit ({MAX_IFC4_TOTAL_PROP_EVALS}) exceeded"),
+                    ));
+                }
+                let Some((pname, raw_val)) = props.get(pid) else {
+                    return Err(WriteError::InvalidField(
+                        "ifc4.Pset_RevCraftGeometry",
+                        format!("dangling property reference #{pid} in Pset_RevCraftGeometry"),
+                    ));
+                };
+                let Some((_vtype, vinner)) = parse_step_typed_inner(raw_val) else {
+                    return Err(WriteError::InvalidField(
+                        "ifc4.Pset_RevCraftGeometry",
+                        format!("malformed typed value '{raw_val}' for property '{pname}'"),
+                    ));
+                };
+                match pname.as_str() {
+                    "RevCraftElementId" => {
+                        let id = vinner
+                            .parse::<u32>()
+                            .map_err(|_| WriteError::InvalidField("ifc4.RevCraftElementId", format!("invalid integer '{vinner}'")))?;
+                        entry.element_id = Some(id);
+                    }
+                    "YawRad" => {
+                        let v = vinner
+                            .parse::<f64>()
+                            .map_err(|_| WriteError::InvalidField("ifc4.YawRad", format!("invalid float '{vinner}'")))?;
+                        if !v.is_finite() || v.abs() > MAX_IFC4_YAW_RAD {
+                            return Err(WriteError::InvalidField(
+                                "ifc4.YawRad",
+                                format!("YawRad must be finite and within +/-{MAX_IFC4_YAW_RAD}"),
+                            ));
+                        }
+                        entry.yaw_rad = v;
+                    }
+                    "SlopeDeg" => {
+                        let v = vinner
+                            .parse::<f64>()
+                            .map_err(|_| WriteError::InvalidField("ifc4.SlopeDeg", format!("invalid float '{vinner}'")))?;
+                        if !v.is_finite() || v.abs() > MAX_SLOPE_DEG {
+                            return Err(WriteError::InvalidField(
+                                "ifc4.SlopeDeg",
+                                format!("SlopeDeg must be finite and within +/-{MAX_SLOPE_DEG}"),
+                            ));
+                        }
+                        entry.slope_deg = v;
+                    }
+                    "ArcSagittaM" => {
+                        let v = vinner
+                            .parse::<f64>()
+                            .map_err(|_| WriteError::InvalidField("ifc4.ArcSagittaM", format!("invalid float '{vinner}'")))?;
+                        if !v.is_finite() || v.abs() > MAX_ARC_SAGITTA_M {
+                            return Err(WriteError::InvalidField(
+                                "ifc4.ArcSagittaM",
+                                format!("ArcSagittaM must be finite and within +/-{MAX_ARC_SAGITTA_M}"),
+                            ));
+                        }
+                        entry.arc_sagitta_m = v;
+                    }
+                    "CantileverM" => {
+                        let v = vinner
+                            .parse::<f64>()
+                            .map_err(|_| WriteError::InvalidField("ifc4.CantileverM", format!("invalid float '{vinner}'")))?;
+                        if !v.is_finite() || !(0.0..=MAX_CANTILEVER_M).contains(&v) {
+                            return Err(WriteError::InvalidField(
+                                "ifc4.CantileverM",
+                                format!("CantileverM must be finite and in 0..={MAX_CANTILEVER_M}"),
+                            ));
+                        }
+                        entry.cantilever_m = v;
+                    }
+                    "MaterialName" => {
+                        let m = unescape_step_string(vinner)?;
+                        if m.len() > 128 || m.chars().any(char::is_control) {
+                            return Err(WriteError::InvalidField(
+                                "ifc4.MaterialName",
+                                "MaterialName must be <= 128 bytes with no control chars".to_string(),
+                            ));
+                        }
+                        entry.material_name = m;
+                    }
+                    "BboxMinM" => {
+                        let s = unescape_step_string(vinner)?;
+                        entry.bbox_min_m = Some(parse_bbox_csv(&s)?);
+                    }
+                    "BboxMaxM" => {
+                        let s = unescape_step_string(vinner)?;
+                        entry.bbox_max_m = Some(parse_bbox_csv(&s)?);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let result: Vec<Ifc4RevCraftElementMeta> = by_target.into_values().collect();
+    for m in &result {
+        if let (Some(bmin), Some(bmax)) = (m.bbox_min_m, m.bbox_max_m)
+            && (0..3).any(|k| bmin[k] > bmax[k])
+        {
+            return Err(WriteError::InvalidField("ifc4.bbox", "BboxMinM must be <= BboxMaxM on all axes".to_string()));
+        }
+    }
+    Ok(result)
+}

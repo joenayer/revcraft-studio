@@ -4966,13 +4966,200 @@ struct ParsedImportBatch {
     notes: Vec<String>,
 }
 
+fn ifc_type_to_category(ifc_type: &str) -> Option<CategoryId> {
+    match ifc_type {
+        "IFCWALL" | "IFCWALLSTANDARDCASE" => Some(CategoryId::Wall),
+        "IFCSLAB" => Some(CategoryId::Floor),
+        "IFCROOF" => Some(CategoryId::Roof),
+        "IFCCOVERING" => Some(CategoryId::Ceiling),
+        "IFCDOOR" => Some(CategoryId::Door),
+        "IFCWINDOW" => Some(CategoryId::Window),
+        "IFCCOLUMN" => Some(CategoryId::Column),
+        "IFCBEAM" | "IFCMEMBER" => Some(CategoryId::Beam),
+        "IFCFOOTING" => Some(CategoryId::StructuralFoundation),
+        "IFCSTAIR" | "IFCSTAIRFLIGHT" => Some(CategoryId::Stair),
+        "IFCRAILING" => Some(CategoryId::Railing),
+        "IFCFURNISHINGELEMENT" => Some(CategoryId::Furniture),
+        "IFCCURTAINWALL" | "IFCPLATE" => Some(CategoryId::CurtainPanel),
+        "IFCBUILDINGELEMENTPROXY" => Some(CategoryId::GenericModel),
+        "IFCSPACE" => Some(CategoryId::Room),
+        _ => None,
+    }
+}
+
+fn ifc_type_matches_category(ifc_type: &str, cat: CategoryId) -> bool {
+    match ifc_type {
+        "IFCWALL" | "IFCWALLSTANDARDCASE" => cat == CategoryId::Wall,
+        "IFCSLAB" => cat == CategoryId::Floor,
+        "IFCROOF" => cat == CategoryId::Roof,
+        "IFCCOVERING" => cat == CategoryId::Ceiling,
+        "IFCDOOR" => cat == CategoryId::Door,
+        "IFCWINDOW" => cat == CategoryId::Window,
+        "IFCCOLUMN" => matches!(cat, CategoryId::Column | CategoryId::StructuralColumn),
+        "IFCBEAM" | "IFCMEMBER" => cat == CategoryId::Beam,
+        "IFCFOOTING" => cat == CategoryId::StructuralFoundation,
+        "IFCSTAIR" | "IFCSTAIRFLIGHT" => cat == CategoryId::Stair,
+        "IFCRAILING" => cat == CategoryId::Railing,
+        "IFCFURNISHINGELEMENT" => cat == CategoryId::Furniture,
+        "IFCCURTAINWALL" => cat == CategoryId::CurtainPanel,
+        "IFCPLATE" => matches!(cat, CategoryId::CurtainPanel | CategoryId::GenericModel),
+        "IFCBUILDINGELEMENTPROXY" => cat == CategoryId::GenericModel,
+        "IFCSPACE" => cat == CategoryId::Room,
+        _ => false,
+    }
+}
+
 fn parse_ifc_for_studio(bytes: &[u8], filename: &str) -> Result<ParsedImportBatch, (StatusCode, String)> {
     if bytes.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "empty IFC payload".to_string()));
     }
+    let text = std::str::from_utf8(bytes).map_err(|_| (StatusCode::BAD_REQUEST, "IFC payload must be valid UTF-8".to_string()))?;
     let imported = bimcraft_core::import::ifc(bytes, filename).map_err(|e| (StatusCode::BAD_REQUEST, format!("IFC import failed: {e}")))?;
     let (raw_elements, mut notes) = extract_elements_from_bimcraft_model(&imported.model);
-    let elements = raw_elements.into_iter().map(|(cat, bbox)| (cat, bbox, None)).collect();
+
+    // Phase 56: Extract clean-room Pset_RevCraftGeometry + IFCMATERIAL metadata for lossless round-trip
+    // (failing closed on malformed/out-of-bounds geometry properties).
+    let mut meta_entries = revcraft_rvt_writer::extract_ifc4_revcraft_metadata(text)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid IFC4 RevCraft metadata: {e}")))?;
+    let mut used_meta = vec![false; meta_entries.len()];
+    let mut used_element_ids: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut next_fallback_id: u32 = 1;
+    let mut elements = Vec::with_capacity(raw_elements.len());
+    for (cat, mut bbox) in raw_elements {
+        let mut min_m = [
+            bbox.min[0] * revcraft_rvt_writer::METERS_PER_FOOT,
+            bbox.min[1] * revcraft_rvt_writer::METERS_PER_FOOT,
+            bbox.min[2] * revcraft_rvt_writer::METERS_PER_FOOT,
+        ];
+        let mut max_m = [
+            bbox.max[0] * revcraft_rvt_writer::METERS_PER_FOOT,
+            bbox.max[1] * revcraft_rvt_writer::METERS_PER_FOOT,
+            bbox.max[2] * revcraft_rvt_writer::METERS_PER_FOOT,
+        ];
+        let center_m = [0.5 * (min_m[0] + max_m[0]), 0.5 * (min_m[1] + max_m[1]), 0.5 * (min_m[2] + max_m[2])];
+        // Pass 1: closest-distance unused match by category + exact bbox (<= 2 cm per axis).
+        let mut best_exact: Option<(usize, f64)> = None;
+        for (m_idx, m) in meta_entries.iter().enumerate() {
+            if used_meta[m_idx] || !ifc_type_matches_category(&m.ifc_type, cat) {
+                continue;
+            }
+            if let (Some(bmin), Some(bmax)) = (m.bbox_min_m, m.bbox_max_m) {
+                let mut max_delta = 0.0_f64;
+                for k in 0..3 {
+                    max_delta = max_delta.max((bmin[k] - min_m[k]).abs()).max((bmax[k] - max_m[k]).abs());
+                }
+                if max_delta <= 0.02 && best_exact.is_none_or(|(_, d)| max_delta < d) {
+                    best_exact = Some((m_idx, max_delta));
+                }
+            }
+        }
+        // Pass 2: closest-distance unused match by category + bbox center (<= 25 cm per axis,
+        // or <= 2.5 m when curved/cantilevered tessellation shifts the imported AABB center).
+        let matched_idx = best_exact
+            .map(|(i, _)| i)
+            .or_else(|| {
+                let mut best_center: Option<(usize, f64)> = None;
+                for (m_idx, m) in meta_entries.iter().enumerate() {
+                    if used_meta[m_idx] || !ifc_type_matches_category(&m.ifc_type, cat) {
+                        continue;
+                    }
+                    if let (Some(bmin), Some(bmax)) = (m.bbox_min_m, m.bbox_max_m) {
+                        let mc = [0.5 * (bmin[0] + bmax[0]), 0.5 * (bmin[1] + bmax[1]), 0.5 * (bmin[2] + bmax[2])];
+                        let tol =
+                            if m.arc_sagitta_m.abs() > 1e-4 || m.cantilever_m > 1e-4 || m.slope_deg.abs() > 1e-4 { 2.5 } else { 0.25 };
+                        if (0..3).all(|k| (mc[k] - center_m[k]).abs() <= tol) {
+                            let dist2 = (0..3).map(|k| (mc[k] - center_m[k]).powi(2)).sum::<f64>();
+                            if best_center.is_none_or(|(_, d)| dist2 < d) {
+                                best_center = Some((m_idx, dist2));
+                            }
+                        }
+                    }
+                }
+                best_center.map(|(i, _)| i)
+            })
+            // Pass 3: IFCMATERIAL-only metadata without Pset_RevCraftGeometry bbox.
+            .or_else(|| {
+                meta_entries.iter().enumerate().position(|(m_idx, m)| {
+                    !used_meta[m_idx]
+                        && ifc_type_matches_category(&m.ifc_type, cat)
+                        && m.bbox_min_m.is_none()
+                        && m.bbox_max_m.is_none()
+                        && !m.material_name.is_empty()
+                })
+            });
+        let opt_tf = matched_idx.map(|m_idx| {
+            used_meta[m_idx] = true;
+            let m = &mut meta_entries[m_idx];
+            if let (Some(bmin), Some(bmax)) = (m.bbox_min_m, m.bbox_max_m)
+                && let Some(exact_box) = sanitize_box_m(bmin, bmax)
+            {
+                bbox = exact_box;
+                min_m = bmin;
+                max_m = bmax;
+            }
+            let elem_id = match m.element_id {
+                Some(id) if id > 0 && used_element_ids.insert(id) => id,
+                _ => {
+                    while !used_element_ids.insert(next_fallback_id) {
+                        next_fallback_id = next_fallback_id.saturating_add(1);
+                    }
+                    let assigned = next_fallback_id;
+                    next_fallback_id = next_fallback_id.saturating_add(1);
+                    assigned
+                }
+            };
+            revcraft_rvt_writer::ElementTransformRecord {
+                element_id: elem_id,
+                category: cat,
+                partition_id: 21,
+                bbox_min_m: min_m,
+                bbox_max_m: max_m,
+                yaw_rad: m.yaw_rad,
+                slope_deg: m.slope_deg,
+                arc_sagitta_m: m.arc_sagitta_m,
+                cantilever_m: m.cantilever_m,
+                material_id: None,
+                material_name: std::mem::take(&mut m.material_name),
+            }
+        });
+        elements.push((cat, bbox, opt_tf));
+    }
+    // Restore any remaining Pset_RevCraftGeometry elements that bimcraft_core skipped (e.g. tessellated sloped roofs).
+    for (m_idx, m) in meta_entries.iter_mut().enumerate() {
+        if used_meta[m_idx] {
+            continue;
+        }
+        if let (Some(cat), Some(bmin), Some(bmax)) = (ifc_type_to_category(&m.ifc_type), m.bbox_min_m, m.bbox_max_m)
+            && let Some(exact_box) = sanitize_box_m(bmin, bmax)
+        {
+            used_meta[m_idx] = true;
+            let elem_id = match m.element_id {
+                Some(id) if id > 0 && used_element_ids.insert(id) => id,
+                _ => {
+                    while !used_element_ids.insert(next_fallback_id) {
+                        next_fallback_id = next_fallback_id.saturating_add(1);
+                    }
+                    let assigned = next_fallback_id;
+                    next_fallback_id = next_fallback_id.saturating_add(1);
+                    assigned
+                }
+            };
+            let tf = revcraft_rvt_writer::ElementTransformRecord {
+                element_id: elem_id,
+                category: cat,
+                partition_id: 21,
+                bbox_min_m: bmin,
+                bbox_max_m: bmax,
+                yaw_rad: m.yaw_rad,
+                slope_deg: m.slope_deg,
+                arc_sagitta_m: m.arc_sagitta_m,
+                cantilever_m: m.cantilever_m,
+                material_id: None,
+                material_name: std::mem::take(&mut m.material_name),
+            };
+            elements.push((cat, exact_box, Some(tf)));
+        }
+    }
     notes.extend(imported.skipped);
     Ok(ParsedImportBatch { schema: imported.schema, elements, notes })
 }
