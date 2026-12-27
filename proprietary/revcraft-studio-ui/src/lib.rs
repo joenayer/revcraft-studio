@@ -263,6 +263,13 @@ pub(crate) enum StudioCommand {
         meta: Option<StudioElementMetadata>,
         transform: Option<revcraft_rvt_writer::ElementTransformRecord>,
     },
+    ElementsDuplicated {
+        elements: Vec<ElementSpec>,
+        phases: Vec<ElementPhaseSpec>,
+        meta: Vec<(u32, StudioElementMetadata)>,
+        transforms: Vec<revcraft_rvt_writer::ElementTransformRecord>,
+        parameters: Vec<revcraft_rvt_writer::ParameterEntry>,
+    },
     Updated {
         before: ElementSpec,
         after: ElementSpec,
@@ -556,6 +563,11 @@ impl StudioCommand {
         match self {
             Self::Created { element, .. } | Self::Deleted { element, .. } => {
                 out.insert(workset_for_category(element.category));
+            }
+            Self::ElementsDuplicated { elements, .. } => {
+                for e in elements {
+                    out.insert(workset_for_category(e.category));
+                }
             }
             Self::Updated { after, .. } => {
                 out.insert(workset_for_category(after.category));
@@ -1142,6 +1154,7 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/scene/chunks", get(get_studio_scene_chunks))
         .route("/api/studio/scene/reset", post(reset_studio_scene))
         .route("/api/studio/elements", post(create_studio_element))
+        .route("/api/studio/elements/duplicate", post(duplicate_studio_elements))
         .route("/api/studio/elements/{id}", patch(update_studio_element).delete(delete_studio_element))
         .route("/api/studio/elements/{id}/meta", patch(update_studio_element_meta))
         .route("/api/studio/families", get(list_studio_families).post(create_studio_family))
@@ -1914,6 +1927,305 @@ pub(crate) fn scene_element_dto_from_writer(w: &RvtWriter, cat: &StudioCatalog, 
     }
 }
 
+const MAX_DUPLICATE_SOURCES: usize = 64;
+const MAX_DUPLICATE_COPIES: u32 = 64;
+const MAX_DUPLICATE_TOTAL_CREATED: usize = 256;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DuplicateElementsRequest {
+    pub element_ids: Vec<u32>,
+    #[serde(default = "default_duplicate_count")]
+    pub count: u32,
+    pub offset_m: [f64; 3],
+    #[serde(default)]
+    pub yaw_step_deg: Option<f64>,
+}
+
+fn default_duplicate_count() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DuplicateElementsResponse {
+    pub created_element_ids: Vec<u32>,
+    pub created_count: usize,
+    pub source_count: usize,
+    pub undo_depth: usize,
+    pub redo_depth: usize,
+}
+
+async fn duplicate_studio_elements(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    Json(req): Json<DuplicateElementsRequest>,
+) -> Result<(StatusCode, Json<DuplicateElementsResponse>), (StatusCode, String)> {
+    let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    let resp = duplicate_studio_elements_inner(&state, &principal.user, req)?;
+    Ok((StatusCode::CREATED, Json(resp)))
+}
+
+pub(crate) fn duplicate_studio_elements_inner(
+    state: &StudioState,
+    actor: &str,
+    req: DuplicateElementsRequest,
+) -> Result<DuplicateElementsResponse, (StatusCode, String)> {
+    if req.element_ids.is_empty() || req.element_ids.len() > MAX_DUPLICATE_SOURCES {
+        return Err((StatusCode::BAD_REQUEST, format!("element_ids count must be in 1..={MAX_DUPLICATE_SOURCES}")));
+    }
+    if req.count == 0 || req.count > MAX_DUPLICATE_COPIES {
+        return Err((StatusCode::BAD_REQUEST, format!("count must be in 1..={MAX_DUPLICATE_COPIES}")));
+    }
+    let total_created = req
+        .element_ids
+        .len()
+        .checked_mul(req.count as usize)
+        .filter(|&n| n <= MAX_DUPLICATE_TOTAL_CREATED)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("total duplicated elements cannot exceed {MAX_DUPLICATE_TOTAL_CREATED}")))?;
+
+    let mut seen = BTreeSet::new();
+    for &id in &req.element_ids {
+        if !seen.insert(id) {
+            return Err((StatusCode::BAD_REQUEST, format!("duplicate element_id {id}")));
+        }
+    }
+    for (axis, v) in ["x", "y", "z"].into_iter().zip(req.offset_m) {
+        if !v.is_finite() || v.abs() > MAX_COORD_M {
+            return Err((StatusCode::BAD_REQUEST, format!("offset_m.{axis} must be finite and within +/-{MAX_COORD_M} m")));
+        }
+    }
+    let yaw_step_rad = match req.yaw_step_deg {
+        Some(deg) => {
+            if !deg.is_finite() || deg.abs() > 360.0 {
+                return Err((StatusCode::BAD_REQUEST, "yaw_step_deg must be finite and within [-360, 360]".to_string()));
+            }
+            deg.to_radians()
+        }
+        None => 0.0,
+    };
+
+    // Resolve source worksets under a short read lock BEFORE checking workset leases (synchronous SQLite).
+    let checked_ws: BTreeSet<&'static str> = {
+        let w_ro = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+        let mut ws = BTreeSet::new();
+        for &id in &req.element_ids {
+            let el = w_ro
+                .elements
+                .iter()
+                .find(|e| e.id == id && e.placed && is_3d_model_category(e.category))
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("placed 3D element {id} not found")))?;
+            ws.insert(workset_for_category(el.category));
+        }
+        ws
+    };
+    for ws in &checked_ws {
+        ensure_workset_not_locked_by_other(state, actor, ws)?;
+    }
+
+    // Acquire write locks in canonical order: writer -> history -> catalog.
+    let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+    let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+    let mut cat = state.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+
+    let mut sources: Vec<ElementSpec> = Vec::with_capacity(req.element_ids.len());
+    let mut actual_ws = BTreeSet::new();
+    for &id in &req.element_ids {
+        let el = w
+            .elements
+            .iter()
+            .find(|e| e.id == id && e.placed && is_3d_model_category(e.category))
+            .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("placed 3D element {id} not found")))?
+            .clone();
+        actual_ws.insert(workset_for_category(el.category));
+        sources.push(el);
+    }
+    if !actual_ws.is_subset(&checked_ws) {
+        return Err((StatusCode::CONFLICT, "source element worksets changed concurrently; retry duplicate".to_string()));
+    }
+    let projected_total = w
+        .elements
+        .len()
+        .checked_add(total_created)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("element limit ({MAX_STUDIO_ELEMENTS}) exceeded")))?;
+    if projected_total > MAX_STUDIO_ELEMENTS {
+        return Err((StatusCode::BAD_REQUEST, format!("duplication would exceed element limit ({MAX_STUDIO_ELEMENTS})")));
+    }
+
+    let mut used_marks: std::collections::HashSet<String> = cat.element_meta.values().map(|m| m.mark.clone()).collect();
+    for p in w.parameters.iter().filter(|p| p.name.eq_ignore_ascii_case("Mark")) {
+        if let revcraft_rvt_writer::ParameterValue::Text(s) = &p.value {
+            used_marks.insert(s.clone());
+        }
+    }
+
+    let mut next_id = w.elements.iter().map(|e| e.id).max().unwrap_or(2000);
+    let mut created_elements: Vec<ElementSpec> = Vec::with_capacity(total_created);
+    let mut created_phases: Vec<ElementPhaseSpec> = Vec::with_capacity(total_created);
+    let mut created_meta: Vec<(u32, StudioElementMetadata)> = Vec::new();
+    let mut created_transforms: Vec<revcraft_rvt_writer::ElementTransformRecord> = Vec::new();
+    let mut created_params: Vec<revcraft_rvt_writer::ParameterEntry> = Vec::new();
+    let mut created_ids: Vec<u32> = Vec::with_capacity(total_created);
+
+    for copy_idx in 1..=req.count {
+        let k = f64::from(copy_idx);
+        let shift_m = [req.offset_m[0] * k, req.offset_m[1] * k, req.offset_m[2] * k];
+        for src in &sources {
+            next_id =
+                next_id.checked_add(1).ok_or_else(|| (StatusCode::INTERNAL_SERVER_ERROR, "element ID space exhausted".to_string()))?;
+            let new_id = next_id;
+
+            let src_min_m = [ft_to_m(src.bbox.min[0]), ft_to_m(src.bbox.min[1]), ft_to_m(src.bbox.min[2])];
+            let src_max_m = [ft_to_m(src.bbox.max[0]), ft_to_m(src.bbox.max[1]), ft_to_m(src.bbox.max[2])];
+            let new_min_m = [src_min_m[0] + shift_m[0], src_min_m[1] + shift_m[1], src_min_m[2] + shift_m[2]];
+            let new_max_m = [src_max_m[0] + shift_m[0], src_max_m[1] + shift_m[1], src_max_m[2] + shift_m[2]];
+            for v in new_min_m.into_iter().chain(new_max_m) {
+                if !v.is_finite() || v.abs() > MAX_COORD_M {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        format!("duplicated copy #{copy_idx} of element {} exceeds +/-{MAX_COORD_M} m bounds", src.id),
+                    ));
+                }
+            }
+
+            let new_spec = ElementSpec {
+                id: new_id,
+                category: src.category,
+                placed: true,
+                bbox: FeetBox {
+                    min: [m_to_ft(new_min_m[0]), m_to_ft(new_min_m[1]), m_to_ft(new_min_m[2])],
+                    max: [m_to_ft(new_max_m[0]), m_to_ft(new_max_m[1]), m_to_ft(new_max_m[2])],
+                },
+                refs: src.refs.clone(),
+            };
+            created_elements.push(new_spec);
+            created_ids.push(new_id);
+
+            let phase_rec = w
+                .element_phases
+                .iter()
+                .find(|ep| ep.element_id == src.id)
+                .copied()
+                .map_or(ElementPhaseSpec { element_id: new_id, created_phase_id: DEFAULT_PHASE_ID, demolished_phase_id: None }, |ep| {
+                    ElementPhaseSpec { element_id: new_id, ..ep }
+                });
+            created_phases.push(phase_rec);
+
+            let base_yaw = resolve_element_yaw_rad(&w, &cat, src.id);
+            let mut new_yaw = base_yaw + yaw_step_rad * k;
+            while new_yaw > std::f64::consts::PI {
+                new_yaw -= std::f64::consts::TAU;
+            }
+            while new_yaw <= -std::f64::consts::PI {
+                new_yaw += std::f64::consts::TAU;
+            }
+            let has_yaw = new_yaw.abs() > 1e-6;
+
+            let base_mark = default_mark_for_element(src.category, new_id);
+            let mut fresh_mark = base_mark.clone();
+            let mut suffix = 2u32;
+            while used_marks.contains(&fresh_mark) {
+                fresh_mark = format!("{base_mark}-{suffix}");
+                suffix = suffix.saturating_add(1);
+            }
+            used_marks.insert(fresh_mark.clone());
+
+            if let Some(src_meta) = cat.element_meta.get(&src.id) {
+                let mut cloned = src_meta.clone();
+                cloned.mark = fresh_mark;
+                cloned.host_wall_id = None;
+                cloned.yaw_rad = if has_yaw { Some(new_yaw) } else { None };
+                created_meta.push((new_id, cloned));
+            } else if has_yaw {
+                created_meta.push((
+                    new_id,
+                    StudioElementMetadata {
+                        type_id: None,
+                        mark: fresh_mark,
+                        level_name: "Level 1".to_string(),
+                        comments: String::new(),
+                        unit_cost_override_usd: None,
+                        yaw_rad: Some(new_yaw),
+                        host_wall_id: None,
+                    },
+                ));
+            }
+
+            if let Some(src_tf) = w.element_transforms.iter().find(|r| r.element_id == src.id) {
+                let mut cloned_tf = src_tf.clone();
+                cloned_tf.element_id = new_id;
+                cloned_tf.bbox_min_m = new_min_m;
+                cloned_tf.bbox_max_m = new_max_m;
+                cloned_tf.yaw_rad = new_yaw;
+                created_transforms.push(cloned_tf);
+            } else if has_yaw {
+                let part_id = w.partition_assignments.iter().find(|(id, _)| *id == src.id).map_or(21, |(_, pid)| *pid);
+                created_transforms.push(revcraft_rvt_writer::ElementTransformRecord {
+                    element_id: new_id,
+                    category: src.category,
+                    partition_id: part_id,
+                    bbox_min_m: new_min_m,
+                    bbox_max_m: new_max_m,
+                    yaw_rad: new_yaw,
+                    slope_deg: 0.0,
+                    arc_sagitta_m: 0.0,
+                    cantilever_m: 0.0,
+                    material_id: None,
+                    material_name: String::new(),
+                });
+            }
+
+            // Clone non-Mark parameters (preserving uniqueness of Mark per revit-model-audit).
+            for p in w.parameters.iter().filter(|p| p.element_id == src.id && !p.name.eq_ignore_ascii_case("Mark")) {
+                let mut cp = p.clone();
+                cp.element_id = new_id;
+                created_params.push(cp);
+            }
+        }
+    }
+
+    // All validations succeeded — apply atomically.
+    for el in &created_elements {
+        w.add_element(el.clone());
+    }
+    w.element_phases.extend(created_phases.iter().copied());
+    for tf in &created_transforms {
+        w.add_element_transform(tf.clone());
+    }
+    w.parameters.extend(created_params.iter().cloned());
+    for (id, m) in &created_meta {
+        cat.element_meta.insert(*id, m.clone());
+    }
+
+    hist.push_undo(StudioCommand::ElementsDuplicated {
+        elements: created_elements,
+        phases: created_phases,
+        meta: created_meta,
+        transforms: created_transforms,
+        parameters: created_params,
+    });
+    let undo_depth = hist.undo_stack.len();
+    let redo_depth = hist.redo_stack.len();
+    let source_count = sources.len();
+    drop(cat);
+    drop(hist);
+    drop(w);
+
+    state.emit_studio_event(
+        "elements_duplicated",
+        actor,
+        created_ids.first().copied(),
+        Some(format!("created {} copies from {} source(s)", created_ids.len(), source_count)),
+    );
+
+    Ok(DuplicateElementsResponse {
+        created_count: created_ids.len(),
+        created_element_ids: created_ids,
+        source_count,
+        undo_depth,
+        redo_depth,
+    })
+}
+
 async fn update_studio_element(
     State(state): State<StudioState>,
     headers: HeaderMap,
@@ -2643,6 +2955,17 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             cat.element_meta.remove(&element.id);
             element.id
         }
+        StudioCommand::ElementsDuplicated { elements, .. } => {
+            let ids: BTreeSet<u32> = elements.iter().map(|e| e.id).collect();
+            w.elements.retain(|e| !ids.contains(&e.id));
+            w.element_phases.retain(|ep| !ids.contains(&ep.element_id));
+            w.element_transforms.retain(|r| !ids.contains(&r.element_id));
+            w.parameters.retain(|p| !ids.contains(&p.element_id));
+            for id in &ids {
+                cat.element_meta.remove(id);
+            }
+            elements.first().map_or(0, |e| e.id)
+        }
         StudioCommand::Updated { before, before_yaw, after_yaw, before_transform, .. } => {
             if let Some(existing) = w.elements.iter_mut().find(|e| e.id == before.id) {
                 *existing = before.clone();
@@ -3173,6 +3496,21 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
                 w.element_transforms.push(trf.clone());
             }
             element.id
+        }
+        StudioCommand::ElementsDuplicated { elements, phases, meta, transforms, parameters } => {
+            let ids: BTreeSet<u32> = elements.iter().map(|e| e.id).collect();
+            w.elements.retain(|e| !ids.contains(&e.id));
+            w.elements.extend(elements.iter().cloned());
+            w.element_phases.retain(|ep| !ids.contains(&ep.element_id));
+            w.element_phases.extend(phases.iter().copied());
+            w.element_transforms.retain(|r| !ids.contains(&r.element_id));
+            w.element_transforms.extend(transforms.iter().cloned());
+            w.parameters.retain(|p| !ids.contains(&p.element_id));
+            w.parameters.extend(parameters.iter().cloned());
+            for (id, m) in meta {
+                cat.element_meta.insert(*id, m.clone());
+            }
+            elements.first().map_or(0, |e| e.id)
         }
         StudioCommand::Updated { after, before_yaw, after_yaw, after_transform, .. } => {
             if let Some(existing) = w.elements.iter_mut().find(|e| e.id == after.id) {
@@ -8062,7 +8400,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 173);
+        assert_eq!(tools.len(), 174);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -14274,7 +14612,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 173);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 174);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -15544,7 +15882,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 173, "expected 160 MCP tools after Phase 50");
+        assert_eq!(tools_arr.len(), 174, "expected 160 MCP tools after Phase 50");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -15885,7 +16223,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 173);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 174);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -16325,7 +16663,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 173);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 174);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -17612,7 +17950,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 173, "expected 160 MCP tools after Phase 50");
+        assert_eq!(tools_arr.len(), 174, "expected 160 MCP tools after Phase 50");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -17816,7 +18154,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 173, "expected 160 MCP tools");
+        assert_eq!(tools.len(), 174, "expected 160 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -18032,7 +18370,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 173, "expected 160 MCP tools");
+        assert_eq!(tools.len(), 174, "expected 160 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -18327,7 +18665,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 173);
+        assert_eq!(tools.len(), 174);
         for name in [
             "revcraft_design_rc_member",
             "revcraft_calculate_rebar_shape",
@@ -18625,7 +18963,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 173);
+        assert_eq!(tools.len(), 174);
         for name in [
             "revcraft_downsample_point_cloud",
             "revcraft_simulate_monthly_energy",
@@ -18906,7 +19244,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 173);
+        assert_eq!(tools.len(), 174);
         for name in [
             "revcraft_generate_ifc_guid",
             "revcraft_compute_grid_stations",
@@ -19226,7 +19564,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 173);
+        assert_eq!(tools.len(), 174);
         for name in [
             "revcraft_calculate_daylight_factor",
             "revcraft_solve_pdm_evm",
@@ -19505,7 +19843,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 173);
+        assert_eq!(tools.len(), 174);
         for name in [
             "revcraft_compute_w_shape_section",
             "revcraft_size_ashrae_duct_tree",
@@ -19799,7 +20137,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 173);
+        assert_eq!(tools.len(), 174);
         for name in [
             "revcraft_generate_ifc_swept_solid",
             "revcraft_build_ifc_spatial_tree",
@@ -20239,7 +20577,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 173);
+        assert_eq!(tools.len(), 174);
         for name in [
             "revcraft_generate_ifc_file_skeleton",
             "revcraft_generate_ifc_building_element",
@@ -20895,7 +21233,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 173);
+        assert_eq!(tools.len(), 174);
         for expected in [
             "revcraft_validate_ifc_file",
             "revcraft_inspect_ifc_schema",
@@ -21425,7 +21763,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 173);
+        assert_eq!(tools.len(), 174);
         for name in [
             "revcraft_run_revit_model_audit",
             "revcraft_preview_parameter_bulk_edit",
@@ -21867,7 +22205,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 173);
+        assert_eq!(tools.len(), 174);
         for name in [
             "revcraft_run_revit_quantity_takeoff",
             "revcraft_evaluate_room_rt60_sti",
@@ -22287,7 +22625,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 173);
+        assert_eq!(tools.len(), 174);
         for name in [
             "revcraft_plan_wasmi_plugin_fuel_budget",
             "revcraft_audit_crdt_hlc_sync",
@@ -22817,7 +23155,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&list_body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 173, "expected 160 MCP tools after Phase 49");
+        assert_eq!(tools.len(), 174, "expected 160 MCP tools after Phase 49");
         for name in [
             "revcraft_audit_structural_code_design_saf",
             "revcraft_audit_fea_solver_benchmark",
@@ -23356,7 +23694,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 173, "expected 160 MCP tools after Phase 50");
+        assert_eq!(tools.len(), 174, "expected 160 MCP tools after Phase 50");
         for name in [
             "revcraft_audit_mep_gga_duct",
             "revcraft_audit_parametric_constraints",
@@ -23743,7 +24081,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 173, "expected 168 MCP tools after Phase 51");
+        assert_eq!(tools.len(), 174, "expected 168 MCP tools after Phase 51");
         for name in [
             "revcraft_audit_rvt_cfb_binary",
             "revcraft_audit_rvt_native_geometry",
@@ -24296,7 +24634,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 173, "expected 168 MCP tools after Phase 52");
+        assert_eq!(tools.len(), 174, "expected 168 MCP tools after Phase 52");
         for name in [
             "revcraft_audit_structural_foundation_geotech",
             "revcraft_audit_fire_life_safety_egress",
@@ -24602,7 +24940,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 173, "expected 172 MCP tools after Phase 53");
+        assert_eq!(tools.len(), 174, "expected 172 MCP tools after Phase 53");
         for name in [
             "revcraft_audit_seismic_wind_lateral",
             "revcraft_audit_embodied_carbon_lca",
@@ -25100,7 +25438,7 @@ ENDSEC;\n";
 
         // Verify MCP tool revcraft_reset_scene is registered and executes cleanly via JSON-RPC
         let tools = list_mcp_tools();
-        assert_eq!(tools.len(), 173, "expected 173 MCP tools including revcraft_reset_scene");
+        assert_eq!(tools.len(), 174, "expected 173 MCP tools including revcraft_reset_scene");
         assert!(tools.iter().any(|t| t.name == "revcraft_reset_scene"), "missing revcraft_reset_scene MCP tool");
         let (st_mcp, _, b_mcp) = http_call(
             s.addr,

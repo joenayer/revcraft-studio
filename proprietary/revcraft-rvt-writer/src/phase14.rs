@@ -741,10 +741,6 @@ impl RvtWriter {
             let z0 = min_m[2];
             let pt = alloc();
             lines.push(format!("#{pt}=IFCCARTESIANPOINT(({cx:.4},{cy:.4},{z0:.4}));"));
-            let ax = alloc();
-            lines.push(format!("#{ax}=IFCAXIS2PLACEMENT3D(#{pt},#{dir_z},#{dir_x});"));
-            let lp = alloc();
-            lines.push(format!("#{lp}=IFCLOCALPLACEMENT(#{bldg_pl},#{ax});"));
             let mut reps = Vec::new();
             let mut emitted_tess_body = false;
             if let Some(rec) = trf {
@@ -794,6 +790,24 @@ impl RvtWriter {
                     }
                 }
             }
+            // For purely yaw-rotated rectilinear SweptSolid elements, emit a rotated local X-axis
+            // IFCDIRECTION so external IFC4 viewers orient the extruded box accurately.
+            // Tessellated meshes already bake yaw_rad into their vertices and stay aligned to dir_x.
+            let ref_dir_id = if !emitted_tess_body
+                && let Some(rec) = trf
+                && rec.yaw_rad.is_finite()
+                && rec.yaw_rad.abs() > 1e-6
+            {
+                let d_id = alloc();
+                lines.push(format!("#{d_id}=IFCDIRECTION(({:.4},{:.4},0.0000));", rec.yaw_rad.cos(), rec.yaw_rad.sin()));
+                d_id
+            } else {
+                dir_x
+            };
+            let ax = alloc();
+            lines.push(format!("#{ax}=IFCAXIS2PLACEMENT3D(#{pt},#{dir_z},#{ref_dir_id});"));
+            let lp = alloc();
+            lines.push(format!("#{lp}=IFCLOCALPLACEMENT(#{bldg_pl},#{ax});"));
             if !emitted_tess_body {
                 let prof = alloc();
                 lines.push(format!("#{prof}=IFCRECTANGLEPROFILEDEF(.AREA.,$,$,{dx:.4},{dy:.4});"));

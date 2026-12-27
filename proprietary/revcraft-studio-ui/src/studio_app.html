@@ -103,6 +103,9 @@
   .clash-badge.clearance { background: rgba(245,158,11,0.22); color: #fcd34d; border: 1px solid rgba(245,158,11,0.5); }
   .filter-bar { padding: 6px 10px; border-bottom: 1px solid var(--border); }
   .filter-bar input { width: 100%; }
+  .sel-bar { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 4px 10px; border-bottom: 1px solid var(--border); font-size: 11px; color: var(--muted); }
+  .sel-bar button { padding: 2px 6px; font-size: 11px; }
+  .elem-chk { margin: 0 6px 0 0; cursor: pointer; vertical-align: middle; }
   .mat-tag { font-size: 10px; color: var(--muted); margin-left: 6px; }
 </style>
 </head>
@@ -123,6 +126,7 @@
       <button type="button" id="btn-import-file" title="Open local .ifc or .rvt file">Open .IFC / .RVT</button>
       <input type="file" id="import-file-input" accept=".ifc,.rvt" style="display:none" />
       <button type="button" id="btn-new-project" title="Reset scene to a clean empty project">New Project</button>
+      <button type="button" id="btn-duplicate-selected" title="Duplicate or linear array selected element(s)" disabled>Duplicate / Array</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -162,6 +166,13 @@
       </div>
       <div class="section-title">Elements (<span id="elem-count">0</span>)</div>
       <div class="filter-bar"><input type="search" id="elem-filter-input" placeholder="Filter by ID, category, or material..." aria-label="Filter elements" /></div>
+      <div class="sel-bar">
+        <span id="sel-count-badge">0 selected</span>
+        <span>
+          <button type="button" id="btn-select-filtered" title="Select all currently filtered elements">Select All</button>
+          <button type="button" id="btn-clear-selection" title="Clear multi-selection">Clear</button>
+        </span>
+      </div>
       <div class="scroll" id="element-list"></div>
       <div class="section-title">Quick-Add Parametric Element</div>
       <div style="padding:8px 10px;border-top:1px solid var(--border);">
@@ -346,6 +357,25 @@
     <div class="modal-actions">
       <button type="button" id="btn-reset-cancel">Cancel</button>
       <button type="button" class="primary" id="btn-reset-confirm">Create Empty Project</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="duplicate-modal" role="dialog" aria-modal="true" aria-labelledby="dup-modal-title">
+  <div class="modal">
+    <h3 id="dup-modal-title">Duplicate / Linear Array</h3>
+    <p class="modal-desc" id="dup-modal-summary">Create offset copies preserving curved, sloped, cantilevered geometry and material in 1 Undo step.</p>
+    <div class="form-grid">
+      <label>Copies (1–64)<input type="number" id="dup-count" value="1" min="1" max="64" step="1" /></label>
+      <label>Yaw Step (&deg;)<input type="number" id="dup-yaw-step" value="0" min="-360" max="360" step="5" /></label>
+      <label>Offset X (m)<input type="number" id="dup-dx" value="0" min="-10000" max="10000" step="0.5" /></label>
+      <label>Offset Y (m)<input type="number" id="dup-dy" value="0" min="-10000" max="10000" step="0.5" /></label>
+      <label class="full">Offset Z (m)<input type="number" id="dup-dz" value="3.0" min="-10000" max="10000" step="0.5" /></label>
+      <div class="form-err full" id="dup-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-dup-cancel">Cancel</button>
+      <button type="button" class="primary" id="btn-dup-confirm">Duplicate</button>
     </div>
   </div>
 </div>

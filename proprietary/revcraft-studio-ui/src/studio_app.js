@@ -37,6 +37,8 @@ const state = {
   renderedPins: [],
   sectionBox: { enabled: false, min_m: [-1, -1, -1], max_m: [12, 10, 5] },
   selectedId: null,
+  selectedIds: new Set(),
+  modelAudit: null,
   elemFilter: '',
   activeView: '3D Isometric',
   cam: { yaw: -0.68, pitch: 0.52, zoom: 34, panX: 0, panY: 0, target: [5, 4, 1.5] },
@@ -174,15 +176,43 @@ function syncSectionBoxInputs() {
   }
 }
 
+function getLiveSelectedIds() {
+  if (!state.scene || !Array.isArray(state.scene.elements)) return [];
+  const live = new Set(state.scene.elements.map(e => e.id));
+  const out = [];
+  for (const id of Array.from(state.selectedIds)) {
+    if (live.has(id)) out.push(id);
+    else state.selectedIds.delete(id);
+  }
+  if (state.selectedId != null && !live.has(state.selectedId)) {
+    state.selectedId = out.length > 0 ? out[0] : null;
+  }
+  if (out.length === 0 && state.selectedId != null && live.has(state.selectedId)) {
+    state.selectedIds.add(state.selectedId);
+    out.push(state.selectedId);
+  }
+  return out;
+}
+
 function updateDeleteButton() {
+  const liveIds = getLiveSelectedIds();
   const dBtn = document.getElementById('btn-delete-selected');
-  if (!dBtn) return;
-  const hasSel = state.selectedId != null
-    && state.scene
-    && Array.isArray(state.scene.elements)
-    && state.scene.elements.some(e => e.id === state.selectedId);
-  dBtn.disabled = !hasSel;
-  dBtn.textContent = hasSel ? ('Delete #' + state.selectedId) : 'Delete';
+  if (dBtn) {
+    const hasSel = state.selectedId != null && liveIds.includes(state.selectedId);
+    dBtn.disabled = !hasSel;
+    dBtn.textContent = hasSel ? ('Delete #' + state.selectedId) : 'Delete';
+  }
+  const dupBtn = document.getElementById('btn-duplicate-selected');
+  if (dupBtn) {
+    dupBtn.disabled = liveIds.length === 0;
+    dupBtn.textContent = liveIds.length > 1
+      ? ('Duplicate (' + liveIds.length + ')')
+      : (liveIds.length === 1 ? ('Duplicate #' + liveIds[0]) : 'Duplicate / Array');
+  }
+  const badge = document.getElementById('sel-count-badge');
+  if (badge) {
+    badge.textContent = liveIds.length + ' selected';
+  }
 }
 
 function updateUndoRedoButtons() {
@@ -449,9 +479,24 @@ function isVisible(el) {
   return !cb || cb.checked;
 }
 
-function selectElement(id) {
+function selectElement(id, opts) {
+  const toggle = Boolean(opts && opts.toggle);
   const prevWs = activeWorksetForSelection();
-  state.selectedId = id;
+  if (toggle) {
+    if (state.selectedIds.has(id)) {
+      state.selectedIds.delete(id);
+      if (state.selectedId === id) {
+        const remaining = getLiveSelectedIds();
+        state.selectedId = remaining.length > 0 ? remaining[0] : null;
+      }
+    } else {
+      state.selectedIds.add(id);
+      state.selectedId = id;
+    }
+  } else {
+    state.selectedIds = new Set(id != null ? [id] : []);
+    state.selectedId = id;
+  }
   if (activeWorksetForSelection() !== prevWs) {
     state.worksetConflictOverride = null;
     state.worksetConflictWorkset = null;
@@ -463,6 +508,41 @@ function selectElement(id) {
   updateDeleteButton();
   render3d();
   sendPresenceHeartbeat();
+}
+
+function getFilteredElements() {
+  if (!state.scene || !Array.isArray(state.scene.elements)) return [];
+  const query = String(state.elemFilter || '').trim().toLowerCase();
+  return query
+    ? state.scene.elements.filter(el => {
+        const hay = (el.category + ' #' + el.id + ' ' + el.id + ' ' + (el.material_name || '')).toLowerCase();
+        return hay.includes(query);
+      })
+    : state.scene.elements;
+}
+
+function selectFilteredElements() {
+  const filtered = getFilteredElements();
+  state.selectedIds = new Set(filtered.map(e => e.id));
+  state.selectedId = filtered.length > 0 ? filtered[0].id : null;
+  renderWorksetConflictBanner();
+  renderElementList();
+  renderProperties();
+  renderSchedules();
+  updateDeleteButton();
+  render3d();
+  setStatus('Selected ' + filtered.length + ' element(s)');
+}
+
+function clearSelection() {
+  state.selectedIds = new Set();
+  state.selectedId = null;
+  renderWorksetConflictBanner();
+  renderElementList();
+  renderProperties();
+  renderSchedules();
+  updateDeleteButton();
+  render3d();
 }
 
 function parseMaterialInput(id) {
@@ -488,20 +568,27 @@ function renderElementList() {
   if (!state.scene) return;
   const query = String(state.elemFilter || '').trim().toLowerCase();
   const total = state.scene.elements.length;
-  const filtered = query
-    ? state.scene.elements.filter(el => {
-        const hay = (el.category + ' #' + el.id + ' ' + el.id + ' ' + (el.material_name || '')).toLowerCase();
-        return hay.includes(query);
-      })
-    : state.scene.elements;
+  const filtered = getFilteredElements();
+  const liveSel = new Set(getLiveSelectedIds());
   document.getElementById('elem-count').textContent = query ? (filtered.length + '/' + total) : String(total);
   for (const el of filtered) {
+    const isSel = liveSel.has(el.id);
     const row = document.createElement('div');
-    row.className = 'elem-row' + (el.id === state.selectedId ? ' selected' : '');
+    row.className = 'elem-row' + (isSel ? ' selected' : '');
     row.setAttribute('role', 'button');
     row.setAttribute('tabindex', '0');
-    row.setAttribute('aria-pressed', el.id === state.selectedId ? 'true' : 'false');
+    row.setAttribute('aria-pressed', isSel ? 'true' : 'false');
     const left = document.createElement('span');
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.className = 'elem-chk';
+    chk.checked = isSel;
+    chk.setAttribute('aria-label', 'Select ' + el.category + ' #' + el.id);
+    chk.addEventListener('click', e => {
+      e.stopPropagation();
+      selectElement(el.id, { toggle: true });
+    });
+    left.appendChild(chk);
     const sw = document.createElement('span');
     sw.className = 'swatch';
     sw.style.background = el.color_hex;
@@ -521,15 +608,16 @@ function renderElementList() {
     right.textContent = dx + '×' + dy + 'm';
     row.appendChild(left);
     row.appendChild(right);
-    row.addEventListener('click', () => selectElement(el.id));
+    row.addEventListener('click', e => selectElement(el.id, { toggle: e.ctrlKey || e.metaKey || e.shiftKey }));
     row.addEventListener('keydown', e => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        selectElement(el.id);
+        selectElement(el.id, { toggle: e.ctrlKey || e.metaKey || e.shiftKey });
       }
     });
     list.appendChild(row);
   }
+  updateDeleteButton();
 }
 
 async function applySelectedTransform(elId) {
@@ -588,6 +676,8 @@ async function confirmResetScene() {
     });
     closeResetSceneModal();
     state.selectedId = null;
+    state.selectedIds = new Set();
+    state.modelAudit = null;
     state.elemFilter = '';
     const filterInp = document.getElementById('elem-filter-input');
     if (filterInp) filterInp.value = '';
@@ -601,11 +691,140 @@ async function confirmResetScene() {
 async function deleteSelectedElement(elId) {
   try {
     await apiJson('/api/studio/elements/' + elId, { method: 'DELETE' });
-    state.selectedId = null;
+    state.selectedIds.delete(elId);
+    const rem = getLiveSelectedIds().filter(id => id !== elId);
+    state.selectedId = rem.length > 0 ? rem[0] : null;
     await refreshAll();
     setStatus('Deleted Element #' + elId + ' (Ctrl+Z to undo)');
   } catch (e) {
     setStatus('Delete failed: ' + e.message);
+  }
+}
+
+function openDuplicateModal() {
+  const ids = getLiveSelectedIds();
+  if (ids.length === 0) return;
+  const m = document.getElementById('duplicate-modal');
+  const sum = document.getElementById('dup-modal-summary');
+  const errEl = document.getElementById('dup-form-err');
+  if (errEl) {
+    errEl.style.display = 'none';
+    errEl.textContent = '';
+  }
+  if (sum) {
+    sum.textContent = 'Duplicating ' + ids.length + ' selected element(s) with 1-step Undo/Redo.';
+  }
+  if (m) m.classList.add('open');
+  const cnt = document.getElementById('dup-count');
+  if (cnt) {
+    cnt.focus();
+    cnt.select();
+  }
+}
+
+function closeDuplicateModal() {
+  const m = document.getElementById('duplicate-modal');
+  if (m) m.classList.remove('open');
+}
+
+async function confirmDuplicateElements() {
+  const ids = getLiveSelectedIds();
+  const errEl = document.getElementById('dup-form-err');
+  if (ids.length === 0) {
+    closeDuplicateModal();
+    return;
+  }
+  try {
+    const rawCount = parseFiniteInput('dup-count', 'Copies', 1, 64, '');
+    if (!Number.isInteger(rawCount)) throw new Error('Copies must be a whole number');
+    const count = rawCount;
+    const dx = parseFiniteInput('dup-dx', 'Offset X', -10000, 10000, ' m');
+    const dy = parseFiniteInput('dup-dy', 'Offset Y', -10000, 10000, ' m');
+    const dz = parseFiniteInput('dup-dz', 'Offset Z', -10000, 10000, ' m');
+    const yawStep = parseFiniteInput('dup-yaw-step', 'Yaw Step', -360, 360, '°');
+    if (ids.length * count > 256) {
+      throw new Error('Total copies (' + (ids.length * count) + ') exceeds max 256');
+    }
+    const res = await apiJson('/api/studio/elements/duplicate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        element_ids: ids,
+        count,
+        offset_m: [dx, dy, dz],
+        yaw_step_deg: yawStep,
+      }),
+    });
+    closeDuplicateModal();
+    if (Array.isArray(res.created_element_ids) && res.created_element_ids.length > 0) {
+      state.selectedIds = new Set(res.created_element_ids);
+      state.selectedId = res.created_element_ids[0];
+    }
+    await refreshAll();
+    setStatus('Created ' + res.created_count + ' duplicated element(s) (Ctrl+Z to undo)');
+  } catch (e) {
+    if (errEl) {
+      errEl.textContent = e.message;
+      errEl.style.display = 'block';
+    }
+    setStatus('Duplicate failed: ' + e.message);
+  }
+}
+
+async function applyBulkParameterEdit() {
+  const ids = getLiveSelectedIds();
+  const errEl = document.getElementById('bulk-edit-err');
+  if (errEl) {
+    errEl.style.display = 'none';
+    errEl.textContent = '';
+  }
+  if (ids.length === 0) return;
+  try {
+    const paramInp = document.getElementById('bulk-param-name');
+    const modeSel = document.getElementById('bulk-param-mode');
+    const valInp = document.getElementById('bulk-param-value');
+    const paramName = String(paramInp ? paramInp.value : '').trim();
+    const val = String(valInp ? valInp.value : '').trim();
+    const mode = modeSel ? modeSel.value : 'constant';
+    if (!paramName) throw new Error('Parameter name is required');
+    if (!val) throw new Error('Value or sequence prefix is required');
+    const payload = {
+      element_ids: ids,
+      parameter_name: paramName,
+      dry_run: false,
+    };
+    if (mode === 'sequence') {
+      payload.sequence_prefix = val;
+      payload.start_index = 1;
+      payload.pad_width = 3;
+    } else {
+      payload.value = val;
+    }
+    const res = await apiJson('/api/studio/parameters/bulk-edit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    await refreshAll();
+    setStatus('Bulk edited "' + paramName + '": ' + res.applied + ' applied, ' + res.skipped + ' skipped (Ctrl+Z to undo)');
+  } catch (e) {
+    if (errEl) {
+      errEl.textContent = e.message;
+      errEl.style.display = 'block';
+    }
+    setStatus('Bulk edit failed: ' + e.message);
+  }
+}
+
+async function runModelHealthAudit() {
+  try {
+    setStatus('Running Revit Model Health Audit...');
+    state.modelAudit = await apiJson('/api/studio/audit/model-health');
+    renderAnalytics();
+    const nFindings = Array.isArray(state.modelAudit.findings) ? state.modelAudit.findings.length : 0;
+    setStatus('Model Health Audit complete: score ' + state.modelAudit.health_score + '/100 (' + nFindings + ' findings)');
+  } catch (e) {
+    setStatus('Model Health Audit failed: ' + e.message);
   }
 }
 
@@ -629,14 +848,93 @@ async function redoAction() {
   }
 }
 
+function appendBulkEditCard(box, liveSel) {
+  if (!liveSel || liveSel.length === 0) return;
+  const bulkCard = document.createElement('div');
+  bulkCard.className = 'card';
+  bulkCard.id = 'bulk-edit-card';
+  const bh = document.createElement('h4');
+  bh.textContent = 'Bulk Parameter Edit (' + liveSel.length + ' selected)';
+  bulkCard.appendChild(bh);
+
+  const bGrid = document.createElement('div');
+  bGrid.className = 'form-grid';
+
+  const nameRow = document.createElement('label');
+  nameRow.textContent = 'Parameter Name';
+  const nameInp = document.createElement('input');
+  nameInp.id = 'bulk-param-name';
+  nameInp.type = 'text';
+  nameInp.value = 'Mark';
+  nameInp.placeholder = 'e.g. Mark, Comments, FireRating';
+  nameRow.appendChild(nameInp);
+  bGrid.appendChild(nameRow);
+
+  const modeRow = document.createElement('label');
+  modeRow.textContent = 'Mode';
+  const modeSel = document.createElement('select');
+  modeSel.id = 'bulk-param-mode';
+  for (const [val, label] of [['sequence', 'Auto-Sequence (Prefix-001...)'], ['constant', 'Constant Value']]) {
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = label;
+    modeSel.appendChild(opt);
+  }
+  modeRow.appendChild(modeSel);
+  bGrid.appendChild(modeRow);
+
+  const valRow = document.createElement('label');
+  valRow.className = 'full';
+  valRow.textContent = 'Value / Sequence Prefix';
+  const valInp = document.createElement('input');
+  valInp.id = 'bulk-param-value';
+  valInp.type = 'text';
+  valInp.value = 'EL-';
+  valInp.placeholder = 'Prefix (EL-) or constant value';
+  valRow.appendChild(valInp);
+  bGrid.appendChild(valRow);
+
+  const errDiv = document.createElement('div');
+  errDiv.id = 'bulk-edit-err';
+  errDiv.className = 'form-err full';
+  errDiv.setAttribute('role', 'alert');
+  errDiv.style.display = 'none';
+  bGrid.appendChild(errDiv);
+
+  const btnRow = document.createElement('div');
+  btnRow.className = 'modal-actions full';
+  const applyBtn = document.createElement('button');
+  applyBtn.id = 'btn-bulk-edit-apply';
+  applyBtn.type = 'button';
+  applyBtn.className = 'primary';
+  applyBtn.textContent = 'Apply Bulk Edit';
+  applyBtn.addEventListener('click', applyBulkParameterEdit);
+  const dupBtn = document.createElement('button');
+  dupBtn.id = 'btn-bulk-duplicate';
+  dupBtn.type = 'button';
+  dupBtn.textContent = 'Copy / Array...';
+  dupBtn.addEventListener('click', openDuplicateModal);
+  btnRow.appendChild(applyBtn);
+  btnRow.appendChild(dupBtn);
+  bGrid.appendChild(btnRow);
+
+  bulkCard.appendChild(bGrid);
+  box.appendChild(bulkCard);
+}
+
 function renderProperties() {
   const box = document.getElementById('tab-props');
   box.textContent = '';
   if (!state.scene) return;
+  const liveSel = getLiveSelectedIds();
   const el = state.selectedId == null
     ? null
     : state.scene.elements.find(e => e.id === state.selectedId);
   if (!el) {
+    if (liveSel.length > 0) {
+      appendBulkEditCard(box, liveSel);
+      return;
+    }
     const empty = document.createElement('div');
     empty.className = 'card';
     empty.textContent = 'Click any 3D element or list row to inspect, transform, or delete it.';
@@ -826,6 +1124,7 @@ function renderProperties() {
   mGrid.appendChild(saveMetaBtn);
   metaCard.appendChild(mGrid);
   box.appendChild(metaCard);
+  appendBulkEditCard(box, liveSel);
 }
 
 function renderSchedules() {
@@ -1263,6 +1562,71 @@ function renderFamilies() {
 function renderAnalytics() {
   const box = document.getElementById('tab-analytics');
   box.textContent = '';
+
+  const auditCard = document.createElement('div');
+  auditCard.className = 'card';
+  auditCard.id = 'model-health-card';
+  const ah = document.createElement('h4');
+  ah.textContent = 'Model Health Audit (Revit QA)';
+  auditCard.appendChild(ah);
+
+  const auditBtn = document.createElement('button');
+  auditBtn.id = 'btn-run-model-audit';
+  auditBtn.type = 'button';
+  auditBtn.className = 'primary full';
+  auditBtn.textContent = state.modelAudit ? 'Re-Run Model Health Audit' : 'Run Model Health Audit';
+  auditBtn.addEventListener('click', runModelHealthAudit);
+  auditCard.appendChild(auditBtn);
+
+  if (state.modelAudit) {
+    const ma = state.modelAudit;
+    const akv = document.createElement('div');
+    akv.className = 'kv';
+    akv.style.marginTop = '8px';
+    const stats = ma.statistics || {};
+    const auditRows = [
+      ['Health Score', String(ma.health_score) + ' / 100'],
+      ['Total / Placed', String(stats.total_elements ?? 0) + ' / ' + String(stats.placed_elements ?? 0)],
+      ['Levels / Grids', String(stats.levels ?? 0) + ' / ' + String(stats.grids ?? 0)],
+      ['Views (Unplaced)', String(stats.views ?? 0) + ' (' + String(stats.unplaced_views ?? 0) + ')'],
+      ['Sheets / Findings', String(stats.sheets ?? 0) + ' / ' + String(Array.isArray(ma.findings) ? ma.findings.length : 0)],
+    ];
+    for (const [k, v] of auditRows) {
+      const ks = document.createElement('span');
+      ks.className = 'k';
+      ks.textContent = k;
+      const vs = document.createElement('span');
+      vs.textContent = v;
+      akv.appendChild(ks);
+      akv.appendChild(vs);
+    }
+    auditCard.appendChild(akv);
+
+    if (Array.isArray(ma.findings) && ma.findings.length > 0) {
+      const list = document.createElement('div');
+      list.style.marginTop = '8px';
+      list.style.display = 'flex';
+      list.style.flexDirection = 'column';
+      list.style.gap = '4px';
+      for (const f of ma.findings.slice(0, 12)) {
+        const item = document.createElement('div');
+        item.style.fontSize = '11px';
+        item.style.color = 'var(--muted)';
+        const sev = String(f.severity || 'INFO').toUpperCase();
+        const chk = String(f.check || 'audit_finding');
+        const cnt = Number.isFinite(Number(f.count)) ? (' (' + f.count + ')') : '';
+        const ids = Array.isArray(f.example_ids) && f.example_ids.length > 0
+          ? ' [#' + f.example_ids.slice(0, 5).join(', #') + (f.more_count > 0 ? ' +' + f.more_count + ' more' : '') + ']'
+          : '';
+        const fix = f.suggested_fix ? (' — ' + f.suggested_fix) : '';
+        item.textContent = '[' + sev + '] ' + chk + cnt + ids + fix;
+        list.appendChild(item);
+      }
+      auditCard.appendChild(list);
+    }
+  }
+  box.appendChild(auditCard);
+
   const a = state.analytics;
   if (!a) return;
   const sections = [
@@ -1638,12 +2002,12 @@ function renderMcpTab() {
   box.appendChild(logCard);
 }
 
-function parseFiniteInput(id, label, min, max) {
+function parseFiniteInput(id, label, min, max, unit = ' m') {
   const raw = document.getElementById(id).value.trim();
   if (raw === '') throw new Error(label + ' is required');
   const val = Number(raw);
   if (!Number.isFinite(val) || val < min || val > max) {
-    throw new Error(label + ' must be between ' + min + ' and ' + max + ' m');
+    throw new Error(label + ' must be between ' + min + ' and ' + max + unit);
   }
   return val;
 }
@@ -1676,7 +2040,11 @@ function previewSectionBoxLocal() {
 }
 
 async function toggleSectionBoxToolbar() {
-  const prev = { ...state.sectionBox };
+  const prev = {
+    ...state.sectionBox,
+    min_m: Array.isArray(state.sectionBox.min_m) ? [...state.sectionBox.min_m] : state.sectionBox.min_m,
+    max_m: Array.isArray(state.sectionBox.max_m) ? [...state.sectionBox.max_m] : state.sectionBox.max_m,
+  };
   state.sectionBox = { ...state.sectionBox, enabled: !state.sectionBox.enabled };
   syncSectionBoxInputs();
   render3d();
@@ -3564,6 +3932,16 @@ function bindEvents() {
       if (state.selectedId != null) deleteSelectedElement(state.selectedId);
     });
   }
+  const dupSelBtn = document.getElementById('btn-duplicate-selected');
+  if (dupSelBtn) dupSelBtn.addEventListener('click', openDuplicateModal);
+  const dupCancelBtn = document.getElementById('btn-dup-cancel');
+  if (dupCancelBtn) dupCancelBtn.addEventListener('click', closeDuplicateModal);
+  const dupConfirmBtn = document.getElementById('btn-dup-confirm');
+  if (dupConfirmBtn) dupConfirmBtn.addEventListener('click', confirmDuplicateElements);
+  const selAllBtn = document.getElementById('btn-select-filtered');
+  if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
+  const clearSelBtn = document.getElementById('btn-clear-selection');
+  if (clearSelBtn) clearSelBtn.addEventListener('click', clearSelection);
   document.getElementById('btn-undo').addEventListener('click', undoAction);
   document.getElementById('btn-redo').addEventListener('click', redoAction);
   const sbToggleBtn = document.getElementById('btn-toggle-section-box');
@@ -3832,13 +4210,18 @@ function bindEvents() {
       closeResetSceneModal();
       return;
     }
+    const dupModal = document.getElementById('duplicate-modal');
+    if (e.key === 'Escape' && dupModal && dupModal.classList.contains('open')) {
+      closeDuplicateModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

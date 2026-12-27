@@ -1158,6 +1158,13 @@ pub fn extract_ifc4_revcraft_metadata(step_text: &str) -> Result<Vec<Ifc4RevCraf
             continue;
         };
         for target in targets {
+            total_evals += 1;
+            if total_evals > MAX_IFC4_TOTAL_PROP_EVALS {
+                return Err(WriteError::InvalidField(
+                    "ifc4.step_text",
+                    format!("IFC4 metadata evaluation limit ({MAX_IFC4_TOTAL_PROP_EVALS}) exceeded"),
+                ));
+            }
             let entry = by_target.entry(target).or_insert_with(|| make_default_meta(target));
             for pid in prop_ids {
                 total_evals += 1;

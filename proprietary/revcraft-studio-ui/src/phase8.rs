@@ -4840,6 +4840,38 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_duplicate_elements",
+            description: "Duplicates or creates a linear/stepped array of 1..=64 placed 3D elements with an (dx, dy, dz) offset and optional yaw rotation step, preserving curved/sloped/cantilevered geometry and material in a single atomic Undo step.",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["element_ids", "offset_m"],
+                "properties": {
+                    "element_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": { "type": "integer", "minimum": 1 }
+                    },
+                    "count": { "type": "integer", "minimum": 1, "maximum": 64, "default": 1 },
+                    "offset_m": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 }
+                    },
+                    "yaw_step_deg": { "type": "number", "minimum": -360.0, "maximum": 360.0 }
+                }
+            }),
+        },
     ]
 }
 
@@ -13487,6 +13519,33 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 )
             })?;
             Ok((structured, summary, None))
+        })
+        .await,
+
+        "revcraft_duplicate_elements" => (async {
+            let req: crate::DuplicateElementsRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Duplicate / linear array elements",
+                "Provide element_ids (1..=64), offset_m ([dx, dy, dz]), optional count (1..=64), and optional yaw_step_deg.",
+            )?;
+            let resp = crate::duplicate_studio_elements_inner(state, actor, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!(
+                "Duplicated {} source element(s) into {} new element(s) (first id={:?}).",
+                resp.source_count,
+                resp.created_count,
+                resp.created_element_ids.first()
+            );
+            let first_id = resp.created_element_ids.first().copied();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize duplicate response: {e}"),
+                )
+            })?;
+            Ok((structured, summary, first_id))
         })
         .await,
 

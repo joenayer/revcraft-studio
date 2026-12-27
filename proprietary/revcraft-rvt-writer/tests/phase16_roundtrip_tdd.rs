@@ -367,3 +367,34 @@ fn phase56_ifc4_metadata_extractor_rejects_out_of_bounds_and_malformed() {
     );
     assert!(revcraft_rvt_writer::extract_ifc4_revcraft_metadata(&long_step).is_err());
 }
+
+#[test]
+fn phase57_ifc4_yaw_rotated_swept_solid_emits_local_x_axis() {
+    let mut w = RvtWriter::new_project(2026, "phase57.rvt");
+    w.add_level(LevelSpec { id: 100, name: "Level 1".to_string(), elevation_feet: 0.0, building_story: true });
+    w.add_element(elem(2201, CategoryId::Wall, [0.0, 0.0, 0.0], [3.0, 0.25, 3.0]));
+    w.add_element_transform(ElementTransformRecord {
+        element_id: 2201,
+        category: CategoryId::Wall,
+        partition_id: 1,
+        bbox_min_m: [0.0, 0.0, 0.0],
+        bbox_max_m: [3.0, 0.25, 3.0],
+        yaw_rad: std::f64::consts::FRAC_PI_4, // 45 deg
+        slope_deg: 0.0,
+        arc_sagitta_m: 0.0,
+        cantilever_m: 0.0,
+        material_id: None,
+        material_name: "Exposed Concrete".to_string(),
+    });
+
+    let res = w.export_ifc4().expect("export ifc4");
+    let ifc = &res.step_text;
+    assert!(ifc.contains("'Body','SweptSolid'"), "rectilinear yaw-rotated wall should emit SweptSolid");
+    assert!(
+        ifc.contains("IFCDIRECTION((0.7071,0.7071,0.0000))"),
+        "purely yaw-rotated SweptSolid must emit rotated local X-axis IFCDIRECTION: {ifc}"
+    );
+    let metas = revcraft_rvt_writer::extract_ifc4_revcraft_metadata(ifc).expect("extract meta");
+    let wall = metas.iter().find(|m| m.element_id == Some(2201)).expect("wall 2201");
+    assert!((wall.yaw_rad - std::f64::consts::FRAC_PI_4).abs() < 1e-4);
+}
