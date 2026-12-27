@@ -467,7 +467,11 @@ mod tests {
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 124);
+        assert_eq!(tools.len(), 128);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_compute_w_shape_section"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_size_ashrae_duct_tree"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_solve_pipe_network"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_generate_ifc_property_set"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_calculate_daylight_factor"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_solve_pdm_evm"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_intersect_lines_2d"));

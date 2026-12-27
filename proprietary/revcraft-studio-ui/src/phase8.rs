@@ -3209,6 +3209,254 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_compute_w_shape_section",
+            description: "Compute AISC / Eurocode 3 wide-flange W-shape steel section properties (area, Ix, Iy, Sx, Sy, plastic modulus Zx, rx, ry, flange/web slenderness, and kg/m steel mass) for 1..=64 sections (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["sections"],
+                "properties": {
+                    "sections": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["name", "depth_d_m", "flange_width_bf_m", "flange_thickness_tf_m", "web_thickness_tw_m"],
+                            "properties": {
+                                "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "depth_d_m": { "type": "number", "minimum": 0.01, "maximum": 5.0 },
+                                "flange_width_bf_m": { "type": "number", "minimum": 0.01, "maximum": 3.0 },
+                                "flange_thickness_tf_m": { "type": "number", "minimum": 0.001, "maximum": 0.5 },
+                                "web_thickness_tw_m": { "type": "number", "minimum": 0.001, "maximum": 0.5 }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_size_ashrae_duct_tree",
+            description: "Size a multi-branch HVAC duct tree (1..=64 segments) using the ASHRAE Equal-Friction method with velocity caps, returning round & rectangular duct sizes, critical index run, fan static/total pressure, and path pressure summaries (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["segments"],
+                "properties": {
+                    "target_friction_pa_m": { "type": "number", "minimum": 0.05, "maximum": 50.0 },
+                    "terminal_static_pa": { "type": "number", "minimum": 0.0, "maximum": 2000.0 },
+                    "max_main_velocity_m_s": { "type": "number", "minimum": 0.5, "maximum": 40.0 },
+                    "max_branch_velocity_m_s": { "type": "number", "minimum": 0.5, "maximum": 30.0 },
+                    "roughness_m": { "type": "number", "minimum": 0.000001, "maximum": 0.05 },
+                    "increment_mm": { "type": "number", "minimum": 1.0, "maximum": 200.0 },
+                    "segments": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "is_main", "airflow_m3_s", "length_m"],
+                            "properties": {
+                                "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "parent": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "is_main": { "type": "boolean" },
+                                "airflow_m3_s": { "type": "number", "minimum": 0.0001, "maximum": 500.0 },
+                                "length_m": { "type": "number", "minimum": 0.01, "maximum": 5000.0 },
+                                "sum_c": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+                                "aspect_ratio": { "type": "number", "minimum": 1.0, "maximum": 4.0 }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_solve_pipe_network",
+            description: "Solve a looped or branched hydronic pipe & pump network (1..=64 nodes, 1..=128 links) via the Todini-Pilati Global Gradient Algorithm (GGA), returning converged nodal heads, pipe flows, velocities, Reynolds numbers, and mass residuals (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["nodes", "links"],
+                "properties": {
+                    "max_iterations": { "type": "integer", "minimum": 1, "maximum": 500 },
+                    "head_tol_m": { "type": "number", "minimum": 0.00000001, "maximum": 0.1 },
+                    "nodes": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "kind"],
+                            "allOf": [
+                                {
+                                    "if": { "properties": { "kind": { "const": "reservoir" } } },
+                                    "then": {
+                                        "required": ["fixed_head_m"],
+                                        "not": { "anyOf": [{ "required": ["demand_m3_s"] }, { "required": ["elevation_m"] }] }
+                                    }
+                                },
+                                {
+                                    "if": { "properties": { "kind": { "const": "junction" } } },
+                                    "then": { "not": { "required": ["fixed_head_m"] } }
+                                }
+                            ],
+                            "properties": {
+                                "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "kind": { "type": "string", "enum": ["reservoir", "junction"] },
+                                "fixed_head_m": { "type": "number", "minimum": -1000.0, "maximum": 5000.0 },
+                                "demand_m3_s": { "type": "number", "minimum": -10.0, "maximum": 10.0 },
+                                "elevation_m": { "type": "number", "minimum": -1000.0, "maximum": 5000.0 }
+                            }
+                        }
+                    },
+                    "links": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 128,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "from", "to", "kind"],
+                            "allOf": [
+                                {
+                                    "if": { "properties": { "kind": { "const": "pipe" } } },
+                                    "then": {
+                                        "required": ["length_m", "diameter_m"],
+                                        "not": {
+                                            "anyOf": [
+                                                { "required": ["shutoff_head_m"] },
+                                                { "required": ["resistance_r"] },
+                                                { "required": ["exponent_n"] },
+                                                { "required": ["speed_ratio"] }
+                                            ]
+                                        }
+                                    }
+                                },
+                                {
+                                    "if": { "properties": { "kind": { "const": "pump" } } },
+                                    "then": {
+                                        "required": ["shutoff_head_m", "resistance_r"],
+                                        "not": {
+                                            "anyOf": [
+                                                { "required": ["length_m"] },
+                                                { "required": ["diameter_m"] },
+                                                { "required": ["roughness_m"] },
+                                                { "required": ["minor_loss_k"] }
+                                            ]
+                                        }
+                                    }
+                                }
+                            ],
+                            "properties": {
+                                "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "from": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "to": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "kind": { "type": "string", "enum": ["pipe", "pump"] },
+                                "length_m": { "type": "number", "minimum": 0.01, "maximum": 50000.0 },
+                                "diameter_m": { "type": "number", "minimum": 0.005, "maximum": 5.0 },
+                                "roughness_m": { "type": "number", "minimum": 0.0000001, "maximum": 0.05 },
+                                "minor_loss_k": { "type": "number", "minimum": 0.0, "maximum": 500.0 },
+                                "shutoff_head_m": { "type": "number", "minimum": 0.1, "maximum": 1000.0 },
+                                "resistance_r": { "type": "number", "minimum": 0.000001, "maximum": 1000000000.0 },
+                                "exponent_n": { "type": "number", "minimum": 1.0, "maximum": 4.0 },
+                                "speed_ratio": { "type": "number", "minimum": 0.1, "maximum": 2.0 }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_generate_ifc_property_set",
+            description: "Generate ISO 10303-21 STEP entities for an IFC4 / IFC4X3 IfcPropertySet (Pset_*Common), IfcPropertySingleValue items, and IfcRelDefinesByProperties with deterministic GlobalIds, UniquePropertyNames, 10 typed IFC value wrappers, and \\X2\\/\\X4\\ non-ASCII escaping (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["ifc_schema", "doc_guid", "element_id", "element_step_ref", "pset_name", "properties"],
+                "properties": {
+                    "ifc_schema": { "type": "string", "enum": ["IFC4", "IFC4X3"] },
+                    "doc_guid": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "element_id": { "type": "integer", "minimum": 1, "maximum": 4_294_967_295_u64 },
+                    "element_step_ref": {
+                        "type": "string",
+                        "pattern": "^#([1-9][0-9]{0,8}|[1-3][0-9]{9}|4[01][0-9]{8}|42[0-8][0-9]{7}|429[0-3][0-9]{6}|4294[0-8][0-9]{5}|42949[0-5][0-9]{4}|429496[0-6][0-9]{3}|4294967[01][0-9]{2}|42949672[0-8][0-9]|429496729[0-5])$"
+                    },
+                    "pset_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "description": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "base_step_id": { "type": "integer", "minimum": 1, "maximum": 1000000000, "default": 1000 },
+                    "properties": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["name", "value_type"],
+                            "allOf": [
+                                {
+                                    "if": { "properties": { "value_type": { "enum": ["label", "text", "identifier"] } } },
+                                    "then": {
+                                        "required": ["string_value"],
+                                        "not": { "anyOf": [{ "required": ["bool_value"] }, { "required": ["integer_value"] }, { "required": ["number_value"] }] }
+                                    }
+                                },
+                                {
+                                    "if": { "properties": { "value_type": { "const": "boolean" } } },
+                                    "then": {
+                                        "required": ["bool_value"],
+                                        "not": { "anyOf": [{ "required": ["string_value"] }, { "required": ["integer_value"] }, { "required": ["number_value"] }] }
+                                    }
+                                },
+                                {
+                                    "if": { "properties": { "value_type": { "const": "integer" } } },
+                                    "then": {
+                                        "required": ["integer_value"],
+                                        "not": { "anyOf": [{ "required": ["string_value"] }, { "required": ["bool_value"] }, { "required": ["number_value"] }] }
+                                    }
+                                },
+                                {
+                                    "if": { "properties": { "value_type": { "enum": ["real", "length", "area", "volume", "thermal_transmittance"] } } },
+                                    "then": {
+                                        "required": ["number_value"],
+                                        "not": { "anyOf": [{ "required": ["string_value"] }, { "required": ["bool_value"] }, { "required": ["integer_value"] }] }
+                                    }
+                                },
+                                {
+                                    "if": { "properties": { "value_type": { "enum": ["length", "area", "volume", "thermal_transmittance"] } } },
+                                    "then": {
+                                        "properties": { "number_value": { "minimum": 0.0 } }
+                                    }
+                                }
+                            ],
+                            "properties": {
+                                "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "value_type": {
+                                    "type": "string",
+                                    "enum": ["label", "text", "identifier", "boolean", "integer", "real", "length", "area", "volume", "thermal_transmittance"]
+                                },
+                                "string_value": { "type": "string", "minLength": 1, "maxLength": 256 },
+                                "bool_value": { "type": "boolean" },
+                                "integer_value": { "type": "integer" },
+                                "number_value": { "type": "number", "minimum": -1000000000000.0, "maximum": 1000000000000.0 },
+                                "description": { "type": "string", "minLength": 1, "maxLength": 128 }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
     ]
 }
 
@@ -8838,6 +9086,140 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 )
             })?;
             Ok((structured, format!("Generated {qname} ({qn} quantities) STEP fragment."), None))
+        })
+        .await,
+
+        "revcraft_compute_w_shape_section" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["sections"])?;
+            let req: crate::phase42::WShapeSectionRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "W-shape section",
+                "Pass sections (1..=64) with name, depth_d_m, flange_width_bf_m, flange_thickness_tf_m, and web_thickness_tw_m.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase42::compute_studio_w_shape_section_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "W-shape section task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let n = resp.section_count;
+            let mass = resp.total_mass_kg_per_m;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize W-shape section response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Computed {n} W-shape section(s) (total mass {mass:.2} kg/m)."), None))
+        })
+        .await,
+
+        "revcraft_size_ashrae_duct_tree" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "segments",
+                    "target_friction_pa_m",
+                    "terminal_static_pa",
+                    "max_main_velocity_m_s",
+                    "max_branch_velocity_m_s",
+                    "roughness_m",
+                    "increment_mm",
+                ],
+            )?;
+            let req: crate::phase42::DuctTreeSizingRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "ASHRAE duct tree",
+                "Pass segments (1..=64) with unique id, optional parent, is_main, airflow_m3_s, length_m, and optional sizing options.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase42::size_studio_ashrae_duct_tree_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "ASHRAE duct tree task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let n = resp.segment_count;
+            let fsp = resp.fan_static_pressure_pa;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize duct tree response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Sized {n} duct segment(s) (fan static pressure {fsp:.1} Pa)."), None))
+        })
+        .await,
+
+        "revcraft_solve_pipe_network" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["nodes", "links", "max_iterations", "head_tol_m"])?;
+            let req: crate::phase42::PipeNetworkSolveRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "pipe network",
+                "Pass nodes (1..=64, reservoir/junction) and links (1..=128, pipe/pump) with valid hydraulic parameters.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase42::solve_studio_pipe_network_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "pipe network task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let nn = resp.node_count;
+            let nl = resp.link_count;
+            let it = resp.iterations;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize pipe network response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Solved pipe network ({nn} nodes, {nl} links) in {it} iteration(s)."), None))
+        })
+        .await,
+
+        "revcraft_generate_ifc_property_set" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "ifc_schema",
+                    "doc_guid",
+                    "element_id",
+                    "element_step_ref",
+                    "pset_name",
+                    "description",
+                    "base_step_id",
+                    "properties",
+                ],
+            )?;
+            let req: crate::phase42::GenerateIfcPropertySetRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "IFC property set",
+                "Pass ifc_schema ('IFC4'|'IFC4X3'), doc_guid, element_id >= 1, element_step_ref ('#42'), pset_name, and 1..=64 unique typed properties.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase42::generate_studio_ifc_property_set_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "IFC property set task panicked".to_string())
+                })?
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let pn = resp.property_count;
+            let pname = resp.pset_name.clone();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize IFC property set response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Generated {pname} ({pn} properties) STEP fragment."), None))
         })
         .await,
 

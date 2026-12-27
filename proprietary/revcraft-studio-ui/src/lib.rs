@@ -71,6 +71,7 @@ mod phase38;
 mod phase39;
 mod phase40;
 mod phase41;
+mod phase42;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -1264,6 +1265,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/schedule4d/pdm-evm", post(phase41::post_studio_pdm_evm))
         .route("/api/studio/geometry/line-intersect", post(phase41::post_studio_line_intersect_2d))
         .route("/api/studio/ifc/quantity-set", post(phase41::post_studio_ifc_quantity_set))
+        .route("/api/studio/structural/w-shape-section", post(phase42::post_studio_w_shape_section))
+        .route("/api/studio/mep/duct-tree", post(phase42::post_studio_duct_tree))
+        .route("/api/studio/mep/pipe-network", post(phase42::post_studio_pipe_network))
+        .route("/api/studio/ifc/property-set", post(phase42::post_studio_ifc_property_set))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -7047,7 +7052,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 124);
+        assert_eq!(tools.len(), 128);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13259,7 +13264,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 124);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 128);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14529,7 +14534,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 124, "expected 124 MCP tools after Phase 41");
+        assert_eq!(tools_arr.len(), 128, "expected 128 MCP tools after Phase 42");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14870,7 +14875,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 124);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 128);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15310,7 +15315,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 124);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 128);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -16597,7 +16602,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 124, "expected 124 MCP tools after Phase 41");
+        assert_eq!(tools_arr.len(), 128, "expected 128 MCP tools after Phase 42");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -16801,7 +16806,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 124, "expected 124 MCP tools");
+        assert_eq!(tools.len(), 128, "expected 128 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -17017,7 +17022,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 124, "expected 124 MCP tools");
+        assert_eq!(tools.len(), 128, "expected 128 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -17312,7 +17317,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 124);
+        assert_eq!(tools.len(), 128);
         for name in [
             "revcraft_design_rc_member",
             "revcraft_calculate_rebar_shape",
@@ -17610,7 +17615,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 124);
+        assert_eq!(tools.len(), 128);
         for name in [
             "revcraft_downsample_point_cloud",
             "revcraft_simulate_monthly_energy",
@@ -17891,7 +17896,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 124);
+        assert_eq!(tools.len(), 128);
         for name in [
             "revcraft_generate_ifc_guid",
             "revcraft_compute_grid_stations",
@@ -18211,7 +18216,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 124);
+        assert_eq!(tools.len(), 128);
         for name in [
             "revcraft_calculate_daylight_factor",
             "revcraft_solve_pdm_evm",
@@ -18314,6 +18319,300 @@ mod tests {
             let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(j["result"]["isError"], true, "MCP {tool} expected error: {j}");
             assert_eq!(j["result"]["structuredContent"]["error"]["code"], expected_code, "MCP {tool} wrong code: {j}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase42_w_shape_duct_tree_pipe_network_ifc_pset_e2e() {
+        let s = spawn_test_studio().await;
+
+        // 0. Auth-before-parse 401 on all 4 Phase 42 REST routes
+        for path in [
+            "/api/studio/structural/w-shape-section",
+            "/api/studio/mep/duct-tree",
+            "/api/studio/mep/pipe-network",
+            "/api/studio/ifc/property-set",
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, None, Some("{}")).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "expected 401 on {path}");
+        }
+
+        // 1. #125 W-Shape Steel Section Properties (AISC W14x90 & W18x50)
+        let w_req = serde_json::json!({
+            "sections": [
+                { "name": "W14x90", "depth_d_m": 0.356, "flange_width_bf_m": 0.368, "flange_thickness_tf_m": 0.018, "web_thickness_tw_m": 0.0112 },
+                { "name": "W18x50", "depth_d_m": 0.457, "flange_width_bf_m": 0.190, "flange_thickness_tf_m": 0.0145, "web_thickness_tw_m": 0.0090 }
+            ]
+        })
+        .to_string();
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/w-shape-section", Some(&s.viewer_tok), Some(&w_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let wj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(wj["section_count"], 2);
+        assert!(wj["sections"][0]["area_m2"].as_f64().unwrap() > 0.016);
+        assert!(wj["sections"][0]["zx_m3"].as_f64().unwrap() > wj["sections"][0]["sx_m3"].as_f64().unwrap());
+        assert!(wj["sections"][1]["mass_kg_per_m"].as_f64().unwrap() > 65.0);
+
+        // 2. #126 ASHRAE Equal-Friction Duct Tree Sizer
+        let duct_req = serde_json::json!({
+            "target_friction_pa_m": 0.8,
+            "terminal_static_pa": 25.0,
+            "segments": [
+                { "id": "M1", "is_main": true, "airflow_m3_s": 1.2, "length_m": 15.0, "sum_c": 0.6, "aspect_ratio": 1.5 },
+                { "id": "B1", "parent": "M1", "is_main": false, "airflow_m3_s": 0.7, "length_m": 10.0, "sum_c": 1.2, "aspect_ratio": 1.5 },
+                { "id": "B2", "parent": "M1", "is_main": false, "airflow_m3_s": 0.5, "length_m": 8.0, "sum_c": 1.0, "aspect_ratio": 1.5 }
+            ]
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mep/duct-tree", Some(&s.viewer_tok), Some(&duct_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let dj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(dj["segment_count"], 3);
+        assert!(dj["fan_static_pressure_pa"].as_f64().unwrap() > 25.0);
+        assert!(!dj["critical_index_run"].as_array().unwrap().is_empty());
+
+        // 3. #127 Looped Hydronic Pipe & Pump Network GGA Solver
+        let pipe_req = serde_json::json!({
+            "nodes": [
+                { "id": "R1", "kind": "reservoir", "fixed_head_m": 50.0 },
+                { "id": "J1", "kind": "junction", "demand_m3_s": 0.015, "elevation_m": 10.0 },
+                { "id": "J2", "kind": "junction", "demand_m3_s": 0.010, "elevation_m": 12.0 }
+            ],
+            "links": [
+                { "id": "P1", "from": "R1", "to": "J1", "kind": "pipe", "length_m": 120.0, "diameter_m": 0.15, "roughness_m": 0.00015, "minor_loss_k": 1.0 },
+                { "id": "P2", "from": "J1", "to": "J2", "kind": "pipe", "length_m": 80.0, "diameter_m": 0.10, "roughness_m": 0.00015, "minor_loss_k": 0.5 },
+                { "id": "P3", "from": "R1", "to": "J2", "kind": "pipe", "length_m": 150.0, "diameter_m": 0.125, "roughness_m": 0.00015, "minor_loss_k": 0.5 }
+            ]
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mep/pipe-network", Some(&s.viewer_tok), Some(&pipe_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let pj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(pj["converged"], true);
+        assert_eq!(pj["node_count"], 3);
+        assert_eq!(pj["link_count"], 3);
+
+        // 3b. #127 Mixed Pump + Pipe network happy path
+        let pump_req = serde_json::json!({
+            "nodes": [
+                { "id": "R1", "kind": "reservoir", "fixed_head_m": 10.0 },
+                { "id": "J1", "kind": "junction", "demand_m3_s": 0.0, "elevation_m": 10.0 },
+                { "id": "J2", "kind": "junction", "demand_m3_s": 0.02, "elevation_m": 25.0 }
+            ],
+            "links": [
+                { "id": "PUMP1", "from": "R1", "to": "J1", "kind": "pump", "shutoff_head_m": 45.0, "resistance_r": 2500.0, "exponent_n": 2.0, "speed_ratio": 1.0 },
+                { "id": "PIPE1", "from": "J1", "to": "J2", "kind": "pipe", "length_m": 100.0, "diameter_m": 0.15, "roughness_m": 0.00015, "minor_loss_k": 1.0 }
+            ]
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mep/pipe-network", Some(&s.viewer_tok), Some(&pump_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let ppj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(ppj["converged"], true);
+        assert_eq!(ppj["link_count"], 2);
+
+        // 4. #128 IFC4 / IFC4X3 IfcPropertySet (Pset_*Common) STEP Generator & Validator
+        let pset_req = serde_json::json!({
+            "ifc_schema": "IFC4",
+            "doc_guid": "550e8400-e29b-41d4-a716-446655440000",
+            "element_id": 2001,
+            "element_step_ref": "#42",
+            "pset_name": "Pset_WallCommon",
+            "description": "Exterior wall's thermal & fire metadata (W/m²K)",
+            "properties": [
+                { "name": "Reference", "value_type": "identifier", "string_value": "EW-01" },
+                { "name": "IsExternal", "value_type": "boolean", "bool_value": true },
+                { "name": "LoadBearing", "value_type": "boolean", "bool_value": false },
+                { "name": "FireRating", "value_type": "label", "string_value": "2HR" },
+                { "name": "ThermalTransmittance", "value_type": "thermal_transmittance", "number_value": 0.24 },
+                { "name": "LayerCount", "value_type": "integer", "integer_value": 5 }
+            ]
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/ifc/property-set", Some(&s.viewer_tok), Some(&pset_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let psj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(psj["property_count"], 6);
+        assert_eq!(psj["is_standard_pset_prefix"], true);
+        let step = psj["step_fragment"].as_str().unwrap();
+        assert!(step.contains("IFCPROPERTYSINGLEVALUE('Reference',$,IFCIDENTIFIER('EW-01'),$);"));
+        assert!(step.contains("IFCPROPERTYSINGLEVALUE('IsExternal',$,IFCBOOLEAN(.T.),$);"));
+        assert!(step.contains("IFCPROPERTYSINGLEVALUE('LoadBearing',$,IFCBOOLEAN(.F.),$);"));
+        assert!(step.contains("IFCPROPERTYSINGLEVALUE('ThermalTransmittance',$,IFCTHERMALTRANSMITTANCEMEASURE(0.240000),$);"));
+        assert!(step.contains("IFCPROPERTYSINGLEVALUE('LayerCount',$,IFCINTEGER(5),$);"));
+        assert!(step.contains("IFCPROPERTYSET("));
+        assert!(step.contains("IFCRELDEFINESBYPROPERTIES("));
+        assert!(step.contains("wall''s thermal & fire metadata (W/m\\X2\\00B2\\X0\\K)"));
+        assert!(step.is_ascii());
+
+        // 4b. #128 IFC4X3 happy path: real (negative), text, area, volume, non-standard pset prefix, quote in name, supplementary Unicode (>U+FFFF)
+        let pset_ext_req = serde_json::json!({
+            "ifc_schema": "IFC4X3",
+            "doc_guid": "doc-ext-42",
+            "element_id": 4_294_967_295_u64,
+            "element_step_ref": "#4294967295",
+            "pset_name": "Custom_Wall's_Props",
+            "properties": [
+                { "name": "TempOffset", "value_type": "real", "number_value": -12.5 },
+                { "name": "Note's", "value_type": "text", "string_value": "Tower \u{1F3D7}" },
+                { "name": "NetArea", "value_type": "area", "number_value": 18.75 },
+                { "name": "GrossVol", "value_type": "volume", "number_value": 4.25 }
+            ]
+        })
+        .to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/ifc/property-set", Some(&s.viewer_tok), Some(&pset_ext_req)).await;
+        assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let psej: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(psej["is_standard_pset_prefix"], false);
+        assert_eq!(psej["property_count"], 4);
+        let step_ext = psej["step_fragment"].as_str().unwrap();
+        assert!(step_ext.contains("IFCREAL(-12.500000)"));
+        assert!(step_ext.contains("IFCTEXT('Tower \\X4\\0001F3D7\\X0\\')"));
+        assert!(step_ext.contains("IFCAREAMEASURE(18.750000)"));
+        assert!(step_ext.contains("IFCVOLUMEMEASURE(4.250000)"));
+        assert!(step_ext.contains("'Custom_Wall''s_Props'"));
+        assert!(step_ext.contains("'Note''s'"));
+        assert!(step_ext.is_ascii());
+
+        // 5. Authenticated HTTP 400 parity across all 4 REST routes
+        for (path, bad_body) in [
+            ("/api/studio/structural/w-shape-section", r#"{"sections":[]}"#),
+            ("/api/studio/mep/duct-tree", r#"{"segments":[]}"#),
+            ("/api/studio/mep/pipe-network", r#"{"nodes":[],"links":[]}"#),
+            (
+                "/api/studio/ifc/property-set",
+                r##"{"ifc_schema":"IFC4","doc_guid":"d","element_id":1,"element_step_ref":"#1000","pset_name":"Pset_WallCommon","properties":[{"name":"A","value_type":"boolean","bool_value":true}]}"##,
+            ),
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, Some(&s.viewer_tok), Some(bad_body)).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected 400 on {path}");
+        }
+
+        // 6. MCP tools/list discovers all 128 tools including #125-#128
+        let list_rpc = serde_json::json!({ "jsonrpc": "2.0", "id": 1800, "method": "tools/list", "params": {} }).to_string();
+        let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
+        assert_eq!(st, StatusCode::OK);
+        let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let tools = list_j["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 128);
+        for name in [
+            "revcraft_compute_w_shape_section",
+            "revcraft_size_ashrae_duct_tree",
+            "revcraft_solve_pipe_network",
+            "revcraft_generate_ifc_property_set",
+        ] {
+            assert!(tools.iter().any(|t| t["name"] == name), "missing Phase 42 MCP tool {name}");
+        }
+
+        // 7. MCP tools/call happy paths (all 4 tools)
+        for (idx, (tool, args)) in [
+            (
+                "revcraft_compute_w_shape_section",
+                serde_json::json!({ "sections": [{ "name": "W14x90", "depth_d_m": 0.356, "flange_width_bf_m": 0.368, "flange_thickness_tf_m": 0.018, "web_thickness_tw_m": 0.0112 }] }),
+            ),
+            (
+                "revcraft_size_ashrae_duct_tree",
+                serde_json::json!({ "segments": [{ "id": "M1", "is_main": true, "airflow_m3_s": 0.8, "length_m": 10.0 }] }),
+            ),
+            (
+                "revcraft_solve_pipe_network",
+                serde_json::json!({
+                    "nodes": [
+                        { "id": "R1", "kind": "reservoir", "fixed_head_m": 40.0 },
+                        { "id": "J1", "kind": "junction", "demand_m3_s": 0.01, "elevation_m": 5.0 }
+                    ],
+                    "links": [
+                        { "id": "P1", "from": "R1", "to": "J1", "kind": "pipe", "length_m": 50.0, "diameter_m": 0.1 }
+                    ]
+                }),
+            ),
+            (
+                "revcraft_generate_ifc_property_set",
+                serde_json::json!({
+                    "ifc_schema": "IFC4X3",
+                    "doc_guid": "doc-42",
+                    "element_id": 12,
+                    "element_step_ref": "#55",
+                    "pset_name": "Pset_BeamCommon",
+                    "properties": [{ "name": "Span", "value_type": "length", "number_value": 6.5 }]
+                }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1810 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], false, "MCP {tool} failed: {j}");
+            assert!(j["result"]["structuredContent"].is_object());
+        }
+
+        // 8. MCP tools/call negative / boundary matrix across #125-#128
+        for (idx, (tool, args, expected_code)) in [
+            // #125
+            ("revcraft_compute_w_shape_section", serde_json::json!({ "sections": [] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_compute_w_shape_section", serde_json::json!({ "sections": [{ "name": "Bad", "depth_d_m": 0.02, "flange_width_bf_m": 0.2, "flange_thickness_tf_m": 0.015, "web_thickness_tw_m": 0.01 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_compute_w_shape_section", serde_json::json!({ "sections": [{ "name": "Bad", "depth_d_m": 0.3, "flange_width_bf_m": 0.01, "flange_thickness_tf_m": 0.015, "web_thickness_tw_m": 0.02 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_compute_w_shape_section", serde_json::json!({ "sections": [{ "name": "Ok", "depth_d_m": 0.3, "flange_width_bf_m": 0.2, "flange_thickness_tf_m": 0.015, "web_thickness_tw_m": 0.01 }], "extra": 1 }), "UNKNOWN_FIELD"),
+            // #126
+            ("revcraft_size_ashrae_duct_tree", serde_json::json!({ "segments": [] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_size_ashrae_duct_tree", serde_json::json!({ "segments": [{ "id": "M1", "is_main": true, "airflow_m3_s": 0.0, "length_m": 5.0 }] }), "OUT_OF_RANGE"),
+            ("revcraft_size_ashrae_duct_tree", serde_json::json!({ "segments": [{ "id": "M1", "parent": "NOPE", "is_main": true, "airflow_m3_s": 0.5, "length_m": 5.0 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_size_ashrae_duct_tree", serde_json::json!({ "segments": [{ "id": "M1", "is_main": true, "airflow_m3_s": 0.5, "length_m": 5.0 }], "extra": 1 }), "UNKNOWN_FIELD"),
+            // #127
+            ("revcraft_solve_pipe_network", serde_json::json!({ "nodes": [{ "id": "J1", "kind": "junction", "demand_m3_s": 0.01, "elevation_m": 0.0 }], "links": [] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_pipe_network", serde_json::json!({ "nodes": [{ "id": "R1", "kind": "reservoir", "fixed_head_m": 30.0 }, { "id": "J1", "kind": "junction", "demand_m3_s": 0.01, "elevation_m": 0.0 }], "links": [{ "id": "P1", "from": "R1", "to": "R1", "kind": "pipe", "length_m": 10.0, "diameter_m": 0.1 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_pipe_network", serde_json::json!({ "nodes": [{ "id": "R1", "kind": "reservoir", "fixed_head_m": 30.0, "demand_m3_s": 0.01 }], "links": [{ "id": "P1", "from": "R1", "to": "R1", "kind": "pipe", "length_m": 10.0, "diameter_m": 0.1 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_pipe_network", serde_json::json!({ "nodes": [{ "id": "R1", "kind": "reservoir" }], "links": [{ "id": "P1", "from": "R1", "to": "R1", "kind": "pipe", "length_m": 10.0, "diameter_m": 0.1 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_pipe_network", serde_json::json!({ "nodes": [{ "id": "J1", "kind": "junction", "fixed_head_m": 20.0 }], "links": [{ "id": "P1", "from": "J1", "to": "J1", "kind": "pipe", "length_m": 10.0, "diameter_m": 0.1 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_pipe_network", serde_json::json!({ "nodes": [{ "id": "R1", "kind": "reservoir", "fixed_head_m": 30.0 }, { "id": "J1", "kind": "junction" }], "links": [{ "id": "P1", "from": "R1", "to": "J1", "kind": "pipe", "length_m": 10.0, "diameter_m": 0.1, "shutoff_head_m": 20.0 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_pipe_network", serde_json::json!({ "nodes": [{ "id": "R1", "kind": "reservoir", "fixed_head_m": 30.0 }, { "id": "J1", "kind": "junction" }], "links": [{ "id": "U1", "from": "R1", "to": "J1", "kind": "pump", "shutoff_head_m": 20.0, "resistance_r": 100.0, "length_m": 10.0 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_pipe_network", serde_json::json!({ "nodes": [{ "id": "R1", "kind": "reservoir", "fixed_head_m": 30.0 }, { "id": "R1", "kind": "junction" }], "links": [{ "id": "P1", "from": "R1", "to": "R1", "kind": "pipe", "length_m": 10.0, "diameter_m": 0.1 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_pipe_network", serde_json::json!({ "nodes": [{ "id": "R1", "kind": "reservoir", "fixed_head_m": 30.0 }, { "id": "J1", "kind": "junction" }], "links": [{ "id": "P1", "from": "R1", "to": "J1", "kind": "pipe", "length_m": 10.0, "diameter_m": 0.1 }, { "id": "P1", "from": "R1", "to": "J1", "kind": "pipe", "length_m": 10.0, "diameter_m": 0.1 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_pipe_network", serde_json::json!({ "nodes": [{ "id": "R1", "kind": "reservoir", "fixed_head_m": 30.0 }, { "id": "J1", "kind": "junction" }], "links": [{ "id": "P1", "from": "R1", "to": "MISSING", "kind": "pipe", "length_m": 10.0, "diameter_m": 0.1 }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_solve_pipe_network", serde_json::json!({ "nodes": [{ "id": "R1", "kind": "reservoir", "fixed_head_m": 30.0 }, { "id": "J1", "kind": "junction" }], "links": [{ "id": "P1", "from": "R1", "to": "J1", "kind": "pipe", "length_m": 10.0, "diameter_m": 0.05, "roughness_m": 0.01 }] }), "OUT_OF_RANGE"),
+            ("revcraft_solve_pipe_network", serde_json::json!({ "nodes": [{ "id": "R1", "kind": "reservoir", "fixed_head_m": 30.0 }], "links": [], "extra": 1 }), "UNKNOWN_FIELD"),
+            // #128
+            ("revcraft_generate_ifc_property_set", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 0, "element_step_ref": "#10", "pset_name": "Pset_WallCommon", "properties": [{ "name": "A", "value_type": "boolean", "bool_value": true }] }), "OUT_OF_RANGE"),
+            ("revcraft_generate_ifc_property_set", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 1, "element_step_ref": "#4294967296", "pset_name": "Pset_WallCommon", "properties": [{ "name": "A", "value_type": "boolean", "bool_value": true }] }), "OUT_OF_RANGE"),
+            ("revcraft_generate_ifc_property_set", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 1, "element_step_ref": "#0", "pset_name": "Pset_WallCommon", "properties": [{ "name": "A", "value_type": "boolean", "bool_value": true }] }), "OUT_OF_RANGE"),
+            ("revcraft_generate_ifc_property_set", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 1, "element_step_ref": "#01", "pset_name": "Pset_WallCommon", "properties": [{ "name": "A", "value_type": "boolean", "bool_value": true }] }), "OUT_OF_RANGE"),
+            ("revcraft_generate_ifc_property_set", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 1, "element_step_ref": "#10", "pset_name": "Pset_WallCommon", "properties": [{ "name": "L", "value_type": "length", "number_value": -1.0 }] }), "OUT_OF_RANGE"),
+            ("revcraft_generate_ifc_property_set", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 1, "element_step_ref": "#10", "pset_name": "Pset_WallCommon", "properties": [{ "name": "U", "value_type": "thermal_transmittance", "number_value": -0.1 }] }), "OUT_OF_RANGE"),
+            ("revcraft_generate_ifc_property_set", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 1, "element_step_ref": "#10", "pset_name": "Pset_WallCommon", "properties": [{ "name": "A", "value_type": "boolean", "string_value": "yes" }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_property_set", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 1, "element_step_ref": "#10", "pset_name": "Pset_WallCommon", "properties": [{ "name": "A", "value_type": "boolean", "bool_value": true, "string_value": "extra" }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_property_set", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 1, "element_step_ref": "#10", "pset_name": "Pset_WallCommon", "properties": [{ "name": "A", "value_type": "boolean", "bool_value": true }, { "name": "A", "value_type": "boolean", "bool_value": false }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_property_set", serde_json::json!({ "ifc_schema": "EVIL_REFLECT_SCHEMA", "doc_guid": "d", "element_id": 1, "element_step_ref": "#10", "pset_name": "Pset_WallCommon", "properties": [{ "name": "A", "value_type": "boolean", "bool_value": true }] }), "INVALID_PARAM_VALUE"),
+            ("revcraft_generate_ifc_property_set", serde_json::json!({ "ifc_schema": "IFC4", "doc_guid": "d", "element_id": 1, "element_step_ref": "#10", "pset_name": "Pset_WallCommon", "properties": [{ "name": "A", "value_type": "boolean", "bool_value": true }], "extra": 1 }), "UNKNOWN_FIELD"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rpc = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1850 + idx,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let (st, _, body) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&rpc)).await;
+            assert_eq!(st, StatusCode::OK);
+            let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(j["result"]["isError"], true, "MCP {tool} expected error: {j}");
+            assert_eq!(j["result"]["structuredContent"]["error"]["code"], expected_code, "MCP {tool} wrong code: {j}");
+            assert!(
+                !j["result"]["structuredContent"]["error"]["message"].as_str().unwrap_or("").contains("EVIL_REFLECT_SCHEMA"),
+                "error message must not reflect raw invalid enum value"
+            );
         }
     }
 }
