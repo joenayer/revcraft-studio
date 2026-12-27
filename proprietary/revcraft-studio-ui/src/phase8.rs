@@ -5298,6 +5298,92 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_paste_aligned_levels",
+            description: "Paste Aligned to Selected Levels: replicates 1..=64 placed 3D elements onto 1..=32 target levels with exact Z shift, hosted-opening host remapping, and 1-step Undo/Redo.",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["element_ids", "target_level_names"],
+                "properties": {
+                    "element_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "uniqueItems": true,
+                        "items": { "type": "integer", "minimum": 1 }
+                    },
+                    "target_level_names": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 32,
+                        "uniqueItems": true,
+                        "items": { "type": "string", "minLength": 1, "maxLength": 80 }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_select_instances",
+            description: "Select All Instances (SA) and filtered query: returns placed 3D element IDs matching a seed element (category/type/level/workset) or explicit filters, respecting view visibility.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "source_element_id": { "type": "integer", "minimum": 1 },
+                    "match_type": { "type": "boolean", "default": false },
+                    "match_level": { "type": "boolean", "default": false },
+                    "match_workset": { "type": "boolean", "default": false },
+                    "category": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "level_name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                    "workset": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "type_id": { "type": "integer", "minimum": 1 },
+                    "mark_contains": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "include_hidden": { "type": "boolean", "default": false }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_selection_set",
+            description: "Manages named Saved Selection Sets (list, load, save, delete) with automatic delete pruning and 1-step Undo/Redo.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "load", "save", "delete"] },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "element_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 256,
+                        "uniqueItems": true,
+                        "items": { "type": "integer", "minimum": 1 }
+                    }
+                }
+            }),
+        },
     ]
 }
 
@@ -6979,7 +7065,8 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             | "revcraft_manage_materials"
             | "revcraft_manage_model_warnings"
     ) && subaction == Some("list"))
-        || (tool_name == "revcraft_manage_family_formulas" && matches!(subaction, Some("list") | Some("evaluate")));
+        || (tool_name == "revcraft_manage_family_formulas" && matches!(subaction, Some("list") | Some("evaluate")))
+        || (tool_name == "revcraft_manage_selection_set" && matches!(subaction, Some("list") | Some("load")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -14366,6 +14453,71 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 )
             })?;
             Ok((structured, summary, first_id))
+        })
+        .await,
+
+        "revcraft_paste_aligned_levels" => (async {
+            let req: crate::phase63::PasteAlignedLevelsRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Paste selected 3D elements aligned to target levels",
+                "Provide element_ids (1..=64) and target_level_names (1..=32).",
+            )?;
+            let resp = crate::phase63::paste_aligned_levels_inner(state, actor, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!(
+                "Pasted {} element(s) to {} level(s) (skipped_same_level={}, undo_depth={}).",
+                resp.created_count,
+                resp.target_levels.len(),
+                resp.skipped_same_level,
+                resp.undo_depth
+            );
+            let first_id = resp.created_ids.first().copied();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize paste-aligned-levels response: {e}"),
+                )
+            })?;
+            Ok((structured, summary, first_id))
+        })
+        .await,
+
+        "revcraft_select_instances" => (async {
+            let req: crate::phase63::SelectInstancesRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Select all instances matching a seed element or explicit filters",
+                "Provide at least one of source_element_id, category, level_name, workset, type_id, or mark_contains.",
+            )?;
+            let resp = crate::phase63::select_instances_inner(state, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!("Matched {} element(s).", resp.matched_count);
+            let first_id = resp.element_ids.first().copied();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize select-instances response: {e}"),
+                )
+            })?;
+            Ok((structured, summary, first_id))
+        })
+        .await,
+
+        "revcraft_manage_selection_set" => (async {
+            let req: crate::phase63::ManageSelectionSetMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Manage named saved selection sets (list, load, save, delete)",
+                "Provide action ('list'|'load'|'save'|'delete') and name/element_ids as required.",
+            )?;
+            let action_label = req.action.clone();
+            let structured = crate::phase63::manage_selection_set_mcp_inner(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!("Selection set action '{action_label}' completed.");
+            Ok((structured, summary, None))
         })
         .await,
 

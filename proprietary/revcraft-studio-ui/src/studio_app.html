@@ -145,6 +145,9 @@
       <button type="button" id="btn-hide-selected" title="Hide selected element(s) in view (EH)" disabled>Hide</button>
       <button type="button" id="btn-isolate-selected" title="Isolate selected element(s) in view (HI)" disabled>Isolate</button>
       <button type="button" id="btn-reset-visibility" title="Unhide all hidden elements in view (HR)" disabled>Unhide All</button>
+      <button type="button" id="btn-select-similar" title="Select all visible instances of the selected category (SA)" disabled>Select Similar</button>
+      <button type="button" id="btn-paste-levels-selected" title="Paste selected element(s) aligned to target levels" disabled>Paste Levels</button>
+      <button type="button" id="btn-selection-sets" title="Save, load, or delete named Selection Sets">Selection Sets</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -617,6 +620,41 @@
     <div class="modal-actions">
       <button type="button" id="btn-cs-cancel">Cancel</button>
       <button type="button" class="primary" id="btn-cs-confirm">Create Similar</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="paste-levels-modal" role="dialog" aria-modal="true" aria-labelledby="paste-levels-modal-title">
+  <div class="modal">
+    <h3 id="paste-levels-modal-title">Paste Aligned to Selected Levels</h3>
+    <p class="modal-desc" id="paste-levels-modal-summary">Select one or more target levels to replicate the current selection.</p>
+    <div class="form-grid">
+      <div class="full" id="paste-levels-list"></div>
+      <div class="form-err full" id="paste-levels-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-paste-levels-cancel">Cancel</button>
+      <button type="button" class="primary" id="btn-paste-levels-confirm">Paste Aligned</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="selection-sets-modal" role="dialog" aria-modal="true" aria-labelledby="selection-sets-modal-title">
+  <div class="modal">
+    <h3 id="selection-sets-modal-title">Saved Selection Sets</h3>
+    <p class="modal-desc" id="selection-sets-modal-summary">Save the active selection as a named set, or load/delete an existing set.</p>
+    <div class="form-grid">
+      <label class="full">New / Overwrite Set Name
+        <input type="text" id="sel-set-name" maxlength="64" placeholder="e.g. Core Walls L1" />
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-sel-set-save">Save Active Selection</button>
+      </div>
+      <div class="full" id="sel-sets-list"></div>
+      <div class="form-err full" id="sel-sets-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-sel-sets-close">Close</button>
     </div>
   </div>
 </div>

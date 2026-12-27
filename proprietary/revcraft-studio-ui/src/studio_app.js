@@ -301,6 +301,14 @@ function updateDeleteButton() {
     resetVisBtn.disabled = hiddenCount === 0;
     resetVisBtn.textContent = hiddenCount > 0 ? ('Unhide All (' + hiddenCount + ')') : 'Unhide All';
   }
+  const saBtn = document.getElementById('btn-select-similar');
+  if (saBtn) {
+    saBtn.disabled = liveIds.length !== 1;
+  }
+  const pasteLvlsBtn = document.getElementById('btn-paste-levels-selected');
+  if (pasteLvlsBtn) {
+    pasteLvlsBtn.disabled = liveIds.length === 0 || liveIds.length > 64;
+  }
   const badge = document.getElementById('sel-count-badge');
   if (badge) {
     badge.textContent = liveIds.length + ' selected';
@@ -1744,6 +1752,233 @@ async function applyVisibilityAction(action) {
     setStatus('Visibility action failed: ' + e.message, true);
   } finally {
     updateDeleteButton();
+  }
+}
+
+async function selectSimilarActiveSelection() {
+  const ids = getLiveSelectedIds();
+  if (ids.length !== 1) return;
+  const btn = document.getElementById('btn-select-similar');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiJson('/api/studio/elements/select-instances', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source_element_id: ids[0], include_hidden: false }),
+    });
+    const matched = Array.isArray(res.element_ids) ? res.element_ids : [];
+    state.selectedIds = new Set(matched);
+    state.selectedId = matched.length > 0 ? matched[0] : null;
+    renderElementList();
+    renderInspector();
+    renderAllViews();
+    updateDeleteButton();
+    setStatus('Select Similar (SA): selected ' + matched.length + ' visible element(s)');
+  } catch (e) {
+    setStatus('Select Similar failed: ' + e.message, true);
+  } finally {
+    updateDeleteButton();
+  }
+}
+
+async function openPasteLevelsModal() {
+  const ids = getLiveSelectedIds();
+  if (ids.length === 0 || ids.length > 64) return;
+  const err = document.getElementById('paste-levels-form-err');
+  if (err) err.textContent = '';
+  const summary = document.getElementById('paste-levels-modal-summary');
+  if (summary) {
+    summary.textContent = 'Paste ' + ids.length + ' selected element(s) aligned onto target levels:';
+  }
+  const container = document.getElementById('paste-levels-list');
+  if (container) {
+    while (container.firstChild) container.removeChild(container.firstChild);
+    try {
+      const datums = await apiJson('/api/studio/datums');
+      const levels = Array.isArray(datums.levels) ? datums.levels : [];
+      for (const lvl of levels) {
+        const lbl = document.createElement('label');
+        lbl.style.display = 'flex';
+        lbl.style.alignItems = 'center';
+        lbl.style.gap = '6px';
+        lbl.style.marginBottom = '4px';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.value = lvl.name;
+        cb.className = 'paste-level-cb';
+        lbl.appendChild(cb);
+        const span = document.createElement('span');
+        span.textContent = lvl.name + ' (' + Number(lvl.elevation_m).toFixed(2) + ' m)';
+        lbl.appendChild(span);
+        container.appendChild(lbl);
+      }
+    } catch (e) {
+      if (err) err.textContent = 'Failed to load levels: ' + e.message;
+    }
+  }
+  const m = document.getElementById('paste-levels-modal');
+  if (m) m.classList.add('open');
+  const firstCb = document.querySelector('#paste-levels-list input.paste-level-cb');
+  const cancelBtn = document.getElementById('btn-paste-levels-cancel');
+  if (firstCb) firstCb.focus();
+  else if (cancelBtn) cancelBtn.focus();
+}
+
+function closePasteLevelsModal() {
+  const m = document.getElementById('paste-levels-modal');
+  if (m) m.classList.remove('open');
+  const trigger = document.getElementById('btn-paste-levels-selected');
+  if (trigger && !trigger.disabled) trigger.focus();
+}
+
+async function confirmPasteLevels() {
+  const ids = getLiveSelectedIds();
+  if (ids.length === 0 || ids.length > 64) return;
+  const err = document.getElementById('paste-levels-form-err');
+  const confirmBtn = document.getElementById('btn-paste-levels-confirm');
+  if (err) err.textContent = '';
+  const checked = Array.from(document.querySelectorAll('#paste-levels-list input.paste-level-cb:checked')).map(el => el.value);
+  if (checked.length === 0) {
+    if (err) err.textContent = 'Select at least one target level.';
+    return;
+  }
+  if (confirmBtn) confirmBtn.disabled = true;
+  try {
+    const res = await apiJson('/api/studio/elements/paste-aligned-levels', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ element_ids: ids, target_level_names: checked }),
+    });
+    closePasteLevelsModal();
+    await refreshAll();
+    setStatus('Pasted ' + res.created_count + ' element(s) to ' + res.target_levels.join(', ') + ' (Ctrl+Z to undo)');
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (confirmBtn) confirmBtn.disabled = false;
+  }
+}
+
+async function refreshSelectionSetsModalList() {
+  const listEl = document.getElementById('sel-sets-list');
+  const err = document.getElementById('sel-sets-form-err');
+  if (!listEl) return;
+  while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
+  try {
+    const data = await apiJson('/api/studio/selection-sets');
+    const sets = Array.isArray(data.sets) ? data.sets : [];
+    if (sets.length === 0) {
+      const empty = document.createElement('div');
+      empty.textContent = 'No saved selection sets yet.';
+      listEl.appendChild(empty);
+      return;
+    }
+    for (const s of sets) {
+      const row = document.createElement('div');
+      row.style.display = 'flex';
+      row.style.alignItems = 'center';
+      row.style.justifyContent = 'space-between';
+      row.style.gap = '6px';
+      row.style.marginBottom = '4px';
+      const title = document.createElement('span');
+      title.textContent = s.name + ' (' + s.count + ')';
+      row.appendChild(title);
+      const actions = document.createElement('span');
+      actions.style.display = 'flex';
+      actions.style.gap = '4px';
+      const loadBtn = document.createElement('button');
+      loadBtn.type = 'button';
+      loadBtn.textContent = 'Load';
+      loadBtn.addEventListener('click', () => {
+        const liveIds = Array.isArray(s.element_ids) ? s.element_ids : [];
+        state.selectedIds = new Set(liveIds);
+        state.selectedId = liveIds.length > 0 ? liveIds[0] : null;
+        renderElementList();
+        renderInspector();
+        renderAllViews();
+        updateDeleteButton();
+        closeSelectionSetsModal();
+        setStatus('Loaded selection set "' + s.name + '" (' + liveIds.length + ' elements)');
+      });
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', async () => {
+        delBtn.disabled = true;
+        try {
+          await apiJson('/api/studio/selection-sets/' + encodeURIComponent(s.name), { method: 'DELETE' });
+          await refreshSelectionSetsModalList();
+          await refreshAll();
+          setStatus('Deleted selection set "' + s.name + '" (Ctrl+Z to undo)');
+        } catch (e) {
+          if (err) err.textContent = e.message;
+        } finally {
+          delBtn.disabled = false;
+        }
+      });
+      actions.appendChild(loadBtn);
+      actions.appendChild(delBtn);
+      row.appendChild(actions);
+      listEl.appendChild(row);
+    }
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function openSelectionSetsModal() {
+  const err = document.getElementById('sel-sets-form-err');
+  if (err) err.textContent = '';
+  const saveBtn = document.getElementById('btn-sel-set-save');
+  const ids = getLiveSelectedIds();
+  if (saveBtn) saveBtn.disabled = ids.length === 0 || ids.length > 256;
+  await refreshSelectionSetsModalList();
+  const m = document.getElementById('selection-sets-modal');
+  if (m) m.classList.add('open');
+  const inp = document.getElementById('sel-set-name');
+  if (inp) inp.focus();
+}
+
+function closeSelectionSetsModal() {
+  const m = document.getElementById('selection-sets-modal');
+  if (m) m.classList.remove('open');
+  const trigger = document.getElementById('btn-selection-sets');
+  if (trigger) trigger.focus();
+}
+
+async function saveCurrentSelectionSet() {
+  const ids = getLiveSelectedIds();
+  const err = document.getElementById('sel-sets-form-err');
+  const inp = document.getElementById('sel-set-name');
+  if (err) err.textContent = '';
+  if (ids.length === 0 || ids.length > 256) {
+    if (err) err.textContent = 'Select 1 to 256 elements first.';
+    return;
+  }
+  const name = inp ? inp.value.trim() : '';
+  if (!name) {
+    if (err) err.textContent = 'Enter a selection set name.';
+    return;
+  }
+  const saveBtn = document.getElementById('btn-sel-set-save');
+  if (saveBtn) saveBtn.disabled = true;
+  try {
+    await apiJson('/api/studio/selection-sets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, element_ids: ids }),
+    });
+    if (inp) inp.value = '';
+    await refreshSelectionSetsModalList();
+    await refreshAll();
+    setStatus('Saved selection set "' + name + '" (' + ids.length + ' elements)');
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (saveBtn) {
+      const liveIds = getLiveSelectedIds();
+      saveBtn.disabled = liveIds.length === 0 || liveIds.length > 256;
+    }
   }
 }
 
@@ -5040,6 +5275,24 @@ function bindEvents() {
   if (isoSelBtn) isoSelBtn.addEventListener('click', () => applyVisibilityAction('isolate'));
   const resetVisBtn = document.getElementById('btn-reset-visibility');
   if (resetVisBtn) resetVisBtn.addEventListener('click', () => applyVisibilityAction('reset'));
+  const saBtn = document.getElementById('btn-select-similar');
+  if (saBtn) saBtn.addEventListener('click', selectSimilarActiveSelection);
+  const pasteLvlsBtn = document.getElementById('btn-paste-levels-selected');
+  if (pasteLvlsBtn) pasteLvlsBtn.addEventListener('click', openPasteLevelsModal);
+  const pasteLvlsModalEl = document.getElementById('paste-levels-modal');
+  if (pasteLvlsModalEl) pasteLvlsModalEl.addEventListener('click', e => { if (e.target === pasteLvlsModalEl) closePasteLevelsModal(); });
+  const pasteLvlsCancelBtn = document.getElementById('btn-paste-levels-cancel');
+  if (pasteLvlsCancelBtn) pasteLvlsCancelBtn.addEventListener('click', closePasteLevelsModal);
+  const pasteLvlsConfirmBtn = document.getElementById('btn-paste-levels-confirm');
+  if (pasteLvlsConfirmBtn) pasteLvlsConfirmBtn.addEventListener('click', confirmPasteLevels);
+  const selSetsBtn = document.getElementById('btn-selection-sets');
+  if (selSetsBtn) selSetsBtn.addEventListener('click', openSelectionSetsModal);
+  const selSetsModalEl = document.getElementById('selection-sets-modal');
+  if (selSetsModalEl) selSetsModalEl.addEventListener('click', e => { if (e.target === selSetsModalEl) closeSelectionSetsModal(); });
+  const selSetsCloseBtn = document.getElementById('btn-sel-sets-close');
+  if (selSetsCloseBtn) selSetsCloseBtn.addEventListener('click', closeSelectionSetsModal);
+  const selSetSaveBtn = document.getElementById('btn-sel-set-save');
+  if (selSetSaveBtn) selSetSaveBtn.addEventListener('click', saveCurrentSelectionSet);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -5367,13 +5620,23 @@ function bindEvents() {
       closeCreateSimilarModal();
       return;
     }
+    const plModal = document.getElementById('paste-levels-modal');
+    if (e.key === 'Escape' && plModal && plModal.classList.contains('open')) {
+      closePasteLevelsModal();
+      return;
+    }
+    const ssModal = document.getElementById('selection-sets-modal');
+    if (e.key === 'Escape' && ssModal && ssModal.classList.contains('open')) {
+      closeSelectionSetsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
