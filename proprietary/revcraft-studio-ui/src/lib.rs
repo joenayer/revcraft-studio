@@ -83,6 +83,7 @@ mod phase5;
 mod phase50;
 mod phase51;
 mod phase52;
+mod phase53;
 mod phase6;
 mod phase7;
 mod phase8;
@@ -1319,6 +1320,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/code/fire-life-safety-audit", post(phase52::api_fire_life_safety_audit))
         .route("/api/studio/mep/plumbing-sanitary-storm-audit", post(phase52::api_plumbing_sanitary_storm_audit))
         .route("/api/studio/sustainability/lighting-photometric-audit", post(phase52::api_lighting_photometric_audit))
+        .route("/api/studio/structural/seismic-wind-audit", post(phase53::api_seismic_wind_audit))
+        .route("/api/studio/sustainability/embodied-carbon-lca-audit", post(phase53::api_embodied_carbon_lca_audit))
+        .route("/api/studio/mep/hvac-psychrometrics-load-audit", post(phase53::api_hvac_psychrometrics_load_audit))
+        .route("/api/studio/site/vertical-transport-ada-audit", post(phase53::api_vertical_transport_ada_audit))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -7102,7 +7107,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 168);
+        assert_eq!(tools.len(), 172);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13314,7 +13319,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 168);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 172);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14584,7 +14589,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 168, "expected 160 MCP tools after Phase 50");
+        assert_eq!(tools_arr.len(), 172, "expected 160 MCP tools after Phase 50");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14925,7 +14930,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 168);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 172);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15365,7 +15370,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 168);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 172);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -16652,7 +16657,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 168, "expected 160 MCP tools after Phase 50");
+        assert_eq!(tools_arr.len(), 172, "expected 160 MCP tools after Phase 50");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -16856,7 +16861,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 168, "expected 160 MCP tools");
+        assert_eq!(tools.len(), 172, "expected 160 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -17072,7 +17077,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 168, "expected 160 MCP tools");
+        assert_eq!(tools.len(), 172, "expected 160 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -17367,7 +17372,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 168);
+        assert_eq!(tools.len(), 172);
         for name in [
             "revcraft_design_rc_member",
             "revcraft_calculate_rebar_shape",
@@ -17665,7 +17670,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 168);
+        assert_eq!(tools.len(), 172);
         for name in [
             "revcraft_downsample_point_cloud",
             "revcraft_simulate_monthly_energy",
@@ -17946,7 +17951,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 168);
+        assert_eq!(tools.len(), 172);
         for name in [
             "revcraft_generate_ifc_guid",
             "revcraft_compute_grid_stations",
@@ -18266,7 +18271,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 168);
+        assert_eq!(tools.len(), 172);
         for name in [
             "revcraft_calculate_daylight_factor",
             "revcraft_solve_pdm_evm",
@@ -18545,7 +18550,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 168);
+        assert_eq!(tools.len(), 172);
         for name in [
             "revcraft_compute_w_shape_section",
             "revcraft_size_ashrae_duct_tree",
@@ -18839,7 +18844,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 168);
+        assert_eq!(tools.len(), 172);
         for name in [
             "revcraft_generate_ifc_swept_solid",
             "revcraft_build_ifc_spatial_tree",
@@ -19279,7 +19284,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 168);
+        assert_eq!(tools.len(), 172);
         for name in [
             "revcraft_generate_ifc_file_skeleton",
             "revcraft_generate_ifc_building_element",
@@ -19935,7 +19940,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 168);
+        assert_eq!(tools.len(), 172);
         for expected in [
             "revcraft_validate_ifc_file",
             "revcraft_inspect_ifc_schema",
@@ -20465,7 +20470,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 168);
+        assert_eq!(tools.len(), 172);
         for name in [
             "revcraft_run_revit_model_audit",
             "revcraft_preview_parameter_bulk_edit",
@@ -20907,7 +20912,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 168);
+        assert_eq!(tools.len(), 172);
         for name in [
             "revcraft_run_revit_quantity_takeoff",
             "revcraft_evaluate_room_rt60_sti",
@@ -21327,7 +21332,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 168);
+        assert_eq!(tools.len(), 172);
         for name in [
             "revcraft_plan_wasmi_plugin_fuel_budget",
             "revcraft_audit_crdt_hlc_sync",
@@ -21857,7 +21862,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&list_body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 168, "expected 160 MCP tools after Phase 49");
+        assert_eq!(tools.len(), 172, "expected 160 MCP tools after Phase 49");
         for name in [
             "revcraft_audit_structural_code_design_saf",
             "revcraft_audit_fea_solver_benchmark",
@@ -22396,7 +22401,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 168, "expected 160 MCP tools after Phase 50");
+        assert_eq!(tools.len(), 172, "expected 160 MCP tools after Phase 50");
         for name in [
             "revcraft_audit_mep_gga_duct",
             "revcraft_audit_parametric_constraints",
@@ -22783,7 +22788,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 168, "expected 168 MCP tools after Phase 51");
+        assert_eq!(tools.len(), 172, "expected 168 MCP tools after Phase 51");
         for name in [
             "revcraft_audit_rvt_cfb_binary",
             "revcraft_audit_rvt_native_geometry",
@@ -23336,7 +23341,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 168, "expected 168 MCP tools after Phase 52");
+        assert_eq!(tools.len(), 172, "expected 168 MCP tools after Phase 52");
         for name in [
             "revcraft_audit_structural_foundation_geotech",
             "revcraft_audit_fire_life_safety_egress",
@@ -23612,6 +23617,389 @@ ENDSEC;\n";
             assert_eq!(st, StatusCode::OK);
             let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(rj["result"]["isError"], true, "expected MCP isError=true on Phase 52 neg case {idx} ({tool_name}): {rj}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase53_seismic_carbon_psychrometrics_elevator() {
+        let s = spawn_test_studio().await;
+
+        // 1. Auth guard (401) on all 4 Phase 53 routes
+        for path in [
+            "/api/studio/structural/seismic-wind-audit",
+            "/api/studio/sustainability/embodied-carbon-lca-audit",
+            "/api/studio/mep/hvac-psychrometrics-load-audit",
+            "/api/studio/site/vertical-transport-ada-audit",
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, None, Some("{}")).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "expected 401 on {path}");
+        }
+
+        // 2. MCP tools/list exposes 172 tools including #169-#172
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/mcp",
+            Some(&s.viewer_tok),
+            Some(&serde_json::json!({ "jsonrpc": "2.0", "id": 1090, "method": "tools/list", "params": {} }).to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let tools = j["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 172, "expected 172 MCP tools after Phase 53");
+        for name in [
+            "revcraft_audit_seismic_wind_lateral",
+            "revcraft_audit_embodied_carbon_lca",
+            "revcraft_audit_hvac_psychrometrics_load",
+            "revcraft_audit_vertical_transport_ada",
+        ] {
+            assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
+        }
+
+        // 3. #169 ASCE 7-22 Seismic ELF + Wind MWFRS (passing + Cache-Control: no-store)
+        let p169_pass = serde_json::json!({
+            "building_name": "Tower-North",
+            "seismic_elf": {
+                "sds": 0.9,
+                "sd1": 0.45,
+                "s1": 0.4,
+                "risk_category": "II",
+                "structural_system": "steel_moment",
+                "r_factor": 8.0,
+                "cd_factor": 5.5,
+                "stories": [
+                    { "story_id": "L1", "elevation_m": 4.0, "story_height_m": 4.0, "weight_kn": 5000.0, "elastic_drift_mm": 8.0 },
+                    { "story_id": "L2", "elevation_m": 8.0, "story_height_m": 4.0, "weight_kn": 4800.0, "elastic_drift_mm": 10.0 },
+                    { "story_id": "L3", "elevation_m": 12.0, "story_height_m": 4.0, "weight_kn": 4200.0, "elastic_drift_mm": 9.0 }
+                ]
+            },
+            "wind_mwfrs": {
+                "basic_wind_speed_m_s": 51.4,
+                "exposure": "C",
+                "height_m": 12.0,
+                "width_b_m": 30.0,
+                "depth_l_m": 20.0,
+                "kzt": 1.0,
+                "ke": 1.0
+            }
+        });
+        let (st, hdrs, body) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/seismic-wind-audit", Some(&s.viewer_tok), Some(&p169_pass.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(hdrs.get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+        let j169: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j169["overall_compliant"], true);
+        assert_eq!(j169["seismic_result"]["compliant"], true);
+        assert!(j169["seismic_result"]["base_shear_kn"].as_f64().unwrap() > 1000.0);
+        assert_eq!(j169["seismic_result"]["story_forces"].as_array().unwrap().len(), 3);
+        assert_eq!(j169["wind_result"]["compliant"], true);
+        assert!(j169["wind_result"]["net_pressure_kpa"].as_f64().unwrap() > 1.0);
+        assert!(j169["wind_result"]["base_shear_kn"].as_f64().unwrap() > 300.0);
+
+        // #169 failure: excessive elastic drift -> inelastic drift > 0.020*h_sx (80mm)
+        let p169_fail = serde_json::json!({
+            "building_name": "Drift-Fail",
+            "seismic_elf": {
+                "sds": 1.0,
+                "sd1": 0.6,
+                "s1": 0.65,
+                "risk_category": "IV",
+                "structural_system": "concrete_moment",
+                "r_factor": 8.0,
+                "cd_factor": 5.5,
+                "stories": [
+                    { "story_id": "L1", "elevation_m": 4.0, "story_height_m": 4.0, "weight_kn": 5000.0, "elastic_drift_mm": 20.0 }
+                ]
+            }
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/structural/seismic-wind-audit", Some(&s.viewer_tok), Some(&p169_fail.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK);
+        let j169f: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j169f["overall_compliant"], false);
+        assert_eq!(j169f["seismic_result"]["compliant"], false);
+
+        // 4. #170 EN 15978 Embodied Carbon WBLCA (passing + failing + LEED reduction)
+        let p170_pass = serde_json::json!({
+            "project_name": "Timber-Office",
+            "gross_floor_area_m2": 1000.0,
+            "target_benchmark": "riba_2030_office",
+            "baseline_intensity_kgco2e_m2": 500.0,
+            "materials": [
+                { "name": "CLT Floor Slabs", "category": "timber", "mass_kg": 180000.0, "ec_factor_a1_a3_kgco2e_per_kg": 0.45, "transport_distance_km": 150.0, "transport_mode": "truck", "waste_pct": 5.0 },
+                { "name": "Low-Carbon Concrete Core", "category": "concrete", "mass_kg": 900000.0, "ec_factor_a1_a3_kgco2e_per_kg": 0.11, "transport_distance_km": 40.0, "transport_mode": "truck", "waste_pct": 4.0 },
+                { "name": "Recycled Rebar", "category": "steel", "mass_kg": 60000.0, "ec_factor_a1_a3_kgco2e_per_kg": 0.85, "transport_distance_km": 400.0, "transport_mode": "rail", "waste_pct": 3.0 }
+            ]
+        });
+        let (st, hdrs, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/sustainability/embodied-carbon-lca-audit",
+            Some(&s.viewer_tok),
+            Some(&p170_pass.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(hdrs.get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+        let j170: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j170["overall_compliant"], true);
+        assert_eq!(j170["benchmark_scope"], "A1-A5_upfront_LETI_2030");
+        assert_eq!(j170["target_limit_kgco2e_m2"], 350.0);
+        assert_eq!(j170["riba_2030_whole_life_a1_c4_reference_kgco2e_m2"], 750.0);
+        assert_eq!(j170["leed_v41_reduction_met"], true);
+        assert!(j170["intensity_kgco2e_m2"].as_f64().unwrap() < 300.0);
+        assert_eq!(j170["hotspot_category"], "concrete");
+
+        // #170 failure: exceeds RIBA 2030 school target (540 kgCO2e/m2)
+        let p170_fail = serde_json::json!({
+            "project_name": "Heavy-Steel-School",
+            "gross_floor_area_m2": 500.0,
+            "target_benchmark": "riba_2030_school",
+            "materials": [
+                { "name": "Virgin Structural Steel", "category": "steel", "mass_kg": 150000.0, "ec_factor_a1_a3_kgco2e_per_kg": 2.4, "transport_distance_km": 500.0, "transport_mode": "truck", "waste_pct": 5.0 }
+            ]
+        });
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/sustainability/embodied-carbon-lca-audit",
+            Some(&s.viewer_tok),
+            Some(&p170_fail.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let j170f: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j170f["overall_compliant"], false);
+        assert!(j170f["intensity_kgco2e_m2"].as_f64().unwrap() > 540.0);
+
+        // 5. #171 ASHRAE Psychrometrics + 62.1 Ventilation & Cooling Coil Load
+        let p171_pass = serde_json::json!({
+            "zone_name": "Open-Office-3F",
+            "psychrometrics": { "dry_bulb_c": 23.0, "rh_pct": 50.0, "barometric_kpa": 101.325 },
+            "ventilation_coil": {
+                "space_type": "office",
+                "floor_area_m2": 200.0,
+                "occupants": 20,
+                "ez_effectiveness": 1.0,
+                "supplied_oa_l_s": 120.0,
+                "supply_airflow_l_s": 1200.0,
+                "entering_db_c": 26.0,
+                "entering_rh_pct": 55.0,
+                "leaving_db_c": 13.0,
+                "leaving_rh_pct": 90.0,
+                "rated_coil_kw": 50.0
+            }
+        });
+        let (st, hdrs, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/mep/hvac-psychrometrics-load-audit",
+            Some(&s.viewer_tok),
+            Some(&p171_pass.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(hdrs.get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+        let j171: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j171["overall_compliant"], true);
+        assert_eq!(j171["psychrometrics_result"]["ashrae_55_comfort"], true);
+        let w = j171["psychrometrics_result"]["humidity_ratio_kg_kg"].as_f64().unwrap();
+        assert!((w - 0.0088).abs() < 0.0005, "unexpected W at 23C/50%RH: {w}");
+        assert_eq!(j171["ventilation_coil_result"]["compliant"], true);
+        assert!(j171["ventilation_coil_result"]["total_load_kw"].as_f64().unwrap() > 25.0);
+
+        // #171 failure: undersized outdoor air + undersized coil
+        let p171_fail = serde_json::json!({
+            "zone_name": "Stuffy-Classroom",
+            "ventilation_coil": {
+                "space_type": "classroom",
+                "floor_area_m2": 100.0,
+                "occupants": 30,
+                "ez_effectiveness": 0.8,
+                "supplied_oa_l_s": 100.0,
+                "supply_airflow_l_s": 1000.0,
+                "entering_db_c": 27.0,
+                "entering_rh_pct": 60.0,
+                "leaving_db_c": 13.0,
+                "leaving_rh_pct": 90.0,
+                "rated_coil_kw": 15.0
+            }
+        });
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/mep/hvac-psychrometrics-load-audit",
+            Some(&s.viewer_tok),
+            Some(&p171_fail.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let j171f: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j171f["overall_compliant"], false);
+        assert_eq!(j171f["ventilation_coil_result"]["oa_compliant"], false);
+        assert_eq!(j171f["ventilation_coil_result"]["coil_compliant"], false);
+
+        // 6. #172 CIBSE Guide D Elevator Traffic + ADA 2010 Ramp & Parking
+        let p172_pass = serde_json::json!({
+            "site_name": "HQ-Campus",
+            "elevator_traffic": {
+                "building_type": "office",
+                "population": 600,
+                "served_floors": 10,
+                "floor_height_m": 3.8,
+                "car_capacity_persons": 16,
+                "rated_speed_m_s": 2.5,
+                "num_cars": 5,
+                "door_open_close_s": 4.5,
+                "passenger_transfer_s": 1.2
+            },
+            "ada_ramp": {
+                "rise_mm": 600.0,
+                "run_mm": 7500.0,
+                "clear_width_mm": 1220.0,
+                "top_landing_mm": 1525.0,
+                "bottom_landing_mm": 1525.0,
+                "has_handrails": true
+            },
+            "ada_parking": {
+                "total_spaces": 250,
+                "accessible_spaces": 7,
+                "van_accessible_spaces": 2
+            }
+        });
+        let (st, hdrs, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/site/vertical-transport-ada-audit",
+            Some(&s.viewer_tok),
+            Some(&p172_pass.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(hdrs.get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+        let j172: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j172["overall_compliant"], true);
+        assert_eq!(j172["elevator_result"]["compliant"], true);
+        assert!(j172["elevator_result"]["single_floor_flight_time_s"].as_f64().unwrap() > 3.5);
+        assert!(j172["elevator_result"]["hc5_pct"].as_f64().unwrap() >= 12.0);
+        assert!(j172["elevator_result"]["interval_s"].as_f64().unwrap() <= 30.0);
+        assert_eq!(j172["ada_ramp_result"]["compliant"], true);
+        assert_eq!(j172["ada_parking_result"]["compliant"], true);
+        assert_eq!(j172["ada_parking_result"]["min_accessible_required"], 7);
+        assert_eq!(j172["ada_parking_result"]["min_van_required"], 2);
+
+        // #172 failure: steep ramp (>8.333%), missing handrails, insufficient van parking
+        let p172_fail = serde_json::json!({
+            "site_name": "Steep-Site",
+            "ada_ramp": {
+                "rise_mm": 800.0,
+                "run_mm": 7000.0,
+                "clear_width_mm": 850.0,
+                "top_landing_mm": 1200.0,
+                "bottom_landing_mm": 1525.0,
+                "has_handrails": false
+            },
+            "ada_parking": {
+                "total_spaces": 1200,
+                "accessible_spaces": 21,
+                "van_accessible_spaces": 2
+            }
+        });
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/site/vertical-transport-ada-audit",
+            Some(&s.viewer_tok),
+            Some(&p172_fail.to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let j172f: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(j172f["overall_compliant"], false);
+        assert_eq!(j172f["ada_ramp_result"]["compliant"], false);
+        assert_eq!(j172f["ada_parking_result"]["compliant"], false);
+        assert_eq!(j172f["ada_parking_result"]["min_accessible_required"], 22);
+        assert_eq!(j172f["ada_parking_result"]["min_van_required"], 4);
+
+        // 7. MCP positive 1:1 parity across all 4 Phase 53 tools
+        for (idx, (tool_name, args)) in [
+            ("revcraft_audit_seismic_wind_lateral", p169_pass),
+            ("revcraft_audit_embodied_carbon_lca", p170_pass),
+            ("revcraft_audit_hvac_psychrometrics_load", p171_pass),
+            ("revcraft_audit_vertical_transport_ada", p172_pass),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (st, _, body) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/mcp",
+                Some(&s.viewer_tok),
+                Some(
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 1091 + idx,
+                        "method": "tools/call",
+                        "params": { "name": tool_name, "arguments": args }
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(rj["result"]["isError"], false, "expected MCP isError=false for {tool_name}: {rj}");
+            let sc = &rj["result"]["structuredContent"];
+            assert_eq!(sc["overall_compliant"], true, "expected overall_compliant=true for {tool_name}");
+        }
+
+        // 8. Negative REST (HTTP 400) vs MCP (isError=true) parity across all 4 endpoints (16 cases)
+        for (idx, (path, tool_name, payload)) in [
+            ("/api/studio/structural/seismic-wind-audit", "revcraft_audit_seismic_wind_lateral", serde_json::json!({ "building_name": "Empty" })),
+            ("/api/studio/structural/seismic-wind-audit", "revcraft_audit_seismic_wind_lateral", serde_json::json!({ "building_name": "Bad", "bogus": 1 })),
+            ("/api/studio/structural/seismic-wind-audit", "revcraft_audit_seismic_wind_lateral", serde_json::json!({ "building_name": "BadRisk", "seismic_elf": { "sds": 0.8, "sd1": 0.4, "s1": 0.3, "risk_category": "V", "structural_system": "steel_moment", "r_factor": 8.0, "cd_factor": 5.5, "stories": [{ "story_id": "L1", "elevation_m": 4.0, "story_height_m": 4.0, "weight_kn": 1000.0, "elastic_drift_mm": 5.0 }] } })),
+            ("/api/studio/structural/seismic-wind-audit", "revcraft_audit_seismic_wind_lateral", serde_json::json!({ "building_name": "BadExp", "wind_mwfrs": { "basic_wind_speed_m_s": 50.0, "exposure": "A", "height_m": 12.0, "width_b_m": 20.0, "depth_l_m": 20.0, "kzt": 1.0, "ke": 1.0 } })),
+            ("/api/studio/sustainability/embodied-carbon-lca-audit", "revcraft_audit_embodied_carbon_lca", serde_json::json!({ "project_name": "NoMat", "gross_floor_area_m2": 500.0, "target_benchmark": "riba_2030_office", "materials": [] })),
+            ("/api/studio/sustainability/embodied-carbon-lca-audit", "revcraft_audit_embodied_carbon_lca", serde_json::json!({ "project_name": "Bad", "gross_floor_area_m2": 500.0, "target_benchmark": "riba_2030_office", "materials": [], "bogus": 1 })),
+            ("/api/studio/sustainability/embodied-carbon-lca-audit", "revcraft_audit_embodied_carbon_lca", serde_json::json!({ "project_name": "BadBench", "gross_floor_area_m2": 500.0, "target_benchmark": "mars_2050", "materials": [{ "name": "C", "category": "concrete", "mass_kg": 1000.0, "ec_factor_a1_a3_kgco2e_per_kg": 0.15, "transport_distance_km": 20.0, "transport_mode": "truck", "waste_pct": 5.0 }] })),
+            ("/api/studio/sustainability/embodied-carbon-lca-audit", "revcraft_audit_embodied_carbon_lca", serde_json::json!({ "project_name": "BadMode", "gross_floor_area_m2": 500.0, "target_benchmark": "riba_2030_office", "materials": [{ "name": "C", "category": "concrete", "mass_kg": 1000.0, "ec_factor_a1_a3_kgco2e_per_kg": 0.15, "transport_distance_km": 20.0, "transport_mode": "rocket", "waste_pct": 5.0 }] })),
+            ("/api/studio/mep/hvac-psychrometrics-load-audit", "revcraft_audit_hvac_psychrometrics_load", serde_json::json!({ "zone_name": "Empty" })),
+            ("/api/studio/mep/hvac-psychrometrics-load-audit", "revcraft_audit_hvac_psychrometrics_load", serde_json::json!({ "zone_name": "Bad", "bogus": 1 })),
+            ("/api/studio/mep/hvac-psychrometrics-load-audit", "revcraft_audit_hvac_psychrometrics_load", serde_json::json!({ "zone_name": "BadRH", "psychrometrics": { "dry_bulb_c": 23.0, "rh_pct": 120.0, "barometric_kpa": 101.325 } })),
+            ("/api/studio/mep/hvac-psychrometrics-load-audit", "revcraft_audit_hvac_psychrometrics_load", serde_json::json!({ "zone_name": "BadCoil", "ventilation_coil": { "space_type": "office", "floor_area_m2": 100.0, "occupants": 10, "ez_effectiveness": 1.0, "supplied_oa_l_s": 50.0, "supply_airflow_l_s": 500.0, "entering_db_c": 12.0, "entering_rh_pct": 50.0, "leaving_db_c": 25.0, "leaving_rh_pct": 50.0, "rated_coil_kw": 20.0 } })),
+            ("/api/studio/site/vertical-transport-ada-audit", "revcraft_audit_vertical_transport_ada", serde_json::json!({ "site_name": "Empty" })),
+            ("/api/studio/site/vertical-transport-ada-audit", "revcraft_audit_vertical_transport_ada", serde_json::json!({ "site_name": "Bad", "bogus": 1 })),
+            ("/api/studio/site/vertical-transport-ada-audit", "revcraft_audit_vertical_transport_ada", serde_json::json!({ "site_name": "BadBldg", "elevator_traffic": { "building_type": "stadium", "population": 300, "served_floors": 5, "floor_height_m": 3.5, "car_capacity_persons": 12, "rated_speed_m_s": 1.5, "num_cars": 2, "door_open_close_s": 4.0, "passenger_transfer_s": 1.2 } })),
+            ("/api/studio/site/vertical-transport-ada-audit", "revcraft_audit_vertical_transport_ada", serde_json::json!({ "site_name": "BadPark", "ada_parking": { "total_spaces": 0, "accessible_spaces": 1, "van_accessible_spaces": 0 } })),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, Some(&s.viewer_tok), Some(&payload.to_string())).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected HTTP 400 on Phase 53 neg case {idx} ({path})");
+            let (st, _, body) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/mcp",
+                Some(&s.viewer_tok),
+                Some(
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 1100 + idx,
+                        "method": "tools/call",
+                        "params": { "name": tool_name, "arguments": payload }
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(rj["result"]["isError"], true, "expected MCP isError=true on Phase 53 neg case {idx} ({tool_name}): {rj}");
         }
     }
 }

@@ -4772,6 +4772,54 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
             },
             input_schema: phase52_lighting_photometric_schema(),
         },
+        McpToolSpec {
+            name: "revcraft_audit_seismic_wind_lateral",
+            description: "Audits ASCE 7-22 Ch. 12 Seismic Equivalent Lateral Force (ELF) base shear, vertical story force distribution, and Table 12.12-1 inelastic drift limits, plus Ch. 26/27 Wind MWFRS velocity pressure, external pressure coefficients, base shear, and overturning moment.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase53_seismic_wind_schema(),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_embodied_carbon_lca",
+            description: "Audits EN 15978 / ISO 14040 Whole-Building Life Cycle Assessment (WBLCA) upfront embodied carbon (A1-A3 product, A4 freight transport, A5 construction waste) against LETI 2030 upfront (A1-A5) targets (with RIBA 2030 A1-C4 whole-life reference) and optional LEED v4.1 10% baseline reduction with category hotspot rollups.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase53_embodied_carbon_lca_schema(),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_hvac_psychrometrics_load",
+            description: "Audits ASHRAE Fundamentals Ch. 1 moist-air psychrometrics (saturation/partial vapor pressure, humidity ratio, enthalpy, dew point, Stull wet-bulb, ASHRAE 55 comfort) and ASHRAE 62.1-2022 Table 6-1 outdoor-air ventilation & sensible/latent cooling coil load.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase53_hvac_psychrometrics_load_schema(),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_vertical_transport_ada",
+            description: "Audits CIBSE Guide D up-peak elevator traffic (highest reversal floor, probable stops, round-trip time, interval, 5-minute handling capacity) and ADA 2010 §405 accessible ramp slope/rise/width/landings/handrails plus Table 208.2 accessible & van parking counts.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: phase53_vertical_transport_ada_schema(),
+        },
     ]
 }
 
@@ -5502,6 +5550,199 @@ fn phase52_lighting_photometric_schema() -> Value {
                     "floor_area_m2": { "type": "number", "exclusiveMinimum": 1.0, "maximum": 500000.0 },
                     "connected_watts": { "type": "number", "minimum": 0.0, "maximum": 10000000.0 },
                     "daylight_control_credit_pct": { "type": "number", "minimum": 0.0, "maximum": 30.0 }
+                }
+            }
+        }
+    })
+}
+
+fn phase53_seismic_wind_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["building_name"],
+        "anyOf": [
+            { "required": ["seismic_elf"] },
+            { "required": ["wind_mwfrs"] }
+        ],
+        "properties": {
+            "building_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "seismic_elf": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["sds", "sd1", "s1", "risk_category", "structural_system", "r_factor", "cd_factor", "stories"],
+                "properties": {
+                    "sds": { "type": "number", "minimum": 0.01, "maximum": 4.0 },
+                    "sd1": { "type": "number", "minimum": 0.01, "maximum": 3.0 },
+                    "s1": { "type": "number", "minimum": 0.0, "maximum": 3.0 },
+                    "risk_category": { "type": "string", "enum": ["I", "II", "III", "IV"] },
+                    "structural_system": { "type": "string", "enum": ["steel_moment", "concrete_moment", "eccentric_braced", "other"] },
+                    "r_factor": { "type": "number", "minimum": 1.0, "maximum": 8.0 },
+                    "cd_factor": { "type": "number", "minimum": 1.0, "maximum": 6.5 },
+                    "stories": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 128,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["story_id", "elevation_m", "story_height_m", "weight_kn", "elastic_drift_mm"],
+                            "properties": {
+                                "story_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "elevation_m": { "type": "number", "minimum": 0.5, "maximum": 600.0 },
+                                "story_height_m": { "type": "number", "minimum": 1.5, "maximum": 30.0 },
+                                "weight_kn": { "type": "number", "minimum": 1.0, "maximum": 10000000.0 },
+                                "elastic_drift_mm": { "type": "number", "minimum": 0.0, "maximum": 2000.0 }
+                            }
+                        }
+                    }
+                }
+            },
+            "wind_mwfrs": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["basic_wind_speed_m_s", "exposure", "height_m", "width_b_m", "depth_l_m", "kzt", "ke"],
+                "properties": {
+                    "basic_wind_speed_m_s": { "type": "number", "minimum": 15.0, "maximum": 120.0 },
+                    "exposure": { "type": "string", "enum": ["B", "C", "D"] },
+                    "height_m": { "type": "number", "minimum": 3.0, "maximum": 600.0 },
+                    "width_b_m": { "type": "number", "minimum": 2.0, "maximum": 500.0 },
+                    "depth_l_m": { "type": "number", "minimum": 2.0, "maximum": 500.0 },
+                    "kzt": { "type": "number", "minimum": 1.0, "maximum": 3.0 },
+                    "ke": { "type": "number", "minimum": 0.5, "maximum": 1.0 }
+                }
+            }
+        }
+    })
+}
+
+fn phase53_embodied_carbon_lca_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["project_name", "gross_floor_area_m2", "target_benchmark", "materials"],
+        "properties": {
+            "project_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "gross_floor_area_m2": { "type": "number", "minimum": 10.0, "maximum": 2000000.0 },
+            "target_benchmark": { "type": "string", "enum": ["riba_2030_domestic", "riba_2030_office", "riba_2030_school"] },
+            "baseline_intensity_kgco2e_m2": { "type": "number", "minimum": 50.0, "maximum": 5000.0 },
+            "materials": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "category", "mass_kg", "ec_factor_a1_a3_kgco2e_per_kg", "transport_distance_km", "transport_mode", "waste_pct"],
+                    "properties": {
+                        "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                        "category": { "type": "string", "minLength": 1, "maxLength": 64 },
+                        "mass_kg": { "type": "number", "minimum": 0.1, "maximum": 1000000000.0 },
+                        "ec_factor_a1_a3_kgco2e_per_kg": { "type": "number", "minimum": -2.0, "maximum": 50.0 },
+                        "transport_distance_km": { "type": "number", "minimum": 0.0, "maximum": 30000.0 },
+                        "transport_mode": { "type": "string", "enum": ["truck", "rail", "ship"] },
+                        "waste_pct": { "type": "number", "minimum": 0.0, "maximum": 30.0 }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn phase53_hvac_psychrometrics_load_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["zone_name"],
+        "anyOf": [
+            { "required": ["psychrometrics"] },
+            { "required": ["ventilation_coil"] }
+        ],
+        "properties": {
+            "zone_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "psychrometrics": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["dry_bulb_c", "rh_pct", "barometric_kpa"],
+                "properties": {
+                    "dry_bulb_c": { "type": "number", "minimum": -20.0, "maximum": 60.0 },
+                    "rh_pct": { "type": "number", "minimum": 1.0, "maximum": 100.0 },
+                    "barometric_kpa": { "type": "number", "minimum": 70.0, "maximum": 110.0 }
+                }
+            },
+            "ventilation_coil": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["space_type", "floor_area_m2", "occupants", "ez_effectiveness", "supplied_oa_l_s", "supply_airflow_l_s", "entering_db_c", "entering_rh_pct", "leaving_db_c", "leaving_rh_pct", "rated_coil_kw"],
+                "properties": {
+                    "space_type": { "type": "string", "enum": ["office", "classroom", "conference", "retail", "lobby", "residential"] },
+                    "floor_area_m2": { "type": "number", "minimum": 2.0, "maximum": 100000.0 },
+                    "occupants": { "type": "integer", "minimum": 0, "maximum": 50000 },
+                    "ez_effectiveness": { "type": "number", "minimum": 0.5, "maximum": 1.2 },
+                    "supplied_oa_l_s": { "type": "number", "minimum": 0.0, "maximum": 500000.0 },
+                    "supply_airflow_l_s": { "type": "number", "minimum": 10.0, "maximum": 1000000.0 },
+                    "entering_db_c": { "type": "number", "minimum": 10.0, "maximum": 55.0 },
+                    "entering_rh_pct": { "type": "number", "minimum": 5.0, "maximum": 100.0 },
+                    "leaving_db_c": { "type": "number", "minimum": 4.0, "maximum": 30.0 },
+                    "leaving_rh_pct": { "type": "number", "minimum": 10.0, "maximum": 100.0 },
+                    "rated_coil_kw": { "type": "number", "minimum": 0.5, "maximum": 50000.0 }
+                }
+            }
+        }
+    })
+}
+
+fn phase53_vertical_transport_ada_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["site_name"],
+        "anyOf": [
+            { "required": ["elevator_traffic"] },
+            { "required": ["ada_ramp"] },
+            { "required": ["ada_parking"] }
+        ],
+        "properties": {
+            "site_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "elevator_traffic": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["building_type", "population", "served_floors", "floor_height_m", "car_capacity_persons", "rated_speed_m_s", "num_cars", "door_open_close_s", "passenger_transfer_s"],
+                "properties": {
+                    "building_type": { "type": "string", "enum": ["office", "residential", "hotel"] },
+                    "population": { "type": "integer", "minimum": 1, "maximum": 100000 },
+                    "served_floors": { "type": "integer", "minimum": 2, "maximum": 120 },
+                    "floor_height_m": { "type": "number", "minimum": 2.5, "maximum": 10.0 },
+                    "car_capacity_persons": { "type": "integer", "minimum": 4, "maximum": 30 },
+                    "rated_speed_m_s": { "type": "number", "minimum": 0.5, "maximum": 12.0 },
+                    "num_cars": { "type": "integer", "minimum": 1, "maximum": 24 },
+                    "door_open_close_s": { "type": "number", "minimum": 2.0, "maximum": 10.0 },
+                    "passenger_transfer_s": { "type": "number", "minimum": 0.8, "maximum": 3.0 },
+                    "acceleration_m_s2": { "type": "number", "minimum": 0.4, "maximum": 2.0 },
+                    "jerk_m_s3": { "type": "number", "minimum": 0.5, "maximum": 4.0 }
+                }
+            },
+            "ada_ramp": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["rise_mm", "run_mm", "clear_width_mm", "top_landing_mm", "bottom_landing_mm", "has_handrails"],
+                "properties": {
+                    "rise_mm": { "type": "number", "minimum": 1.0, "maximum": 5000.0 },
+                    "run_mm": { "type": "number", "minimum": 100.0, "maximum": 100000.0 },
+                    "clear_width_mm": { "type": "number", "minimum": 300.0, "maximum": 10000.0 },
+                    "top_landing_mm": { "type": "number", "minimum": 300.0, "maximum": 10000.0 },
+                    "bottom_landing_mm": { "type": "number", "minimum": 300.0, "maximum": 10000.0 },
+                    "has_handrails": { "type": "boolean" }
+                }
+            },
+            "ada_parking": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["total_spaces", "accessible_spaces", "van_accessible_spaces"],
+                "properties": {
+                    "total_spaces": { "type": "integer", "minimum": 1, "maximum": 100000 },
+                    "accessible_spaces": { "type": "integer", "minimum": 0, "maximum": 100000 },
+                    "van_accessible_spaces": { "type": "integer", "minimum": 0, "maximum": 100000 }
                 }
             }
         }
@@ -13098,6 +13339,106 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 )
             })?;
             Ok((structured, format!("Audited IESNA photometrics & ASHRAE 90.1-2022 LPD (overall_compliant={ok})."), None))
+        })
+        .await,
+
+        "revcraft_audit_seismic_wind_lateral" => (async {
+            let req: crate::phase53::SeismicWindAuditRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "ASCE 7-22 Seismic ELF & Wind MWFRS auditor",
+                "Provide building_name and at least one of seismic_elf or wind_mwfrs.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase53::compute_seismic_wind_audit(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "seismic/wind audit task panicked".to_string())
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let ok = resp.overall_compliant;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize seismic/wind audit response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Audited ASCE 7-22 Seismic ELF & Wind MWFRS (overall_compliant={ok})."), None))
+        })
+        .await,
+
+        "revcraft_audit_embodied_carbon_lca" => (async {
+            let req: crate::phase53::EmbodiedCarbonLcaRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "EN 15978 Embodied Carbon WBLCA auditor",
+                "Provide project_name, gross_floor_area_m2, target_benchmark, and 1..=64 materials.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase53::compute_embodied_carbon_lca(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "embodied carbon audit task panicked".to_string())
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let ok = resp.overall_compliant;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize embodied carbon audit response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Audited EN 15978 Embodied Carbon WBLCA (overall_compliant={ok})."), None))
+        })
+        .await,
+
+        "revcraft_audit_hvac_psychrometrics_load" => (async {
+            let req: crate::phase53::HvacPsychrometricsLoadRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "ASHRAE Psychrometrics & 62.1 Ventilation/Coil auditor",
+                "Provide zone_name and at least one of psychrometrics or ventilation_coil.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase53::compute_hvac_psychrometrics_load(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "psychrometrics audit task panicked".to_string())
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let ok = resp.overall_compliant;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize psychrometrics audit response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Audited ASHRAE Psychrometrics & 62.1 Ventilation/Coil (overall_compliant={ok})."), None))
+        })
+        .await,
+
+        "revcraft_audit_vertical_transport_ada" => (async {
+            let req: crate::phase53::VerticalTransportAdaRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "CIBSE Guide D Elevator & ADA 2010 Ramp/Parking auditor",
+                "Provide site_name and at least one of elevator_traffic, ada_ramp, or ada_parking.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase53::compute_vertical_transport_ada(&req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "vertical transport/ADA audit task panicked".to_string())
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let ok = resp.overall_compliant;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize vertical transport/ADA audit response: {e}"),
+                )
+            })?;
+            Ok((structured, format!("Audited CIBSE Guide D Elevator & ADA 2010 Site (overall_compliant={ok})."), None))
         })
         .await,
 
