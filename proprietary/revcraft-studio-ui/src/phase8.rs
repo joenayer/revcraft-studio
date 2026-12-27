@@ -5138,6 +5138,86 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_trim_extend_corner",
+            description: "Trims or extends two intersecting linear elements (Wall, Beam, Duct, Pipe, Railing, CurtainPanel) to their exact 2D yaw-rotated corner intersection (Revit TR). Rejects parallel, vertically disjoint, pinned, grouped, or hosted-opening-truncating pairs. 1-step Undo/Redo.",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["element_a_id", "element_b_id"],
+                "properties": {
+                    "element_a_id": { "type": "integer", "minimum": 1 },
+                    "element_b_id": { "type": "integer", "minimum": 1 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_radial_array",
+            description: "Creates a radial/polar array of 1..=64 placed 3D elements around a 2D center point (center_x_m, center_y_m) with total instance count 2..=36 and sweep total_angle_deg in [-360..-1] U [1..360] (Revit AR-R). Optional rotate_elements (default true) rotates each copy's yaw to follow the path. 1-step Undo/Redo.",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["element_ids", "center_x_m", "center_y_m", "count", "total_angle_deg"],
+                "properties": {
+                    "element_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "uniqueItems": true,
+                        "items": { "type": "integer", "minimum": 1 }
+                    },
+                    "center_x_m": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 },
+                    "center_y_m": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 },
+                    "count": { "type": "integer", "minimum": 2, "maximum": 36 },
+                    "total_angle_deg": { "type": "number", "minimum": -360.0, "maximum": 360.0, "not": { "const": 0 } },
+                    "rotate_elements": { "type": "boolean", "default": true }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_scale_elements",
+            description: "Scales 1..=64 placed 3D elements by factor in [0.1, 10.0] (not 1.0) around an optional explicit origin or selection centroid, in XY plan (default) or full 3D when scale_z=true (Revit RE). Rejects pinned or workset-locked elements. 1-step Undo/Redo.",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["element_ids", "factor"],
+                "properties": {
+                    "element_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "uniqueItems": true,
+                        "items": { "type": "integer", "minimum": 1 }
+                    },
+                    "factor": { "type": "number", "minimum": 0.1, "maximum": 10.0, "not": { "const": 1.0 } },
+                    "origin_x_m": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 },
+                    "origin_y_m": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 },
+                    "origin_z_m": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 },
+                    "scale_z": { "type": "boolean", "default": false }
+                }
+            }),
+        },
     ]
 }
 
@@ -14047,6 +14127,87 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                     tool_name,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("failed to serialize model group response: {e}"),
+                )
+            })?;
+            Ok((structured, summary, first_id))
+        })
+        .await,
+
+        "revcraft_trim_extend_corner" => (async {
+            let req: crate::phase61::TrimCornerRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Trim or extend two intersecting linear elements to a corner",
+                "Provide distinct element_a_id and element_b_id of intersecting linear elements.",
+            )?;
+            let resp = crate::phase61::trim_extend_corner_inner(state, actor, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!(
+                "Trimmed/extended #{} ({:.2} m) & #{} ({:.2} m) to corner ({:.2}, {:.2}) (undo_depth={}).",
+                resp.element_a_id,
+                resp.new_length_a_m,
+                resp.element_b_id,
+                resp.new_length_b_m,
+                resp.corner_x_m,
+                resp.corner_y_m,
+                resp.undo_depth
+            );
+            let a_id = Some(resp.element_a_id);
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize trim-corner response: {e}"),
+                )
+            })?;
+            Ok((structured, summary, a_id))
+        })
+        .await,
+
+        "revcraft_radial_array" => (async {
+            let req: crate::phase61::RadialArrayRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Create a radial array of elements around a 2D center",
+                "Provide 1..=64 element_ids, center_x_m, center_y_m, count (2..=36), and total_angle_deg.",
+            )?;
+            let resp = crate::phase61::radial_array_elements_inner(state, actor, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!(
+                "Created {} radial-array copy(ies) at {:.1} deg step (undo_depth={}).",
+                resp.created_count, resp.step_angle_deg, resp.undo_depth
+            );
+            let first_id = resp.created_element_ids.first().copied();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize radial-array response: {e}"),
+                )
+            })?;
+            Ok((structured, summary, first_id))
+        })
+        .await,
+
+        "revcraft_scale_elements" => (async {
+            let req: crate::phase61::ScaleElementsRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Scale placed 3D elements around an origin",
+                "Provide 1..=64 element_ids and factor in [0.1, 10.0] (not 1.0).",
+            )?;
+            let resp = crate::phase61::scale_elements_inner(state, actor, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!(
+                "Scaled {} element(s) by {:.2}x around ({:.2}, {:.2}, {:.2}) (undo_depth={}).",
+                resp.affected_count, resp.factor, resp.origin_m[0], resp.origin_m[1], resp.origin_m[2], resp.undo_depth
+            );
+            let first_id = resp.affected_element_ids.first().copied();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize scale response: {e}"),
                 )
             })?;
             Ok((structured, summary, first_id))

@@ -608,7 +608,7 @@ async fn phase59_match_type_properties_and_undo_redo() {
 async fn phase59_mcp_180_tools_call_and_error_contracts() {
     let (_dir, addr, editor_tok, _peer_tok, viewer_tok) = spawn_phase59_studio().await;
 
-    // Verify 183 MCP tools listed
+    // Verify 186 MCP tools listed
     let (st_l, b_l) = json_req(
         addr,
         Method::POST,
@@ -620,7 +620,7 @@ async fn phase59_mcp_180_tools_call_and_error_contracts() {
     assert_eq!(st_l, StatusCode::OK);
     let vl: serde_json::Value = serde_json::from_slice(&b_l).unwrap();
     let tools = vl["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 183, "expected 183 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 186, "expected 186 MCP tools, got {}", tools.len());
     for name in ["revcraft_set_elements_pinned", "revcraft_align_distribute_elements", "revcraft_match_type_properties"] {
         assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
     }

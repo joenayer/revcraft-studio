@@ -263,6 +263,20 @@ function updateDeleteButton() {
       });
     ungroupBtn.disabled = !selGrouped;
   }
+  const trimBtn = document.getElementById('btn-trim-corner-selected');
+  if (trimBtn) {
+    trimBtn.disabled = liveIds.length !== 2;
+  }
+  const radialBtn = document.getElementById('btn-radial-array-selected');
+  if (radialBtn) {
+    radialBtn.disabled = liveIds.length === 0 || liveIds.length > 64;
+    radialBtn.textContent = liveIds.length > 1 ? ('Radial Array (' + liveIds.length + ')') : 'Radial Array';
+  }
+  const scaleBtn = document.getElementById('btn-scale-selected');
+  if (scaleBtn) {
+    scaleBtn.disabled = liveIds.length === 0 || liveIds.length > 64;
+    scaleBtn.textContent = liveIds.length > 1 ? ('Scale (' + liveIds.length + ')') : 'Scale';
+  }
   const badge = document.getElementById('sel-count-badge');
   if (badge) {
     badge.textContent = liveIds.length + ' selected';
@@ -1445,6 +1459,157 @@ async function ungroupActiveSelection() {
     setStatus('Ungroup failed: ' + e.message);
   } finally {
     updateDeleteButton();
+  }
+}
+
+async function trimCornerActiveSelection() {
+  const ids = getLiveSelectedIds();
+  if (ids.length !== 2) {
+    setStatus('Select exactly 2 intersecting linear elements to Trim/Extend to Corner');
+    return;
+  }
+  const btn = document.getElementById('btn-trim-corner-selected');
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiJson('/api/studio/elements/trim-corner', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ element_a_id: ids[0], element_b_id: ids[1] }),
+    });
+    await refreshAll();
+    setStatus('Trimmed/extended #' + res.element_a_id + ' & #' + res.element_b_id + ' to corner (' + res.corner_x_m.toFixed(2) + ', ' + res.corner_y_m.toFixed(2) + ') (Ctrl+Z to undo)');
+  } catch (e) {
+    setStatus('Trim/Extend Corner failed: ' + e.message);
+  } finally {
+    updateDeleteButton();
+  }
+}
+
+function openRadialArrayModal() {
+  const ids = getLiveSelectedIds();
+  if (ids.length === 0 || ids.length > 64) return;
+  const m = document.getElementById('radial-array-modal');
+  const sum = document.getElementById('radial-array-modal-summary');
+  const err = document.getElementById('radial-form-err');
+  if (err) err.textContent = '';
+  if (sum) sum.textContent = 'Create radial array from ' + ids.length + ' selected element' + (ids.length === 1 ? '' : 's') + ' around a 2D center.';
+  if (m) m.classList.add('open');
+  const cx = document.getElementById('radial-cx');
+  if (cx) cx.focus();
+}
+
+function closeRadialArrayModal() {
+  const m = document.getElementById('radial-array-modal');
+  if (m) m.classList.remove('open');
+  const trigger = document.getElementById('btn-radial-array-selected');
+  if (trigger && !trigger.disabled) trigger.focus();
+}
+
+async function confirmRadialArray() {
+  const ids = getLiveSelectedIds();
+  if (ids.length === 0 || ids.length > 64) return;
+  const err = document.getElementById('radial-form-err');
+  const confirmBtn = document.getElementById('btn-radial-confirm');
+  if (err) err.textContent = '';
+  let payload;
+  try {
+    const cx = parseFiniteInput('radial-cx', 'Center X', -10000, 10000);
+    const cy = parseFiniteInput('radial-cy', 'Center Y', -10000, 10000);
+    const rawCount = (document.getElementById('radial-count').value || '').trim();
+    if (!/^\d+$/.test(rawCount)) {
+      throw new Error('Count must be an integer between 2 and 36');
+    }
+    const count = Number(rawCount);
+    if (count < 2 || count > 36) {
+      throw new Error('Count must be between 2 and 36');
+    }
+    const angle = parseFiniteInput('radial-angle', 'Total Angle', -360, 360, ' deg');
+    if (Math.abs(angle) < 1.0) {
+      throw new Error('Total Angle magnitude must be at least 1 deg');
+    }
+    const rotateEl = document.getElementById('radial-rotate');
+    payload = {
+      element_ids: ids,
+      center_x_m: cx,
+      center_y_m: cy,
+      count,
+      total_angle_deg: angle,
+      rotate_elements: !!(rotateEl && rotateEl.checked),
+    };
+  } catch (e) {
+    if (err) err.textContent = e.message;
+    return;
+  }
+  if (confirmBtn) confirmBtn.disabled = true;
+  try {
+    const res = await apiJson('/api/studio/elements/radial-array', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    closeRadialArrayModal();
+    await refreshAll();
+    setStatus('Created ' + res.created_count + ' radial array copy(ies) at ' + res.step_angle_deg.toFixed(1) + ' deg step (Ctrl+Z to undo)');
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (confirmBtn) confirmBtn.disabled = false;
+  }
+}
+
+function openScaleModal() {
+  const ids = getLiveSelectedIds();
+  if (ids.length === 0 || ids.length > 64) return;
+  const m = document.getElementById('scale-modal');
+  const sum = document.getElementById('scale-modal-summary');
+  const err = document.getElementById('scale-form-err');
+  if (err) err.textContent = '';
+  if (sum) sum.textContent = 'Scale ' + ids.length + ' selected element' + (ids.length === 1 ? '' : 's') + ' around selection centroid.';
+  if (m) m.classList.add('open');
+  const inp = document.getElementById('scale-factor');
+  if (inp) inp.focus();
+}
+
+function closeScaleModal() {
+  const m = document.getElementById('scale-modal');
+  if (m) m.classList.remove('open');
+  const trigger = document.getElementById('btn-scale-selected');
+  if (trigger && !trigger.disabled) trigger.focus();
+}
+
+async function confirmScaleElements() {
+  const ids = getLiveSelectedIds();
+  if (ids.length === 0 || ids.length > 64) return;
+  const err = document.getElementById('scale-form-err');
+  const confirmBtn = document.getElementById('btn-scale-confirm');
+  if (err) err.textContent = '';
+  let payload;
+  try {
+    const factor = parseFiniteInput('scale-factor', 'Scale Factor', 0.1, 10.0, '');
+    if (Math.abs(factor - 1.0) < 1e-4) {
+      throw new Error('Scale Factor must differ from 1.0');
+    }
+    const zEl = document.getElementById('scale-z');
+    payload = { element_ids: ids, factor, scale_z: !!(zEl && zEl.checked) };
+  } catch (e) {
+    if (err) err.textContent = e.message;
+    return;
+  }
+  if (confirmBtn) confirmBtn.disabled = true;
+  try {
+    const res = await apiJson('/api/studio/elements/scale', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    closeScaleModal();
+    await refreshAll();
+    setStatus('Scaled ' + res.affected_count + ' element(s) by ' + res.factor.toFixed(2) + 'x (Ctrl+Z to undo)');
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (confirmBtn) confirmBtn.disabled = false;
   }
 }
 
@@ -4707,6 +4872,24 @@ function bindEvents() {
   if (groupConfirmBtn) groupConfirmBtn.addEventListener('click', confirmGroupElements);
   const ungroupSelBtn = document.getElementById('btn-ungroup-selected');
   if (ungroupSelBtn) ungroupSelBtn.addEventListener('click', ungroupActiveSelection);
+  const trimSelBtn = document.getElementById('btn-trim-corner-selected');
+  if (trimSelBtn) trimSelBtn.addEventListener('click', trimCornerActiveSelection);
+  const radialSelBtn = document.getElementById('btn-radial-array-selected');
+  if (radialSelBtn) radialSelBtn.addEventListener('click', openRadialArrayModal);
+  const radialModalEl = document.getElementById('radial-array-modal');
+  if (radialModalEl) radialModalEl.addEventListener('click', e => { if (e.target === radialModalEl) closeRadialArrayModal(); });
+  const radialCancelBtn = document.getElementById('btn-radial-cancel');
+  if (radialCancelBtn) radialCancelBtn.addEventListener('click', closeRadialArrayModal);
+  const radialConfirmBtn = document.getElementById('btn-radial-confirm');
+  if (radialConfirmBtn) radialConfirmBtn.addEventListener('click', confirmRadialArray);
+  const scaleSelBtn = document.getElementById('btn-scale-selected');
+  if (scaleSelBtn) scaleSelBtn.addEventListener('click', openScaleModal);
+  const scaleModalEl = document.getElementById('scale-modal');
+  if (scaleModalEl) scaleModalEl.addEventListener('click', e => { if (e.target === scaleModalEl) closeScaleModal(); });
+  const scaleCancelBtn = document.getElementById('btn-scale-cancel');
+  if (scaleCancelBtn) scaleCancelBtn.addEventListener('click', closeScaleModal);
+  const scaleConfirmBtn = document.getElementById('btn-scale-confirm');
+  if (scaleConfirmBtn) scaleConfirmBtn.addEventListener('click', confirmScaleElements);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -5019,13 +5202,23 @@ function bindEvents() {
       closeGroupModal();
       return;
     }
+    const radialModal = document.getElementById('radial-array-modal');
+    if (e.key === 'Escape' && radialModal && radialModal.classList.contains('open')) {
+      closeRadialArrayModal();
+      return;
+    }
+    const scaleModal = document.getElementById('scale-modal');
+    if (e.key === 'Escape' && scaleModal && scaleModal.classList.contains('open')) {
+      closeScaleModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
