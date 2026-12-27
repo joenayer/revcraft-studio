@@ -76,6 +76,7 @@ mod phase43;
 mod phase44;
 mod phase45;
 mod phase46;
+mod phase47;
 mod phase5;
 mod phase6;
 mod phase7;
@@ -1289,6 +1290,10 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/revit/parameter-bulk-edit", post(phase46::handle_studio_revit_parameter_bulk_edit))
         .route("/api/studio/revit/schedule-export", post(phase46::handle_studio_revit_schedule_export))
         .route("/api/studio/revit/walls-from-description", post(phase46::handle_studio_revit_walls_from_description))
+        .route("/api/studio/revit/quantity-takeoff", post(phase47::handle_studio_revit_quantity_takeoff))
+        .route("/api/studio/acoustics/rt60-sti", post(phase47::handle_studio_acoustics_rt60_sti))
+        .route("/api/studio/ifc43/alignment-rebar-audit", post(phase47::handle_studio_ifc43_alignment_rebar_audit))
+        .route("/api/studio/rvt/forensics-grade", post(phase47::handle_studio_rvt_forensics_grade))
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
@@ -7072,7 +7077,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 144);
+        assert_eq!(tools.len(), 148);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -13284,7 +13289,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 144);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 148);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -14554,7 +14559,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 144, "expected 144 MCP tools after Phase 46");
+        assert_eq!(tools_arr.len(), 148, "expected 148 MCP tools after Phase 47");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -14895,7 +14900,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 144);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 148);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -15335,7 +15340,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 144);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 148);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -16622,7 +16627,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 144, "expected 144 MCP tools after Phase 46");
+        assert_eq!(tools_arr.len(), 148, "expected 148 MCP tools after Phase 47");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -16826,7 +16831,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 144, "expected 144 MCP tools");
+        assert_eq!(tools.len(), 148, "expected 148 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -17042,7 +17047,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 144, "expected 144 MCP tools");
+        assert_eq!(tools.len(), 148, "expected 148 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -17337,7 +17342,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 144);
+        assert_eq!(tools.len(), 148);
         for name in [
             "revcraft_design_rc_member",
             "revcraft_calculate_rebar_shape",
@@ -17635,7 +17640,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 144);
+        assert_eq!(tools.len(), 148);
         for name in [
             "revcraft_downsample_point_cloud",
             "revcraft_simulate_monthly_energy",
@@ -17916,7 +17921,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 144);
+        assert_eq!(tools.len(), 148);
         for name in [
             "revcraft_generate_ifc_guid",
             "revcraft_compute_grid_stations",
@@ -18236,7 +18241,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 144);
+        assert_eq!(tools.len(), 148);
         for name in [
             "revcraft_calculate_daylight_factor",
             "revcraft_solve_pdm_evm",
@@ -18515,7 +18520,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 144);
+        assert_eq!(tools.len(), 148);
         for name in [
             "revcraft_compute_w_shape_section",
             "revcraft_size_ashrae_duct_tree",
@@ -18809,7 +18814,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 144);
+        assert_eq!(tools.len(), 148);
         for name in [
             "revcraft_generate_ifc_swept_solid",
             "revcraft_build_ifc_spatial_tree",
@@ -19249,7 +19254,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 144);
+        assert_eq!(tools.len(), 148);
         for name in [
             "revcraft_generate_ifc_file_skeleton",
             "revcraft_generate_ifc_building_element",
@@ -19905,7 +19910,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 144);
+        assert_eq!(tools.len(), 148);
         for expected in [
             "revcraft_validate_ifc_file",
             "revcraft_inspect_ifc_schema",
@@ -20435,7 +20440,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 144);
+        assert_eq!(tools.len(), 148);
         for name in [
             "revcraft_run_revit_model_audit",
             "revcraft_preview_parameter_bulk_edit",
@@ -20532,6 +20537,491 @@ mod tests {
                     &serde_json::json!({
                         "jsonrpc": "2.0",
                         "id": 610 + idx,
+                        "method": "tools/call",
+                        "params": { "name": tool_name, "arguments": payload }
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(rj["result"]["isError"], true, "expected MCP isError=true on {tool_name} case {idx}: {rj}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase47_quantity_takeoff_rt60_sti_ifc43_forensics() {
+        let s = spawn_test_studio().await;
+
+        // 1. Auth 401 on all 4 Phase 47 endpoints
+        for path in [
+            "/api/studio/revit/quantity-takeoff",
+            "/api/studio/acoustics/rt60-sti",
+            "/api/studio/ifc43/alignment-rebar-audit",
+            "/api/studio/rvt/forensics-grade",
+        ] {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, None, Some("{}")).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "expected 401 on {path}");
+        }
+
+        // 2. #145 Revit Quantity Takeoff (level grouping + exclusions + non-physical split + null vs 0 + links + cross-check)
+        let qto_req = serde_json::json!({
+            "project_name": "Civic Tower",
+            "units": "m",
+            "group_by": "level",
+            "measure": "area",
+            "categories": ["Walls"],
+            "elements": [
+                { "id": "W1", "category": "Walls", "family": "Basic Wall", "type_name": "Exterior 200mm", "level": "Level 1", "material": "Concrete", "area_m2": 24.0 },
+                { "id": "W2", "category": "Walls", "family": "Basic Wall", "type_name": "Exterior 200mm", "level": "Level 1", "material": "Concrete" },
+                { "id": "W3", "category": "Walls", "family": "Wall Opening Cut", "type_name": "Opening Cut 1m", "level": "Level 1", "area_m2": 2.0 },
+                { "id": "W4", "category": "Walls", "family": "Basic Wall", "type_name": "Demo Wall", "level": "Level 1", "area_m2": 10.0, "demolished": true },
+                { "id": "W5", "category": "Walls", "family": "Basic Wall", "type_name": "Nested Mullion", "level": "Level 1", "area_m2": 1.0, "nested": true },
+                { "id": "W6", "category": "Walls", "family": "Basic Wall", "type_name": "Alt Option", "level": "Level 1", "area_m2": 8.0, "non_primary_design_option": true }
+            ],
+            "linked_models": [{ "name": "STR_Core.rvt", "element_count": 12 }],
+            "schedule_cross_check": { "schedule_name": "Wall Schedule", "row_count": 4 }
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/revit/quantity-takeoff", Some(&s.viewer_tok), Some(&qto_req.to_string())).await;
+        assert_eq!(st, StatusCode::OK, "qto failed: {}", String::from_utf8_lossy(&body));
+        let qto: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(qto["count_physical_only"], 2);
+        assert_eq!(qto["count_with_non_physical"], 3);
+        assert_eq!(qto["non_physical_count"], 1);
+        assert_eq!(qto["excluded"]["demolished"], 1);
+        assert_eq!(qto["excluded"]["nested"], 1);
+        assert_eq!(qto["excluded"]["non_primary_design_option"], 1);
+        assert_eq!(qto["excluded"]["total"], 3);
+        assert_eq!(qto["material_count_sum_suppressed"], false);
+        assert_eq!(qto["linked_models_total"], 12);
+        assert_eq!(qto["groups"][0]["elements_with_measure"], 1);
+        assert_eq!(qto["groups"][0]["missing_measure_count"], 1);
+        assert!((qto["groups"][0]["quantity"].as_f64().unwrap() - 24.0).abs() < 1e-6);
+        assert_eq!(qto["schedule_cross_check"]["delta"], -2);
+        assert!(qto["markdown_table"].as_str().unwrap().contains("Level 1"));
+
+        // #145 material grouping must NOT sum counts across materials + assert ft2 unit conversion
+        let qto_mat_req = serde_json::json!({
+            "project_name": "Civic Tower",
+            "units": "ft",
+            "group_by": "material",
+            "measure": "area",
+            "elements": [
+                { "id": "W1", "category": "Walls", "family": "Basic Wall", "type_name": "Wall A", "level": "L1", "material": "Gypsum", "area_m2": 10.0 },
+                { "id": "W1", "category": "Walls", "family": "Basic Wall", "type_name": "Wall A", "level": "L1", "material": "Concrete", "area_m2": 10.0 }
+            ]
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/revit/quantity-takeoff", Some(&s.viewer_tok), Some(&qto_mat_req.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK);
+        let qto_mat: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(qto_mat["material_count_sum_suppressed"], true);
+        assert!(qto_mat["total_count"].is_null());
+        let expected_ft2 = 10.0 / (0.3048 * 0.3048);
+        assert!((qto_mat["groups"][0]["quantity"].as_f64().unwrap() - expected_ft2).abs() < 1e-2);
+
+        // #145 edge cases: mm units, group_by="type", count/length/volume, word-boundary non-physical check, case-insensitive level merge
+        let qto_edge_req = serde_json::json!({
+            "project_name": "Edge Tower",
+            "units": "mm",
+            "group_by": "level",
+            "measure": "length",
+            "elements": [
+                { "id": "E1", "category": "Slabs", "family": "Void-Form Concrete Slab", "type_name": "VF-300", "level": "Level 1", "length_m": 2.5 },
+                { "id": "E2", "category": "Slabs", "family": "Avoidance Barrier", "type_name": "AB-1", "level": "level 1", "length_m": 1.5 },
+                { "id": "E3", "category": "Slabs", "family": "Schematic Signage", "type_name": "SS-1", "level": "LEVEL 1", "length_m": 1.0 }
+            ]
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/revit/quantity-takeoff", Some(&s.viewer_tok), Some(&qto_edge_req.to_string()))
+                .await;
+        assert_eq!(st, StatusCode::OK);
+        let qe: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(qe["count_physical_only"], 3, "word-boundary check must keep Void-Form/Avoidance/Schematic Signage physical");
+        assert_eq!(qe["non_physical_count"], 0);
+        assert_eq!(qe["groups"].as_array().unwrap().len(), 1, "case-insensitive Level 1 / level 1 must merge into 1 group");
+        assert!((qe["total_quantity"].as_f64().unwrap() - 5000.0).abs() < 1e-3);
+
+        for (measure, field, val, expected) in [("count", "length_m", 1.0, 1.0), ("volume", "volume_m3", 2.0, 2.0)] {
+            let req = serde_json::json!({
+                "project_name": "Edge Tower",
+                "units": "m",
+                "group_by": "type",
+                "measure": measure,
+                "elements": [{ "id": "V1", "category": "Structural", "type_name": "C30", field: val }]
+            });
+            let (st, _, body) =
+                http_call(s.addr, Method::POST, "/api/studio/revit/quantity-takeoff", Some(&s.viewer_tok), Some(&req.to_string())).await;
+            assert_eq!(st, StatusCode::OK);
+            let vj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(vj["groups"][0]["group_key"], "C30");
+            assert!((vj["total_quantity"].as_f64().unwrap() - expected).abs() < 1e-4);
+        }
+
+        // 3. #146 Room Acoustics RT60 (Sabine/Eyring-Norris + ISO 9613-1) & 6-band simplified STI
+        let rt60_req = serde_json::json!({
+            "room_name": "Seminar Room 201",
+            "volume_m3": 180.0,
+            "space_standard": "ansi_s12_60_classroom",
+            "snr_db": 18.0,
+            "surfaces": [
+                { "name": "Acoustic Ceiling", "area_m2": 60.0, "alpha_bands": [0.45, 0.65, 0.80, 0.85, 0.85, 0.80] },
+                { "name": "Carpet Floor", "area_m2": 60.0, "alpha_bands": [0.08, 0.15, 0.30, 0.40, 0.50, 0.60] },
+                { "name": "Gypsum Walls", "area_m2": 96.0, "alpha_bands": [0.10, 0.08, 0.06, 0.05, 0.05, 0.06] }
+            ]
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/acoustics/rt60-sti", Some(&s.viewer_tok), Some(&rt60_req.to_string())).await;
+        assert_eq!(st, StatusCode::OK, "rt60 failed: {}", String::from_utf8_lossy(&body));
+        let rt60: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(rt60["bands"].as_array().unwrap().len(), 6);
+        assert_eq!(rt60["target_rt60_max_s"], 0.6);
+        assert_eq!(rt60["compliant"], true);
+        assert_eq!(rt60["sti_method"], "iec_60268_16_6band_simplified_approximation");
+        assert!(rt60["sti"].as_f64().unwrap() > 0.65 && rt60["sti"].as_f64().unwrap() <= 1.0);
+        // 125 Hz band has alpha_bar < 0.25 -> Sabine selected; 500 Hz has alpha_bar >= 0.25 -> Eyring-Norris selected
+        assert_eq!(rt60["bands"][0]["recommended_model"], "sabine");
+        assert_eq!(rt60["bands"][2]["recommended_model"], "eyring_norris");
+        assert!(rt60["bands"][2]["c80_db"].as_f64().unwrap().is_finite());
+        assert!(rt60["bands"][2]["d50_pct"].as_f64().unwrap() > 50.0);
+        // 1 kHz & 4 kHz include ISO 9613-1 air absorption
+        assert!((rt60["bands"][3]["air_absorption_4m"].as_f64().unwrap() - 0.0046).abs() < 1e-6);
+        assert!((rt60["bands"][5]["air_absorption_4m"].as_f64().unwrap() - 0.028).abs() < 1e-6);
+
+        // #146 edge cases: anechoic alpha=1.0 singularity safety, ISO 3382-3 open office, conference_room, 283/600m3 boundaries, snr=-15/45
+        for (std_name, vol, snr, alpha_val, exp_max) in [
+            ("ansi_s12_60_classroom", 283.0, -15.0, 1.0, 0.6),
+            ("ansi_s12_60_classroom", 600.0, 45.0, 0.5, 0.7),
+            ("iso_3382_3_open_office", 300.0, 15.0, 0.4, 0.6),
+            ("conference_room", 260.0, 20.0, 0.45, 0.7),
+        ] {
+            let req = serde_json::json!({
+                "room_name": "Boundary Room",
+                "volume_m3": vol,
+                "space_standard": std_name,
+                "snr_db": snr,
+                "surfaces": [{ "name": "All", "area_m2": 120.0, "alpha_bands": [alpha_val, alpha_val, alpha_val, alpha_val, alpha_val, alpha_val] }]
+            });
+            let (st, _, body) =
+                http_call(s.addr, Method::POST, "/api/studio/acoustics/rt60-sti", Some(&s.viewer_tok), Some(&req.to_string())).await;
+            assert_eq!(st, StatusCode::OK, "boundary acoustics failed for {std_name}");
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(rj["target_rt60_max_s"], exp_max);
+            assert!(rj["bands"][0]["rt60_eyring_s"].as_f64().unwrap().is_finite());
+        }
+
+        // 4. #147 IFC4X3 Alignment + 14-Slot Rebar Audit (valid & invalid)
+        let valid_ifc43 = "\
+ISO-10303-21;\n\
+HEADER;\n\
+FILE_SCHEMA(('IFC4X3_ADD2'));\n\
+ENDSEC;\n\
+DATA;\n\
+#5=IFCPROJECTEDCRS('EPSG:32618','UTM 18N','WGS84','NAVD88','UTM','18N',$);\n\
+#6=IFCMAPCONVERSION(#4,#5,583960.0,4507523.0,10.0,1.0,0.0,1.0);\n\
+#10=IFCALIGNMENT('0123456789ABCDEF012345',$,'Mainline',$,$,$,#20);\n\
+#11=IFCALIGNMENTHORIZONTAL('1123456789ABCDEF012345',$,'Horiz',$,$,$,$);\n\
+#12=IFCALIGNMENTSEGMENT('2123456789ABCDEF012345',$,'Seg1',$,$,$,$,#14);\n\
+#13=IFCALIGNMENTSEGMENT('3123456789ABCDEF012345',$,'Term',$,$,$,$,#15);\n\
+#14=IFCALIGNMENTHORIZONTALSEGMENT($,$,#16,0.0,0.0,200.0,100.0,$,.CLOTHOID.);\n\
+#15=IFCALIGNMENTHORIZONTALSEGMENT($,$,#16,0.2,200.0,200.0,0.0,$,.LINE.);\n\
+#17=IFCRELNESTS('4123456789ABCDEF012345',$,$,$,#10,(#11));\n\
+#18=IFCRELNESTS('5123456789ABCDEF012345',$,$,$,#11,(#12,#13));\n\
+#19=IFCCLOTHOID(#16,141.421356);\n\
+#21=IFCCURVESEGMENT(.DISCONTINUOUS.,#16,IFCLENGTHMEASURE(0.0),IFCLENGTHMEASURE(100.0),#19);\n\
+#22=IFCCOMPOSITECURVE((#21),.F.);\n\
+#23=IFCPOINTBYDISTANCEEXPRESSION(IFCLENGTHMEASURE(50.0),0.0,0.0,0.0,#22);\n\
+#24=IFCAXIS2PLACEMENTLINEAR(#23,$,$);\n\
+#25=IFCLINEARPLACEMENT($,#24,$);\n\
+#30=IFCREINFORCINGBAR('6123456789ABCDEF012345',$,'Bar-1',$,$,#25,$,'B1','B500B',16.0,201.06,6000.0,.MAIN.,.TEXTURED.);\n\
+ENDSEC;\n\
+END-ISO-10303-21;\n";
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/ifc43/alignment-rebar-audit",
+            Some(&s.viewer_tok),
+            Some(&serde_json::json!({ "step_text": valid_ifc43 }).to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "ifc43 audit failed: {}", String::from_utf8_lossy(&body));
+        let a43: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(a43["valid"], true, "expected valid IFC4X3: {a43}");
+        assert_eq!(a43["has_projected_crs"], true);
+        assert_eq!(a43["has_map_conversion"], true);
+        assert_eq!(a43["has_zero_length_terminator"], true);
+        assert_eq!(a43["linear_placement_chain_complete"], true);
+        assert_eq!(a43["rebar_14_slot_valid_count"], 1);
+
+        let bad_ifc43 = "\
+ISO-10303-21;\n\
+DATA;\n\
+#6=IFCMAPCONVERSION(#4,#5,0.0,0.0,0.0,2.0,0.0,1.0);\n\
+#10=IFCALIGNMENT('0123456789ABCDEF012345',$,'Bad',$,$,$,$);\n\
+#11=IFCALIGNMENTHORIZONTAL('1123456789ABCDEF012345',$,'H',$,$,$,$);\n\
+#12=IFCRELAGGREGATES('2123456789ABCDEF012345',$,$,$,#10,(#11));\n\
+#30=IFCREINFORCINGBAR('3123456789ABCDEF012345',$,'ShortBar',$,$,$,$,'B1','B500B',16.0,201.06,6000.0);\n\
+ENDSEC;\n";
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/ifc43/alignment-rebar-audit",
+            Some(&s.viewer_tok),
+            Some(&serde_json::json!({ "step_text": bad_ifc43 }).to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let b43: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(b43["valid"], false);
+        assert!(b43["error_count"].as_u64().unwrap() >= 3);
+
+        // #147 adversarial STEP checks: NaN in IFCMAPCONVERSION, escaped '' quotes, unclosed comment/string, broken linear chain
+        let nan_and_escaped_ifc43 = "\
+ISO-10303-21;\n\
+DATA;\n\
+#6=IFCMAPCONVERSION(#4,#5,0.0,0.0,0.0,NaN,0.0,1.0);\n\
+#23=IFCPOINTBYDISTANCEEXPRESSION(IFCLENGTHMEASURE(50.0),0.0,0.0,0.0,#22);\n\
+#24=IFCAXIS2PLACEMENTLINEAR(#999,$,$);\n\
+#25=IFCLINEARPLACEMENT($,#24,$);\n\
+#30=IFCREINFORCINGBAR('6123456789ABCDEF012345',$,'Bar''s Name',$,$,#25,$,'B1','B500B',16.0,201.06,6000.0,.MAIN.,.TEXTURED.);\n\
+ENDSEC;\n";
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/ifc43/alignment-rebar-audit",
+            Some(&s.viewer_tok),
+            Some(&serde_json::json!({ "step_text": nan_and_escaped_ifc43 }).to_string()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let n43: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(n43["valid"], false, "NaN rotation must fail validation");
+        assert_eq!(n43["linear_placement_chain_complete"], false, "unlinked #999 must fail chain check");
+        assert_eq!(n43["rebar_14_slot_valid_count"], 1, "escaped '' quote inside string must parse cleanly");
+
+        for bad_step in ["/* unclosed comment #1=FOO();", "#1=IFCPROJECT('unclosed string);", "#1=IFCPROJECT('no semicolon')"] {
+            let (st, _, _) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/ifc43/alignment-rebar-audit",
+                Some(&s.viewer_tok),
+                Some(&serde_json::json!({ "step_text": bad_step }).to_string()),
+            )
+            .await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected 400 on malformed STEP: {bad_step}");
+        }
+
+        // 5. #148 Clean-Room RVT Forensics & Semantic Stream-Coverage Grader
+        let rvt_req = serde_json::json!({
+            "file_name": "tower_a.rvt",
+            "cfb_magic_hex": "D0CF11E0A1B11AE1",
+            "major_version": 4,
+            "sector_shift": 12,
+            "episode_guid_hex": "7856341234127856123456789ABCDEF0",
+            "sample_element_id": 314159,
+            "elem_table": { "record_count": 100, "payload_bytes": 4000 },
+            "streams": [
+                { "name": "BasicFileInfo", "raw_bytes": 2048, "parsed_format_year": true, "parsed_revit_build": true },
+                { "name": "Global/ElemTable", "raw_bytes": 65249, "header_hex": "1F8B0800", "semantic_records_parsed": 100 },
+                { "name": "Global/History", "raw_bytes": 4096, "header_hex": "789C0100", "semantic_records_parsed": 3 },
+                { "name": "Partitions/0", "raw_bytes": 130498, "header_hex": "1F8B0800", "gstep_marker_count": 42 }
+            ]
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/rvt/forensics-grade", Some(&s.viewer_tok), Some(&rvt_req.to_string())).await;
+        assert_eq!(st, StatusCode::OK, "rvt forensics failed: {}", String::from_utf8_lossy(&body));
+        let rvt: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(rvt["cfb_valid"], true);
+        assert_eq!(rvt["sector_size_bytes"], 4096);
+        assert_eq!(rvt["elem_table_stride"], "Revit2024Plus40");
+        assert_eq!(rvt["synthesized_unique_id"], "12345678-1234-5678-1234-56789abcdef0-0004cb2f");
+        assert_eq!(rvt["stream_grades"]["BasicFileInfo"], "Full");
+        assert_eq!(rvt["stream_grades"]["Global/ElemTable"], "Full");
+        assert_eq!(rvt["stream_grades"]["Partitions/*"], "Partial");
+        assert_eq!(rvt["stream_grades"]["PartAtom"], "None");
+        assert_eq!(rvt["depaging_summary"]["Partitions/0"]["full_pages"], 2);
+        assert_eq!(rvt["depaging_summary"]["Partitions/0"]["stripped_ecc_bytes"], 706);
+        assert_eq!(rvt["depaging_summary"]["Partitions/0"]["payload_bytes"], 129792);
+        assert_eq!(rvt["depaging_summary"]["Partitions/0"]["compression_framing"], "gzip_or_truncated_gzip");
+        assert_eq!(rvt["depaging_summary"]["Global/History"]["compression_framing"], "rfc1950_zlib");
+
+        // #148 edge cases: partial first ECC page (64_950 B -> 54 ECC stripped), LZ4 framing, zlib fdict=1, 64-bit ElementId
+        let rvt_edge = serde_json::json!({
+            "file_name": "edge_64bit.rvt",
+            "major_version": 4,
+            "sector_shift": 12,
+            "episode_guid_hex": "7856341234127856123456789ABCDEF0",
+            "sample_element_id": 5000000000_i64,
+            "streams": [
+                { "name": "Partitions/1", "raw_bytes": 64950, "header_hex": "04224D18", "gstep_marker_count": 1 },
+                { "name": "Global/PartitionTable", "raw_bytes": 1024, "header_hex": "78BB0100", "semantic_records_parsed": 2 }
+            ]
+        });
+        let (st, _, body) =
+            http_call(s.addr, Method::POST, "/api/studio/rvt/forensics-grade", Some(&s.viewer_tok), Some(&rvt_edge.to_string())).await;
+        assert_eq!(st, StatusCode::OK, "rvt edge failed: {}", String::from_utf8_lossy(&body));
+        let re: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(re["synthesized_unique_id"], "12345678-1234-5678-1234-56789abcdef0-000000012a05f200");
+        assert_eq!(re["depaging_summary"]["Partitions/1"]["stripped_ecc_bytes"], 54);
+        assert_eq!(re["depaging_summary"]["Partitions/1"]["payload_bytes"], 64896);
+        assert_eq!(re["depaging_summary"]["Partitions/1"]["compression_framing"], "lz4_frame");
+        assert_eq!(re["depaging_summary"]["Global/PartitionTable"]["compression_framing"], "rfc1950_zlib");
+
+        // 6. MCP tools/list exposes 148 tools including #145-#148 + happy-path tools/call
+        let (st, _, body) = http_call(
+            s.addr,
+            Method::POST,
+            "/api/studio/mcp",
+            Some(&s.viewer_tok),
+            Some(r#"{"jsonrpc":"2.0","id":701,"method":"tools/list","params":{}}"#),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let tools = list_j["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 148);
+        for name in [
+            "revcraft_run_revit_quantity_takeoff",
+            "revcraft_evaluate_room_rt60_sti",
+            "revcraft_audit_ifc43_alignment_rebar",
+            "revcraft_grade_rvt_stream_forensics",
+        ] {
+            let spec = tools.iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("missing MCP tool {name}"));
+            assert_eq!(spec["annotations"]["readOnlyHint"], true, "expected readOnlyHint=true on {name}");
+            assert_eq!(spec["inputSchema"]["additionalProperties"], false, "expected additionalProperties=false on {name}");
+        }
+
+        for (idx, (tool_name, args, check_field, expected_val)) in [
+            ("revcraft_run_revit_quantity_takeoff", qto_req.clone(), "count_physical_only", serde_json::json!(2)),
+            ("revcraft_evaluate_room_rt60_sti", rt60_req.clone(), "compliant", serde_json::json!(true)),
+            ("revcraft_audit_ifc43_alignment_rebar", serde_json::json!({ "step_text": valid_ifc43 }), "valid", serde_json::json!(true)),
+            ("revcraft_grade_rvt_stream_forensics", rvt_req.clone(), "elem_table_stride", serde_json::json!("Revit2024Plus40")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (st, _, body) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/mcp",
+                Some(&s.viewer_tok),
+                Some(
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 710 + idx,
+                        "method": "tools/call",
+                        "params": { "name": tool_name, "arguments": args }
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let rj: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(rj["result"]["isError"], false, "expected MCP OK on {tool_name}: {rj}");
+            assert_eq!(rj["result"]["structuredContent"][check_field], expected_val, "MCP/HTTP payload mismatch on {tool_name}");
+        }
+
+        // 7. 1:1 HTTP 400 vs MCP isError=true negative parity on 16 identical invalid payloads
+        for (idx, (path, tool_name, payload)) in [
+            (
+                "/api/studio/revit/quantity-takeoff",
+                "revcraft_run_revit_quantity_takeoff",
+                serde_json::json!({ "project_name": "  ", "units": "m", "group_by": "level", "measure": "count", "elements": [] }),
+            ),
+            (
+                "/api/studio/revit/quantity-takeoff",
+                "revcraft_run_revit_quantity_takeoff",
+                serde_json::json!({ "project_name": "T", "units": "km", "group_by": "level", "measure": "count", "elements": [] }),
+            ),
+            (
+                "/api/studio/revit/quantity-takeoff",
+                "revcraft_run_revit_quantity_takeoff",
+                serde_json::json!({ "project_name": "T", "units": "m", "group_by": "level", "measure": "count", "elements": [{ "id": "W1", "category": "Walls", "bogus": 1 }] }),
+            ),
+            (
+                "/api/studio/revit/quantity-takeoff",
+                "revcraft_run_revit_quantity_takeoff",
+                serde_json::json!({ "project_name": "T", "units": "m", "group_by": "level", "measure": "area", "elements": [{ "id": "W1", "category": "Walls", "area_m2": -5.0 }] }),
+            ),
+            (
+                "/api/studio/revit/quantity-takeoff",
+                "revcraft_run_revit_quantity_takeoff",
+                serde_json::json!({ "project_name": "T", "units": "m", "group_by": "level", "measure": "count", "elements": [], "linked_models": [{ "name": "L", "element_count": 1, "bogus": 1 }] }),
+            ),
+            (
+                "/api/studio/acoustics/rt60-sti",
+                "revcraft_evaluate_room_rt60_sti",
+                serde_json::json!({ "room_name": "R", "volume_m3": 0.0, "surfaces": [{ "name": "S", "area_m2": 10.0, "alpha_bands": [0.2,0.2,0.2,0.2,0.2,0.2] }] }),
+            ),
+            (
+                "/api/studio/acoustics/rt60-sti",
+                "revcraft_evaluate_room_rt60_sti",
+                serde_json::json!({ "room_name": "R", "volume_m3": 100.0, "surfaces": [{ "name": "S", "area_m2": 10.0, "alpha_bands": [0.0,0.0,0.0,0.0,0.0,0.0] }] }),
+            ),
+            (
+                "/api/studio/acoustics/rt60-sti",
+                "revcraft_evaluate_room_rt60_sti",
+                serde_json::json!({ "room_name": "R", "volume_m3": 100.0, "surfaces": [{ "name": "S", "area_m2": 0.0, "alpha_bands": [0.2,0.2,0.2,0.2,0.2,0.2] }] }),
+            ),
+            (
+                "/api/studio/acoustics/rt60-sti",
+                "revcraft_evaluate_room_rt60_sti",
+                serde_json::json!({ "room_name": "R", "volume_m3": 100.0, "surfaces": [{ "name": "S", "area_m2": 10.0, "alpha_bands": [1.5,0.2,0.2,0.2,0.2,0.2] }] }),
+            ),
+            (
+                "/api/studio/acoustics/rt60-sti",
+                "revcraft_evaluate_room_rt60_sti",
+                serde_json::json!({ "room_name": "R", "volume_m3": 100.0, "surfaces": [{ "name": "S", "area_m2": 10.0, "alpha_bands": [0.2,0.2,0.2,0.2,0.2,0.2], "bogus": 1 }] }),
+            ),
+            (
+                "/api/studio/ifc43/alignment-rebar-audit",
+                "revcraft_audit_ifc43_alignment_rebar",
+                serde_json::json!({ "step_text": "   " }),
+            ),
+            (
+                "/api/studio/ifc43/alignment-rebar-audit",
+                "revcraft_audit_ifc43_alignment_rebar",
+                serde_json::json!({ "step_text": "ISO-10303-21;", "bogus": true }),
+            ),
+            (
+                "/api/studio/rvt/forensics-grade",
+                "revcraft_grade_rvt_stream_forensics",
+                serde_json::json!({ "file_name": "a.rvt", "major_version": 4, "sector_shift": 12, "streams": [] }),
+            ),
+            (
+                "/api/studio/rvt/forensics-grade",
+                "revcraft_grade_rvt_stream_forensics",
+                serde_json::json!({ "file_name": "a.rvt", "major_version": 4, "sector_shift": 12, "streams": [{ "name": "BasicFileInfo", "raw_bytes": 10 }, { "name": "BasicFileInfo", "raw_bytes": 20 }] }),
+            ),
+            (
+                "/api/studio/rvt/forensics-grade",
+                "revcraft_grade_rvt_stream_forensics",
+                serde_json::json!({ "file_name": "a.rvt", "major_version": 4, "sector_shift": 12, "elem_table": { "record_count": 1, "payload_bytes": 40, "bogus": 1 }, "streams": [{ "name": "BasicFileInfo", "raw_bytes": 10 }] }),
+            ),
+            (
+                "/api/studio/rvt/forensics-grade",
+                "revcraft_grade_rvt_stream_forensics",
+                serde_json::json!({ "file_name": "a.rvt", "major_version": 4, "sector_shift": 12, "streams": [{ "name": "BasicFileInfo", "raw_bytes": 10, "bogus": 1 }] }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (st, _, _) = http_call(s.addr, Method::POST, path, Some(&s.viewer_tok), Some(&payload.to_string())).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected HTTP 400 on {path} case {idx}");
+            let (st, _, body) = http_call(
+                s.addr,
+                Method::POST,
+                "/api/studio/mcp",
+                Some(&s.viewer_tok),
+                Some(
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 720 + idx,
                         "method": "tools/call",
                         "params": { "name": tool_name, "arguments": payload }
                     })

@@ -4192,6 +4192,179 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_run_revit_quantity_takeoff",
+            description: "Run a deterministic Revit quantity takeoff with explicit unit conversion (m|mm|ft), demolished/nested/non-primary-option exclusions, grouped type/level/material rollups, missing-measure warnings, linked-model disclosures, and optional schedule cross-check (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["project_name", "units", "group_by", "measure", "elements"],
+                "properties": {
+                    "project_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "units": { "type": "string", "enum": ["m", "mm", "ft"] },
+                    "group_by": { "type": "string", "enum": ["type", "level", "material"] },
+                    "measure": { "type": "string", "enum": ["count", "length", "area", "volume"] },
+                    "categories": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+                    },
+                    "levels": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+                    },
+                    "elements": {
+                        "type": "array",
+                        "maxItems": 5000,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "category"],
+                            "properties": {
+                                "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+                                "category": { "type": "string", "minLength": 1, "maxLength": 256 },
+                                "family": { "type": "string", "maxLength": 256 },
+                                "type_name": { "type": "string", "maxLength": 256 },
+                                "level": { "type": "string", "maxLength": 256 },
+                                "material": { "type": "string", "maxLength": 256 },
+                                "length_m": { "type": "number", "minimum": 0, "maximum": 1000000000 },
+                                "area_m2": { "type": "number", "minimum": 0, "maximum": 1000000000 },
+                                "volume_m3": { "type": "number", "minimum": 0, "maximum": 1000000000 },
+                                "demolished": { "type": "boolean" },
+                                "nested": { "type": "boolean" },
+                                "non_primary_design_option": { "type": "boolean" }
+                            }
+                        }
+                    },
+                    "linked_models": {
+                        "type": "array",
+                        "maxItems": 128,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["name", "element_count"],
+                            "properties": {
+                                "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+                                "element_count": { "type": "integer", "minimum": 0, "maximum": 10000000 }
+                            }
+                        }
+                    },
+                    "schedule_cross_check": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["schedule_name", "row_count"],
+                        "properties": {
+                            "schedule_name": { "type": "string", "minLength": 1, "maxLength": 256 },
+                            "row_count": { "type": "integer", "minimum": 0, "maximum": 10000000 }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_evaluate_room_rt60_sti",
+            description: "Evaluate 6-octave-band (125 Hz–4 kHz) room acoustics RT60 using Sabine and Eyring-Norris with ISO 9613-1 air absorption, automatic Eyring selection at alpha_bar >= 0.25, C80/D50 clarity, 6-band simplified IEC 60268-16 STI approximation, and ANSI S12.60 / ISO 3382-3 / conference room compliance (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["room_name", "volume_m3", "surfaces"],
+                "properties": {
+                    "room_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "volume_m3": { "type": "number", "minimum": 1, "maximum": 1000000 },
+                    "space_standard": {
+                        "type": "string",
+                        "enum": ["ansi_s12_60_classroom", "iso_3382_3_open_office", "conference_room"]
+                    },
+                    "snr_db": { "type": "number", "minimum": -15, "maximum": 45 },
+                    "surfaces": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 256,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["name", "area_m2", "alpha_bands"],
+                            "properties": {
+                                "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+                                "area_m2": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000000 },
+                                "alpha_bands": {
+                                    "type": "array",
+                                    "minItems": 6,
+                                    "maxItems": 6,
+                                    "items": { "type": "number", "minimum": 0, "maximum": 1 }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_audit_ifc43_alignment_rebar",
+            description: "Audit an IFC4X3_ADD2 STEP fragment for CRS/MapConversion georeferencing, IfcAlignment horizontal/vertical/cant nesting, mandatory zero-length terminator segments, IfcLinearPlacement chain completeness, and 14-slot IfcReinforcingBar positional schema compliance (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["step_text"],
+                "properties": {
+                    "step_text": { "type": "string", "minLength": 1, "maxLength": 262144 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_grade_rvt_stream_forensics",
+            description: "Grade clean-room Autodesk Revit (.rvt/.rfa) MS-CFB v3/v4 binary container forensics, 65,249-byte checksum-paged ECC depaging math, zlib/LZ4 framing classification, Episode GUID & 32/64-bit ElementId width detection, ElemTable density, and weighted semantic stream coverage grade (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["file_name", "major_version", "sector_shift", "streams"],
+                "properties": {
+                    "file_name": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "cfb_magic_hex": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "major_version": { "type": "integer", "minimum": 0, "maximum": 65535 },
+                    "sector_shift": { "type": "integer", "minimum": 0, "maximum": 32 },
+                    "episode_guid_hex": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "sample_element_id": { "type": "integer", "minimum": -9223372036854775808_i64, "maximum": 9223372036854775807_i64 },
+                    "elem_table": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["record_count", "payload_bytes"],
+                        "properties": {
+                            "record_count": { "type": "integer", "minimum": 0, "maximum": 100000000 },
+                            "payload_bytes": { "type": "integer", "minimum": 0, "maximum": 17179869184_i64 }
+                        }
+                    },
+                    "streams": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 256,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["name", "raw_bytes"],
+                            "properties": {
+                                "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+                                "raw_bytes": { "type": "integer", "minimum": 0, "maximum": 17179869184_i64 },
+                                "header_hex": { "type": "string", "minLength": 1, "maxLength": 128 },
+                                "parsed_format_year": { "type": "boolean" },
+                                "parsed_revit_build": { "type": "boolean" },
+                                "semantic_records_parsed": { "type": "integer", "minimum": 0, "maximum": 100000000 },
+                                "gstep_marker_count": { "type": "integer", "minimum": 0, "maximum": 100000000 }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
     ]
 }
 
@@ -10639,6 +10812,180 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             Ok((
                 structured,
                 format!("Planned {cnt} straight wall(s) totaling {len:.2} m."),
+                None,
+            ))
+        })
+        .await,
+
+        "revcraft_run_revit_quantity_takeoff" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "project_name",
+                    "units",
+                    "group_by",
+                    "measure",
+                    "categories",
+                    "levels",
+                    "elements",
+                    "linked_models",
+                    "schedule_cross_check",
+                ],
+            )?;
+            let req: crate::phase47::RevitQuantityTakeoffRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Revit quantity takeoff",
+                "Pass project_name, units (m|mm|ft), group_by (type|level|material), measure (count|length|area|volume), and elements.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase47::run_revit_quantity_takeoff_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "quantity takeoff task panicked".to_string(),
+                    )
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let groups = resp.groups.len();
+            let qty = resp.total_quantity;
+            let unit = resp.unit_label.clone();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize quantity takeoff response: {e}"),
+                )
+            })?;
+            Ok((
+                structured,
+                format!("Completed Revit QTO across {groups} group(s), grand total {qty:.2} {unit}."),
+                None,
+            ))
+        })
+        .await,
+
+        "revcraft_evaluate_room_rt60_sti" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &["room_name", "volume_m3", "space_standard", "snr_db", "surfaces"],
+            )?;
+            let req: crate::phase47::RoomRt60StiRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "room acoustics RT60/STI evaluator",
+                "Pass room_name, volume_m3 (1..=1e6), optional space_standard/snr_db, and non-empty surfaces with 6-band alpha_bands.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase47::evaluate_room_rt60_sti_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "acoustics RT60/STI task panicked".to_string(),
+                    )
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let rt_mid = resp.speech_band_rt60_avg_s;
+            let sti = resp.sti;
+            let rating = resp.sti_rating.clone();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize room RT60/STI response: {e}"),
+                )
+            })?;
+            Ok((
+                structured,
+                format!("Evaluated room acoustics: RT60_mid={rt_mid:.3} s, STI={sti:.3} ({rating})."),
+                None,
+            ))
+        })
+        .await,
+
+        "revcraft_audit_ifc43_alignment_rebar" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["step_text"])?;
+            let req: crate::phase47::Ifc43AlignmentRebarAuditRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "IFC4X3 alignment & rebar auditor",
+                "Pass non-empty step_text containing ISO 10303-21 IFC4X3_ADD2 entities.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase47::audit_ifc43_alignment_rebar_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "IFC4X3 alignment/rebar audit task panicked".to_string(),
+                    )
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let valid = resp.valid;
+            let ent = resp.entity_count;
+            let issues = resp.issues.len();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize IFC4X3 alignment/rebar audit response: {e}"),
+                )
+            })?;
+            Ok((
+                structured,
+                format!("Audited {ent} IFC4X3 entities: valid={valid}, {issues} issue(s)."),
+                None,
+            ))
+        })
+        .await,
+
+        "revcraft_grade_rvt_stream_forensics" => (async {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "file_name",
+                    "cfb_magic_hex",
+                    "major_version",
+                    "sector_shift",
+                    "episode_guid_hex",
+                    "sample_element_id",
+                    "elem_table",
+                    "streams",
+                ],
+            )?;
+            let req: crate::phase47::RvtForensicsGradeRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "RVT binary forensics grader",
+                "Pass file_name, major_version, sector_shift, optional cfb_magic_hex/episode_guid_hex/sample_element_id/elem_table, and non-empty streams.",
+            )?;
+            let resp = tokio::task::spawn_blocking(move || crate::phase47::grade_rvt_stream_forensics_inner(req))
+                .await
+                .map_err(|_| {
+                    map_http_err_to_mcp(
+                        tool_name,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "RVT forensics grader task panicked".to_string(),
+                    )
+                })?
+                .map_err(|m| map_http_err_to_mcp(tool_name, StatusCode::BAD_REQUEST, m))?;
+            let stream_cnt = resp.stream_grades.len();
+            let cfb_ok = resp.cfb_valid;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize RVT forensics response: {e}"),
+                )
+            })?;
+            Ok((
+                structured,
+                format!("Graded RVT binary forensics across {stream_cnt} stream(s) (cfb_valid={cfb_ok})."),
                 None,
             ))
         })
