@@ -332,6 +332,13 @@ pub(crate) struct StudioRevisionRecord {
     pub(crate) id: u32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StudioModelGroup {
+    pub id: u32,
+    pub name: String,
+    pub member_ids: Vec<u32>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StudioCatalog {
     pub(crate) families: BTreeMap<u32, StudioFamilyType>,
@@ -368,7 +375,20 @@ pub(crate) struct StudioCatalog {
     pub(crate) element_materials: BTreeMap<u32, u32>,
     pub(crate) warning_resolutions: BTreeMap<String, crate::phase31::WarningResolutionSpec>,
     pub(crate) pinned_elements: std::collections::BTreeSet<u32>,
+    pub(crate) model_groups: BTreeMap<u32, StudioModelGroup>,
+    pub(crate) next_group_id: u32,
     pub(crate) next_family_id: u32,
+}
+
+impl StudioCatalog {
+    pub(crate) fn group_for_element(&self, element_id: u32) -> (Option<u32>, Option<String>) {
+        for g in self.model_groups.values() {
+            if g.member_ids.contains(&element_id) {
+                return (Some(g.id), Some(g.name.clone()));
+            }
+        }
+        (None, None)
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -602,6 +622,8 @@ pub(crate) fn seed_default_catalog(writer: &mut RvtWriter) -> StudioCatalog {
         element_materials: BTreeMap::new(),
         warning_resolutions: BTreeMap::new(),
         pinned_elements: std::collections::BTreeSet::new(),
+        model_groups: BTreeMap::new(),
+        next_group_id: 1,
         next_family_id: 700,
     };
     type SeedFamilyRow<'a> = (u32, &'a str, CategoryId, [f64; 3], f64, &'a str, &'a [(&'a str, &'a str)]);

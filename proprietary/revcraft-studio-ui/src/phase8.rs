@@ -5064,6 +5064,80 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_split_element",
+            description: "Splits a linear or planar BIM element (Wall, Beam, Duct, Pipe, Floor, Roof, Ceiling, Foundation, Railing, CurtainPanel) into two collinear segments at split_ratio (0.05..=0.95, default 0.5) with optional gap_m (0..=5.0), reassigning hosted openings to the right segment and blocking cuts through openings or pinned elements (Revit SL). 1-step Undo/Redo.",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["element_id"],
+                "properties": {
+                    "element_id": { "type": "integer", "minimum": 1 },
+                    "split_ratio": { "type": "number", "minimum": 0.05, "maximum": 0.95, "default": 0.5 },
+                    "gap_m": { "type": "number", "minimum": 0.0, "maximum": 5.0, "default": 0.0 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_offset_elements",
+            description: "Offsets 1..=64 placed 3D elements perpendicular to each element's yaw normal by distance_m (-500..=500, non-zero), either creating offset copies (copy=true, default) or moving unpinned elements in-place (copy=false) (Revit OF). 1-step Undo/Redo.",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["element_ids", "distance_m"],
+                "properties": {
+                    "element_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": { "type": "integer", "minimum": 1 }
+                    },
+                    "distance_m": { "type": "number", "minimum": -500.0, "maximum": 500.0, "not": { "const": 0 } },
+                    "copy": { "type": "boolean", "default": true }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_model_group",
+            description: "Creates or ungroups a named Revit-style Model Group (action='create' with 2..=64 element_ids and non-empty name, or action='ungroup' by group_id) (Revit GP/UG). 1-step Undo/Redo.",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "ungroup"] },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "element_ids": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 64,
+                        "items": { "type": "integer", "minimum": 1 }
+                    },
+                    "group_id": { "type": "integer", "minimum": 1 }
+                }
+            }),
+        },
     ]
 }
 
@@ -13889,6 +13963,90 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                     tool_name,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("failed to serialize match-type response: {e}"),
+                )
+            })?;
+            Ok((structured, summary, first_id))
+        })
+        .await,
+
+        "revcraft_split_element" => (async {
+            let req: crate::SplitElementRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Split linear/planar BIM element into two segments",
+                "Provide element_id, optional split_ratio (0.05..=0.95), and optional gap_m (0..=5.0).",
+            )?;
+            let resp = crate::split_studio_element_inner(state, actor, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!(
+                "Split element {} into {} + {} along {} (gap={}m, reassigned_openings={}, undo_depth={}).",
+                resp.original_element_id,
+                resp.original_element_id,
+                resp.created_element_id,
+                resp.split_axis,
+                resp.gap_m,
+                resp.reassigned_opening_ids.len(),
+                resp.undo_depth
+            );
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize split response: {e}"),
+                )
+            })?;
+            Ok((structured, summary, Some(resp.created_element_id)))
+        })
+        .await,
+
+        "revcraft_offset_elements" => (async {
+            let req: crate::OffsetElementsRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Offset elements perpendicular to their yaw normal",
+                "Provide element_ids (1..=64), non-zero distance_m (-500..=500), and optional copy (bool).",
+            )?;
+            let resp = crate::offset_studio_elements_inner(state, actor, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!(
+                "Offset {} element(s) by {}m (copy={}, undo_depth={}).",
+                resp.affected_count, resp.distance_m, resp.copy, resp.undo_depth
+            );
+            let first_id = resp.affected_element_ids.first().copied();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize offset response: {e}"),
+                )
+            })?;
+            Ok((structured, summary, first_id))
+        })
+        .await,
+
+        "revcraft_manage_model_group" => (async {
+            let req: crate::ManageModelGroupRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Create or ungroup a named BIM model group",
+                "Provide action ('create' with name + 2..=64 element_ids, or 'ungroup' with group_id).",
+            )?;
+            let resp = crate::manage_studio_model_group_inner(state, actor, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!(
+                "{} model group #{} '{}' ({} members, undo_depth={}).",
+                if resp.action == "create" { "Created" } else { "Ungrouped" },
+                resp.group_id,
+                resp.name,
+                resp.member_ids.len(),
+                resp.undo_depth
+            );
+            let first_id = resp.member_ids.first().copied();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize model group response: {e}"),
                 )
             })?;
             Ok((structured, summary, first_id))

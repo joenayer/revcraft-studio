@@ -256,6 +256,20 @@ impl StudioSectionBox {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct ElementSplitCommand {
+    pub before_original: ElementSpec,
+    pub after_original: ElementSpec,
+    pub before_original_transform: Option<revcraft_rvt_writer::ElementTransformRecord>,
+    pub after_original_transform: Option<revcraft_rvt_writer::ElementTransformRecord>,
+    pub created_element: ElementSpec,
+    pub created_phase: Option<ElementPhaseSpec>,
+    pub created_meta: Option<StudioElementMetadata>,
+    pub created_transform: Option<revcraft_rvt_writer::ElementTransformRecord>,
+    pub created_catalog_material: Option<u32>,
+    pub reassigned_openings: Vec<(u32, Option<u32>, Option<u32>)>,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) enum StudioCommand {
     Created {
         element: ElementSpec,
@@ -284,6 +298,12 @@ pub(crate) enum StudioCommand {
     },
     ElementsTypeMatched {
         changes: Vec<ElementTypeMatchChange>,
+    },
+    ElementSplit(Box<ElementSplitCommand>),
+    ModelGroupChanged {
+        worksets: Vec<&'static str>,
+        before: Option<phase5::StudioModelGroup>,
+        after: Option<phase5::StudioModelGroup>,
     },
     Updated {
         before: ElementSpec,
@@ -602,6 +622,14 @@ impl StudioCommand {
             Self::ElementsTypeMatched { changes } => {
                 for c in changes {
                     out.insert(workset_for_category(c.after_element.category));
+                }
+            }
+            Self::ElementSplit(cmd) => {
+                out.insert(workset_for_category(cmd.after_original.category));
+            }
+            Self::ModelGroupChanged { worksets, .. } => {
+                for &ws in worksets {
+                    out.insert(ws);
                 }
             }
             Self::Updated { after, .. } => {
@@ -1196,6 +1224,9 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/elements/pin", post(set_elements_pinned))
         .route("/api/studio/elements/align", post(align_distribute_studio_elements))
         .route("/api/studio/elements/match-type", post(match_type_properties))
+        .route("/api/studio/elements/split", post(split_studio_element))
+        .route("/api/studio/elements/offset", post(offset_studio_elements))
+        .route("/api/studio/elements/group", post(manage_studio_model_group))
         .route("/api/studio/elements/{id}", patch(update_studio_element).delete(delete_studio_element))
         .route("/api/studio/elements/{id}/meta", patch(update_studio_element_meta))
         .route("/api/studio/families", get(list_studio_families).post(create_studio_family))
@@ -1521,6 +1552,10 @@ pub struct SceneElementDto {
     pub mesh_triangles_m: Option<Vec<[[f64; 3]; 3]>>,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default)]
+    pub group_id: Option<u32>,
+    #[serde(default)]
+    pub group_name: Option<String>,
 }
 
 pub(crate) struct ResolvedElementShape {
@@ -1604,6 +1639,7 @@ pub(crate) fn get_studio_scene_inner(state: &StudioState) -> Result<StudioSceneR
             let yaw_rad = resolve_element_yaw_rad_with_map(&native_yaws, &cat, e.id);
             let ResolvedElementShape { slope_deg, arc_sagitta_m, cantilever_m, material_name, mesh_triangles_m } =
                 resolve_element_shape_and_mesh(&w, e, min_m, max_m, yaw_rad);
+            let (group_id, group_name) = cat.group_for_element(e.id);
             SceneElementDto {
                 id: e.id,
                 category: format!("{:?}", e.category),
@@ -1625,6 +1661,8 @@ pub(crate) fn get_studio_scene_inner(state: &StudioState) -> Result<StudioSceneR
                 material_name,
                 mesh_triangles_m,
                 pinned: cat.pinned_elements.contains(&e.id),
+                group_id,
+                group_name,
             }
         })
         .collect();
@@ -1896,6 +1934,8 @@ pub(crate) fn create_studio_element_inner(
         material_name: res_mat,
         mesh_triangles_m,
         pinned: false,
+        group_id: None,
+        group_name: None,
     })
 }
 
@@ -1949,6 +1989,7 @@ pub(crate) fn scene_element_dto_from_writer(w: &RvtWriter, cat: &StudioCatalog, 
     let yaw_rad = resolve_element_yaw_rad(w, cat, e.id);
     let ResolvedElementShape { slope_deg, arc_sagitta_m, cantilever_m, material_name, mesh_triangles_m } =
         resolve_element_shape_and_mesh(w, e, min_m, max_m, yaw_rad);
+    let (group_id, group_name) = cat.group_for_element(e.id);
     SceneElementDto {
         id: e.id,
         category: format!("{:?}", e.category),
@@ -1970,6 +2011,8 @@ pub(crate) fn scene_element_dto_from_writer(w: &RvtWriter, cat: &StudioCatalog, 
         material_name,
         mesh_triangles_m,
         pinned: cat.pinned_elements.contains(&e.id),
+        group_id,
+        group_name,
     }
 }
 
@@ -3040,6 +3083,12 @@ pub(crate) fn batch_delete_studio_elements_inner(
         if cat.pinned_elements.contains(&id) {
             return Err((StatusCode::CONFLICT, format!("element {id} is pinned; unpin it before deleting")));
         }
+        if let (Some(gid), Some(gname)) = cat.group_for_element(id) {
+            return Err((
+                StatusCode::CONFLICT,
+                format!("element {id} belongs to model group {gid} ('{gname}'); ungroup it before deleting"),
+            ));
+        }
         let hosted_rebar_count = w.rebars.iter().filter(|r| r.host_element_id == id).count();
         if hosted_rebar_count > 0 {
             return Err((
@@ -3725,6 +3774,724 @@ pub(crate) fn match_type_properties_inner(
     })
 }
 
+fn default_split_ratio() -> f64 {
+    0.5
+}
+
+fn default_offset_copy() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SplitElementRequest {
+    pub element_id: u32,
+    #[serde(default = "default_split_ratio")]
+    pub split_ratio: f64,
+    #[serde(default)]
+    pub gap_m: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SplitElementResponse {
+    pub original_element_id: u32,
+    pub created_element_id: u32,
+    pub split_axis: String,
+    pub gap_m: f64,
+    pub reassigned_opening_ids: Vec<u32>,
+    pub undo_depth: usize,
+    pub redo_depth: usize,
+}
+
+async fn split_studio_element(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    Json(req): Json<SplitElementRequest>,
+) -> Result<(StatusCode, Json<SplitElementResponse>), (StatusCode, String)> {
+    let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    Ok((StatusCode::CREATED, Json(split_studio_element_inner(&state, &principal.user, req)?)))
+}
+
+fn is_splittable_category(cat: CategoryId) -> bool {
+    matches!(
+        cat,
+        CategoryId::Wall
+            | CategoryId::Beam
+            | CategoryId::Duct
+            | CategoryId::Pipe
+            | CategoryId::Floor
+            | CategoryId::Roof
+            | CategoryId::Ceiling
+            | CategoryId::StructuralFoundation
+            | CategoryId::Railing
+            | CategoryId::CurtainPanel
+    )
+}
+
+fn next_unique_mark(base: &str, used: &std::collections::BTreeSet<String>) -> String {
+    let mut seq = 1u32;
+    let mut candidate = format!("{base}-{seq}");
+    while used.contains(&candidate) {
+        seq = seq.saturating_add(1);
+        candidate = format!("{base}-{seq}");
+    }
+    candidate
+}
+
+pub(crate) fn split_studio_element_inner(
+    state: &StudioState,
+    actor: &str,
+    req: SplitElementRequest,
+) -> Result<SplitElementResponse, (StatusCode, String)> {
+    if !req.split_ratio.is_finite() || !(0.05..=0.95).contains(&req.split_ratio) {
+        return Err((StatusCode::BAD_REQUEST, "split_ratio must be finite within [0.05, 0.95]".to_string()));
+    }
+    if !req.gap_m.is_finite() || !(0.0..=5.0).contains(&req.gap_m) {
+        return Err((StatusCode::BAD_REQUEST, "gap_m must be finite within [0.0, 5.0]".to_string()));
+    }
+    let checked_ws: &'static str = {
+        let w_ro = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+        let el = w_ro
+            .elements
+            .iter()
+            .find(|e| e.id == req.element_id && e.placed && is_3d_model_category(e.category))
+            .ok_or_else(|| (StatusCode::NOT_FOUND, format!("placed 3D element {} not found", req.element_id)))?;
+        if !is_splittable_category(el.category) {
+            return Err((StatusCode::BAD_REQUEST, format!("element {} category {:?} cannot be split", el.id, el.category)));
+        }
+        workset_for_category(el.category)
+    };
+    ensure_workset_not_locked_by_other(state, actor, checked_ws)?;
+
+    let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+    let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+    let mut cat = state.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+
+    let el_idx = w
+        .elements
+        .iter()
+        .position(|e| e.id == req.element_id && e.placed && is_3d_model_category(e.category))
+        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("placed 3D element {} not found", req.element_id)))?;
+    let before_original = w.elements[el_idx].clone();
+    if workset_for_category(before_original.category) != checked_ws {
+        return Err((StatusCode::CONFLICT, "element workset changed concurrently; retry split".to_string()));
+    }
+    if !is_splittable_category(before_original.category) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("element {} category {:?} cannot be split", before_original.id, before_original.category),
+        ));
+    }
+    if cat.pinned_elements.contains(&before_original.id) {
+        return Err((StatusCode::CONFLICT, format!("element {} is pinned; unpin it before splitting", before_original.id)));
+    }
+    if w.elements.len() >= MAX_STUDIO_ELEMENTS {
+        return Err((StatusCode::BAD_REQUEST, format!("element limit ({MAX_STUDIO_ELEMENTS}) reached")));
+    }
+
+    let min_m = [ft_to_m(before_original.bbox.min[0]), ft_to_m(before_original.bbox.min[1]), ft_to_m(before_original.bbox.min[2])];
+    let max_m = [ft_to_m(before_original.bbox.max[0]), ft_to_m(before_original.bbox.max[1]), ft_to_m(before_original.bbox.max[2])];
+    let len_x = max_m[0] - min_m[0];
+    let len_y = max_m[1] - min_m[1];
+    let axis: usize = if len_x >= len_y { 0 } else { 1 };
+    let split_axis = if axis == 0 { "x" } else { "y" };
+    let span = max_m[axis] - min_m[axis];
+    let half_gap = 0.5 * req.gap_m;
+    let len1 = span * req.split_ratio - half_gap;
+    let len2 = span * (1.0 - req.split_ratio) - half_gap;
+    if len1 < MIN_DIM_M || len2 < MIN_DIM_M {
+        return Err((StatusCode::BAD_REQUEST, format!("split produces segment shorter than minimum dimension ({MIN_DIM_M} m)")));
+    }
+
+    let yaw_rad = resolve_element_yaw_rad(&w, &cat, before_original.id);
+    let (ux, uy) = if axis == 0 { (yaw_rad.cos(), yaw_rad.sin()) } else { (-yaw_rad.sin(), yaw_rad.cos()) };
+    let cx = 0.5 * (min_m[0] + max_m[0]);
+    let cy = 0.5 * (min_m[1] + max_m[1]);
+    let c1_local = -0.5 * span + 0.5 * len1;
+    let c2_local = 0.5 * span - 0.5 * len2;
+    let c1x = cx + c1_local * ux;
+    let c1y = cy + c1_local * uy;
+    let c2x = cx + c2_local * ux;
+    let c2y = cy + c2_local * uy;
+    let (seg1_min, seg1_max, seg2_min, seg2_max) = if axis == 0 {
+        (
+            [c1x - 0.5 * len1, c1y - 0.5 * len_y, min_m[2]],
+            [c1x + 0.5 * len1, c1y + 0.5 * len_y, max_m[2]],
+            [c2x - 0.5 * len2, c2y - 0.5 * len_y, min_m[2]],
+            [c2x + 0.5 * len2, c2y + 0.5 * len_y, max_m[2]],
+        )
+    } else {
+        (
+            [c1x - 0.5 * len_x, c1y - 0.5 * len1, min_m[2]],
+            [c1x + 0.5 * len_x, c1y + 0.5 * len1, max_m[2]],
+            [c2x - 0.5 * len_x, c2y - 0.5 * len2, min_m[2]],
+            [c2x + 0.5 * len_x, c2y + 0.5 * len2, max_m[2]],
+        )
+    };
+    for coord in seg1_min.iter().chain(seg1_max.iter()).chain(seg2_min.iter()).chain(seg2_max.iter()) {
+        if !coord.is_finite() || coord.abs() > MAX_COORD_M {
+            return Err((StatusCode::BAD_REQUEST, format!("split exceeds +/-{MAX_COORD_M} m bounds")));
+        }
+    }
+
+    // Check hosted openings on Wall in the wall's local split frame
+    let seg1_end_local = -0.5 * span + len1;
+    let seg2_start_local = 0.5 * span - len2;
+    let mut reassigned_openings: Vec<(u32, Option<u32>, Option<u32>)> = Vec::new();
+    let new_id = w
+        .elements
+        .iter()
+        .map(|e| e.id)
+        .max()
+        .unwrap_or(1999)
+        .checked_add(1)
+        .ok_or_else(|| (StatusCode::INTERNAL_SERVER_ERROR, "element ID overflow".to_string()))?;
+    if before_original.category == CategoryId::Wall {
+        for el in &w.elements {
+            if el.placed
+                && matches!(el.category, CategoryId::Door | CategoryId::Window)
+                && cat.element_meta.get(&el.id).and_then(|m| m.host_wall_id) == Some(before_original.id)
+            {
+                let ocx = 0.5 * (ft_to_m(el.bbox.min[0]) + ft_to_m(el.bbox.max[0]));
+                let ocy = 0.5 * (ft_to_m(el.bbox.min[1]) + ft_to_m(el.bbox.max[1]));
+                let o_proj = (ocx - cx) * ux + (ocy - cy) * uy;
+                let o_half = 0.5 * (ft_to_m(el.bbox.max[axis]) - ft_to_m(el.bbox.min[axis]));
+                let omin_local = o_proj - o_half;
+                let omax_local = o_proj + o_half;
+                if omin_local < seg2_start_local + 1e-6 && omax_local > seg1_end_local - 1e-6 {
+                    return Err((
+                        StatusCode::CONFLICT,
+                        format!("cannot split wall {} across hosted opening {}", before_original.id, el.id),
+                    ));
+                }
+                if omin_local >= seg2_start_local - 1e-6 {
+                    reassigned_openings.push((el.id, Some(before_original.id), Some(new_id)));
+                }
+            }
+        }
+    }
+
+    let mut after_original = before_original.clone();
+    after_original.bbox = FeetBox {
+        min: [m_to_ft(seg1_min[0]), m_to_ft(seg1_min[1]), m_to_ft(seg1_min[2])],
+        max: [m_to_ft(seg1_max[0]), m_to_ft(seg1_max[1]), m_to_ft(seg1_max[2])],
+    };
+    let mut created_element = before_original.clone();
+    created_element.id = new_id;
+    created_element.bbox = FeetBox {
+        min: [m_to_ft(seg2_min[0]), m_to_ft(seg2_min[1]), m_to_ft(seg2_min[2])],
+        max: [m_to_ft(seg2_max[0]), m_to_ft(seg2_max[1]), m_to_ft(seg2_max[2])],
+    };
+
+    let mut used_marks: BTreeSet<String> = cat.element_meta.values().map(|m| m.mark.clone()).collect();
+    for el in &w.elements {
+        used_marks.insert(default_mark_for_element(el.category, el.id));
+    }
+    let src_meta = cat.element_meta.get(&before_original.id).cloned();
+    let base_mark =
+        src_meta.as_ref().map(|m| m.mark.clone()).unwrap_or_else(|| default_mark_for_element(before_original.category, before_original.id));
+    let fresh_mark = next_unique_mark(&base_mark, &used_marks);
+    let created_meta = Some(StudioElementMetadata {
+        type_id: src_meta.as_ref().and_then(|m| m.type_id),
+        mark: fresh_mark,
+        level_name: src_meta.as_ref().map(|m| m.level_name.clone()).unwrap_or_else(|| "Level 1".to_string()),
+        comments: src_meta.as_ref().map(|m| m.comments.clone()).unwrap_or_default(),
+        unit_cost_override_usd: src_meta.as_ref().and_then(|m| m.unit_cost_override_usd),
+        yaw_rad: src_meta.as_ref().and_then(|m| m.yaw_rad),
+        host_wall_id: None,
+    });
+
+    let before_original_transform = w.element_transforms.iter().find(|t| t.element_id == before_original.id).cloned();
+    let after_original_transform = before_original_transform.as_ref().map(|t| {
+        let mut trf = t.clone();
+        trf.bbox_min_m = seg1_min;
+        trf.bbox_max_m = seg1_max;
+        trf
+    });
+    let created_transform = before_original_transform.as_ref().map(|t| {
+        let mut trf = t.clone();
+        trf.element_id = new_id;
+        trf.bbox_min_m = seg2_min;
+        trf.bbox_max_m = seg2_max;
+        trf
+    });
+    let created_phase = w.element_phases.iter().find(|p| p.element_id == before_original.id).cloned().map(|mut p| {
+        p.element_id = new_id;
+        p
+    });
+    let created_catalog_material = cat.element_materials.get(&before_original.id).copied();
+
+    // Commit atomically
+    w.elements[el_idx] = after_original.clone();
+    w.elements.push(created_element.clone());
+    if let Some(ref trf) = after_original_transform {
+        w.element_transforms.retain(|t| t.element_id != before_original.id);
+        w.element_transforms.push(trf.clone());
+    }
+    if let Some(ref trf) = created_transform {
+        w.element_transforms.push(trf.clone());
+    }
+    if let Some(p) = created_phase {
+        w.element_phases.push(p);
+    }
+    if let Some(ref m) = created_meta {
+        cat.element_meta.insert(new_id, m.clone());
+    }
+    if let Some(mat_id) = created_catalog_material {
+        cat.element_materials.insert(new_id, mat_id);
+    }
+    for &(oid, _, after_host) in &reassigned_openings {
+        if let Some(m) = cat.element_meta.get_mut(&oid) {
+            m.host_wall_id = after_host;
+        }
+    }
+
+    let reassigned_ids: Vec<u32> = reassigned_openings.iter().map(|(id, _, _)| *id).collect();
+    hist.push_undo(StudioCommand::ElementSplit(Box::new(ElementSplitCommand {
+        before_original: before_original.clone(),
+        after_original,
+        before_original_transform,
+        after_original_transform,
+        created_element,
+        created_phase,
+        created_meta,
+        created_transform,
+        created_catalog_material,
+        reassigned_openings,
+    })));
+    let (undo_depth, redo_depth) = (hist.undo_stack.len(), hist.redo_stack.len());
+    drop(cat);
+    drop(hist);
+    drop(w);
+
+    state.emit_studio_event(
+        "element_split",
+        actor,
+        Some(before_original.id),
+        Some(format!("split element {} into {} along {}", before_original.id, new_id, split_axis)),
+    );
+    Ok(SplitElementResponse {
+        original_element_id: before_original.id,
+        created_element_id: new_id,
+        split_axis: split_axis.to_string(),
+        gap_m: req.gap_m,
+        reassigned_opening_ids: reassigned_ids,
+        undo_depth,
+        redo_depth,
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OffsetElementsRequest {
+    pub element_ids: Vec<u32>,
+    pub distance_m: f64,
+    #[serde(default = "default_offset_copy")]
+    pub copy: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OffsetElementsResponse {
+    pub copy: bool,
+    pub distance_m: f64,
+    pub affected_count: usize,
+    pub affected_element_ids: Vec<u32>,
+    pub undo_depth: usize,
+    pub redo_depth: usize,
+}
+
+async fn offset_studio_elements(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    Json(req): Json<OffsetElementsRequest>,
+) -> Result<(StatusCode, Json<OffsetElementsResponse>), (StatusCode, String)> {
+    let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    let status = if req.copy { StatusCode::CREATED } else { StatusCode::OK };
+    Ok((status, Json(offset_studio_elements_inner(&state, &principal.user, req)?)))
+}
+
+pub(crate) fn offset_studio_elements_inner(
+    state: &StudioState,
+    actor: &str,
+    req: OffsetElementsRequest,
+) -> Result<OffsetElementsResponse, (StatusCode, String)> {
+    if req.element_ids.is_empty() || req.element_ids.len() > MAX_DUPLICATE_SOURCES {
+        return Err((StatusCode::BAD_REQUEST, format!("element_ids count must be in 1..={MAX_DUPLICATE_SOURCES}")));
+    }
+    if !req.distance_m.is_finite() || req.distance_m.abs() < 1e-4 || req.distance_m.abs() > 500.0 {
+        return Err((StatusCode::BAD_REQUEST, "distance_m must be finite, non-zero, and within [-500.0, 500.0]".to_string()));
+    }
+    let mut seen = BTreeSet::new();
+    for &id in &req.element_ids {
+        if !seen.insert(id) {
+            return Err((StatusCode::BAD_REQUEST, format!("duplicate element_id {id}")));
+        }
+    }
+
+    let checked_ws: BTreeSet<&'static str> = {
+        let w_ro = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+        let mut ws = BTreeSet::new();
+        for &id in &req.element_ids {
+            let el = w_ro
+                .elements
+                .iter()
+                .find(|e| e.id == id && e.placed && is_3d_model_category(e.category))
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("placed 3D element {id} not found")))?;
+            ws.insert(workset_for_category(el.category));
+        }
+        ws
+    };
+    for ws in &checked_ws {
+        ensure_workset_not_locked_by_other(state, actor, ws)?;
+    }
+
+    let mut w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+    let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+    let mut cat = state.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+
+    let mut sources: Vec<ElementSpec> = Vec::with_capacity(req.element_ids.len());
+    let mut actual_ws = BTreeSet::new();
+    for &id in &req.element_ids {
+        let el = w
+            .elements
+            .iter()
+            .find(|e| e.id == id && e.placed && is_3d_model_category(e.category))
+            .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("placed 3D element {id} not found")))?
+            .clone();
+        actual_ws.insert(workset_for_category(el.category));
+        if !req.copy && cat.pinned_elements.contains(&id) {
+            return Err((StatusCode::CONFLICT, format!("element {id} is pinned; unpin it before offsetting in place")));
+        }
+        sources.push(el);
+    }
+    if !actual_ws.is_subset(&checked_ws) {
+        return Err((StatusCode::CONFLICT, "target element worksets changed concurrently; retry offset".to_string()));
+    }
+    if req.copy && w.elements.len().saturating_add(sources.len()) > MAX_STUDIO_ELEMENTS {
+        return Err((StatusCode::BAD_REQUEST, format!("offset copy would exceed element limit ({MAX_STUDIO_ELEMENTS})")));
+    }
+
+    let mut offsets: Vec<[f64; 3]> = Vec::with_capacity(sources.len());
+    for src in &sources {
+        let dx = ft_to_m(src.bbox.max[0]) - ft_to_m(src.bbox.min[0]);
+        let dy = ft_to_m(src.bbox.max[1]) - ft_to_m(src.bbox.min[1]);
+        let yaw = resolve_element_yaw_rad(&w, &cat, src.id);
+        let theta = if dx >= dy { yaw } else { yaw - std::f64::consts::FRAC_PI_2 };
+        let (nx, ny) = (-theta.sin(), theta.cos());
+        let off = [nx * req.distance_m, ny * req.distance_m, 0.0];
+        for (axis, &delta) in off.iter().enumerate() {
+            let nmin = ft_to_m(src.bbox.min[axis]) + delta;
+            let nmax = ft_to_m(src.bbox.max[axis]) + delta;
+            if !nmin.is_finite() || nmin.abs() > MAX_COORD_M || !nmax.is_finite() || nmax.abs() > MAX_COORD_M {
+                return Err((StatusCode::BAD_REQUEST, format!("offsetting element {} exceeds +/-{MAX_COORD_M} m bounds", src.id)));
+            }
+        }
+        offsets.push(off);
+    }
+
+    let mut affected_ids = Vec::with_capacity(sources.len());
+    if req.copy {
+        let mut next_id = w.elements.iter().map(|e| e.id).max().unwrap_or(1999);
+        let mut used_marks: BTreeSet<String> = cat.element_meta.values().map(|m| m.mark.clone()).collect();
+        for el in &w.elements {
+            used_marks.insert(default_mark_for_element(el.category, el.id));
+        }
+        let mut created_elements = Vec::with_capacity(sources.len());
+        let mut created_phases = Vec::new();
+        let mut created_meta = Vec::new();
+        let mut created_transforms = Vec::new();
+        for (src, off) in sources.iter().zip(offsets.iter()) {
+            next_id = next_id.checked_add(1).ok_or_else(|| (StatusCode::INTERNAL_SERVER_ERROR, "element ID overflow".to_string()))?;
+            let new_id = next_id;
+            let mut copy_el = src.clone();
+            copy_el.id = new_id;
+            let nmin = [ft_to_m(src.bbox.min[0]) + off[0], ft_to_m(src.bbox.min[1]) + off[1], ft_to_m(src.bbox.min[2])];
+            let nmax = [ft_to_m(src.bbox.max[0]) + off[0], ft_to_m(src.bbox.max[1]) + off[1], ft_to_m(src.bbox.max[2])];
+            copy_el.bbox = FeetBox {
+                min: [m_to_ft(nmin[0]), m_to_ft(nmin[1]), m_to_ft(nmin[2])],
+                max: [m_to_ft(nmax[0]), m_to_ft(nmax[1]), m_to_ft(nmax[2])],
+            };
+            if let Some(p) = w.element_phases.iter().find(|p| p.element_id == src.id).cloned() {
+                let mut np = p;
+                np.element_id = new_id;
+                created_phases.push(np);
+            }
+            if let Some(t) = w.element_transforms.iter().find(|t| t.element_id == src.id).cloned() {
+                let mut nt = t;
+                nt.element_id = new_id;
+                nt.bbox_min_m = nmin;
+                nt.bbox_max_m = nmax;
+                created_transforms.push(nt);
+            }
+            let src_meta = cat.element_meta.get(&src.id).cloned();
+            let base_mark = src_meta.as_ref().map(|m| m.mark.clone()).unwrap_or_else(|| default_mark_for_element(src.category, src.id));
+            let fresh_mark = next_unique_mark(&base_mark, &used_marks);
+            used_marks.insert(fresh_mark.clone());
+            let mut nm = src_meta.unwrap_or_else(|| StudioElementMetadata {
+                type_id: None,
+                mark: fresh_mark.clone(),
+                level_name: "Level 1".to_string(),
+                comments: String::new(),
+                unit_cost_override_usd: None,
+                yaw_rad: None,
+                host_wall_id: None,
+            });
+            nm.mark = fresh_mark;
+            nm.host_wall_id = None;
+            created_meta.push((new_id, nm));
+            affected_ids.push(new_id);
+            created_elements.push(copy_el);
+        }
+        w.elements.extend(created_elements.iter().cloned());
+        w.element_phases.extend(created_phases.iter().cloned());
+        w.element_transforms.extend(created_transforms.iter().cloned());
+        for (id, m) in &created_meta {
+            cat.element_meta.insert(*id, m.clone());
+        }
+        hist.push_undo(StudioCommand::ElementsDuplicated {
+            elements: created_elements,
+            phases: created_phases,
+            meta: created_meta,
+            transforms: created_transforms,
+            parameters: Vec::new(),
+        });
+    } else {
+        let mut changes = Vec::with_capacity(sources.len());
+        let mut transform_changes = Vec::new();
+        for (src, off) in sources.iter().zip(offsets.iter()) {
+            let nmin = [ft_to_m(src.bbox.min[0]) + off[0], ft_to_m(src.bbox.min[1]) + off[1], ft_to_m(src.bbox.min[2])];
+            let nmax = [ft_to_m(src.bbox.max[0]) + off[0], ft_to_m(src.bbox.max[1]) + off[1], ft_to_m(src.bbox.max[2])];
+            let mut after = src.clone();
+            after.bbox = FeetBox {
+                min: [m_to_ft(nmin[0]), m_to_ft(nmin[1]), m_to_ft(nmin[2])],
+                max: [m_to_ft(nmax[0]), m_to_ft(nmax[1]), m_to_ft(nmax[2])],
+            };
+            let before_trf = w.element_transforms.iter().find(|t| t.element_id == src.id).cloned();
+            let after_trf = before_trf.as_ref().map(|t| {
+                let mut nt = t.clone();
+                nt.bbox_min_m = nmin;
+                nt.bbox_max_m = nmax;
+                nt
+            });
+            if before_trf.is_some() {
+                transform_changes.push((src.id, before_trf, after_trf));
+            }
+            changes.push((src.clone(), after));
+            affected_ids.push(src.id);
+        }
+        for (_, after) in &changes {
+            if let Some(el) = w.elements.iter_mut().find(|e| e.id == after.id) {
+                *el = after.clone();
+            }
+        }
+        for (id, _, after_trf) in &transform_changes {
+            w.element_transforms.retain(|t| t.element_id != *id);
+            if let Some(trf) = after_trf {
+                w.element_transforms.push(trf.clone());
+            }
+        }
+        hist.push_undo(StudioCommand::ElementsTransformed { changes, yaw_changes: Vec::new(), transform_changes });
+    }
+
+    let (undo_depth, redo_depth) = (hist.undo_stack.len(), hist.redo_stack.len());
+    drop(cat);
+    drop(hist);
+    drop(w);
+
+    state.emit_studio_event(
+        "elements_offset",
+        actor,
+        affected_ids.first().copied(),
+        Some(format!("offset {} element(s) by {:.2} m (copy={})", affected_ids.len(), req.distance_m, req.copy)),
+    );
+    Ok(OffsetElementsResponse {
+        copy: req.copy,
+        distance_m: req.distance_m,
+        affected_count: affected_ids.len(),
+        affected_element_ids: affected_ids,
+        undo_depth,
+        redo_depth,
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageModelGroupRequest {
+    pub action: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub element_ids: Vec<u32>,
+    #[serde(default)]
+    pub group_id: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManageModelGroupResponse {
+    pub action: String,
+    pub group_id: u32,
+    pub name: String,
+    pub member_ids: Vec<u32>,
+    pub undo_depth: usize,
+    pub redo_depth: usize,
+}
+
+async fn manage_studio_model_group(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    Json(req): Json<ManageModelGroupRequest>,
+) -> Result<(StatusCode, Json<ManageModelGroupResponse>), (StatusCode, String)> {
+    let principal = require_studio_role(&state, &headers, Role::Editor)?;
+    let is_create = req.action.trim().eq_ignore_ascii_case("create");
+    let resp = manage_studio_model_group_inner(&state, &principal.user, req)?;
+    let status = if is_create { StatusCode::CREATED } else { StatusCode::OK };
+    Ok((status, Json(resp)))
+}
+
+pub(crate) fn manage_studio_model_group_inner(
+    state: &StudioState,
+    actor: &str,
+    req: ManageModelGroupRequest,
+) -> Result<ManageModelGroupResponse, (StatusCode, String)> {
+    let action = req.action.trim().to_ascii_lowercase();
+    if action != "create" && action != "ungroup" {
+        return Err((StatusCode::BAD_REQUEST, format!("action must be 'create' or 'ungroup', got '{}'", req.action)));
+    }
+
+    if action == "create" {
+        let name = req.name.as_deref().unwrap_or("").trim().to_string();
+        if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+            return Err((StatusCode::BAD_REQUEST, "group name must be 1..=64 non-control characters".to_string()));
+        }
+        if req.element_ids.len() < 2 || req.element_ids.len() > MAX_DUPLICATE_SOURCES {
+            return Err((StatusCode::BAD_REQUEST, format!("element_ids count must be in 2..={MAX_DUPLICATE_SOURCES}")));
+        }
+        let mut seen = BTreeSet::new();
+        for &id in &req.element_ids {
+            if !seen.insert(id) {
+                return Err((StatusCode::BAD_REQUEST, format!("duplicate element_id {id}")));
+            }
+        }
+        let checked_ws: BTreeSet<&'static str> = {
+            let w_ro = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+            let mut ws = BTreeSet::new();
+            for &id in &req.element_ids {
+                let el = w_ro
+                    .elements
+                    .iter()
+                    .find(|e| e.id == id && e.placed && is_3d_model_category(e.category))
+                    .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("placed 3D element {id} not found")))?;
+                ws.insert(workset_for_category(el.category));
+            }
+            ws
+        };
+        for ws in &checked_ws {
+            ensure_workset_not_locked_by_other(state, actor, ws)?;
+        }
+
+        let w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+        let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+        let mut cat = state.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+        let mut actual_ws = BTreeSet::new();
+        for &id in &req.element_ids {
+            let el = w
+                .elements
+                .iter()
+                .find(|e| e.id == id && e.placed && is_3d_model_category(e.category))
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("placed 3D element {id} not found")))?;
+            actual_ws.insert(workset_for_category(el.category));
+            if let Some((existing_gid, _)) = cat.group_for_element(id).0.map(|g| (g, ())) {
+                return Err((StatusCode::CONFLICT, format!("element {id} already belongs to model group {existing_gid}")));
+            }
+        }
+        if !actual_ws.is_subset(&checked_ws) {
+            return Err((StatusCode::CONFLICT, "target element worksets changed concurrently; retry group create".to_string()));
+        }
+
+        let gid = cat.next_group_id.max(1);
+        cat.next_group_id = gid.saturating_add(1);
+        let group = phase5::StudioModelGroup { id: gid, name: name.clone(), member_ids: req.element_ids.clone() };
+        cat.model_groups.insert(gid, group.clone());
+        let ws_vec: Vec<&'static str> = actual_ws.into_iter().collect();
+        hist.push_undo(StudioCommand::ModelGroupChanged { worksets: ws_vec, before: None, after: Some(group) });
+        let (undo_depth, redo_depth) = (hist.undo_stack.len(), hist.redo_stack.len());
+        drop(cat);
+        drop(hist);
+        drop(w);
+
+        state.emit_studio_event(
+            "model_group_created",
+            actor,
+            req.element_ids.first().copied(),
+            Some(format!("created model group #{gid} '{name}' with {} element(s)", req.element_ids.len())),
+        );
+        Ok(ManageModelGroupResponse {
+            action: "create".to_string(),
+            group_id: gid,
+            name,
+            member_ids: req.element_ids,
+            undo_depth,
+            redo_depth,
+        })
+    } else {
+        let Some(gid) = req.group_id else {
+            return Err((StatusCode::BAD_REQUEST, "ungroup action requires group_id".to_string()));
+        };
+        let checked_ws: BTreeSet<&'static str> = {
+            let w_ro = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+            let cat_ro = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+            let grp = cat_ro.model_groups.get(&gid).ok_or_else(|| (StatusCode::NOT_FOUND, format!("model group {gid} not found")))?;
+            let mut ws = BTreeSet::new();
+            for &id in &grp.member_ids {
+                if let Some(el) = w_ro.elements.iter().find(|e| e.id == id && e.placed) {
+                    ws.insert(workset_for_category(el.category));
+                }
+            }
+            if ws.is_empty() {
+                ws.insert("Architecture");
+            }
+            ws
+        };
+        for ws in &checked_ws {
+            ensure_workset_not_locked_by_other(state, actor, ws)?;
+        }
+
+        let w = state.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+        let mut hist = state.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
+        let mut cat = state.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+        let before = cat.model_groups.remove(&gid).ok_or_else(|| (StatusCode::NOT_FOUND, format!("model group {gid} not found")))?;
+        let mut actual_ws = BTreeSet::new();
+        for &id in &before.member_ids {
+            if let Some(el) = w.elements.iter().find(|e| e.id == id && e.placed) {
+                actual_ws.insert(workset_for_category(el.category));
+            }
+        }
+        if actual_ws.is_empty() {
+            actual_ws.insert("Architecture");
+        }
+        if !actual_ws.is_subset(&checked_ws) {
+            cat.model_groups.insert(gid, before);
+            return Err((StatusCode::CONFLICT, "group member worksets changed concurrently; retry ungroup".to_string()));
+        }
+        let ws_vec: Vec<&'static str> = actual_ws.into_iter().collect();
+        let name = before.name.clone();
+        let member_ids = before.member_ids.clone();
+        hist.push_undo(StudioCommand::ModelGroupChanged { worksets: ws_vec, before: Some(before), after: None });
+        let (undo_depth, redo_depth) = (hist.undo_stack.len(), hist.redo_stack.len());
+        drop(cat);
+        drop(hist);
+        drop(w);
+
+        state.emit_studio_event(
+            "model_group_ungrouped",
+            actor,
+            member_ids.first().copied(),
+            Some(format!("ungrouped model group #{gid} '{name}'")),
+        );
+        Ok(ManageModelGroupResponse { action: "ungroup".to_string(), group_id: gid, name, member_ids, undo_depth, redo_depth })
+    }
+}
+
 async fn update_studio_element(
     State(state): State<StudioState>,
     headers: HeaderMap,
@@ -3991,6 +4758,9 @@ pub(crate) fn delete_studio_element_inner(
     }
     if cat.pinned_elements.contains(&id) {
         return Err((StatusCode::CONFLICT, format!("element {id} is pinned; unpin it before deleting")));
+    }
+    if let (Some(gid), Some(gname)) = cat.group_for_element(id) {
+        return Err((StatusCode::CONFLICT, format!("element {id} belongs to model group {gid} ('{gname}'); ungroup it before deleting")));
     }
     if w.elements[idx].category == CategoryId::Wall {
         let hosted_count = w
@@ -4561,6 +5331,40 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
                 }
             }
             changes.first().map_or(0, |c| c.before_element.id)
+        }
+        StudioCommand::ElementSplit(cmd) => {
+            let ElementSplitCommand { before_original, before_original_transform, created_element, reassigned_openings, .. } = cmd.as_ref();
+            if let Some(existing) = w.elements.iter_mut().find(|e| e.id == before_original.id) {
+                *existing = before_original.clone();
+            } else {
+                w.elements.push(before_original.clone());
+            }
+            w.elements.retain(|e| e.id != created_element.id);
+            w.element_phases.retain(|p| p.element_id != created_element.id);
+            w.element_transforms.retain(|t| t.element_id != created_element.id && t.element_id != before_original.id);
+            if let Some(trf) = before_original_transform {
+                w.element_transforms.push(trf.clone());
+            }
+            cat.element_meta.remove(&created_element.id);
+            cat.element_materials.remove(&created_element.id);
+            cat.pinned_elements.remove(&created_element.id);
+            for &(oid, before_host, _) in reassigned_openings {
+                if let Some(m) = cat.element_meta.get_mut(&oid) {
+                    m.host_wall_id = before_host;
+                }
+            }
+            before_original.id
+        }
+        StudioCommand::ModelGroupChanged { before, after, .. } => {
+            if let Some(a) = after {
+                cat.model_groups.remove(&a.id);
+            }
+            if let Some(b) = before {
+                cat.model_groups.insert(b.id, b.clone());
+                b.id
+            } else {
+                after.as_ref().map_or(0, |a| a.id)
+            }
         }
         StudioCommand::Updated { before, before_yaw, after_yaw, before_transform, .. } => {
             if let Some(existing) = w.elements.iter_mut().find(|e| e.id == before.id) {
@@ -5187,6 +5991,61 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
                 }
             }
             changes.first().map_or(0, |c| c.after_element.id)
+        }
+        StudioCommand::ElementSplit(cmd) => {
+            let ElementSplitCommand {
+                after_original,
+                after_original_transform,
+                created_element,
+                created_phase,
+                created_meta,
+                created_transform,
+                created_catalog_material,
+                reassigned_openings,
+                ..
+            } = cmd.as_ref();
+            if let Some(existing) = w.elements.iter_mut().find(|e| e.id == after_original.id) {
+                *existing = after_original.clone();
+            } else {
+                w.elements.push(after_original.clone());
+            }
+            if !w.elements.iter().any(|e| e.id == created_element.id) {
+                w.elements.push(created_element.clone());
+            }
+            w.element_transforms.retain(|t| t.element_id != after_original.id && t.element_id != created_element.id);
+            if let Some(trf) = after_original_transform {
+                w.element_transforms.push(trf.clone());
+            }
+            if let Some(trf) = created_transform {
+                w.element_transforms.push(trf.clone());
+            }
+            if let Some(p) = created_phase {
+                w.element_phases.retain(|ep| ep.element_id != created_element.id);
+                w.element_phases.push(*p);
+            }
+            if let Some(m) = created_meta {
+                cat.element_meta.insert(created_element.id, m.clone());
+            }
+            if let Some(mat_id) = created_catalog_material {
+                cat.element_materials.insert(created_element.id, *mat_id);
+            }
+            for &(oid, _, after_host) in reassigned_openings {
+                if let Some(m) = cat.element_meta.get_mut(&oid) {
+                    m.host_wall_id = after_host;
+                }
+            }
+            created_element.id
+        }
+        StudioCommand::ModelGroupChanged { before, after, .. } => {
+            if let Some(b) = before {
+                cat.model_groups.remove(&b.id);
+            }
+            if let Some(a) = after {
+                cat.model_groups.insert(a.id, a.clone());
+                a.id
+            } else {
+                before.as_ref().map_or(0, |b| b.id)
+            }
         }
         StudioCommand::Updated { after, before_yaw, after_yaw, after_transform, .. } => {
             if let Some(existing) = w.elements.iter_mut().find(|e| e.id == after.id) {
@@ -10076,7 +10935,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 180);
+        assert_eq!(tools.len(), 183);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -16288,7 +17147,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 180);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 183);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -17558,7 +18417,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 180, "expected 180 MCP tools");
+        assert_eq!(tools_arr.len(), 183, "expected 183 MCP tools");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -17899,7 +18758,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 180);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 183);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -18339,7 +19198,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 180);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 183);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -19626,7 +20485,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 180, "expected 180 MCP tools");
+        assert_eq!(tools_arr.len(), 183, "expected 183 MCP tools");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -19830,7 +20689,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 180, "expected 180 MCP tools");
+        assert_eq!(tools.len(), 183, "expected 183 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -20046,7 +20905,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 180, "expected 180 MCP tools");
+        assert_eq!(tools.len(), 183, "expected 183 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -20341,7 +21200,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 180);
+        assert_eq!(tools.len(), 183);
         for name in [
             "revcraft_design_rc_member",
             "revcraft_calculate_rebar_shape",
@@ -20639,7 +21498,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 180);
+        assert_eq!(tools.len(), 183);
         for name in [
             "revcraft_downsample_point_cloud",
             "revcraft_simulate_monthly_energy",
@@ -20920,7 +21779,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 180);
+        assert_eq!(tools.len(), 183);
         for name in [
             "revcraft_generate_ifc_guid",
             "revcraft_compute_grid_stations",
@@ -21240,7 +22099,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 180);
+        assert_eq!(tools.len(), 183);
         for name in [
             "revcraft_calculate_daylight_factor",
             "revcraft_solve_pdm_evm",
@@ -21519,7 +22378,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 180);
+        assert_eq!(tools.len(), 183);
         for name in [
             "revcraft_compute_w_shape_section",
             "revcraft_size_ashrae_duct_tree",
@@ -21813,7 +22672,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 180);
+        assert_eq!(tools.len(), 183);
         for name in [
             "revcraft_generate_ifc_swept_solid",
             "revcraft_build_ifc_spatial_tree",
@@ -22253,7 +23112,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 180);
+        assert_eq!(tools.len(), 183);
         for name in [
             "revcraft_generate_ifc_file_skeleton",
             "revcraft_generate_ifc_building_element",
@@ -22909,7 +23768,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 180);
+        assert_eq!(tools.len(), 183);
         for expected in [
             "revcraft_validate_ifc_file",
             "revcraft_inspect_ifc_schema",
@@ -23439,7 +24298,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 180);
+        assert_eq!(tools.len(), 183);
         for name in [
             "revcraft_run_revit_model_audit",
             "revcraft_preview_parameter_bulk_edit",
@@ -23881,7 +24740,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 180);
+        assert_eq!(tools.len(), 183);
         for name in [
             "revcraft_run_revit_quantity_takeoff",
             "revcraft_evaluate_room_rt60_sti",
@@ -24301,7 +25160,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 180);
+        assert_eq!(tools.len(), 183);
         for name in [
             "revcraft_plan_wasmi_plugin_fuel_budget",
             "revcraft_audit_crdt_hlc_sync",
@@ -24831,7 +25690,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&list_body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 180, "expected 180 MCP tools");
+        assert_eq!(tools.len(), 183, "expected 183 MCP tools");
         for name in [
             "revcraft_audit_structural_code_design_saf",
             "revcraft_audit_fea_solver_benchmark",
@@ -25370,7 +26229,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 180, "expected 180 MCP tools");
+        assert_eq!(tools.len(), 183, "expected 183 MCP tools");
         for name in [
             "revcraft_audit_mep_gga_duct",
             "revcraft_audit_parametric_constraints",
@@ -25757,7 +26616,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 180, "expected 180 MCP tools");
+        assert_eq!(tools.len(), 183, "expected 183 MCP tools");
         for name in [
             "revcraft_audit_rvt_cfb_binary",
             "revcraft_audit_rvt_native_geometry",
@@ -26310,7 +27169,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 180, "expected 180 MCP tools");
+        assert_eq!(tools.len(), 183, "expected 183 MCP tools");
         for name in [
             "revcraft_audit_structural_foundation_geotech",
             "revcraft_audit_fire_life_safety_egress",
@@ -26616,7 +27475,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 180, "expected 180 MCP tools");
+        assert_eq!(tools.len(), 183, "expected 183 MCP tools");
         for name in [
             "revcraft_audit_seismic_wind_lateral",
             "revcraft_audit_embodied_carbon_lca",
@@ -27114,7 +27973,7 @@ ENDSEC;\n";
 
         // Verify MCP tool revcraft_reset_scene is registered and executes cleanly via JSON-RPC
         let tools = list_mcp_tools();
-        assert_eq!(tools.len(), 180, "expected 180 MCP tools including revcraft_reset_scene");
+        assert_eq!(tools.len(), 183, "expected 183 MCP tools including revcraft_reset_scene");
         assert!(tools.iter().any(|t| t.name == "revcraft_reset_scene"), "missing revcraft_reset_scene MCP tool");
         let (st_mcp, _, b_mcp) = http_call(
             s.addr,

@@ -133,6 +133,10 @@
       <button type="button" id="btn-unpin-selected" title="Unpin selected element(s) (UP)" disabled>Unpin</button>
       <button type="button" id="btn-align-selected" title="Align or evenly distribute selected elements (AL / EQ)" disabled>Align / Distribute</button>
       <button type="button" id="btn-match-type-selected" title="Match type, material, level, or cross-section onto selected elements (MA)" disabled>Match Type</button>
+      <button type="button" id="btn-split-selected" title="Split selected linear/planar element into two segments (SL)" disabled>Split</button>
+      <button type="button" id="btn-offset-selected" title="Offset selected element(s) perpendicular to orientation (OF)" disabled>Offset</button>
+      <button type="button" id="btn-group-selected" title="Create named Model Group from 2+ selected elements (GP)" disabled>Group</button>
+      <button type="button" id="btn-ungroup-selected" title="Ungroup model group of selected element (UG)" disabled>Ungroup</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -482,6 +486,61 @@
     <div class="modal-actions">
       <button type="button" id="btn-match-cancel">Cancel</button>
       <button type="button" class="primary" id="btn-match-confirm">Match Properties</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="split-modal" role="dialog" aria-modal="true" aria-labelledby="split-modal-title">
+  <div class="modal">
+    <h3 id="split-modal-title">Split Element (SL)</h3>
+    <p class="modal-desc" id="split-modal-summary">Split the selected linear or planar element into two collinear segments with optional gap.</p>
+    <div class="form-grid">
+      <label>Split Ratio (0.05–0.95)
+        <input type="number" id="split-ratio" value="0.5" min="0.05" max="0.95" step="0.05" />
+      </label>
+      <label>Gap (m, 0–5)
+        <input type="number" id="split-gap" value="0" min="0" max="5" step="0.05" />
+      </label>
+      <div class="form-err full" id="split-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-split-cancel">Cancel</button>
+      <button type="button" class="primary" id="btn-split-confirm">Split Element</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="offset-modal" role="dialog" aria-modal="true" aria-labelledby="offset-modal-title">
+  <div class="modal">
+    <h3 id="offset-modal-title">Offset Elements (OF)</h3>
+    <p class="modal-desc" id="offset-modal-summary">Offset selected element(s) perpendicular to each element's orientation.</p>
+    <div class="form-grid">
+      <label class="full">Distance (m, non-zero, -500..500)
+        <input type="number" id="offset-dist" value="1.0" min="-500" max="500" step="0.25" />
+      </label>
+      <label class="toggle-row full"><span>Copy originals (uncheck to move in-place)</span><input type="checkbox" id="offset-copy" checked /></label>
+      <div class="form-err full" id="offset-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-offset-cancel">Cancel</button>
+      <button type="button" class="primary" id="btn-offset-confirm">Apply Offset</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="group-modal" role="dialog" aria-modal="true" aria-labelledby="group-modal-title">
+  <div class="modal">
+    <h3 id="group-modal-title">Create Model Group (GP)</h3>
+    <p class="modal-desc" id="group-modal-summary">Group 2+ selected elements under a named Revit-style Model Group.</p>
+    <div class="form-grid">
+      <label class="full">Group Name
+        <input type="text" id="group-name" maxlength="64" placeholder="e.g. Typical Core Bay" />
+      </label>
+      <div class="form-err full" id="group-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-group-cancel">Cancel</button>
+      <button type="button" class="primary" id="btn-group-confirm">Create Group</button>
     </div>
   </div>
 </div>
