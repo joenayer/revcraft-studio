@@ -6597,6 +6597,93 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_pipes",
+            description: "Phase 78: Create, delete, or list Revit MEP pipe runs (PP) with Darcy-Weisbach 3-regime and Hazen-Williams head loss, velocity caps, drain slope, and pressure-rating compliance checks.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "pipe_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                    "pipe_kind": { "type": "string", "enum": ["domestic_cold_water", "domestic_hot_water", "sanitary_drain", "storm_drain", "fire_main"] },
+                    "diameter_mm": { "type": "number" },
+                    "length_m": { "type": "number" },
+                    "flow_l_s": { "type": "number" },
+                    "roughness_mm": { "type": "number" },
+                    "hazen_williams_c": { "type": "number" },
+                    "slope_pct": { "type": "number" },
+                    "operating_pressure_kpa": { "type": "number" },
+                    "rated_pressure_kpa": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_plumbing_fixtures",
+            description: "Phase 78: Create, delete, or list Revit MEP plumbing fixtures (PF) with optional host_pipe_id cascade/locked guards and IPC WSFU/DFU demand and trap/vent compliance checks.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "fixture_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                    "fixture_kind": { "type": "string", "enum": ["water_closet", "lavatory", "kitchen_sink", "shower", "floor_drain"] },
+                    "host_pipe_id": { "type": "integer", "minimum": 1 },
+                    "wsfu": { "type": "number" },
+                    "dfu": { "type": "number" },
+                    "trap_diameter_mm": { "type": "number" },
+                    "vent_diameter_mm": { "type": "number" },
+                    "vent_distance_m": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_fire_sprinklers",
+            description: "Phase 78: Create, delete, or list Revit MEP fire sprinkler systems (FS) with NFPA 13 hazard class density/area, Q = K*sqrt(P) discharge, coverage-area, and residual-pressure checks.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "sprinkler_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                    "hazard_class": { "type": "string", "enum": ["light", "ordinary_1", "ordinary_2", "extra_1", "extra_2"] },
+                    "k_factor_metric": { "type": "number" },
+                    "residual_pressure_bar": { "type": "number" },
+                    "coverage_area_m2": { "type": "number" },
+                    "design_area_m2": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -8320,7 +8407,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_tendons" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_ducts" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_air_terminals" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_mechanical_equipment" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_mechanical_equipment" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_pipes" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_plumbing_fixtures" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_fire_sprinklers" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -16310,6 +16400,44 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             )?;
             let (structured, summary) =
                 crate::phase77::mcp_manage_mechanical_equipment(state, actor, role, req)
+                    .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_pipes" => (async {
+            let req: crate::phase78::PipeMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "MEP Pipe Runs (PP)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase78::mcp_manage_pipes(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_plumbing_fixtures" => (async {
+            let req: crate::phase78::PlumbingFixtureMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "MEP Plumbing Fixtures (PF)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) =
+                crate::phase78::mcp_manage_plumbing_fixtures(state, actor, role, req)
+                    .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_fire_sprinklers" => (async {
+            let req: crate::phase78::FireSprinklerMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "MEP Fire Sprinkler Systems (FS)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) =
+                crate::phase78::mcp_manage_fire_sprinklers(state, actor, role, req)
                     .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
         })

@@ -166,6 +166,7 @@
       <button type="button" id="btn-framing-tools" title="Structural Beams/Joists (BM), Lateral Bracing (BR), and Structural Trusses (TR)">Framing (BM/BR/TR)</button>
       <button type="button" id="btn-reinforcement-tools" title="Rebar Sets (RB), Steel Connections (SC), and Post-Tensioned Tendons (PT)">Rebar/Conn/PT</button>
       <button type="button" id="btn-mep-hvac-tools" title="MEP Duct Runs (DT), Air Terminals (AT), and Mechanical Equipment/AHUs (ME)">HVAC (DT/AT/ME)</button>
+      <button type="button" id="btn-mep-plumbing-tools" title="MEP Pipe Runs (PP), Plumbing Fixtures (PF), and Fire Sprinklers (FS)">Plumbing/Fire (PP/PF/FS)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -1520,6 +1521,68 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-hvac-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="mep-plumbing-tools-modal" role="dialog" aria-modal="true" aria-labelledby="mep-plumbing-tools-modal-title">
+  <div class="modal-card">
+    <h3 id="mep-plumbing-tools-modal-title">MEP Plumbing &amp; Fire Protection (PP / PF / FS)</h3>
+    <div class="form-grid">
+      <label>Pipe Run Name
+        <input id="plumb-pp-name" type="text" value="DCW-Main-01" maxlength="80">
+      </label>
+      <label>Pipe Kind
+        <select id="plumb-pp-kind">
+          <option value="domestic_cold_water">Domestic Cold Water</option>
+          <option value="domestic_hot_water">Domestic Hot Water</option>
+          <option value="sanitary_drain">Sanitary Drain</option>
+          <option value="storm_drain">Storm Drain</option>
+          <option value="fire_main">Fire Main</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-plumb-add-pp">Add Pipe Run</button>
+      </div>
+      <div class="full" id="plumb-pp-list"></div>
+
+      <label>Plumbing Fixture Name
+        <input id="plumb-pf-name" type="text" value="WC-01" maxlength="80">
+      </label>
+      <label>Fixture Kind
+        <select id="plumb-pf-kind">
+          <option value="water_closet">Water Closet</option>
+          <option value="lavatory">Lavatory</option>
+          <option value="kitchen_sink">Kitchen Sink</option>
+          <option value="shower">Shower</option>
+          <option value="floor_drain">Floor Drain</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-plumb-add-pf">Add Plumbing Fixture</button>
+      </div>
+      <div class="full" id="plumb-pf-list"></div>
+
+      <label>Fire Sprinkler Name
+        <input id="plumb-fs-name" type="text" value="FS-Light-01" maxlength="80">
+      </label>
+      <label>NFPA 13 Hazard Class
+        <select id="plumb-fs-hazard">
+          <option value="light">Light Hazard</option>
+          <option value="ordinary_1">Ordinary Group 1</option>
+          <option value="ordinary_2">Ordinary Group 2</option>
+          <option value="extra_1">Extra Hazard Group 1</option>
+          <option value="extra_2">Extra Hazard Group 2</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-plumb-add-fs">Add Fire Sprinkler</button>
+      </div>
+      <div class="full" id="plumb-fs-list"></div>
+      <div class="form-err full" id="plumb-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-plumb-close">Close</button>
     </div>
   </div>
 </div>

@@ -4453,6 +4453,173 @@ async function submitHvacAddEquipment() {
   }
 }
 
+async function openMepPlumbingToolsModal() {
+  const modal = document.getElementById('mep-plumbing-tools-modal');
+  if (!modal) return;
+  const err = document.getElementById('plumb-form-err');
+  if (err) err.textContent = '';
+  modal.classList.add('open');
+  await refreshMepPlumbingToolsLists();
+}
+
+function closeMepPlumbingToolsModal() {
+  const modal = document.getElementById('mep-plumbing-tools-modal');
+  if (modal) modal.classList.remove('open');
+}
+
+function renderMepPlumbingList(containerId, items, formatter, deleteUrlPrefix) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  el.replaceChildren();
+  if (!Array.isArray(items) || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None yet.';
+    el.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const lbl = document.createElement('span');
+    lbl.textContent = formatter(item);
+    row.appendChild(lbl);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      try {
+        await apiJson(deleteUrlPrefix + '/' + item.id, { method: 'DELETE' });
+        await refreshMepPlumbingToolsLists();
+        await refreshAll();
+      } catch (e) {
+        const err = document.getElementById('plumb-form-err');
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(delBtn);
+    el.appendChild(row);
+  }
+}
+
+async function refreshMepPlumbingToolsLists() {
+  try {
+    const [ppRes, pfRes, fsRes] = await Promise.all([
+      apiJson('/api/studio/mep/pipes'),
+      apiJson('/api/studio/mep/plumbing-fixtures'),
+      apiJson('/api/studio/mep/fire-sprinklers'),
+    ]);
+    renderMepPlumbingList(
+      'plumb-pp-list',
+      ppRes.pipes || [],
+      p => '#' + p.id + ' ' + p.name + ' (' + p.pipe_kind + ', V=' + Number(p.velocity_m_s).toFixed(2) + ' m/s, ' + (p.pipe_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/mep/pipes'
+    );
+    renderMepPlumbingList(
+      'plumb-pf-list',
+      pfRes.plumbing_fixtures || [],
+      f => '#' + f.id + ' ' + f.name + ' (' + f.fixture_kind + ', WSFU=' + Number(f.wsfu).toFixed(1) + ', ' + (f.fixture_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/mep/plumbing-fixtures'
+    );
+    renderMepPlumbingList(
+      'plumb-fs-list',
+      fsRes.fire_sprinklers || [],
+      s => '#' + s.id + ' ' + s.name + ' (' + s.hazard_class + ', Q=' + Number(s.discharge_l_min).toFixed(1) + ' L/min, ' + (s.nfpa13_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/mep/fire-sprinklers'
+    );
+  } catch (e) {
+    const err = document.getElementById('plumb-form-err');
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitPlumbAddPipe() {
+  const err = document.getElementById('plumb-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('plumb-pp-name')?.value || '').trim();
+  const pipeKind = document.getElementById('plumb-pp-kind')?.value || 'domestic_cold_water';
+  const slopePct = (pipeKind === 'sanitary_drain' || pipeKind === 'storm_drain') ? 2.0 : 0.0;
+  try {
+    await apiJson('/api/studio/mep/pipes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        pipe_kind: pipeKind,
+        diameter_mm: 50.0,
+        length_m: 20.0,
+        flow_l_s: 2.0,
+        roughness_mm: 0.0015,
+        hazen_williams_c: 130.0,
+        slope_pct: slopePct,
+        operating_pressure_kpa: 400.0,
+        rated_pressure_kpa: 1000.0,
+        locked: false,
+      }),
+    });
+    await refreshMepPlumbingToolsLists();
+    await refreshAll();
+    setStatus('Created MEP pipe run: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitPlumbAddFixture() {
+  const err = document.getElementById('plumb-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('plumb-pf-name')?.value || '').trim();
+  const fixtureKind = document.getElementById('plumb-pf-kind')?.value || 'water_closet';
+  try {
+    await apiJson('/api/studio/mep/plumbing-fixtures', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        fixture_kind: fixtureKind,
+        wsfu: fixtureKind === 'floor_drain' ? 0.0 : 2.5,
+        dfu: 3.0,
+        trap_diameter_mm: 75.0,
+        vent_diameter_mm: 50.0,
+        vent_distance_m: 1.8,
+        locked: false,
+      }),
+    });
+    await refreshMepPlumbingToolsLists();
+    await refreshAll();
+    setStatus('Created MEP plumbing fixture: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitPlumbAddSprinkler() {
+  const err = document.getElementById('plumb-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('plumb-fs-name')?.value || '').trim();
+  const hazardClass = document.getElementById('plumb-fs-hazard')?.value || 'light';
+  try {
+    await apiJson('/api/studio/mep/fire-sprinklers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        hazard_class: hazardClass,
+        k_factor_metric: 80.6,
+        residual_pressure_bar: 1.0,
+        coverage_area_m2: 18.0,
+        design_area_m2: 140.0,
+        locked: false,
+      }),
+    });
+    await refreshMepPlumbingToolsLists();
+    await refreshAll();
+    setStatus('Created MEP fire sprinkler: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -7946,6 +8113,18 @@ function bindEvents() {
   if (hvacAddAtBtn) hvacAddAtBtn.addEventListener('click', submitHvacAddTerminal);
   const hvacAddMeBtn = document.getElementById('btn-hvac-add-me');
   if (hvacAddMeBtn) hvacAddMeBtn.addEventListener('click', submitHvacAddEquipment);
+  const plumbBtn = document.getElementById('btn-mep-plumbing-tools');
+  if (plumbBtn) plumbBtn.addEventListener('click', openMepPlumbingToolsModal);
+  const plumbModalEl = document.getElementById('mep-plumbing-tools-modal');
+  if (plumbModalEl) plumbModalEl.addEventListener('click', e => { if (e.target === plumbModalEl) closeMepPlumbingToolsModal(); });
+  const plumbCloseBtn = document.getElementById('btn-plumb-close');
+  if (plumbCloseBtn) plumbCloseBtn.addEventListener('click', closeMepPlumbingToolsModal);
+  const plumbAddPpBtn = document.getElementById('btn-plumb-add-pp');
+  if (plumbAddPpBtn) plumbAddPpBtn.addEventListener('click', submitPlumbAddPipe);
+  const plumbAddPfBtn = document.getElementById('btn-plumb-add-pf');
+  if (plumbAddPfBtn) plumbAddPfBtn.addEventListener('click', submitPlumbAddFixture);
+  const plumbAddFsBtn = document.getElementById('btn-plumb-add-fs');
+  if (plumbAddFsBtn) plumbAddFsBtn.addEventListener('click', submitPlumbAddSprinkler);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -8363,13 +8542,18 @@ function bindEvents() {
       closeMepHvacToolsModal();
       return;
     }
+    const plumbModal = document.getElementById('mep-plumbing-tools-modal');
+    if (e.key === 'Escape' && plumbModal && plumbModal.classList.contains('open')) {
+      closeMepPlumbingToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
