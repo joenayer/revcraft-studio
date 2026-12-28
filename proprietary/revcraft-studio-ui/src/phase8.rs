@@ -6982,6 +6982,109 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_tower_cranes",
+            description: "Phase 82: List, create, or delete tower cranes & hoists (TC) with jib radius, load-moment chart checks, ASME B30.3 / OSHA 1926.1400 swing-zone clearance (>= 2.0 m), freestanding tie-in, wind, and foundation bearing validation.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "crane_id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "phase": { "type": "string" },
+                    "crane_type": { "type": "string", "enum": ["hammerhead", "luffing_jib", "self_erecting", "material_hoist"] },
+                    "jib_radius_m": { "type": "number" },
+                    "rated_load_moment_tm": { "type": "number" },
+                    "max_capacity_t": { "type": "number" },
+                    "design_pick_t": { "type": "number" },
+                    "design_pick_radius_m": { "type": "number" },
+                    "hook_height_m": { "type": "number" },
+                    "freestanding_height_m": { "type": "number" },
+                    "tie_in_count": { "type": "integer", "minimum": 0, "maximum": 40 },
+                    "swing_clearance_m": { "type": "number" },
+                    "in_service_wind_ms": { "type": "number" },
+                    "foundation_bearing_kpa": { "type": "number" },
+                    "allowable_bearing_kpa": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_shoring_formwork",
+            description: "Phase 82: List, create, or delete shoring, scaffolding & formwork systems (SF) with OSHA 29 CFR 1926.451 4:1 safety-factor / duty checks, ACI 347R-14 SI concrete lateral pressure, and multi-level slab reshoring checks.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "shoring_id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "phase": { "type": "string" },
+                    "system_type": { "type": "string", "enum": ["supported_scaffold", "wall_formwork", "column_formwork", "slab_shoring_reshoring"] },
+                    "duty_class": { "type": "string", "enum": ["light", "medium", "heavy"] },
+                    "applied_load_kpa": { "type": "number" },
+                    "ultimate_capacity_kpa": { "type": "number" },
+                    "pour_height_m": { "type": "number" },
+                    "pour_rate_m_hr": { "type": "number" },
+                    "concrete_temp_c": { "type": "number" },
+                    "unit_weight_kn_m3": { "type": "number" },
+                    "c_w": { "type": "number" },
+                    "c_c": { "type": "number" },
+                    "reshoring_levels": { "type": "integer", "minimum": 0, "maximum": 10 },
+                    "min_reshoring_levels": { "type": "integer", "minimum": 0, "maximum": 10 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_site_logistics",
+            description: "Phase 82: List, create, or delete construction site logistics, laydown & haul-route zones (SL) with road width, WB-15/WB-20 turning radius, max grade, laydown bearing pressure, and gate 85% throughput saturation checks.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "logistics_id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "phase": { "type": "string" },
+                    "zone_type": { "type": "string", "enum": ["haul_road_one_way", "haul_road_two_way", "laydown_yard", "gate_staging"] },
+                    "road_width_m": { "type": "number" },
+                    "turning_radius_m": { "type": "number" },
+                    "road_grade_pct": { "type": "number" },
+                    "laydown_area_m2": { "type": "number" },
+                    "laydown_load_kpa": { "type": "number" },
+                    "allowable_bearing_kpa": { "type": "number" },
+                    "peak_trucks_per_hr": { "type": "number" },
+                    "gate_capacity_trucks_hr": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -8717,7 +8820,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_bms_controls" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_site_grading" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_stormwater" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_parking_ada" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_parking_ada" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_tower_cranes" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_shoring_formwork" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_site_logistics" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -16853,6 +16959,42 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 "Provide action ('create', 'delete', or 'list') and required fields.",
             )?;
             let (structured, summary) = crate::phase81::mcp_manage_parking_ada(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_tower_cranes" => (async {
+            let req: crate::phase82::TowerCraneMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Tower Cranes & Hoists (TC)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase82::mcp_manage_tower_cranes(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_shoring_formwork" => (async {
+            let req: crate::phase82::ShoringFormworkMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Shoring, Scaffolding & Formwork (SF)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase82::mcp_manage_shoring_formwork(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_site_logistics" => (async {
+            let req: crate::phase82::SiteLogisticsMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Site Logistics, Laydown & Haul Routes (SL)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase82::mcp_manage_site_logistics(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
         })

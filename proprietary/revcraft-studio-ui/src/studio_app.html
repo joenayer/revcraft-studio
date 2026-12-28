@@ -170,6 +170,7 @@
       <button type="button" id="btn-mep-electrical-tools" title="MEP Panelboards (EP), Lighting Circuits (LT), and Conduits/Trays (CT)">Electrical (EP/LT/CT)</button>
       <button type="button" id="btn-mep-coordination-tools" title="MEP Hangers/Seismic Supports (HS), Insulation/Acoustic Liners (IN), and BMS Controls (BM)">MEP Controls (HS/IN/BM)</button>
       <button type="button" id="btn-site-civil-tools" title="Site Grading/Earthworks (SG), Stormwater Drainage/Detention (SW), and Parking/ADA (PK)">Site/Civil (SG/SW/PK)</button>
+      <button type="button" id="btn-construction-tools" title="Tower Cranes/Hoists (TC), Shoring/Scaffolding/Formwork (SF), and Site Logistics/Haul Routes (SL)">Construction (TC/SF/SL)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -1768,6 +1769,65 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-site-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="construction-tools-modal" role="dialog" aria-modal="true" aria-labelledby="construction-tools-modal-title">
+  <div class="modal">
+    <h3 id="construction-tools-modal-title">Construction Phasing, Cranes, Shoring &amp; Logistics (TC / SF / SL)</h3>
+    <div class="form-grid">
+      <label>Tower Crane / Hoist Name
+        <input id="const-tc-name" type="text" value="TC-North-01" maxlength="80">
+      </label>
+      <label>Crane Type (ASME B30.3 / OSHA 1926.1400)
+        <select id="const-tc-type">
+          <option value="hammerhead">Hammerhead</option>
+          <option value="luffing_jib">Luffing Jib</option>
+          <option value="self_erecting">Self-Erecting</option>
+          <option value="material_hoist">Material Hoist</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-const-add-tc">Add Tower Crane / Hoist</button>
+      </div>
+      <div class="full" id="const-tc-list"></div>
+
+      <label>Shoring / Formwork Name
+        <input id="const-sf-name" type="text" value="SF-CoreWall-Form-01" maxlength="80">
+      </label>
+      <label>System Type (OSHA 1926.451 / ACI 347R-14)
+        <select id="const-sf-type">
+          <option value="wall_formwork">Wall Formwork</option>
+          <option value="column_formwork">Column Formwork</option>
+          <option value="supported_scaffold">Supported Scaffold</option>
+          <option value="slab_shoring_reshoring">Slab Shoring &amp; Reshoring</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-const-add-sf">Add Shoring / Formwork</button>
+      </div>
+      <div class="full" id="const-sf-list"></div>
+
+      <label>Site Logistics Zone Name
+        <input id="const-sl-name" type="text" value="SL-Main-Haul-01" maxlength="80">
+      </label>
+      <label>Zone Type (Haul Road / Laydown / Gate)
+        <select id="const-sl-type">
+          <option value="haul_road_two_way">Two-Way Haul Road</option>
+          <option value="haul_road_one_way">One-Way Haul Road</option>
+          <option value="laydown_yard">Laydown Yard</option>
+          <option value="gate_staging">Gate Staging</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-const-add-sl">Add Site Logistics Zone</button>
+      </div>
+      <div class="full" id="const-sl-list"></div>
+      <div class="form-err full" id="const-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-const-close">Close</button>
     </div>
   </div>
 </div>

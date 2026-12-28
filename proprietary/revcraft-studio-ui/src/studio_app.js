@@ -5157,6 +5157,174 @@ async function submitSiteAddParking() {
   }
 }
 
+async function openConstructionToolsModal() {
+  const modal = document.getElementById('construction-tools-modal');
+  if (!modal) return;
+  const err = document.getElementById('const-form-err');
+  if (err) err.textContent = '';
+  modal.classList.add('open');
+  await refreshConstructionToolsLists();
+}
+
+function closeConstructionToolsModal() {
+  const modal = document.getElementById('construction-tools-modal');
+  if (modal) modal.classList.remove('open');
+}
+
+function renderConstructionList(containerId, items, formatter, deleteUrlPrefix) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  el.replaceChildren();
+  if (!Array.isArray(items) || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None yet.';
+    el.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const lbl = document.createElement('span');
+    lbl.textContent = formatter(item);
+    row.appendChild(lbl);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      try {
+        await apiJson(deleteUrlPrefix + '/' + item.id, { method: 'DELETE' });
+        await refreshConstructionToolsLists();
+        await refreshAll();
+      } catch (e) {
+        const err = document.getElementById('const-form-err');
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(delBtn);
+    el.appendChild(row);
+  }
+}
+
+async function refreshConstructionToolsLists() {
+  try {
+    const [tcRes, sfRes, slRes] = await Promise.all([
+      apiJson('/api/studio/construction/cranes'),
+      apiJson('/api/studio/construction/shoring'),
+      apiJson('/api/studio/construction/logistics'),
+    ]);
+    renderConstructionList(
+      'const-tc-list',
+      tcRes.cranes || [],
+      c => '#' + c.id + ' ' + c.name + ' (' + c.crane_type + ', tip ' + Number(c.tip_capacity_t).toFixed(1) + ' t, util ' + Number(c.pick_utilization_pct).toFixed(0) + '%, ' + (c.code_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/construction/cranes'
+    );
+    renderConstructionList(
+      'const-sf-list',
+      sfRes.shoring_systems || [],
+      f => '#' + f.id + ' ' + f.name + ' (' + f.system_type + ', SF ' + Number(f.safety_factor).toFixed(2) + '/' + Number(f.required_safety_factor).toFixed(1) + ', ' + (f.code_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/construction/shoring'
+    );
+    renderConstructionList(
+      'const-sl-list',
+      slRes.logistics_zones || [],
+      z => '#' + z.id + ' ' + z.name + ' (' + z.zone_type + ', W=' + Number(z.road_width_m).toFixed(1) + ' m, ' + (z.code_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/construction/logistics'
+    );
+  } catch (e) {
+    const err = document.getElementById('const-form-err');
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitConstAddCrane() {
+  const err = document.getElementById('const-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('const-tc-name')?.value || '').trim();
+  const craneType = document.getElementById('const-tc-type')?.value || 'hammerhead';
+  try {
+    await apiJson('/api/studio/construction/cranes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        crane_type: craneType,
+        jib_radius_m: 50.0,
+        rated_load_moment_tm: 250.0,
+        max_capacity_t: 12.0,
+        design_pick_t: 4.5,
+        design_pick_radius_m: 40.0,
+        hook_height_m: 65.0,
+        freestanding_height_m: 50.0,
+        tie_in_count: 2,
+        swing_clearance_m: 3.5,
+        in_service_wind_ms: 14.0,
+        foundation_bearing_kpa: 180.0,
+        allowable_bearing_kpa: 220.0,
+        locked: false,
+      }),
+    });
+    await refreshConstructionToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitConstAddShoring() {
+  const err = document.getElementById('const-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('const-sf-name')?.value || '').trim();
+  const systemType = document.getElementById('const-sf-type')?.value || 'wall_formwork';
+  const payload =
+    systemType === 'supported_scaffold'
+      ? { name, system_type: systemType, duty_class: 'medium', applied_load_kpa: 2.2, ultimate_capacity_kpa: 10.0, locked: false }
+      : systemType === 'slab_shoring_reshoring'
+      ? { name, system_type: systemType, applied_load_kpa: 10.0, ultimate_capacity_kpa: 30.0, reshoring_levels: 2, min_reshoring_levels: 2, locked: false }
+      : { name, system_type: systemType, applied_load_kpa: 0.0, ultimate_capacity_kpa: 110.0, pour_height_m: 3.6, pour_rate_m_hr: 1.8, concrete_temp_c: 20.0, unit_weight_kn_m3: 24.0, c_w: 1.0, c_c: 1.0, locked: false };
+  try {
+    await apiJson('/api/studio/construction/shoring', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    await refreshConstructionToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitConstAddLogistics() {
+  const err = document.getElementById('const-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('const-sl-name')?.value || '').trim();
+  const zoneType = document.getElementById('const-sl-type')?.value || 'haul_road_two_way';
+  try {
+    await apiJson('/api/studio/construction/logistics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        zone_type: zoneType,
+        road_width_m: 8.0,
+        turning_radius_m: 14.0,
+        road_grade_pct: 6.0,
+        laydown_area_m2: 600.0,
+        laydown_load_kpa: 110.0,
+        allowable_bearing_kpa: 150.0,
+        peak_trucks_per_hr: 8.0,
+        gate_capacity_trucks_hr: 12.0,
+        locked: false,
+      }),
+    });
+    await refreshConstructionToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -8698,6 +8866,18 @@ function bindEvents() {
   if (siteAddSwBtn) siteAddSwBtn.addEventListener('click', submitSiteAddStormwater);
   const siteAddPkBtn = document.getElementById('btn-site-add-pk');
   if (siteAddPkBtn) siteAddPkBtn.addEventListener('click', submitSiteAddParking);
+  const constBtn = document.getElementById('btn-construction-tools');
+  if (constBtn) constBtn.addEventListener('click', openConstructionToolsModal);
+  const constModalEl = document.getElementById('construction-tools-modal');
+  if (constModalEl) constModalEl.addEventListener('click', e => { if (e.target === constModalEl) closeConstructionToolsModal(); });
+  const constCloseBtn = document.getElementById('btn-const-close');
+  if (constCloseBtn) constCloseBtn.addEventListener('click', closeConstructionToolsModal);
+  const constAddTcBtn = document.getElementById('btn-const-add-tc');
+  if (constAddTcBtn) constAddTcBtn.addEventListener('click', submitConstAddCrane);
+  const constAddSfBtn = document.getElementById('btn-const-add-sf');
+  if (constAddSfBtn) constAddSfBtn.addEventListener('click', submitConstAddShoring);
+  const constAddSlBtn = document.getElementById('btn-const-add-sl');
+  if (constAddSlBtn) constAddSlBtn.addEventListener('click', submitConstAddLogistics);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -9135,13 +9315,18 @@ function bindEvents() {
       closeSiteCivilToolsModal();
       return;
     }
+    const constModal = document.getElementById('construction-tools-modal');
+    if (e.key === 'Escape' && constModal && constModal.classList.contains('open')) {
+      closeConstructionToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
