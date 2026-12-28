@@ -6066,6 +6066,92 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_stairs",
+            description: "Manage Revit Stairs (ST) with IBC riser/tread/Blondel 2R+T compliance calculation, locked-railing 409 delete guard, and atomic Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "stair_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "stair_kind": { "type": "string", "enum": ["straight", "l_shaped", "u_shaped", "spiral"] },
+                    "base_level_m": { "type": "number" },
+                    "top_level_m": { "type": "number" },
+                    "run_width_m": { "type": "number" },
+                    "riser_count": { "type": "integer", "minimum": 2, "maximum": 200 },
+                    "tread_depth_m": { "type": "number" },
+                    "material": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_ramps",
+            description: "Manage Revit Accessibility Ramps (RP) with ADA 1:12 slope & rise compliance calculation, locked-railing 409 delete guard, and atomic Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "ramp_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "ramp_kind": { "type": "string", "enum": ["straight", "switchback", "curved"] },
+                    "base_level_m": { "type": "number" },
+                    "top_level_m": { "type": "number" },
+                    "run_length_m": { "type": "number" },
+                    "width_m": { "type": "number" },
+                    "material": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_railings",
+            description: "Manage Revit Railings & Guardrails (RL) hosted on a stair, ramp, or standalone with IBC height & post-count calculation, locked 409 delete guard, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "railing_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "host_stair_id": { "type": "integer", "minimum": 1 },
+                    "host_ramp_id": { "type": "integer", "minimum": 1 },
+                    "railing_kind": { "type": "string", "enum": ["guardrail", "handrail", "glass_balustrade", "pipe_rail"] },
+                    "height_m": { "type": "number" },
+                    "length_m": { "type": "number" },
+                    "post_spacing_m": { "type": "number" },
+                    "material": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -7771,7 +7857,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_floor_openings" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_curtain_grids" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_curtain_mullions" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_wall_sweeps" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_wall_sweeps" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_stairs" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_ramps" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_railings" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -15541,6 +15630,42 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 "Provide action ('create', 'delete', or 'list') and required fields.",
             )?;
             let (structured, summary) = crate::phase71::mcp_manage_wall_sweeps(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_stairs" => (async {
+            let req: crate::phase72::StairMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Stairs (ST)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase72::mcp_manage_stairs(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_ramps" => (async {
+            let req: crate::phase72::RampMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Ramps (RP)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase72::mcp_manage_ramps(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_railings" => (async {
+            let req: crate::phase72::RailingMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Railings (RL)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase72::mcp_manage_railings(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
         })

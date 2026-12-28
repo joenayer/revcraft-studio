@@ -160,6 +160,7 @@
       <button type="button" id="btn-spatial-tools" title="Room Separation Lines (RS), Area Boundaries (AB), and Color Fill Schemes (CF)">Spatial/Areas (RS/AB/CF)</button>
       <button type="button" id="btn-openings-tools" title="Shaft Openings (SH), Wall Openings (WO), and Floor/Slab Openings (FO)">Openings (SH/WO/FO)</button>
       <button type="button" id="btn-facade-tools" title="Curtain Grids (CG), Curtain Mullions (CM), and Wall Sweeps/Reveals (WS)">Facade (CG/CM/WS)</button>
+      <button type="button" id="btn-circulation-tools" title="Stairs (ST), Accessibility Ramps (RP), and Railings (RL)">Circulation (ST/RP/RL)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -1153,6 +1154,63 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-fa-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="circulation-tools-modal" role="dialog" aria-modal="true" aria-labelledby="circulation-tools-modal-title">
+  <div class="modal">
+    <h3 id="circulation-tools-modal-title">Vertical Circulation &amp; Egress Suite</h3>
+    <p class="modal-desc">Author Stairs (ST), Accessibility Ramps (RP), and Railings &amp; Guardrails (RL) with IBC/ADA compliance checks.</p>
+    <div class="form-grid">
+      <label>Stair Name
+        <input type="text" id="ci-st-name" maxlength="128" placeholder="e.g. Main Lobby Stair S1" />
+      </label>
+      <label>Stair Kind
+        <select id="ci-st-kind">
+          <option value="straight">Straight</option>
+          <option value="l_shaped">L-Shaped</option>
+          <option value="u_shaped">U-Shaped</option>
+          <option value="spiral">Spiral</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-ci-add-st">Add Stair</button>
+      </div>
+      <div class="full" id="ci-st-list"></div>
+      <label>Ramp Name
+        <input type="text" id="ci-rp-name" maxlength="128" placeholder="e.g. Entry ADA Ramp R1" />
+      </label>
+      <label>Ramp Kind
+        <select id="ci-rp-kind">
+          <option value="straight">Straight</option>
+          <option value="switchback">Switchback</option>
+          <option value="curved">Curved</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-ci-add-rp">Add Ramp</button>
+      </div>
+      <div class="full" id="ci-rp-list"></div>
+      <label>Railing Name
+        <input type="text" id="ci-rl-name" maxlength="128" placeholder="e.g. Atrium Glass Guardrail" />
+      </label>
+      <label>Railing Kind
+        <select id="ci-rl-kind">
+          <option value="guardrail">Guardrail</option>
+          <option value="handrail">Handrail</option>
+          <option value="glass_balustrade">Glass Balustrade</option>
+          <option value="pipe_rail">Pipe Rail</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-ci-add-rl">Add Railing</button>
+      </div>
+      <div class="full" id="ci-rl-list"></div>
+      <div class="form-err full" id="ci-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-ci-close">Close</button>
     </div>
   </div>
 </div>

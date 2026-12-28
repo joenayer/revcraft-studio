@@ -3639,6 +3639,151 @@ async function submitFaAddWallSweep() {
   }
 }
 
+function openCirculationToolsModal() {
+  const modal = document.getElementById('circulation-tools-modal');
+  if (!modal) return;
+  modal.classList.add('open');
+  refreshCirculationToolsLists();
+  const inp = document.getElementById('ci-st-name');
+  if (inp) inp.focus();
+}
+
+function closeCirculationToolsModal() {
+  const modal = document.getElementById('circulation-tools-modal');
+  if (!modal) return;
+  modal.classList.remove('open');
+  const trigger = document.getElementById('btn-circulation-tools');
+  if (trigger) trigger.focus();
+}
+
+async function refreshCirculationToolsLists() {
+  const stEl = document.getElementById('ci-st-list');
+  const rpEl = document.getElementById('ci-rp-list');
+  const rlEl = document.getElementById('ci-rl-list');
+  const renderRows = (container, items, fmtText, delPath) => {
+    if (!container) return;
+    container.replaceChildren();
+    if (!items || items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = 'None yet.';
+      container.appendChild(empty);
+      return;
+    }
+    for (const item of items) {
+      const row = document.createElement('div');
+      row.className = 'list-row';
+      const lbl = document.createElement('span');
+      lbl.textContent = fmtText(item);
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.textContent = 'Delete';
+      del.addEventListener('click', async () => {
+        const err = document.getElementById('ci-form-err');
+        if (err) err.textContent = '';
+        try {
+          await apiJson(delPath + '/' + item.id, { method: 'DELETE' });
+          await refreshCirculationToolsLists();
+          await refreshAll();
+        } catch (e) {
+          if (err) err.textContent = e.message;
+        }
+      });
+      row.appendChild(lbl);
+      row.appendChild(del);
+      container.appendChild(row);
+    }
+  };
+  try {
+    const [st, rp, rl] = await Promise.all([
+      apiJson('/api/studio/circulation/stairs'),
+      apiJson('/api/studio/circulation/ramps'),
+      apiJson('/api/studio/circulation/railings'),
+    ]);
+    renderRows(
+      stEl,
+      st.stairs || [],
+      s => s.name + ' [' + s.stair_kind + ', ' + s.riser_count + 'R, IBC:' + (s.code_compliant ? 'OK' : 'WARN') + ']',
+      '/api/studio/circulation/stairs'
+    );
+    renderRows(
+      rpEl,
+      rp.ramps || [],
+      r => r.name + ' [' + r.ramp_kind + ', 1:' + Number(r.slope_ratio || 0).toFixed(1) + ', ADA:' + (r.ada_compliant ? 'OK' : 'WARN') + ']',
+      '/api/studio/circulation/ramps'
+    );
+    renderRows(
+      rlEl,
+      rl.railings || [],
+      r => r.name + ' [' + r.railing_kind + ', ' + r.post_count + ' posts, IBC:' + (r.ibc_guard_compliant ? 'OK' : 'WARN') + ']',
+      '/api/studio/circulation/railings'
+    );
+  } catch (e) {
+    const err = document.getElementById('ci-form-err');
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitCiAddStair() {
+  const err = document.getElementById('ci-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('ci-st-name')?.value || '').trim();
+  const stairKind = (document.getElementById('ci-st-kind')?.value || 'straight').trim();
+  if (!name) { if (err) err.textContent = 'Enter a stair name.'; return; }
+  try {
+    await apiJson('/api/studio/circulation/stairs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, stair_kind: stairKind, base_level_m: 0.0, top_level_m: 3.2, run_width_m: 1.2, riser_count: 20, tread_depth_m: 0.28, locked: false }),
+    });
+    await refreshCirculationToolsLists();
+    await refreshAll();
+    setStatus('Created stair: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitCiAddRamp() {
+  const err = document.getElementById('ci-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('ci-rp-name')?.value || '').trim();
+  const rampKind = (document.getElementById('ci-rp-kind')?.value || 'straight').trim();
+  if (!name) { if (err) err.textContent = 'Enter a ramp name.'; return; }
+  try {
+    await apiJson('/api/studio/circulation/ramps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, ramp_kind: rampKind, base_level_m: 0.0, top_level_m: 0.6, run_length_m: 7.2, width_m: 1.2, locked: false }),
+    });
+    await refreshCirculationToolsLists();
+    await refreshAll();
+    setStatus('Created ramp: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitCiAddRailing() {
+  const err = document.getElementById('ci-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('ci-rl-name')?.value || '').trim();
+  const railingKind = (document.getElementById('ci-rl-kind')?.value || 'guardrail').trim();
+  if (!name) { if (err) err.textContent = 'Enter a railing name.'; return; }
+  try {
+    await apiJson('/api/studio/circulation/railings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, railing_kind: railingKind, height_m: railingKind === 'handrail' ? 0.9 : 1.1, length_m: 5.0, post_spacing_m: 1.25, locked: false }),
+    });
+    await refreshCirculationToolsLists();
+    await refreshAll();
+    setStatus('Created railing: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -7060,6 +7205,18 @@ function bindEvents() {
   if (faAddCmBtn) faAddCmBtn.addEventListener('click', submitFaAddMullion);
   const faAddWsBtn = document.getElementById('btn-fa-add-ws');
   if (faAddWsBtn) faAddWsBtn.addEventListener('click', submitFaAddWallSweep);
+  const ciBtn = document.getElementById('btn-circulation-tools');
+  if (ciBtn) ciBtn.addEventListener('click', openCirculationToolsModal);
+  const ciModalEl = document.getElementById('circulation-tools-modal');
+  if (ciModalEl) ciModalEl.addEventListener('click', e => { if (e.target === ciModalEl) closeCirculationToolsModal(); });
+  const ciCloseBtn = document.getElementById('btn-ci-close');
+  if (ciCloseBtn) ciCloseBtn.addEventListener('click', closeCirculationToolsModal);
+  const ciAddStBtn = document.getElementById('btn-ci-add-st');
+  if (ciAddStBtn) ciAddStBtn.addEventListener('click', submitCiAddStair);
+  const ciAddRpBtn = document.getElementById('btn-ci-add-rp');
+  if (ciAddRpBtn) ciAddRpBtn.addEventListener('click', submitCiAddRamp);
+  const ciAddRlBtn = document.getElementById('btn-ci-add-rl');
+  if (ciAddRlBtn) ciAddRlBtn.addEventListener('click', submitCiAddRailing);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -7447,13 +7604,18 @@ function bindEvents() {
       closeFacadeToolsModal();
       return;
     }
+    const ciModal = document.getElementById('circulation-tools-modal');
+    if (e.key === 'Escape' && ciModal && ciModal.classList.contains('open')) {
+      closeCirculationToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
