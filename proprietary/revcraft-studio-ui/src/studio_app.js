@@ -4979,6 +4979,184 @@ async function submitCoordAddBms() {
   }
 }
 
+async function openSiteCivilToolsModal() {
+  const modal = document.getElementById('site-civil-tools-modal');
+  if (!modal) return;
+  const err = document.getElementById('site-form-err');
+  if (err) err.textContent = '';
+  modal.classList.add('open');
+  await refreshSiteCivilToolsLists();
+}
+
+function closeSiteCivilToolsModal() {
+  const modal = document.getElementById('site-civil-tools-modal');
+  if (modal) modal.classList.remove('open');
+}
+
+function renderSiteCivilList(containerId, items, formatter, deleteUrlPrefix) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  el.replaceChildren();
+  if (!Array.isArray(items) || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None yet.';
+    el.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const lbl = document.createElement('span');
+    lbl.textContent = formatter(item);
+    row.appendChild(lbl);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      try {
+        await apiJson(deleteUrlPrefix + '/' + item.id, { method: 'DELETE' });
+        await refreshSiteCivilToolsLists();
+        await refreshAll();
+      } catch (e) {
+        const err = document.getElementById('site-form-err');
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(delBtn);
+    el.appendChild(row);
+  }
+}
+
+async function refreshSiteCivilToolsLists() {
+  try {
+    const [sgRes, swRes, pkRes] = await Promise.all([
+      apiJson('/api/studio/site/grading'),
+      apiJson('/api/studio/site/stormwater'),
+      apiJson('/api/studio/site/parking'),
+    ]);
+    renderSiteCivilList(
+      'site-sg-list',
+      sgRes.gradings || [],
+      g => '#' + g.id + ' ' + g.name + ' (' + g.grading_kind + ', net ' + Number(g.net_earthwork_m3).toFixed(1) + ' m3, ' + Number(g.slope_pct).toFixed(1) + '%, ' + (g.code_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/site/grading'
+    );
+    renderSiteCivilList(
+      'site-sw-list',
+      swRes.stormwater || [],
+      s => '#' + s.id + ' ' + s.name + ' (' + s.conveyance_kind + ', Q=' + Number(s.peak_runoff_m3_s).toFixed(2) + '/' + Number(s.capacity_m3_s).toFixed(2) + ' m3/s, ' + (s.code_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/site/stormwater'
+    );
+    renderSiteCivilList(
+      'site-pk-list',
+      pkRes.parking || [],
+      p => '#' + p.id + ' ' + p.name + ' (' + p.facility_kind + ', ADA ' + p.accessible_spaces_provided + '/' + p.min_accessible_spaces + ', van ' + p.van_accessible_spaces_provided + '/' + p.min_van_spaces + ', ' + (p.code_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/site/parking'
+    );
+  } catch (e) {
+    const err = document.getElementById('site-form-err');
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitSiteAddGrading() {
+  const err = document.getElementById('site-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('site-sg-name')?.value || '').trim();
+  const gradingKind = document.getElementById('site-sg-kind')?.value || 'building_pad';
+  try {
+    await apiJson('/api/studio/site/grading', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        grading_kind: gradingKind,
+        area_m2: 2400.0,
+        existing_elev_m: 100.0,
+        proposed_elev_m: 100.6,
+        cut_volume_m3: 1200.0,
+        fill_volume_m3: 1000.0,
+        shrinkage_factor: 1.15,
+        slope_pct: 2.5,
+        soil_class: 'stiff_clay',
+        locked: false,
+      }),
+    });
+    await refreshSiteCivilToolsLists();
+    await refreshAll();
+    setStatus('Created site grading: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitSiteAddStormwater() {
+  const err = document.getElementById('site-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('site-sw-name')?.value || '').trim();
+  const conveyanceKind = document.getElementById('site-sw-kind')?.value || 'circular_pipe';
+  try {
+    await apiJson('/api/studio/site/stormwater', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        conveyance_kind: conveyanceKind,
+        catchment_area_ha: 2.0,
+        runoff_coeff_c: 0.75,
+        rainfall_intensity_mm_hr: 72.0,
+        manning_n: 0.013,
+        channel_slope_m_m: 0.01,
+        pipe_diameter_mm: conveyanceKind === 'circular_pipe' ? 600.0 : 0.0,
+        channel_bottom_width_m: conveyanceKind === 'trapezoidal_channel' ? 1.2 : 0.0,
+        channel_depth_m: conveyanceKind === 'trapezoidal_channel' ? 0.5 : 0.0,
+        channel_side_slope_z: conveyanceKind === 'trapezoidal_channel' ? 3.0 : 0.0,
+        storm_duration_min: 30.0,
+        detention_provided_m3: conveyanceKind === 'detention_basin' ? 400.0 : 0.0,
+        pre_dev_runoff_m3_s: 0.10,
+        locked: false,
+      }),
+    });
+    await refreshSiteCivilToolsLists();
+    await refreshAll();
+    setStatus('Created stormwater element: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitSiteAddParking() {
+  const err = document.getElementById('site-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('site-pk-name')?.value || '').trim();
+  const facilityKind = document.getElementById('site-pk-kind')?.value || 'surface_lot';
+  try {
+    await apiJson('/api/studio/site/parking', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        facility_kind: facilityKind,
+        total_spaces: 250,
+        accessible_spaces_provided: facilityKind === 'hospital_outpatient' ? 25 : 8,
+        van_accessible_spaces_provided: facilityKind === 'hospital_outpatient' ? 5 : 2,
+        stall_width_m: 2.75,
+        drive_aisle_width_m: 7.35,
+        parking_angle_deg: 90.0,
+        accessible_route_slope_pct: 4.2,
+        cross_slope_pct: 1.8,
+        is_ramp: false,
+        locked: false,
+      }),
+    });
+    await refreshSiteCivilToolsLists();
+    await refreshAll();
+    setStatus('Created parking facility: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -8508,6 +8686,18 @@ function bindEvents() {
   if (coordAddInBtn) coordAddInBtn.addEventListener('click', submitCoordAddInsulation);
   const coordAddBmBtn = document.getElementById('btn-coord-add-bm');
   if (coordAddBmBtn) coordAddBmBtn.addEventListener('click', submitCoordAddBms);
+  const siteBtn = document.getElementById('btn-site-civil-tools');
+  if (siteBtn) siteBtn.addEventListener('click', openSiteCivilToolsModal);
+  const siteModalEl = document.getElementById('site-civil-tools-modal');
+  if (siteModalEl) siteModalEl.addEventListener('click', e => { if (e.target === siteModalEl) closeSiteCivilToolsModal(); });
+  const siteCloseBtn = document.getElementById('btn-site-close');
+  if (siteCloseBtn) siteCloseBtn.addEventListener('click', closeSiteCivilToolsModal);
+  const siteAddSgBtn = document.getElementById('btn-site-add-sg');
+  if (siteAddSgBtn) siteAddSgBtn.addEventListener('click', submitSiteAddGrading);
+  const siteAddSwBtn = document.getElementById('btn-site-add-sw');
+  if (siteAddSwBtn) siteAddSwBtn.addEventListener('click', submitSiteAddStormwater);
+  const siteAddPkBtn = document.getElementById('btn-site-add-pk');
+  if (siteAddPkBtn) siteAddPkBtn.addEventListener('click', submitSiteAddParking);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -8940,13 +9130,18 @@ function bindEvents() {
       closeMepCoordinationToolsModal();
       return;
     }
+    const siteModal = document.getElementById('site-civil-tools-modal');
+    if (e.key === 'Escape' && siteModal && siteModal.classList.contains('open')) {
+      closeSiteCivilToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

@@ -6884,6 +6884,104 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_site_grading",
+            description: "Phase 81: List, create, or delete site grading & cut/fill earthwork regions (SG) with IBC §1804.4 pad/swale drainage slopes, soil-class max embankment slopes, and shrinkage-adjusted cut/fill earthwork balance checks.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "grading_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "grading_kind": { "type": "string", "enum": ["building_pad", "embankment_slope", "drainage_swale", "retention_basin"] },
+                    "area_m2": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1000000.0 },
+                    "existing_elev_m": { "type": "number", "minimum": -500.0, "maximum": 6000.0 },
+                    "proposed_elev_m": { "type": "number", "minimum": -500.0, "maximum": 6000.0 },
+                    "cut_volume_m3": { "type": "number", "minimum": 0.0, "maximum": 10000000.0 },
+                    "fill_volume_m3": { "type": "number", "minimum": 0.0, "maximum": 10000000.0 },
+                    "shrinkage_factor": { "type": "number", "minimum": 0.5, "maximum": 2.0 },
+                    "slope_pct": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+                    "soil_class": { "type": "string", "enum": ["rock", "dense_gravel", "stiff_clay", "sandy_loam", "soft_clay"] },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_stormwater",
+            description: "Phase 81: List, create, or delete stormwater pipes, trapezoidal channels, and detention basins (SW) with SI Rational Method (Q = C*I*A/360) peak runoff, Manning's capacity/velocity checks, and single-duration rectangular Rational detention storage & outlet-pipe sizing.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "stormwater_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "conveyance_kind": { "type": "string", "enum": ["circular_pipe", "trapezoidal_channel", "detention_basin"] },
+                    "catchment_area_ha": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 10000.0 },
+                    "runoff_coeff_c": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0 },
+                    "rainfall_intensity_mm_hr": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 500.0 },
+                    "manning_n": { "type": "number", "minimum": 0.008, "maximum": 0.15 },
+                    "channel_slope_m_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 0.25 },
+                    "pipe_diameter_mm": { "type": "number", "minimum": 0.0, "maximum": 5000.0 },
+                    "channel_bottom_width_m": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+                    "channel_depth_m": { "type": "number", "minimum": 0.0, "maximum": 20.0 },
+                    "channel_side_slope_z": { "type": "number", "minimum": 0.0, "maximum": 10.0 },
+                    "storm_duration_min": { "type": "number", "minimum": 5.0, "maximum": 1440.0 },
+                    "detention_provided_m3": { "type": "number", "minimum": 0.0, "maximum": 1000000.0 },
+                    "pre_dev_runoff_m3_s": { "type": "number", "minimum": 0.0, "maximum": 1000.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_parking_ada",
+            description: "Phase 81: List, create, or delete parking facilities and accessible routes (PK) with ADA 2010 Standards Table 208.2 / §208.2.1 / §208.2.4 accessible and van-accessible stall counts, drive-aisle widths by angle, and §403.3 / §405.2 / §502.4 slope compliance.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "parking_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "facility_kind": { "type": "string", "enum": ["surface_lot", "parking_garage", "hospital_outpatient", "drop_off_zone"] },
+                    "total_spaces": { "type": "integer", "minimum": 1, "maximum": 100000 },
+                    "accessible_spaces_provided": { "type": "integer", "minimum": 0, "maximum": 100000 },
+                    "van_accessible_spaces_provided": { "type": "integer", "minimum": 0, "maximum": 100000 },
+                    "stall_width_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 10.0 },
+                    "drive_aisle_width_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 30.0 },
+                    "parking_angle_deg": { "type": "number", "minimum": 0.0, "maximum": 90.0 },
+                    "accessible_route_slope_pct": { "type": "number", "minimum": 0.0, "maximum": 25.0 },
+                    "cross_slope_pct": { "type": "number", "minimum": 0.0, "maximum": 15.0 },
+                    "is_ramp": { "type": "boolean" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -8616,7 +8714,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_conduits" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_mep_supports" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_mep_insulation" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_bms_controls" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_bms_controls" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_site_grading" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_stormwater" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_parking_ada" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -16716,6 +16817,42 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 "Provide action ('create', 'delete', or 'list') and required fields.",
             )?;
             let (structured, summary) = crate::phase80::mcp_manage_bms_controls(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_site_grading" => (async {
+            let req: crate::phase81::SiteGradingMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Site Grading & Cut/Fill Earthworks (SG)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase81::mcp_manage_site_grading(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_stormwater" => (async {
+            let req: crate::phase81::StormwaterMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Stormwater Drainage & Detention (SW)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase81::mcp_manage_stormwater(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_parking_ada" => (async {
+            let req: crate::phase81::ParkingAdaMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Parking, Roadways & ADA Accessibility (PK)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase81::mcp_manage_parking_ada(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
         })

@@ -169,6 +169,7 @@
       <button type="button" id="btn-mep-plumbing-tools" title="MEP Pipe Runs (PP), Plumbing Fixtures (PF), and Fire Sprinklers (FS)">Plumbing/Fire (PP/PF/FS)</button>
       <button type="button" id="btn-mep-electrical-tools" title="MEP Panelboards (EP), Lighting Circuits (LT), and Conduits/Trays (CT)">Electrical (EP/LT/CT)</button>
       <button type="button" id="btn-mep-coordination-tools" title="MEP Hangers/Seismic Supports (HS), Insulation/Acoustic Liners (IN), and BMS Controls (BM)">MEP Controls (HS/IN/BM)</button>
+      <button type="button" id="btn-site-civil-tools" title="Site Grading/Earthworks (SG), Stormwater Drainage/Detention (SW), and Parking/ADA (PK)">Site/Civil (SG/SW/PK)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -1709,6 +1710,64 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-coord-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="site-civil-tools-modal" role="dialog" aria-modal="true" aria-labelledby="site-civil-tools-modal-title">
+  <div class="modal">
+    <h3 id="site-civil-tools-modal-title">Site Grading, Stormwater &amp; Parking/ADA (SG / SW / PK)</h3>
+    <div class="form-grid">
+      <label>Grading Region Name
+        <input id="site-sg-name" type="text" value="SG-Main-Pad-01" maxlength="80">
+      </label>
+      <label>Grading Kind (IBC §1804.4)
+        <select id="site-sg-kind">
+          <option value="building_pad">Building Pad</option>
+          <option value="embankment_slope">Embankment Slope</option>
+          <option value="drainage_swale">Drainage Swale</option>
+          <option value="retention_basin">Retention Basin</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-site-add-sg">Add Site Grading</button>
+      </div>
+      <div class="full" id="site-sg-list"></div>
+
+      <label>Stormwater Element Name
+        <input id="site-sw-name" type="text" value="SW-Trunk-RCP600" maxlength="80">
+      </label>
+      <label>Conveyance Kind (Rational / Manning)
+        <select id="site-sw-kind">
+          <option value="circular_pipe">Circular Pipe</option>
+          <option value="trapezoidal_channel">Trapezoidal Channel</option>
+          <option value="detention_basin">Detention Basin</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-site-add-sw">Add Stormwater Element</button>
+      </div>
+      <div class="full" id="site-sw-list"></div>
+
+      <label>Parking / ADA Facility Name
+        <input id="site-pk-name" type="text" value="PK-Main-Lot-250" maxlength="80">
+      </label>
+      <label>Facility Kind (ADA 2010 Table 208.2)
+        <select id="site-pk-kind">
+          <option value="surface_lot">Surface Lot</option>
+          <option value="parking_garage">Parking Garage</option>
+          <option value="hospital_outpatient">Hospital Outpatient</option>
+          <option value="drop_off_zone">Drop-Off Zone</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-site-add-pk">Add Parking / ADA Facility</button>
+      </div>
+      <div class="full" id="site-pk-list"></div>
+      <div class="form-err full" id="site-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-site-close">Close</button>
     </div>
   </div>
 </div>
