@@ -6419,6 +6419,98 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_rebar",
+            description: "Manage Revit Structural Rebar Sets (RB: flexural_main, shear_stirrup, column_tie, slab_mesh, temperature_shrinkage) with ACI 318 reinforcement ratio rho_min/rho_max, clear cover, and spacing checks, locked 409 cascade guard, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "rebar_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "rebar_kind": { "type": "string", "enum": ["flexural_main", "shear_stirrup", "column_tie", "slab_mesh", "temperature_shrinkage"] },
+                    "bar_diameter_mm": { "type": "number" },
+                    "bar_count": { "type": "integer", "minimum": 1, "maximum": 200 },
+                    "section_width_mm": { "type": "number" },
+                    "effective_depth_mm": { "type": "number" },
+                    "clear_cover_mm": { "type": "number" },
+                    "bar_spacing_mm": { "type": "number" },
+                    "grade": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_connections",
+            description: "Manage Revit Steel Baseplates & Moment Connections (SC: baseplate_anchor, bolted_moment_endplate, welded_flange_bolted_web, shear_tab, gusset_brace_plate) with AISC 360-22 bolt shear, weld, and baseplate bearing utilization checks, locked 409 delete guard, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "connection_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "connection_kind": { "type": "string", "enum": ["baseplate_anchor", "bolted_moment_endplate", "welded_flange_bolted_web", "shear_tab", "gusset_brace_plate"] },
+                    "bolt_count": { "type": "integer", "minimum": 2, "maximum": 64 },
+                    "bolt_shear_demand_kn": { "type": "number" },
+                    "bolt_shear_capacity_kn": { "type": "number" },
+                    "weld_demand_kn": { "type": "number" },
+                    "weld_capacity_kn": { "type": "number" },
+                    "plate_bearing_stress_mpa": { "type": "number" },
+                    "allowable_bearing_mpa": { "type": "number" },
+                    "steel_grade": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_tendons",
+            description: "Manage Revit Post-Tensioned Tendons & Cables (PT: unbonded_monostrand, bonded_multistrand, external_cable, slab_banded, slab_distributed) with effective prestress after losses, balanced load ratio, and eccentricity checks, locked 409 delete guard, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "tendon_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "tendon_kind": { "type": "string", "enum": ["unbonded_monostrand", "bonded_multistrand", "external_cable", "slab_banded", "slab_distributed"] },
+                    "host_rebar_id": { "type": "integer", "minimum": 1 },
+                    "jacking_force_kn": { "type": "number" },
+                    "prestress_loss_pct": { "type": "number" },
+                    "span_m": { "type": "number" },
+                    "sag_eccentricity_m": { "type": "number" },
+                    "section_depth_m": { "type": "number" },
+                    "dead_load_kn_m": { "type": "number" },
+                    "strand_spec": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -8136,7 +8228,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_retaining_walls" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_beams" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_bracing" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_trusses" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_trusses" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_rebar" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_connections" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_tendons" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -16051,6 +16146,44 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             )?;
             let (structured, summary) = crate::phase75::mcp_manage_trusses(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_rebar" => (async {
+            let req: crate::phase76::RebarMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Structural Rebar Sets (RB)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase76::mcp_manage_rebar(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_connections" => (async {
+            let req: crate::phase76::ConnectionMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Steel Baseplates & Moment Connections (SC)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) =
+                crate::phase76::mcp_manage_connections(state, actor, role, req)
+                    .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_tendons" => (async {
+            let req: crate::phase76::TendonMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Post-Tensioned Tendons & Cables (PT)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) =
+                crate::phase76::mcp_manage_tendons(state, actor, role, req)
+                    .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
         })
         .await,

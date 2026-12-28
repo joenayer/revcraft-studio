@@ -164,6 +164,7 @@
       <button type="button" id="btn-envelope-tools" title="Ceilings (CL), Roof Soffits &amp; Gutters (SO), and Skylights (SK)">Envelope (CL/SO/SK)</button>
       <button type="button" id="btn-foundations-tools" title="Structural Footings (FT), Deep Foundation Piles (PL), and Geotechnical Retaining Walls (RW)">Foundations (FT/PL/RW)</button>
       <button type="button" id="btn-framing-tools" title="Structural Beams/Joists (BM), Lateral Bracing (BR), and Structural Trusses (TR)">Framing (BM/BR/TR)</button>
+      <button type="button" id="btn-reinforcement-tools" title="Rebar Sets (RB), Steel Connections (SC), and Post-Tensioned Tendons (PT)">Rebar/Conn/PT</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -1395,6 +1396,67 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-frm-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="reinforcement-tools-modal" role="dialog" aria-modal="true" aria-labelledby="reinforcement-tools-modal-title">
+  <div class="modal">
+    <h3 id="reinforcement-tools-modal-title">Structural Reinforcement &amp; Steel Connections</h3>
+    <p class="modal-desc">Author Rebar Sets (RB), Steel Baseplates &amp; Moment Connections (SC), and Post-Tensioned Tendons (PT) with ACI 318, AISC 360-22, and PTI compliance checks.</p>
+    <div class="form-grid">
+      <label>Rebar Set Name
+        <input type="text" id="rnf-rb-name" maxlength="128" placeholder="e.g. Beam Bottom #8 Rebar" />
+      </label>
+      <label>Rebar Kind
+        <select id="rnf-rb-kind">
+          <option value="flexural_main">Flexural Main</option>
+          <option value="shear_stirrup">Shear Stirrup</option>
+          <option value="column_tie">Column Tie</option>
+          <option value="slab_mesh">Slab Mesh</option>
+          <option value="temperature_shrinkage">Temperature &amp; Shrinkage</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-rnf-add-rb">Add Rebar Set</button>
+      </div>
+      <div class="full" id="rnf-rb-list"></div>
+      <label>Steel Connection Name
+        <input type="text" id="rnf-sc-name" maxlength="128" placeholder="e.g. Column Baseplate BP-1" />
+      </label>
+      <label>Connection Kind
+        <select id="rnf-sc-kind">
+          <option value="baseplate_anchor">Baseplate Anchor</option>
+          <option value="bolted_moment_endplate">Bolted Moment Endplate</option>
+          <option value="welded_flange_bolted_web">Welded Flange / Bolted Web</option>
+          <option value="shear_tab">Shear Tab</option>
+          <option value="gusset_brace_plate">Gusset Brace Plate</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-rnf-add-sc">Add Connection</button>
+      </div>
+      <div class="full" id="rnf-sc-list"></div>
+      <label>PT Tendon Name
+        <input type="text" id="rnf-pt-name" maxlength="128" placeholder="e.g. Banded PT Tendon T-1" />
+      </label>
+      <label>Tendon Kind
+        <select id="rnf-pt-kind">
+          <option value="unbonded_monostrand">Unbonded Monostrand</option>
+          <option value="bonded_multistrand">Bonded Multistrand</option>
+          <option value="external_cable">External Cable</option>
+          <option value="slab_banded">Slab Banded</option>
+          <option value="slab_distributed">Slab Distributed</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-rnf-add-pt">Add PT Tendon</button>
+      </div>
+      <div class="full" id="rnf-pt-list"></div>
+      <div class="form-err full" id="rnf-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-rnf-close">Close</button>
     </div>
   </div>
 </div>

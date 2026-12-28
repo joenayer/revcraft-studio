@@ -4183,6 +4183,139 @@ async function submitFrmAddTruss() {
   }
 }
 
+function openReinforcementToolsModal() {
+  const modal = document.getElementById('reinforcement-tools-modal');
+  if (!modal) return;
+  const err = document.getElementById('rnf-form-err');
+  if (err) err.textContent = '';
+  modal.classList.add('open');
+  refreshReinforcementToolsLists();
+}
+
+function closeReinforcementToolsModal() {
+  const modal = document.getElementById('reinforcement-tools-modal');
+  if (!modal) return;
+  modal.classList.remove('open');
+}
+
+async function refreshReinforcementToolsLists() {
+  const err = document.getElementById('rnf-form-err');
+  try {
+    const [rbRes, scRes, ptRes] = await Promise.all([
+      apiJson('/api/studio/structure/rebar'),
+      apiJson('/api/studio/structure/connections'),
+      apiJson('/api/studio/structure/tendons'),
+    ]);
+    const renderList = (containerId, items, labelFn, deletePrefix) => {
+      const box = document.getElementById(containerId);
+      if (!box) return;
+      box.replaceChildren();
+      for (const item of items) {
+        const row = document.createElement('div');
+        row.className = 'sheet-list-row';
+        const span = document.createElement('span');
+        span.textContent = labelFn(item);
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.textContent = 'Delete';
+        del.addEventListener('click', async () => {
+          if (err) err.textContent = '';
+          try {
+            await apiJson(deletePrefix + '/' + item.id, { method: 'DELETE' });
+            await refreshReinforcementToolsLists();
+            await refreshAll();
+          } catch (e) {
+            if (err) err.textContent = e.message;
+          }
+        });
+        row.appendChild(span);
+        row.appendChild(del);
+        box.appendChild(row);
+      }
+    };
+    renderList(
+      'rnf-rb-list',
+      rbRes.rebar_sets || [],
+      r => `#${r.id} ${r.name} (${r.rebar_kind}, rho ${(r.reinforcement_ratio_rho * 100).toFixed(2)}%, ACI ${r.aci_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/structure/rebar'
+    );
+    renderList(
+      'rnf-sc-list',
+      scRes.connections || [],
+      c => `#${c.id} ${c.name} (${c.connection_kind}, util ${(c.governing_utilization_ratio * 100).toFixed(0)}%, AISC ${c.aisc_connection_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/structure/connections'
+    );
+    renderList(
+      'rnf-pt-list',
+      ptRes.tendons || [],
+      t => `#${t.id} ${t.name} (${t.tendon_kind}, bal ${(t.balanced_load_ratio * 100).toFixed(0)}%, PT ${t.pt_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/structure/tendons'
+    );
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitRnfAddRebar() {
+  const err = document.getElementById('rnf-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('rnf-rb-name')?.value || '').trim();
+  const rebarKind = (document.getElementById('rnf-rb-kind')?.value || 'flexural_main').trim();
+  if (!name) { if (err) err.textContent = 'Enter a rebar set name.'; return; }
+  try {
+    await apiJson('/api/studio/structure/rebar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, rebar_kind: rebarKind, bar_diameter_mm: 25.0, bar_count: 4, section_width_mm: 400.0, effective_depth_mm: 500.0, clear_cover_mm: 40.0, bar_spacing_mm: 100.0, locked: false }),
+    });
+    await refreshReinforcementToolsLists();
+    await refreshAll();
+    setStatus('Created rebar set: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitRnfAddConnection() {
+  const err = document.getElementById('rnf-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('rnf-sc-name')?.value || '').trim();
+  const connectionKind = (document.getElementById('rnf-sc-kind')?.value || 'baseplate_anchor').trim();
+  if (!name) { if (err) err.textContent = 'Enter a connection name.'; return; }
+  try {
+    await apiJson('/api/studio/structure/connections', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, connection_kind: connectionKind, bolt_count: 4, bolt_shear_demand_kn: 200.0, bolt_shear_capacity_kn: 100.0, weld_demand_kn: 250.0, weld_capacity_kn: 400.0, plate_bearing_stress_mpa: 12.0, allowable_bearing_mpa: 20.0, locked: false }),
+    });
+    await refreshReinforcementToolsLists();
+    await refreshAll();
+    setStatus('Created steel connection: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitRnfAddTendon() {
+  const err = document.getElementById('rnf-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('rnf-pt-name')?.value || '').trim();
+  const tendonKind = (document.getElementById('rnf-pt-kind')?.value || 'unbonded_monostrand').trim();
+  if (!name) { if (err) err.textContent = 'Enter a tendon name.'; return; }
+  try {
+    await apiJson('/api/studio/structure/tendons', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, tendon_kind: tendonKind, jacking_force_kn: 200.0, prestress_loss_pct: 15.0, span_m: 10.0, sag_eccentricity_m: 0.12, section_depth_m: 0.30, dead_load_kn_m: 2.0, locked: false }),
+    });
+    await refreshReinforcementToolsLists();
+    await refreshAll();
+    setStatus('Created PT tendon: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -7652,6 +7785,18 @@ function bindEvents() {
   if (frmAddBrBtn) frmAddBrBtn.addEventListener('click', submitFrmAddBracing);
   const frmAddTrBtn = document.getElementById('btn-frm-add-tr');
   if (frmAddTrBtn) frmAddTrBtn.addEventListener('click', submitFrmAddTruss);
+  const rnfBtn = document.getElementById('btn-reinforcement-tools');
+  if (rnfBtn) rnfBtn.addEventListener('click', openReinforcementToolsModal);
+  const rnfModalEl = document.getElementById('reinforcement-tools-modal');
+  if (rnfModalEl) rnfModalEl.addEventListener('click', e => { if (e.target === rnfModalEl) closeReinforcementToolsModal(); });
+  const rnfCloseBtn = document.getElementById('btn-rnf-close');
+  if (rnfCloseBtn) rnfCloseBtn.addEventListener('click', closeReinforcementToolsModal);
+  const rnfAddRbBtn = document.getElementById('btn-rnf-add-rb');
+  if (rnfAddRbBtn) rnfAddRbBtn.addEventListener('click', submitRnfAddRebar);
+  const rnfAddScBtn = document.getElementById('btn-rnf-add-sc');
+  if (rnfAddScBtn) rnfAddScBtn.addEventListener('click', submitRnfAddConnection);
+  const rnfAddPtBtn = document.getElementById('btn-rnf-add-pt');
+  if (rnfAddPtBtn) rnfAddPtBtn.addEventListener('click', submitRnfAddTendon);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -8059,13 +8204,18 @@ function bindEvents() {
       closeFramingToolsModal();
       return;
     }
+    const rnfModal = document.getElementById('reinforcement-tools-modal');
+    if (e.key === 'Escape' && rnfModal && rnfModal.classList.contains('open')) {
+      closeReinforcementToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
