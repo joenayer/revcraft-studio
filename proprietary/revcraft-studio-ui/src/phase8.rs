@@ -7085,6 +7085,108 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_commissioning_tests",
+            description: "Phase 83: List, create, or delete commissioning & functional performance tests (CX) with ASHRAE Guideline 0 / 1.1 setpoint tolerances, trend stabilization, CxA witness, and pass/conditional/fail deficiency tracking.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "test_id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "system_discipline": { "type": "string", "enum": ["hvac", "electrical", "plumbing", "fire_life_safety", "building_automation", "envelope"] },
+                    "test_stage": { "type": "string", "enum": ["pre_functional", "functional_performance", "integrated_systems", "seasonal_deferred"] },
+                    "equipment_tag": { "type": "string" },
+                    "test_parameter": { "type": "string" },
+                    "setpoint_value": { "type": "number" },
+                    "measured_value": { "type": "number" },
+                    "tolerance_abs": { "type": "number" },
+                    "stabilization_min": { "type": "number" },
+                    "min_stabilization_min": { "type": "number" },
+                    "open_deficiencies": { "type": "integer", "minimum": 0, "maximum": 500 },
+                    "critical_deficiencies": { "type": "integer", "minimum": 0, "maximum": 500 },
+                    "witnessed_by_cxa": { "type": "boolean" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_cobie_handover",
+            description: "Phase 83: List, create, or delete COBie 2.4 asset handover & O&M schedule records (OM) with serial/barcode tagging, parts/labor warranties, spare parts, O&M manuals/training, and 10-sheet COBie completeness checks.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "handover_id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "asset_category": { "type": "string", "enum": ["hvac_equipment", "electrical_switchgear", "plumbing_pumps", "fire_protection", "vertical_transport", "building_envelope"] },
+                    "cobie_space": { "type": "string" },
+                    "cobie_type_name": { "type": "string" },
+                    "component_count": { "type": "integer", "minimum": 1, "maximum": 50000 },
+                    "serial_tagged_count": { "type": "integer", "minimum": 0, "maximum": 50000 },
+                    "barcode_tagged_count": { "type": "integer", "minimum": 0, "maximum": 50000 },
+                    "warranty_parts_months": { "type": "integer", "minimum": 0, "maximum": 360 },
+                    "warranty_labor_months": { "type": "integer", "minimum": 0, "maximum": 360 },
+                    "spare_parts_listed": { "type": "integer", "minimum": 0, "maximum": 10000 },
+                    "min_spare_parts_required": { "type": "integer", "minimum": 0, "maximum": 10000 },
+                    "om_manual_attached": { "type": "boolean" },
+                    "training_completed": { "type": "boolean" },
+                    "cobie_sheets_populated": { "type": "integer", "minimum": 0, "maximum": 10 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_preventive_maintenance",
+            description: "Phase 83: List, create, or delete preventive maintenance & lifecycle replacement plans (PM) with ASHRAE Equipment Service Life defaults, ISO 55000 / ASHRAE Std 180 PM interval & compliance, remaining useful life (RUL), condition index, and capital reserve funding checks.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "pm_id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "equipment_class": { "type": "string", "enum": ["chiller_centrifugal", "boiler_steel", "ahu_rooftop", "cooling_tower", "switchgear_mv", "emergency_generator", "elevator_traction", "pump_centrifugal"] },
+                    "criticality": { "type": "string", "enum": ["mission_critical", "essential", "standard"] },
+                    "expected_service_life_yr": { "type": "number" },
+                    "current_age_yr": { "type": "number" },
+                    "pm_interval_days": { "type": "integer", "minimum": 1, "maximum": 1825 },
+                    "max_recommended_pm_interval_days": { "type": "integer", "minimum": 1, "maximum": 1825 },
+                    "pm_compliance_pct": { "type": "number" },
+                    "replacement_cost_usd": { "type": "number" },
+                    "accumulated_reserve_usd": { "type": "number" },
+                    "annual_reserve_funded_usd": { "type": "number" },
+                    "condition_index": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -8823,7 +8925,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_parking_ada" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_tower_cranes" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_shoring_formwork" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_site_logistics" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_site_logistics" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_commissioning_tests" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_cobie_handover" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_preventive_maintenance" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -16995,6 +17100,42 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 "Provide action ('create', 'delete', or 'list') and required fields.",
             )?;
             let (structured, summary) = crate::phase82::mcp_manage_site_logistics(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_commissioning_tests" => (async {
+            let req: crate::phase83::CommissioningTestMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Commissioning & Functional Performance Testing (CX)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase83::mcp_manage_commissioning_tests(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_cobie_handover" => (async {
+            let req: crate::phase83::CobieHandoverMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "COBie Asset Handover & O&M Schedules (OM)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase83::mcp_manage_cobie_handover(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_preventive_maintenance" => (async {
+            let req: crate::phase83::PreventiveMaintenanceMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Preventive Maintenance & Lifecycle Replacement (PM)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase83::mcp_manage_preventive_maintenance(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
         })

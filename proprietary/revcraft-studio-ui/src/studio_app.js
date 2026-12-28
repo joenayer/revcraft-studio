@@ -5325,6 +5325,181 @@ async function submitConstAddLogistics() {
   }
 }
 
+function openFmToolsModal() {
+  const modal = document.getElementById('fm-tools-modal');
+  if (!modal) return;
+  modal.classList.add('open');
+  refreshFmToolsLists();
+}
+
+function closeFmToolsModal() {
+  const modal = document.getElementById('fm-tools-modal');
+  if (modal) modal.classList.remove('open');
+}
+
+function renderFmList(containerId, items, formatLabel, deletePrefix) {
+  const host = document.getElementById(containerId);
+  if (!host) return;
+  host.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    host.appendChild(empty);
+    return;
+  }
+  items.forEach(item => {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const span = document.createElement('span');
+    span.textContent = formatLabel(item);
+    row.appendChild(span);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = 'Delete';
+    del.addEventListener('click', async () => {
+      const err = document.getElementById('fm-form-err');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(deletePrefix + '/' + item.id, { method: 'DELETE' });
+        await refreshFmToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(del);
+    host.appendChild(row);
+  });
+}
+
+async function refreshFmToolsLists() {
+  try {
+    const [cxRes, omRes, pmRes] = await Promise.all([
+      apiJson('/api/studio/fm/commissioning'),
+      apiJson('/api/studio/fm/cobie-handover'),
+      apiJson('/api/studio/fm/preventive-maintenance'),
+    ]);
+    renderFmList(
+      'fm-cx-list',
+      cxRes.commissioning_tests || [],
+      c => '#' + c.id + ' ' + c.name + ' (' + c.equipment_tag + ', ' + c.test_status.toUpperCase() + ')',
+      '/api/studio/fm/commissioning'
+    );
+    renderFmList(
+      'fm-om-list',
+      omRes.cobie_handover_records || [],
+      r => '#' + r.id + ' ' + r.name + ' (' + Number(r.overall_completeness_pct).toFixed(0) + '%, ' + (r.handover_ready ? 'READY' : 'GAPS') + ')',
+      '/api/studio/fm/cobie-handover'
+    );
+    renderFmList(
+      'fm-pm-list',
+      pmRes.preventive_maintenance_plans || [],
+      p => '#' + p.id + ' ' + p.name + ' (RUL=' + Number(p.remaining_useful_life_yr).toFixed(1) + ' yr, ' + (p.code_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/fm/preventive-maintenance'
+    );
+  } catch (e) {
+    const err = document.getElementById('fm-form-err');
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitFmAddCx() {
+  const err = document.getElementById('fm-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('fm-cx-name')?.value || '').trim();
+  const discipline = document.getElementById('fm-cx-discipline')?.value || 'hvac';
+  try {
+    await apiJson('/api/studio/fm/commissioning', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        system_discipline: discipline,
+        test_stage: 'functional_performance',
+        equipment_tag: 'AHU-01',
+        test_parameter: 'Supply Air Temp (C)',
+        setpoint_value: 13.0,
+        measured_value: 13.3,
+        tolerance_abs: 0.5,
+        stabilization_min: 20.0,
+        min_stabilization_min: 15.0,
+        open_deficiencies: 0,
+        critical_deficiencies: 0,
+        witnessed_by_cxa: true,
+        locked: false,
+      }),
+    });
+    await refreshFmToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitFmAddOm() {
+  const err = document.getElementById('fm-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('fm-om-name')?.value || '').trim();
+  const category = document.getElementById('fm-om-category')?.value || 'hvac_equipment';
+  try {
+    await apiJson('/api/studio/fm/cobie-handover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        asset_category: category,
+        cobie_space: 'MER-Roof-01',
+        cobie_type_name: 'AHU-25000CFM-VAV',
+        component_count: 8,
+        serial_tagged_count: 8,
+        barcode_tagged_count: 8,
+        warranty_parts_months: 24,
+        warranty_labor_months: 12,
+        spare_parts_listed: 4,
+        min_spare_parts_required: 2,
+        om_manual_attached: true,
+        training_completed: true,
+        cobie_sheets_populated: 10,
+        locked: false,
+      }),
+    });
+    await refreshFmToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitFmAddPm() {
+  const err = document.getElementById('fm-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('fm-pm-name')?.value || '').trim();
+  const eqClass = document.getElementById('fm-pm-class')?.value || 'chiller_centrifugal';
+  try {
+    await apiJson('/api/studio/fm/preventive-maintenance', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        equipment_class: eqClass,
+        criticality: 'mission_critical',
+        current_age_yr: 8.0,
+        pm_interval_days: 90,
+        pm_compliance_pct: 96.0,
+        replacement_cost_usd: 300000.0,
+        annual_reserve_funded_usd: 22000.0,
+        condition_index: 85.0,
+        locked: false,
+      }),
+    });
+    await refreshFmToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -8878,6 +9053,18 @@ function bindEvents() {
   if (constAddSfBtn) constAddSfBtn.addEventListener('click', submitConstAddShoring);
   const constAddSlBtn = document.getElementById('btn-const-add-sl');
   if (constAddSlBtn) constAddSlBtn.addEventListener('click', submitConstAddLogistics);
+  const fmBtn = document.getElementById('btn-fm-tools');
+  if (fmBtn) fmBtn.addEventListener('click', openFmToolsModal);
+  const fmModalEl = document.getElementById('fm-tools-modal');
+  if (fmModalEl) fmModalEl.addEventListener('click', e => { if (e.target === fmModalEl) closeFmToolsModal(); });
+  const fmCloseBtn = document.getElementById('btn-fm-close');
+  if (fmCloseBtn) fmCloseBtn.addEventListener('click', closeFmToolsModal);
+  const fmAddCxBtn = document.getElementById('btn-fm-add-cx');
+  if (fmAddCxBtn) fmAddCxBtn.addEventListener('click', submitFmAddCx);
+  const fmAddOmBtn = document.getElementById('btn-fm-add-om');
+  if (fmAddOmBtn) fmAddOmBtn.addEventListener('click', submitFmAddOm);
+  const fmAddPmBtn = document.getElementById('btn-fm-add-pm');
+  if (fmAddPmBtn) fmAddPmBtn.addEventListener('click', submitFmAddPm);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -9320,13 +9507,18 @@ function bindEvents() {
       closeConstructionToolsModal();
       return;
     }
+    const fmModal = document.getElementById('fm-tools-modal');
+    if (e.key === 'Escape' && fmModal && fmModal.classList.contains('open')) {
+      closeFmToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

@@ -171,6 +171,7 @@
       <button type="button" id="btn-mep-coordination-tools" title="MEP Hangers/Seismic Supports (HS), Insulation/Acoustic Liners (IN), and BMS Controls (BM)">MEP Controls (HS/IN/BM)</button>
       <button type="button" id="btn-site-civil-tools" title="Site Grading/Earthworks (SG), Stormwater Drainage/Detention (SW), and Parking/ADA (PK)">Site/Civil (SG/SW/PK)</button>
       <button type="button" id="btn-construction-tools" title="Tower Cranes/Hoists (TC), Shoring/Scaffolding/Formwork (SF), and Site Logistics/Haul Routes (SL)">Construction (TC/SF/SL)</button>
+      <button type="button" id="btn-fm-tools" title="Commissioning/FPT (CX), COBie Handover &amp; O&amp;M (OM), and Preventive Maintenance/Lifecycle (PM)">FM &amp; Cx (CX/OM/PM)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -1828,6 +1829,73 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-const-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="fm-tools-modal" role="dialog" aria-modal="true" aria-labelledby="fm-tools-modal-title">
+  <div class="modal">
+    <h3 id="fm-tools-modal-title">Commissioning, COBie Handover &amp; Facilities FM (CX / OM / PM)</h3>
+    <div class="form-grid">
+      <label>Commissioning FPT Name
+        <input id="fm-cx-name" type="text" value="CX-AHU01-SAT-FPT" maxlength="80">
+      </label>
+      <label>Discipline (ASHRAE Guideline 0 / 1.1)
+        <select id="fm-cx-discipline">
+          <option value="hvac">HVAC</option>
+          <option value="electrical">Electrical</option>
+          <option value="plumbing">Plumbing</option>
+          <option value="fire_life_safety">Fire &amp; Life Safety</option>
+          <option value="building_automation">Building Automation</option>
+          <option value="envelope">Envelope</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-fm-add-cx">Add Commissioning Test</button>
+      </div>
+      <div class="full" id="fm-cx-list"></div>
+
+      <label>COBie Handover Package Name
+        <input id="fm-om-name" type="text" value="OM-HVAC-AHU-Package" maxlength="80">
+      </label>
+      <label>Asset Category (COBie 2.4 / O&amp;M)
+        <select id="fm-om-category">
+          <option value="hvac_equipment">HVAC Equipment</option>
+          <option value="electrical_switchgear">Electrical Switchgear</option>
+          <option value="plumbing_pumps">Plumbing Pumps</option>
+          <option value="fire_protection">Fire Protection</option>
+          <option value="vertical_transport">Vertical Transport</option>
+          <option value="building_envelope">Building Envelope</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-fm-add-om">Add COBie Handover Record</button>
+      </div>
+      <div class="full" id="fm-om-list"></div>
+
+      <label>PM &amp; Lifecycle Plan Name
+        <input id="fm-pm-name" type="text" value="PM-CH01-Centrifugal" maxlength="80">
+      </label>
+      <label>Equipment Class (ASHRAE Service Life / ISO 55000)
+        <select id="fm-pm-class">
+          <option value="chiller_centrifugal">Centrifugal Chiller (23 yr)</option>
+          <option value="boiler_steel">Steel Boiler (25 yr)</option>
+          <option value="ahu_rooftop">Rooftop AHU (15 yr)</option>
+          <option value="cooling_tower">Cooling Tower (20 yr)</option>
+          <option value="switchgear_mv">MV Switchgear (30 yr)</option>
+          <option value="emergency_generator">Emergency Generator (25 yr)</option>
+          <option value="elevator_traction">Traction Elevator (25 yr)</option>
+          <option value="pump_centrifugal">Centrifugal Pump (20 yr)</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-fm-add-pm">Add Preventive Maintenance Plan</button>
+      </div>
+      <div class="full" id="fm-pm-list"></div>
+      <div class="form-err full" id="fm-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-fm-close">Close</button>
     </div>
   </div>
 </div>
