@@ -1,9 +1,9 @@
 //! Phase 72 Strict RED->GREEN TDD:
 //! 1. Stairs (`ST`, `GET/POST/DELETE /api/studio/circulation/stairs`, MCP `#217 revcraft_manage_stairs`)
 //! 2. Ramps (`RP`, `GET/POST/DELETE /api/studio/circulation/ramps`, MCP `#218 revcraft_manage_ramps`)
-//! 3. Railings (`RL`, `GET/POST/DELETE /api/studio/circulation/railings`, MCP `#219 revcraft_manage_railings`)
+//! 3. Railings (`RL`, `GET/POST/DELETE /api/studio/circulation/railings`, MCP `#222 revcraft_manage_railings`)
 //! 4. IBC/ADA compliance calculations, stair/ramp->railing cascade & locked-bound 409 guard, atomic cascade Undo/Redo,
-//!    RBAC, validation bounds, DoS caps, scene reset, and MCP 219-tool parity.
+//!    RBAC, validation bounds, DoS caps, scene reset, and MCP 222-tool parity.
 
 use std::net::SocketAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -596,7 +596,7 @@ async fn phase72_mcp_219_tools_parity_rbac_and_error_contracts() {
     let (st, resp) = mcp_call(addr, &viewer, "tools/list", json!({})).await;
     assert_eq!(st, StatusCode::OK);
     let tools = resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 219, "expected 219 MCP tools");
+    assert_eq!(tools.len(), 222, "expected 222 MCP tools");
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     for expected in ["revcraft_manage_stairs", "revcraft_manage_ramps", "revcraft_manage_railings"] {
         assert!(names.contains(&expected), "missing MCP tool {expected}");

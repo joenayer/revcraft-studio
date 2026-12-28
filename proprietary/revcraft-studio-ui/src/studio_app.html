@@ -161,6 +161,7 @@
       <button type="button" id="btn-openings-tools" title="Shaft Openings (SH), Wall Openings (WO), and Floor/Slab Openings (FO)">Openings (SH/WO/FO)</button>
       <button type="button" id="btn-facade-tools" title="Curtain Grids (CG), Curtain Mullions (CM), and Wall Sweeps/Reveals (WS)">Facade (CG/CM/WS)</button>
       <button type="button" id="btn-circulation-tools" title="Stairs (ST), Accessibility Ramps (RP), and Railings (RL)">Circulation (ST/RP/RL)</button>
+      <button type="button" id="btn-envelope-tools" title="Ceilings (CL), Roof Soffits &amp; Gutters (SO), and Skylights (SK)">Envelope (CL/SO/SK)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -1211,6 +1212,66 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-ci-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="envelope-tools-modal" role="dialog" aria-modal="true" aria-labelledby="envelope-tools-modal-title">
+  <div class="modal">
+    <h3 id="envelope-tools-modal-title">Ceilings, Roof Accessories &amp; Skylights</h3>
+    <p class="modal-desc">Author Ceilings (CL), Roof Soffits/Fascia/Gutters (SO), and Skylights/Roof Hatches (SK) with IBC, IPC &amp; IECC compliance checks.</p>
+    <div class="form-grid">
+      <label>Ceiling Name
+        <input type="text" id="env-cl-name" maxlength="128" placeholder="e.g. Office Acoustic Grid CL-1" />
+      </label>
+      <label>Ceiling Kind
+        <select id="env-cl-kind">
+          <option value="acoustic_grid_600">Acoustic Grid 600x600</option>
+          <option value="acoustic_grid_1200">Acoustic Grid 600x1200</option>
+          <option value="gypsum_board">Gypsum Board</option>
+          <option value="linear_metal">Linear Metal</option>
+          <option value="open_plenum">Open Plenum</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-env-add-cl">Add Ceiling</button>
+      </div>
+      <div class="full" id="env-cl-list"></div>
+      <label>Soffit / Gutter Name
+        <input type="text" id="env-so-name" maxlength="128" placeholder="e.g. North Eave Box Gutter" />
+      </label>
+      <label>Accessory Kind
+        <select id="env-so-kind">
+          <option value="box_gutter">Box Gutter</option>
+          <option value="half_round_gutter">Half-Round Gutter</option>
+          <option value="fascia">Fascia</option>
+          <option value="soffit">Soffit</option>
+          <option value="vented_soffit">Vented Soffit</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-env-add-so">Add Soffit / Gutter</button>
+      </div>
+      <div class="full" id="env-so-list"></div>
+      <label>Skylight / Hatch Name
+        <input type="text" id="env-sk-name" maxlength="128" placeholder="e.g. Atrium Fixed Skylight" />
+      </label>
+      <label>Skylight Kind
+        <select id="env-sk-kind">
+          <option value="fixed_skylight">Fixed Skylight</option>
+          <option value="venting_skylight">Venting Skylight</option>
+          <option value="tubular_daylight">Tubular Daylight</option>
+          <option value="roof_hatch">Roof Hatch</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-env-add-sk">Add Skylight / Hatch</button>
+      </div>
+      <div class="full" id="env-sk-list"></div>
+      <div class="form-err full" id="env-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-env-close">Close</button>
     </div>
   </div>
 </div>

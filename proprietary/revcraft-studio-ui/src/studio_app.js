@@ -3784,6 +3784,139 @@ async function submitCiAddRailing() {
   }
 }
 
+function openEnvelopeToolsModal() {
+  const modal = document.getElementById('envelope-tools-modal');
+  if (!modal) return;
+  const err = document.getElementById('env-form-err');
+  if (err) err.textContent = '';
+  modal.classList.add('open');
+  refreshEnvelopeToolsLists();
+}
+
+function closeEnvelopeToolsModal() {
+  const modal = document.getElementById('envelope-tools-modal');
+  if (!modal) return;
+  modal.classList.remove('open');
+}
+
+async function refreshEnvelopeToolsLists() {
+  const err = document.getElementById('env-form-err');
+  try {
+    const [clRes, soRes, skRes] = await Promise.all([
+      apiJson('/api/studio/envelope/ceilings'),
+      apiJson('/api/studio/envelope/soffits'),
+      apiJson('/api/studio/envelope/skylights'),
+    ]);
+    const renderList = (containerId, items, labelFn, deletePrefix) => {
+      const box = document.getElementById(containerId);
+      if (!box) return;
+      box.replaceChildren();
+      for (const item of items) {
+        const row = document.createElement('div');
+        row.className = 'sheet-list-row';
+        const span = document.createElement('span');
+        span.textContent = labelFn(item);
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.textContent = 'Delete';
+        del.addEventListener('click', async () => {
+          if (err) err.textContent = '';
+          try {
+            await apiJson(deletePrefix + '/' + item.id, { method: 'DELETE' });
+            await refreshEnvelopeToolsLists();
+            await refreshAll();
+          } catch (e) {
+            if (err) err.textContent = e.message;
+          }
+        });
+        row.appendChild(span);
+        row.appendChild(del);
+        box.appendChild(row);
+      }
+    };
+    renderList(
+      'env-cl-list',
+      clRes.ceilings || [],
+      c => `#${c.id} ${c.name} (${c.ceiling_kind}, ${c.area_m2.toFixed(1)}m², plenum ${c.plenum_height_m.toFixed(2)}m, IBC ${c.ibc_height_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/envelope/ceilings'
+    );
+    renderList(
+      'env-so-list',
+      soRes.soffits || [],
+      s => `#${s.id} ${s.name} (${s.accessory_kind}, ${s.length_m.toFixed(1)}m, ${s.flow_rate_l_min.toFixed(0)} L/min, ${s.recommended_downspouts} DS)`,
+      '/api/studio/envelope/soffits'
+    );
+    renderList(
+      'env-sk-list',
+      skRes.skylights || [],
+      k => `#${k.id} ${k.name} (${k.skylight_kind}, ${k.glazed_area_m2.toFixed(2)}m², SFR ${k.sfr_pct.toFixed(1)}%, IECC ${k.iecc_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/envelope/skylights'
+    );
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitEnvAddCeiling() {
+  const err = document.getElementById('env-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('env-cl-name')?.value || '').trim();
+  const ceilingKind = (document.getElementById('env-cl-kind')?.value || 'acoustic_grid_600').trim();
+  if (!name) { if (err) err.textContent = 'Enter a ceiling name.'; return; }
+  try {
+    await apiJson('/api/studio/envelope/ceilings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, ceiling_kind: ceilingKind, floor_elevation_m: 0.0, ceiling_elevation_m: 2.7, slab_elevation_m: 3.6, width_m: 6.0, length_m: 8.0, nrc_rating: 0.75, locked: false }),
+    });
+    await refreshEnvelopeToolsLists();
+    await refreshAll();
+    setStatus('Created ceiling: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitEnvAddSoffit() {
+  const err = document.getElementById('env-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('env-so-name')?.value || '').trim();
+  const accessoryKind = (document.getElementById('env-so-kind')?.value || 'box_gutter').trim();
+  if (!name) { if (err) err.textContent = 'Enter a soffit or gutter name.'; return; }
+  try {
+    await apiJson('/api/studio/envelope/soffits', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, accessory_kind: accessoryKind, length_m: 18.0, profile_width_m: 0.15, drainage_area_m2: 240.0, rainfall_mm_hr: 100.0, locked: false }),
+    });
+    await refreshEnvelopeToolsLists();
+    await refreshAll();
+    setStatus('Created soffit/gutter: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitEnvAddSkylight() {
+  const err = document.getElementById('env-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('env-sk-name')?.value || '').trim();
+  const skylightKind = (document.getElementById('env-sk-kind')?.value || 'fixed_skylight').trim();
+  if (!name) { if (err) err.textContent = 'Enter a skylight or roof hatch name.'; return; }
+  try {
+    await apiJson('/api/studio/envelope/skylights', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, skylight_kind: skylightKind, width_m: 1.2, length_m: 1.5, room_floor_area_m2: 48.0, u_factor_w_m2k: 2.2, shgc: 0.35, locked: false }),
+    });
+    await refreshEnvelopeToolsLists();
+    await refreshAll();
+    setStatus('Created skylight/hatch: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -7217,6 +7350,18 @@ function bindEvents() {
   if (ciAddRpBtn) ciAddRpBtn.addEventListener('click', submitCiAddRamp);
   const ciAddRlBtn = document.getElementById('btn-ci-add-rl');
   if (ciAddRlBtn) ciAddRlBtn.addEventListener('click', submitCiAddRailing);
+  const envBtn = document.getElementById('btn-envelope-tools');
+  if (envBtn) envBtn.addEventListener('click', openEnvelopeToolsModal);
+  const envModalEl = document.getElementById('envelope-tools-modal');
+  if (envModalEl) envModalEl.addEventListener('click', e => { if (e.target === envModalEl) closeEnvelopeToolsModal(); });
+  const envCloseBtn = document.getElementById('btn-env-close');
+  if (envCloseBtn) envCloseBtn.addEventListener('click', closeEnvelopeToolsModal);
+  const envAddClBtn = document.getElementById('btn-env-add-cl');
+  if (envAddClBtn) envAddClBtn.addEventListener('click', submitEnvAddCeiling);
+  const envAddSoBtn = document.getElementById('btn-env-add-so');
+  if (envAddSoBtn) envAddSoBtn.addEventListener('click', submitEnvAddSoffit);
+  const envAddSkBtn = document.getElementById('btn-env-add-sk');
+  if (envAddSkBtn) envAddSkBtn.addEventListener('click', submitEnvAddSkylight);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -7609,13 +7754,18 @@ function bindEvents() {
       closeCirculationToolsModal();
       return;
     }
+    const envModal = document.getElementById('envelope-tools-modal');
+    if (e.key === 'Escape' && envModal && envModal.classList.contains('open')) {
+      closeEnvelopeToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

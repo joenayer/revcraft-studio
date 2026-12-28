@@ -6152,6 +6152,94 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_ceilings",
+            description: "Manage Revit Ceilings (CL) with plenum height, acoustic grid tile count, IBC §1208.2 clear height check, locked/hosted-skylight 409 guard, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "ceiling_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "ceiling_kind": { "type": "string", "enum": ["acoustic_grid_600", "acoustic_grid_1200", "gypsum_board", "linear_metal", "open_plenum"] },
+                    "floor_elevation_m": { "type": "number" },
+                    "ceiling_elevation_m": { "type": "number" },
+                    "slab_elevation_m": { "type": "number" },
+                    "width_m": { "type": "number" },
+                    "length_m": { "type": "number" },
+                    "nrc_rating": { "type": "number" },
+                    "material": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_soffits",
+            description: "Manage Revit Roof Soffits, Fascia & Gutters (SO) with IPC rainfall flow rate, recommended downspout count, locked 409 delete guard, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "soffit_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "accessory_kind": { "type": "string", "enum": ["soffit", "vented_soffit", "fascia", "box_gutter", "half_round_gutter"] },
+                    "length_m": { "type": "number" },
+                    "profile_width_m": { "type": "number" },
+                    "drainage_area_m2": { "type": "number" },
+                    "rainfall_mm_hr": { "type": "number" },
+                    "material": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_skylights",
+            description: "Manage Revit Skylights & Roof Hatches (SK) hosted on a ceiling or standalone with glazed area, SFR %, IECC C402.4.1.2 compliance check, locked 409 delete guard, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "skylight_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "host_ceiling_id": { "type": "integer", "minimum": 1 },
+                    "skylight_kind": { "type": "string", "enum": ["fixed_skylight", "venting_skylight", "tubular_daylight", "roof_hatch"] },
+                    "width_m": { "type": "number" },
+                    "length_m": { "type": "number" },
+                    "room_floor_area_m2": { "type": "number" },
+                    "u_factor_w_m2k": { "type": "number" },
+                    "shgc": { "type": "number" },
+                    "material": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -7860,7 +7948,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_wall_sweeps" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_stairs" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_ramps" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_railings" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_railings" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_ceilings" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_soffits" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_skylights" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -15666,6 +15757,42 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 "Provide action ('create', 'delete', or 'list') and required fields.",
             )?;
             let (structured, summary) = crate::phase72::mcp_manage_railings(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_ceilings" => (async {
+            let req: crate::phase73::CeilingMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Ceilings (CL)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase73::mcp_manage_ceilings(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_soffits" => (async {
+            let req: crate::phase73::SoffitMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Roof Soffits & Gutters (SO)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase73::mcp_manage_soffits(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_skylights" => (async {
+            let req: crate::phase73::SkylightMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Skylights & Roof Hatches (SK)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase73::mcp_manage_skylights(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
         })
