@@ -2801,6 +2801,231 @@ async function submitDnAddMatchline() {
   }
 }
 
+async function refreshDetailToolsLists() {
+  const frEl = document.getElementById('dt-fr-list');
+  const dlEl = document.getElementById('dt-dl-list');
+  const knEl = document.getElementById('dt-kn-list');
+  const err = document.getElementById('dt-form-err');
+  if (err) err.textContent = '';
+  try {
+    const [frRes, dlRes, knRes] = await Promise.all([
+      apiJson('/api/studio/detailing/filled-regions'),
+      apiJson('/api/studio/detailing/lines'),
+      apiJson('/api/studio/annotations/keynotes'),
+    ]);
+    if (frEl) {
+      while (frEl.firstChild) frEl.removeChild(frEl.firstChild);
+      const list = Array.isArray(frRes.filled_regions) ? frRes.filled_regions : [];
+      if (list.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'muted';
+        empty.textContent = 'No filled or masking regions yet.';
+        frEl.appendChild(empty);
+      } else {
+        for (const fr of list) {
+          const row = document.createElement('div');
+          row.className = 'row-between';
+          const lbl = document.createElement('span');
+          const areaVal = Number(fr.area_m2);
+          lbl.textContent = fr.name + ' [' + fr.pattern + '] (' + (Number.isFinite(areaVal) ? areaVal.toFixed(2) : '0.00') + ' m2)';
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.textContent = 'Delete';
+          del.addEventListener('click', async () => {
+            try {
+              await apiJson('/api/studio/detailing/filled-regions/' + encodeURIComponent(String(fr.id)), { method: 'DELETE' });
+              await refreshDetailToolsLists();
+              await refreshAll();
+            } catch (e) {
+              if (err) err.textContent = e.message;
+            }
+          });
+          row.appendChild(lbl);
+          row.appendChild(del);
+          frEl.appendChild(row);
+        }
+      }
+    }
+    if (dlEl) {
+      while (dlEl.firstChild) dlEl.removeChild(dlEl.firstChild);
+      const list = Array.isArray(dlRes.detail_lines) ? dlRes.detail_lines : [];
+      if (list.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'muted';
+        empty.textContent = 'No detail or model lines yet.';
+        dlEl.appendChild(empty);
+      } else {
+        for (const dl of list) {
+          const row = document.createElement('div');
+          row.className = 'row-between';
+          const lbl = document.createElement('span');
+          const lenVal = Number(dl.length_m);
+          lbl.textContent = dl.kind + ' [' + dl.line_style + '] (' + (Number.isFinite(lenVal) ? lenVal.toFixed(2) : '0.00') + ' m)';
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.textContent = 'Delete';
+          del.addEventListener('click', async () => {
+            try {
+              await apiJson('/api/studio/detailing/lines/' + encodeURIComponent(String(dl.id)), { method: 'DELETE' });
+              await refreshDetailToolsLists();
+              await refreshAll();
+            } catch (e) {
+              if (err) err.textContent = e.message;
+            }
+          });
+          row.appendChild(lbl);
+          row.appendChild(del);
+          dlEl.appendChild(row);
+        }
+      }
+    }
+    if (knEl) {
+      while (knEl.firstChild) knEl.removeChild(knEl.firstChild);
+      const list = Array.isArray(knRes.keynotes) ? knRes.keynotes : [];
+      if (list.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'muted';
+        empty.textContent = 'No keynotes yet.';
+        knEl.appendChild(empty);
+      } else {
+        for (const kn of list) {
+          const row = document.createElement('div');
+          row.className = 'row-between';
+          const lbl = document.createElement('span');
+          lbl.textContent = '[' + kn.keynote_code + '] ' + kn.description + ' (' + kn.kind + ')';
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.textContent = 'Delete';
+          del.addEventListener('click', async () => {
+            try {
+              await apiJson('/api/studio/annotations/keynotes/' + encodeURIComponent(String(kn.id)), { method: 'DELETE' });
+              await refreshDetailToolsLists();
+              await refreshAll();
+            } catch (e) {
+              if (err) err.textContent = e.message;
+            }
+          });
+          row.appendChild(lbl);
+          row.appendChild(del);
+          knEl.appendChild(row);
+        }
+      }
+    }
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+function openDetailToolsModal() {
+  const modal = document.getElementById('detail-tools-modal');
+  if (!modal) return;
+  modal.classList.add('open');
+  refreshDetailToolsLists();
+  const inp = document.getElementById('dt-fr-name');
+  if (inp) inp.focus();
+}
+
+function closeDetailToolsModal() {
+  const modal = document.getElementById('detail-tools-modal');
+  if (!modal) return;
+  modal.classList.remove('open');
+  const trigger = document.getElementById('btn-detail-tools');
+  if (trigger) trigger.focus();
+}
+
+async function submitDtAddFilledRegion() {
+  const err = document.getElementById('dt-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('dt-fr-name')?.value || '').trim();
+  const pattern = (document.getElementById('dt-fr-pattern')?.value || 'concrete').trim();
+  if (!name) {
+    if (err) err.textContent = 'Enter a filled region name.';
+    return;
+  }
+  const kind = pattern === 'none' ? 'masking_region' : 'filled_region';
+  try {
+    await apiJson('/api/studio/detailing/filled-regions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        view_name: 'Level 1 Plan',
+        kind,
+        pattern,
+        color_hex: kind === 'masking_region' ? '#FFFFFF' : '#A8B5C2',
+        masking: true,
+        boundary_m: [[0, 0], [4, 0], [4, 3], [0, 3]],
+      }),
+    });
+    await refreshDetailToolsLists();
+    await refreshAll();
+    setStatus('Created filled region: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitDtAddDetailLine() {
+  const err = document.getElementById('dt-form-err');
+  if (err) err.textContent = '';
+  const kind = (document.getElementById('dt-dl-kind')?.value || 'detail_line').trim();
+  const lineStyle = (document.getElementById('dt-dl-style')?.value || 'thin_lines').trim();
+  const payload = {
+    kind,
+    line_style: lineStyle,
+    start_m: [0, 0, 0],
+    end_m: kind === 'model_line' ? [0, 0, 4] : [5, 0, 0],
+    locked: false,
+  };
+  if (kind === 'detail_line') payload.view_name = 'Level 1 Plan';
+  try {
+    await apiJson('/api/studio/detailing/lines', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    await refreshDetailToolsLists();
+    await refreshAll();
+    setStatus('Created ' + kind + ' (' + lineStyle + ')');
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitDtAddKeynote() {
+  const err = document.getElementById('dt-form-err');
+  if (err) err.textContent = '';
+  const code = (document.getElementById('dt-kn-code')?.value || '').trim();
+  const desc = (document.getElementById('dt-kn-desc')?.value || '').trim();
+  const kind = (document.getElementById('dt-kn-kind')?.value || 'element').trim();
+  if (!code || !desc) {
+    if (err) err.textContent = 'Enter both a keynote code and description.';
+    return;
+  }
+  const ids = getLiveSelectedIds();
+  const payload = {
+    keynote_code: code,
+    description: desc,
+    kind,
+    view_name: 'Level 1 Plan',
+    anchor_m: [2, 2, 0],
+    leader_end_m: [0.5, 0.5, 0],
+  };
+  if (ids.length > 0) payload.element_id = ids[0];
+  try {
+    await apiJson('/api/studio/annotations/keynotes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    await refreshDetailToolsLists();
+    await refreshAll();
+    setStatus('Created keynote: ' + code);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -6174,6 +6399,18 @@ function bindEvents() {
   if (dnAddTnBtn) dnAddTnBtn.addEventListener('click', submitDnAddTextNote);
   const dnAddMlBtn = document.getElementById('btn-dn-add-ml');
   if (dnAddMlBtn) dnAddMlBtn.addEventListener('click', submitDnAddMatchline);
+  const dtBtn = document.getElementById('btn-detail-tools');
+  if (dtBtn) dtBtn.addEventListener('click', openDetailToolsModal);
+  const dtModalEl = document.getElementById('detail-tools-modal');
+  if (dtModalEl) dtModalEl.addEventListener('click', e => { if (e.target === dtModalEl) closeDetailToolsModal(); });
+  const dtCloseBtn = document.getElementById('btn-dt-close');
+  if (dtCloseBtn) dtCloseBtn.addEventListener('click', closeDetailToolsModal);
+  const dtAddFrBtn = document.getElementById('btn-dt-add-fr');
+  if (dtAddFrBtn) dtAddFrBtn.addEventListener('click', submitDtAddFilledRegion);
+  const dtAddDlBtn = document.getElementById('btn-dt-add-dl');
+  if (dtAddDlBtn) dtAddDlBtn.addEventListener('click', submitDtAddDetailLine);
+  const dtAddKnBtn = document.getElementById('btn-dt-add-kn');
+  if (dtAddKnBtn) dtAddKnBtn.addEventListener('click', submitDtAddKeynote);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -6541,13 +6778,18 @@ function bindEvents() {
       closeDatumNotesModal();
       return;
     }
+    const dtModal = document.getElementById('detail-tools-modal');
+    if (e.key === 'Escape' && dtModal && dtModal.classList.contains('open')) {
+      closeDetailToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

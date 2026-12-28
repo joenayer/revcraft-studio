@@ -156,6 +156,7 @@
       <button type="button" id="btn-measure-di" title="Measure distance between selected elements (DI)" disabled>Measure (DI)</button>
       <button type="button" id="btn-doc-tools" title="Spot Elevation/Slope (EL/SL), Revision Clouds, and Callout Views">Docs (EL/Rev/Callout)</button>
       <button type="button" id="btn-datum-notes" title="Reference Planes (RP), Text Notes (TX), and Matchlines (ML)">Datum/Notes (RP/TX/ML)</button>
+      <button type="button" id="btn-detail-tools" title="Filled Regions (FR/MR), Detail/Model Lines (DL/LI), and Keynotes (KN)">Detail/Keynotes (FR/DL/KN)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -896,6 +897,78 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-dn-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="detail-tools-modal" role="dialog" aria-modal="true" aria-labelledby="detail-tools-modal-title">
+  <div class="modal">
+    <h3 id="detail-tools-modal-title">Detailing &amp; 2D Drafting: Filled Regions, Detail Lines &amp; Keynotes</h3>
+    <p class="modal-desc">Author Filled/Masking Regions (FR/MR), Detail &amp; Model Lines (DL/LI), and Keynote Annotations (KN).</p>
+    <div class="form-grid">
+      <label>Region Name
+        <input type="text" id="dt-fr-name" maxlength="128" placeholder="e.g. Concrete Slab Hatch" />
+      </label>
+      <label>Region Pattern
+        <select id="dt-fr-pattern">
+          <option value="concrete">Concrete</option>
+          <option value="solid_fill">Solid Fill</option>
+          <option value="diagonal_crosshatch">Diagonal Crosshatch</option>
+          <option value="insulation">Insulation</option>
+          <option value="masonry">Masonry</option>
+          <option value="steel">Steel</option>
+          <option value="wood">Wood</option>
+          <option value="earth">Earth</option>
+          <option value="gypsum_plaster">Gypsum Plaster</option>
+          <option value="none">None (Masking)</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-dt-add-fr">Add Filled Region</button>
+      </div>
+      <div class="full" id="dt-fr-list"></div>
+      <label>Line Kind
+        <select id="dt-dl-kind">
+          <option value="detail_line">Detail Line (2D)</option>
+          <option value="model_line">Model Line (3D)</option>
+        </select>
+      </label>
+      <label>Line Style
+        <select id="dt-dl-style">
+          <option value="thin_lines">Thin Lines</option>
+          <option value="medium_lines">Medium Lines</option>
+          <option value="wide_lines">Wide Lines</option>
+          <option value="hidden">Hidden</option>
+          <option value="centerline">Centerline</option>
+          <option value="overhead">Overhead</option>
+          <option value="demolished">Demolished</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-dt-add-dl">Add Detail / Model Line</button>
+      </div>
+      <div class="full" id="dt-dl-list"></div>
+      <label>Keynote Code
+        <input type="text" id="dt-kn-code" maxlength="32" placeholder="e.g. 09 29 00.A1" />
+      </label>
+      <label>Keynote Description
+        <input type="text" id="dt-kn-desc" maxlength="256" placeholder="e.g. 5/8 in Type X Gypsum Board" />
+      </label>
+      <label>Keynote Kind
+        <select id="dt-kn-kind">
+          <option value="element">Element Keynote</option>
+          <option value="material">Material Keynote</option>
+          <option value="user">User Keynote</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-dt-add-kn">Add Keynote</button>
+      </div>
+      <div class="full" id="dt-kn-list"></div>
+      <div class="form-err full" id="dt-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-dt-close">Close</button>
     </div>
   </div>
 </div>

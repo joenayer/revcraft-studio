@@ -5706,6 +5706,91 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_filled_regions",
+            description: "Manage Revit Filled Regions & Masking Regions (FR/MR) with 2D boundary polygons, shoelace area/perimeter, hatch patterns, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "filled_region_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "view_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "kind": { "type": "string", "enum": ["filled_region", "masking_region"] },
+                    "pattern": { "type": "string", "enum": ["solid_fill", "diagonal_crosshatch", "concrete", "earth", "gypsum_plaster", "insulation", "masonry", "steel", "wood", "none"] },
+                    "color_hex": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                    "masking": { "type": "boolean" },
+                    "boundary_m": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 64,
+                        "items": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_detail_lines",
+            description: "Manage Revit Detail Lines (2D view-specific DL) and Model Lines (3D LI) with line styles, lock-delete protection (409 Conflict), and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "detail_line_id": { "type": "integer", "minimum": 1 },
+                    "kind": { "type": "string", "enum": ["detail_line", "model_line"] },
+                    "line_style": { "type": "string", "enum": ["thin_lines", "medium_lines", "wide_lines", "hidden", "centerline", "overhead", "demolished"] },
+                    "view_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "start_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                    "end_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_keynotes",
+            description: "Manage Revit Keynote Annotations (KN) with CSI/MasterFormat codes, element/material/user kinds, optional leaders, host-element pruning, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "keynote_id": { "type": "integer", "minimum": 1 },
+                    "keynote_code": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "description": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "kind": { "type": "string", "enum": ["element", "material", "user"] },
+                    "view_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "element_id": { "type": "integer", "minimum": 1 },
+                    "anchor_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                    "leader_end_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } }
+                }
+            }),
+        },
     ]
 }
 
@@ -7399,7 +7484,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_callout_views" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_reference_planes" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_text_notes" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_matchlines" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_matchlines" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_filled_regions" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_detail_lines" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_keynotes" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -15026,6 +15114,43 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let (structured, summary) = crate::phase67::manage_matchlines_mcp_inner(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_filled_regions" => (async {
+            let req: crate::phase68::FilledRegionMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Filled Regions & Masking Regions (FR/MR)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase68::manage_filled_regions_mcp_inner(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_detail_lines" => (async {
+            let req: crate::phase68::DetailLineMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Detail Lines & Model Lines (DL/LI)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase68::manage_detail_lines_mcp_inner(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_keynotes" => (async {
+            let req: crate::phase68::KeynoteMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Keynote Annotations (KN)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let elem_id = req.element_id;
+            let (structured, summary) = crate::phase68::manage_keynotes_mcp_inner(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, elem_id))
         })
         .await,
 
