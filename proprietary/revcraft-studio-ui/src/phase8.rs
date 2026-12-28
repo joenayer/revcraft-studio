@@ -6240,6 +6240,95 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_footings",
+            description: "Manage Revit Structural Footings (FT: isolated_pad, strip_wall, combined_footing, mat_raft) with ACI 318 bearing pressure & thickness compliance, locked & bound-pile 409 delete guards, atomic footing->pile cascade, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "footing_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "footing_kind": { "type": "string", "enum": ["isolated_pad", "strip_wall", "combined_footing", "mat_raft"] },
+                    "width_m": { "type": "number" },
+                    "length_m": { "type": "number" },
+                    "thickness_m": { "type": "number" },
+                    "factored_load_kn": { "type": "number" },
+                    "allowable_bearing_kpa": { "type": "number" },
+                    "material": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_piles",
+            description: "Manage Revit Deep Foundation Piles (PL: driven_steel_h, bored_cast_in_place, precast_concrete, micropile, helical_pier) hosted on a footing/pile cap or standalone with slenderness L/D, axial utilization & geotechnical compliance check, locked 409 delete guard, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "pile_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "host_footing_id": { "type": "integer", "minimum": 1 },
+                    "pile_kind": { "type": "string", "enum": ["driven_steel_h", "bored_cast_in_place", "precast_concrete", "micropile", "helical_pier"] },
+                    "diameter_m": { "type": "number" },
+                    "length_m": { "type": "number" },
+                    "design_load_kn": { "type": "number" },
+                    "axial_capacity_kn": { "type": "number" },
+                    "material": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_retaining_walls",
+            description: "Manage Revit Geotechnical Retaining Walls (RW: cantilever_concrete, gravity_masonry, soldier_pile_lagging, mse_segmental, sheet_pile) with Rankine active earth pressure Ka, overturning & sliding factors of safety, IBC 1807.2 stability compliance, locked 409 delete guard, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "retaining_wall_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "wall_kind": { "type": "string", "enum": ["cantilever_concrete", "gravity_masonry", "soldier_pile_lagging", "mse_segmental", "sheet_pile"] },
+                    "retained_height_m": { "type": "number" },
+                    "length_m": { "type": "number" },
+                    "base_width_m": { "type": "number" },
+                    "soil_unit_weight_kn_m3": { "type": "number" },
+                    "friction_angle_deg": { "type": "number" },
+                    "resisting_moment_knm_per_m": { "type": "number" },
+                    "sliding_resistance_kn_per_m": { "type": "number" },
+                    "material": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -7951,7 +8040,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_railings" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_ceilings" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_soffits" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_skylights" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_skylights" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_footings" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_piles" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_retaining_walls" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -15793,6 +15885,42 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 "Provide action ('create', 'delete', or 'list') and required fields.",
             )?;
             let (structured, summary) = crate::phase73::mcp_manage_skylights(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_footings" => (async {
+            let req: crate::phase74::FootingMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Structural Footings (FT)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase74::mcp_manage_footings(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_piles" => (async {
+            let req: crate::phase74::PileMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Deep Foundation Piles (PL)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase74::mcp_manage_piles(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_retaining_walls" => (async {
+            let req: crate::phase74::RetainingWallMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Geotechnical Retaining Walls (RW)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase74::mcp_manage_retaining_walls(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
         })

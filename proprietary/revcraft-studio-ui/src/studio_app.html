@@ -162,6 +162,7 @@
       <button type="button" id="btn-facade-tools" title="Curtain Grids (CG), Curtain Mullions (CM), and Wall Sweeps/Reveals (WS)">Facade (CG/CM/WS)</button>
       <button type="button" id="btn-circulation-tools" title="Stairs (ST), Accessibility Ramps (RP), and Railings (RL)">Circulation (ST/RP/RL)</button>
       <button type="button" id="btn-envelope-tools" title="Ceilings (CL), Roof Soffits &amp; Gutters (SO), and Skylights (SK)">Envelope (CL/SO/SK)</button>
+      <button type="button" id="btn-foundations-tools" title="Structural Footings (FT), Deep Foundation Piles (PL), and Geotechnical Retaining Walls (RW)">Foundations (FT/PL/RW)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -1272,6 +1273,66 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-env-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="foundations-tools-modal" role="dialog" aria-modal="true" aria-labelledby="foundations-tools-modal-title">
+  <div class="modal">
+    <h3 id="foundations-tools-modal-title">Structural Foundations &amp; Geotechnical Retaining</h3>
+    <p class="modal-desc">Author Structural Footings (FT), Deep Foundation Piles (PL), and Geotechnical Retaining Walls (RW) with ACI 318 bearing, axial capacity, and Rankine IBC 1807.2 stability checks.</p>
+    <div class="form-grid">
+      <label>Footing Name
+        <input type="text" id="fnd-ft-name" maxlength="128" placeholder="e.g. Isolated Pad Footing F-1" />
+      </label>
+      <label>Footing Kind
+        <select id="fnd-ft-kind">
+          <option value="isolated_pad">Isolated Pad</option>
+          <option value="strip_wall">Strip / Wall Footing</option>
+          <option value="combined_footing">Combined Footing</option>
+          <option value="mat_raft">Mat / Raft Foundation</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-fnd-add-ft">Add Footing</button>
+      </div>
+      <div class="full" id="fnd-ft-list"></div>
+      <label>Pile Name
+        <input type="text" id="fnd-pl-name" maxlength="128" placeholder="e.g. Bored Cast-in-Place Pile P-1" />
+      </label>
+      <label>Pile Kind
+        <select id="fnd-pl-kind">
+          <option value="bored_cast_in_place">Bored Cast-in-Place</option>
+          <option value="driven_steel_h">Driven Steel H-Pile</option>
+          <option value="precast_concrete">Precast Concrete</option>
+          <option value="micropile">Micropile</option>
+          <option value="helical_pier">Helical Pier</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-fnd-add-pl">Add Pile</button>
+      </div>
+      <div class="full" id="fnd-pl-list"></div>
+      <label>Retaining Wall Name
+        <input type="text" id="fnd-rw-name" maxlength="128" placeholder="e.g. North Cantilever Wall RW-1" />
+      </label>
+      <label>Wall Kind
+        <select id="fnd-rw-kind">
+          <option value="cantilever_concrete">Cantilever Concrete</option>
+          <option value="gravity_masonry">Gravity Masonry</option>
+          <option value="soldier_pile_lagging">Soldier Pile &amp; Lagging</option>
+          <option value="mse_segmental">MSE Segmental Block</option>
+          <option value="sheet_pile">Sheet Pile</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-fnd-add-rw">Add Retaining Wall</button>
+      </div>
+      <div class="full" id="fnd-rw-list"></div>
+      <div class="form-err full" id="fnd-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-fnd-close">Close</button>
     </div>
   </div>
 </div>

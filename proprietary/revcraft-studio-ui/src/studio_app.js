@@ -3917,6 +3917,139 @@ async function submitEnvAddSkylight() {
   }
 }
 
+function openFoundationsToolsModal() {
+  const modal = document.getElementById('foundations-tools-modal');
+  if (!modal) return;
+  const err = document.getElementById('fnd-form-err');
+  if (err) err.textContent = '';
+  modal.classList.add('open');
+  refreshFoundationsToolsLists();
+}
+
+function closeFoundationsToolsModal() {
+  const modal = document.getElementById('foundations-tools-modal');
+  if (!modal) return;
+  modal.classList.remove('open');
+}
+
+async function refreshFoundationsToolsLists() {
+  const err = document.getElementById('fnd-form-err');
+  try {
+    const [ftRes, plRes, rwRes] = await Promise.all([
+      apiJson('/api/studio/foundations/footings'),
+      apiJson('/api/studio/foundations/piles'),
+      apiJson('/api/studio/foundations/retaining-walls'),
+    ]);
+    const renderList = (containerId, items, labelFn, deletePrefix) => {
+      const box = document.getElementById(containerId);
+      if (!box) return;
+      box.replaceChildren();
+      for (const item of items) {
+        const row = document.createElement('div');
+        row.className = 'sheet-list-row';
+        const span = document.createElement('span');
+        span.textContent = labelFn(item);
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.textContent = 'Delete';
+        del.addEventListener('click', async () => {
+          if (err) err.textContent = '';
+          try {
+            await apiJson(deletePrefix + '/' + item.id, { method: 'DELETE' });
+            await refreshFoundationsToolsLists();
+            await refreshAll();
+          } catch (e) {
+            if (err) err.textContent = e.message;
+          }
+        });
+        row.appendChild(span);
+        row.appendChild(del);
+        box.appendChild(row);
+      }
+    };
+    renderList(
+      'fnd-ft-list',
+      ftRes.footings || [],
+      f => `#${f.id} ${f.name} (${f.footing_kind}, ${f.bearing_area_m2.toFixed(1)}m², ${f.applied_bearing_kpa.toFixed(0)}/${f.allowable_bearing_kpa.toFixed(0)} kPa, ACI ${f.aci_bearing_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/foundations/footings'
+    );
+    renderList(
+      'fnd-pl-list',
+      plRes.piles || [],
+      p => `#${p.id} ${p.name} (${p.pile_kind}, L/D ${p.slenderness_l_over_d.toFixed(1)}, util ${(p.axial_utilization_ratio * 100).toFixed(0)}%, Geo ${p.geo_capacity_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/foundations/piles'
+    );
+    renderList(
+      'fnd-rw-list',
+      rwRes.retaining_walls || [],
+      w => `#${w.id} ${w.name} (${w.wall_kind}, H ${w.retained_height_m.toFixed(1)}m, FS_OT ${w.fs_overturning.toFixed(2)}, FS_SL ${w.fs_sliding.toFixed(2)}, IBC ${w.ibc_stability_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/foundations/retaining-walls'
+    );
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitFndAddFooting() {
+  const err = document.getElementById('fnd-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('fnd-ft-name')?.value || '').trim();
+  const footingKind = (document.getElementById('fnd-ft-kind')?.value || 'isolated_pad').trim();
+  if (!name) { if (err) err.textContent = 'Enter a footing name.'; return; }
+  try {
+    await apiJson('/api/studio/foundations/footings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, footing_kind: footingKind, width_m: 2.0, length_m: 2.5, thickness_m: 0.5, factored_load_kn: 750.0, allowable_bearing_kpa: 200.0, locked: false }),
+    });
+    await refreshFoundationsToolsLists();
+    await refreshAll();
+    setStatus('Created footing: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitFndAddPile() {
+  const err = document.getElementById('fnd-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('fnd-pl-name')?.value || '').trim();
+  const pileKind = (document.getElementById('fnd-pl-kind')?.value || 'bored_cast_in_place').trim();
+  if (!name) { if (err) err.textContent = 'Enter a pile name.'; return; }
+  try {
+    await apiJson('/api/studio/foundations/piles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, pile_kind: pileKind, diameter_m: 0.6, length_m: 12.0, design_load_kn: 800.0, axial_capacity_kn: 1200.0, locked: false }),
+    });
+    await refreshFoundationsToolsLists();
+    await refreshAll();
+    setStatus('Created pile: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitFndAddRetainingWall() {
+  const err = document.getElementById('fnd-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('fnd-rw-name')?.value || '').trim();
+  const wallKind = (document.getElementById('fnd-rw-kind')?.value || 'cantilever_concrete').trim();
+  if (!name) { if (err) err.textContent = 'Enter a retaining wall name.'; return; }
+  try {
+    await apiJson('/api/studio/foundations/retaining-walls', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, wall_kind: wallKind, retained_height_m: 3.0, length_m: 20.0, base_width_m: 2.0, soil_unit_weight_kn_m3: 18.0, friction_angle_deg: 30.0, resisting_moment_knm_per_m: 90.0, sliding_resistance_kn_per_m: 60.0, locked: false }),
+    });
+    await refreshFoundationsToolsLists();
+    await refreshAll();
+    setStatus('Created retaining wall: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -7362,6 +7495,18 @@ function bindEvents() {
   if (envAddSoBtn) envAddSoBtn.addEventListener('click', submitEnvAddSoffit);
   const envAddSkBtn = document.getElementById('btn-env-add-sk');
   if (envAddSkBtn) envAddSkBtn.addEventListener('click', submitEnvAddSkylight);
+  const fndBtn = document.getElementById('btn-foundations-tools');
+  if (fndBtn) fndBtn.addEventListener('click', openFoundationsToolsModal);
+  const fndModalEl = document.getElementById('foundations-tools-modal');
+  if (fndModalEl) fndModalEl.addEventListener('click', e => { if (e.target === fndModalEl) closeFoundationsToolsModal(); });
+  const fndCloseBtn = document.getElementById('btn-fnd-close');
+  if (fndCloseBtn) fndCloseBtn.addEventListener('click', closeFoundationsToolsModal);
+  const fndAddFtBtn = document.getElementById('btn-fnd-add-ft');
+  if (fndAddFtBtn) fndAddFtBtn.addEventListener('click', submitFndAddFooting);
+  const fndAddPlBtn = document.getElementById('btn-fnd-add-pl');
+  if (fndAddPlBtn) fndAddPlBtn.addEventListener('click', submitFndAddPile);
+  const fndAddRwBtn = document.getElementById('btn-fnd-add-rw');
+  if (fndAddRwBtn) fndAddRwBtn.addEventListener('click', submitFndAddRetainingWall);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -7759,13 +7904,18 @@ function bindEvents() {
       closeEnvelopeToolsModal();
       return;
     }
+    const fndModal = document.getElementById('foundations-tools-modal');
+    if (e.key === 'Escape' && fndModal && fndModal.classList.contains('open')) {
+      closeFoundationsToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
