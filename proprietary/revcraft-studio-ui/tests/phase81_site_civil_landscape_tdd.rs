@@ -463,7 +463,7 @@ async fn phase81_mcp_246_tools_rbac_and_strict_contracts() {
     let (st, list_res) = mcp_call(&base, &editor, 1, "tools/list", json!({})).await;
     assert_eq!(st, StatusCode::OK);
     let tools = list_res["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 264, "expected 264 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 267, "expected 267 MCP tools, got {}", tools.len());
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(names.contains(&"revcraft_manage_site_grading"));
     assert!(names.contains(&"revcraft_manage_stormwater"));

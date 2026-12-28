@@ -6042,6 +6042,187 @@ function openHealthcareToolsModal() {
   refreshHealthcareToolsLists();
 }
 
+function openMissionCriticalToolsModal() {
+  const modal = document.getElementById('mission-critical-tools-modal');
+  if (!modal) return;
+  modal.classList.add('open');
+  refreshMissionCriticalToolsLists();
+}
+
+function closeMissionCriticalToolsModal() {
+  const modal = document.getElementById('mission-critical-tools-modal');
+  if (modal) modal.classList.remove('open');
+}
+
+function renderMissionCriticalList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const label = document.createElement('span');
+    label.textContent = formatter(item);
+    row.appendChild(label);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      const err = document.getElementById('mc-form-err');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${item.id}`, { method: 'DELETE' });
+        await refreshMissionCriticalToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshMissionCriticalToolsLists() {
+  const err = document.getElementById('mc-form-err');
+  if (err) err.textContent = '';
+  try {
+    const [dcRes, caRes, upRes] = await Promise.all([
+      apiJson('/api/studio/mission-critical/data-center-cooling'),
+      apiJson('/api/studio/mission-critical/compressed-air'),
+      apiJson('/api/studio/mission-critical/ups-generator'),
+    ]);
+    renderMissionCriticalList(
+      'mc-dc-list',
+      dcRes.data_center_cooling_systems || [],
+      d => `#${d.id} ${d.name} (${d.containment_type}, PUE=${d.pue}, ${d.code_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/mission-critical/data-center-cooling'
+    );
+    renderMissionCriticalList(
+      'mc-ca-list',
+      caRes.compressed_air_systems || [],
+      c => `#${c.id} ${c.name} (${c.service_type}, FAD=${c.design_fad_m3_min} m3/min, ${c.code_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/mission-critical/compressed-air'
+    );
+    renderMissionCriticalList(
+      'mc-up-list',
+      upRes.ups_generator_systems || [],
+      u => `#${u.id} ${u.name} (${u.tier_level}, ${u.redundancy_topology}, ${u.code_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/mission-critical/ups-generator'
+    );
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitMcAddDc() {
+  const err = document.getElementById('mc-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('mc-dc-name') || {}).value || 'DC-Hall-A-HAC';
+  const containment_type = (document.getElementById('mc-dc-containment') || {}).value || 'hot_aisle_containment';
+  try {
+    await apiJson('/api/studio/mission-critical/data-center-cooling', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        ashrae_class: 'a1',
+        containment_type,
+        redundancy_topology: 'n_plus_1',
+        rack_count: 40,
+        kw_per_rack: 15.0,
+        supply_air_temp_c: 22.0,
+        delta_t_c: 12.0,
+        cooling_unit_capacity_kw: 250.0,
+        cooling_unit_count: 4,
+        cooling_cop: 4.5,
+        ups_and_pd_loss_pct: 6.0,
+        lighting_and_misc_kw: 12.0,
+        target_pue: 1.35,
+      }),
+    });
+    await refreshMissionCriticalToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitMcAddCa() {
+  const err = document.getElementById('mc-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('mc-ca-name') || {}).value || 'CA-Instrument-Main';
+  const service_type = (document.getElementById('mc-ca-service') || {}).value || 'instrument_air';
+  const isVac = service_type === 'industrial_vacuum';
+  try {
+    await apiJson('/api/studio/mission-critical/compressed-air', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        service_type,
+        pipe_material: 'stainless_steel',
+        peak_demand_fad_m3_min: 20.0,
+        diversity_factor: 0.8,
+        working_pressure_kpa_abs: isVac ? 35.0 : 800.0,
+        compressor_unit_capacity_m3_min: 10.0,
+        compressor_unit_count: 3,
+        receiver_volume_m3: 14.0,
+        header_diameter_mm: isVac ? 150.0 : 80.0,
+        equivalent_header_length_m: 120.0,
+        pressure_dew_point_c: -40.0,
+        oil_free_certified: true,
+      }),
+    });
+    await refreshMissionCriticalToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitMcAddUp() {
+  const err = document.getElementById('mc-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('mc-up-name') || {}).value || 'PWR-Tier4-2N-Main';
+  const tier_level = (document.getElementById('mc-up-tier') || {}).value || 'tier_4';
+  try {
+    await apiJson('/api/studio/mission-critical/ups-generator', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        tier_level,
+        redundancy_topology: '2n',
+        critical_it_load_kw: 1000.0,
+        mechanical_aux_load_kw: 350.0,
+        power_factor: 0.95,
+        ups_module_kva: 600.0,
+        ups_module_count: 4,
+        ups_efficiency: 0.96,
+        battery_runtime_min: 15.0,
+        battery_bank_kwh: 550.0,
+        generator_unit_kw: 2000.0,
+        generator_unit_count: 2,
+        fuel_storage_hours: 72.0,
+        ats_transfer_time_s: 8.0,
+        dual_bus_sts_installed: true,
+      }),
+    });
+    await refreshMissionCriticalToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 function closeHealthcareToolsModal() {
   const modal = document.getElementById('healthcare-tools-modal');
   if (modal) modal.classList.remove('open');
@@ -9817,6 +9998,18 @@ function bindEvents() {
   if (hcAddCrBtn) hcAddCrBtn.addEventListener('click', submitHcAddCr);
   const hcAddFhBtn = document.getElementById('btn-hc-add-fh');
   if (hcAddFhBtn) hcAddFhBtn.addEventListener('click', submitHcAddFh);
+  const mcBtn = document.getElementById('btn-mission-critical-tools');
+  if (mcBtn) mcBtn.addEventListener('click', openMissionCriticalToolsModal);
+  const mcModalEl = document.getElementById('mission-critical-tools-modal');
+  if (mcModalEl) mcModalEl.addEventListener('click', e => { if (e.target === mcModalEl) closeMissionCriticalToolsModal(); });
+  const mcCloseBtn = document.getElementById('btn-mc-close');
+  if (mcCloseBtn) mcCloseBtn.addEventListener('click', closeMissionCriticalToolsModal);
+  const mcAddDcBtn = document.getElementById('btn-mc-add-dc');
+  if (mcAddDcBtn) mcAddDcBtn.addEventListener('click', submitMcAddDc);
+  const mcAddCaBtn = document.getElementById('btn-mc-add-ca');
+  if (mcAddCaBtn) mcAddCaBtn.addEventListener('click', submitMcAddCa);
+  const mcAddUpBtn = document.getElementById('btn-mc-add-up');
+  if (mcAddUpBtn) mcAddUpBtn.addEventListener('click', submitMcAddUp);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -10284,13 +10477,18 @@ function bindEvents() {
       closeHealthcareToolsModal();
       return;
     }
+    const mcModal = document.getElementById('mission-critical-tools-modal');
+    if (e.key === 'Escape' && mcModal && mcModal.classList.contains('open')) {
+      closeMissionCriticalToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

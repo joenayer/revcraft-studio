@@ -176,6 +176,7 @@
       <button type="button" id="btn-life-safety-tools" title="Acoustic RT60 &amp; STC/IIC (AC), Smoke Control &amp; Fire Compartmentation (FS), and Egress &amp; Evacuation (EG)">Life Safety (AC/FS/EG)</button>
       <button type="button" id="btn-structural-loads-tools" title="Seismic ELF &amp; Drift (SM), MWFRS &amp; Cladding Wind Loads (WL), and Shallow/Deep Foundations (FN)">Seismic/Wind/Fdn (SM/WL/FN)</button>
       <button type="button" id="btn-healthcare-tools" title="Medical Gas &amp; Vacuum (MG), ISO 14644 Cleanrooms (CR), and Lab Fume Hoods (FH)">Healthcare/Lab (MG/CR/FH)</button>
+      <button type="button" id="btn-mission-critical-tools" title="Data Center Cooling/PUE (DC), Compressed Air/Vacuum (CA), and UPS/Generator Redundancy (UP)">Mission-Critical (DC/CA/UP)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -2155,6 +2156,68 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-hc-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="mission-critical-tools-modal" role="dialog" aria-modal="true" aria-labelledby="mission-critical-tools-modal-title">
+  <div class="modal modal-wide">
+    <h3 id="mission-critical-tools-modal-title">Industrial &amp; Mission-Critical Data Center Systems (DC / CA / UP)</h3>
+    <div class="form-grid">
+      <div class="full"><strong>Data Center Thermal &amp; PUE Sizing (DC, ASHRAE TC 9.9)</strong></div>
+      <label>Data Hall Name
+        <input id="mc-dc-name" type="text" value="DC-Hall-A-HAC" />
+      </label>
+      <label>Containment Type
+        <select id="mc-dc-containment">
+          <option value="hot_aisle_containment" selected>Hot Aisle Containment</option>
+          <option value="cold_aisle_containment">Cold Aisle Containment</option>
+          <option value="open_aisle">Open Aisle</option>
+          <option value="liquid_direct_to_chip">Liquid Direct-to-Chip</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-mc-add-dc">Add Data Center Cooling</button>
+      </div>
+      <div class="full" id="mc-dc-list"></div>
+
+      <div class="full"><strong>Compressed Air &amp; Vacuum Plant Sizing (CA, CAGI / ISO 11011)</strong></div>
+      <label>Plant Name
+        <input id="mc-ca-name" type="text" value="CA-Instrument-Main" />
+      </label>
+      <label>Service Type
+        <select id="mc-ca-service">
+          <option value="instrument_air" selected>Instrument Air</option>
+          <option value="plant_air">Plant Air</option>
+          <option value="oil_free_process">Oil-Free Process</option>
+          <option value="industrial_vacuum">Industrial Vacuum</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-mc-add-ca">Add Compressed Air Plant</button>
+      </div>
+      <div class="full" id="mc-ca-list"></div>
+
+      <div class="full"><strong>UPS &amp; Standby Generator Power Distribution (UP, IEEE 446 / NFPA 110)</strong></div>
+      <label>Power Plant Name
+        <input id="mc-up-name" type="text" value="PWR-Tier4-2N-Main" />
+      </label>
+      <label>Uptime Tier
+        <select id="mc-up-tier">
+          <option value="tier_1">Tier I</option>
+          <option value="tier_2">Tier II</option>
+          <option value="tier_3">Tier III</option>
+          <option value="tier_4" selected>Tier IV</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-mc-add-up">Add UPS/Generator Plant</button>
+      </div>
+      <div class="full" id="mc-up-list"></div>
+      <div class="form-err full" id="mc-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-mc-close">Close</button>
     </div>
   </div>
 </div>

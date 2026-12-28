@@ -7585,6 +7585,112 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_data_center_cooling",
+            description: "List, create, or delete ASHRAE TC 9.9 data center cooling & PUE sizing assessments with hot/cold aisle containment bypass factors, N/N+1/2N firm cooling checks, and ISO/IEC 30134-2 PUE/DCiE.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "ashrae_class": { "type": "string", "enum": ["a1", "a2", "a3", "a4"] },
+                    "containment_type": { "type": "string", "enum": ["hot_aisle_containment", "cold_aisle_containment", "open_aisle", "liquid_direct_to_chip"] },
+                    "redundancy_topology": { "type": "string", "enum": ["n", "n_plus_1", "2n"] },
+                    "rack_count": { "type": "integer", "minimum": 1, "maximum": 5000 },
+                    "kw_per_rack": { "type": "number" },
+                    "supply_air_temp_c": { "type": "number" },
+                    "delta_t_c": { "type": "number" },
+                    "cooling_unit_capacity_kw": { "type": "number" },
+                    "cooling_unit_count": { "type": "integer", "minimum": 1, "maximum": 128 },
+                    "cooling_cop": { "type": "number" },
+                    "ups_and_pd_loss_pct": { "type": "number" },
+                    "lighting_and_misc_kw": { "type": "number" },
+                    "target_pue": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_compressed_air",
+            description: "List, create, or delete CAGI/ISO 11011 compressed air and industrial vacuum plant sizings with 3-regime Darcy-Weisbach header pressure drop, receiver tank sizing, N+1 firm capacity, and ISO 8573-1 air quality checks.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "service_type": { "type": "string", "enum": ["plant_air", "instrument_air", "oil_free_process", "industrial_vacuum"] },
+                    "pipe_material": { "type": "string", "enum": ["carbon_steel", "stainless_steel", "aluminum_extruded"] },
+                    "peak_demand_fad_m3_min": { "type": "number" },
+                    "diversity_factor": { "type": "number" },
+                    "working_pressure_kpa_abs": { "type": "number" },
+                    "compressor_unit_capacity_m3_min": { "type": "number" },
+                    "compressor_unit_count": { "type": "integer", "minimum": 1, "maximum": 32 },
+                    "receiver_volume_m3": { "type": "number" },
+                    "header_diameter_mm": { "type": "number" },
+                    "equivalent_header_length_m": { "type": "number" },
+                    "pressure_dew_point_c": { "type": "number" },
+                    "oil_free_certified": { "type": "boolean" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_ups_generator",
+            description: "List, create, or delete IEEE 446 / NFPA 110 / Uptime Tier I-IV UPS and standby generator plants with N/N+1/N+2/2N/2N+1 firm loading, IEEE 485 battery sizing, fuel autonomy, and ATS transfer-time verification.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "tier_level": { "type": "string", "enum": ["tier_1", "tier_2", "tier_3", "tier_4"] },
+                    "redundancy_topology": { "type": "string", "enum": ["n", "n_plus_1", "n_plus_2", "2n", "2n_plus_1"] },
+                    "critical_it_load_kw": { "type": "number" },
+                    "mechanical_aux_load_kw": { "type": "number" },
+                    "power_factor": { "type": "number" },
+                    "ups_module_kva": { "type": "number" },
+                    "ups_module_count": { "type": "integer", "minimum": 1, "maximum": 64 },
+                    "ups_efficiency": { "type": "number" },
+                    "battery_runtime_min": { "type": "number" },
+                    "battery_bank_kwh": { "type": "number" },
+                    "generator_unit_kw": { "type": "number" },
+                    "generator_unit_count": { "type": "integer", "minimum": 1, "maximum": 32 },
+                    "fuel_storage_hours": { "type": "number" },
+                    "ats_transfer_time_s": { "type": "number" },
+                    "dual_bus_sts_installed": { "type": "boolean" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -9338,7 +9444,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_foundation_design" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_medical_gas" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_cleanroom" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_fume_hood" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_fume_hood" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_data_center_cooling" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_compressed_air" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_ups_generator" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -17690,6 +17799,42 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 "Provide action ('create', 'delete', or 'list') and required fields.",
             )?;
             let (structured, summary) = crate::phase87::mcp_manage_fume_hood(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_data_center_cooling" => (async {
+            let req: crate::phase88::DataCenterCoolingMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Data Center Thermal & PUE Sizing (DC)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase88::mcp_manage_data_center_cooling(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_compressed_air" => (async {
+            let req: crate::phase88::CompressedAirMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Industrial Compressed Air & Vacuum Plant Sizing (CA)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase88::mcp_manage_compressed_air(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_ups_generator" => (async {
+            let req: crate::phase88::UpsGeneratorMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "UPS, Standby Generator & Redundancy Power (UP)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase88::mcp_manage_ups_generator(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
         })
