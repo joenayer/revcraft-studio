@@ -7287,6 +7287,104 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_acoustics",
+            description: "Phase 85: List, create, or delete acoustic reverberation & transmission assessments (AC) per ISO 3382 / ANSI S12.60 / IEC 60268-16 STI / ASTM E90 STC / ASTM E492 IIC.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "acoustic_id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "space_type": { "type": "string", "enum": ["classroom", "conference", "office_open", "healthcare", "residential", "auditorium"] },
+                    "room_volume_m3": { "type": "number" },
+                    "surface_area_m2": { "type": "number" },
+                    "mean_absorption_alpha": { "type": "number" },
+                    "partition_stc": { "type": "number" },
+                    "floor_ceiling_iic": { "type": "number" },
+                    "background_noise_dba": { "type": "number" },
+                    "speech_level_dba": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_smoke_compartmentation",
+            description: "Phase 85: List, create, or delete smoke control & fire-resistance compartmentation records (FS) per NFPA 92 / IBC Ch. 7 / UL 555S.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "compartment_id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "compartment_type": { "type": "string", "enum": ["healthcare_smoke_zone", "atrium_smoke_control", "stairwell_pressurization", "fire_wall_barrier", "high_rise_zone"] },
+                    "sprinklered": { "type": "boolean" },
+                    "compartment_area_m2": { "type": "number" },
+                    "fire_rating_hr": { "type": "number" },
+                    "opening_protective_rating_hr": { "type": "number" },
+                    "smoke_damper_leakage_class": { "type": "string", "enum": ["class_i", "class_ii", "class_iii", "none"] },
+                    "pressure_diff_pa": { "type": "number" },
+                    "door_opening_force_n": { "type": "number" },
+                    "smoke_exhaust_rate_m3_s": { "type": "number" },
+                    "design_plume_rate_m3_s": { "type": "number" },
+                    "tenable_clear_height_m": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_egress_simulation",
+            description: "Phase 85: List, create, or delete egress capacity, travel distance & RSET/ASET evacuation simulations (EG) per NFPA 101 / IBC Ch. 10 / SFPE.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "egress_id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "occupancy_group": { "type": "string", "enum": ["business_b", "assembly_a", "mercantile_m", "institutional_i2", "educational_e", "residential_r", "storage_s"] },
+                    "sprinklered": { "type": "boolean" },
+                    "floor_area_m2": { "type": "number" },
+                    "occupant_load_override": { "type": "integer", "minimum": 1 },
+                    "exit_count": { "type": "integer", "minimum": 1, "maximum": 64 },
+                    "total_exit_width_mm": { "type": "number" },
+                    "min_door_clear_width_mm": { "type": "number" },
+                    "stair_egress": { "type": "boolean" },
+                    "max_travel_distance_m": { "type": "number" },
+                    "common_path_of_travel_m": { "type": "number" },
+                    "dead_end_corridor_m": { "type": "number" },
+                    "aset_sec": { "type": "number" },
+                    "pre_movement_time_sec": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -9031,7 +9129,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_preventive_maintenance" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_embodied_carbon" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_energy_benchmark" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_water_circularity" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_water_circularity" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_acoustics" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_smoke_compartmentation" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_egress_simulation" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -17275,6 +17376,42 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 "Provide action ('create', 'delete', or 'list') and required fields.",
             )?;
             let (structured, summary) = crate::phase84::mcp_manage_water_circularity(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_acoustics" => (async {
+            let req: crate::phase85::AcousticsMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Acoustic Reverberation & STC/IIC (AC)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase85::mcp_manage_acoustics(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_smoke_compartmentation" => (async {
+            let req: crate::phase85::SmokeCompartmentMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Smoke Control & Fire Compartmentation (FS)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase85::mcp_manage_smoke_compartmentation(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_egress_simulation" => (async {
+            let req: crate::phase85::EgressMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Egress Capacity & Evacuation (EG)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase85::mcp_manage_egress_simulation(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
         })

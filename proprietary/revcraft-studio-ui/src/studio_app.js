@@ -5668,6 +5668,179 @@ async function submitSustAddWd() {
   }
 }
 
+function openLifeSafetyToolsModal() {
+  const modal = document.getElementById('life-safety-tools-modal');
+  if (!modal) return;
+  modal.classList.add('open');
+  refreshLifeSafetyToolsLists();
+}
+
+function closeLifeSafetyToolsModal() {
+  const modal = document.getElementById('life-safety-tools-modal');
+  if (modal) modal.classList.remove('open');
+}
+
+function renderLifeSafetyList(containerId, items, formatLabel, deletePrefix) {
+  const host = document.getElementById(containerId);
+  if (!host) return;
+  host.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    host.appendChild(empty);
+    return;
+  }
+  items.forEach(item => {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const span = document.createElement('span');
+    span.textContent = formatLabel(item) + ' ';
+    row.appendChild(span);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = 'Delete';
+    del.addEventListener('click', async () => {
+      const err = document.getElementById('ls-form-err');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(deletePrefix + '/' + item.id, { method: 'DELETE' });
+        await refreshLifeSafetyToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(del);
+    host.appendChild(row);
+  });
+}
+
+async function refreshLifeSafetyToolsLists() {
+  try {
+    const [acRes, fsRes, egRes] = await Promise.all([
+      apiJson('/api/studio/life-safety/acoustics'),
+      apiJson('/api/studio/life-safety/smoke-compartmentation'),
+      apiJson('/api/studio/life-safety/egress'),
+    ]);
+    renderLifeSafetyList(
+      'ls-ac-list',
+      acRes.acoustic_assessments || [],
+      a => '#' + a.id + ' ' + a.name + ' (RT60 ' + Number(a.rt60_sec).toFixed(2) + 's, STC ' + Number(a.partition_stc).toFixed(0) + ', ' + (a.code_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/life-safety/acoustics'
+    );
+    renderLifeSafetyList(
+      'ls-fs-list',
+      fsRes.smoke_compartments || [],
+      s => '#' + s.id + ' ' + s.name + ' (' + s.compartment_type + ', ' + (s.code_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/life-safety/smoke-compartmentation'
+    );
+    renderLifeSafetyList(
+      'ls-eg-list',
+      egRes.egress_simulations || [],
+      g => '#' + g.id + ' ' + g.name + ' (' + g.design_occupant_load + ' occ, RSET ' + Number(g.rset_sec).toFixed(0) + 's, ' + (g.code_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/life-safety/egress'
+    );
+  } catch (e) {
+    const err = document.getElementById('ls-form-err');
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitLsAddAc() {
+  const err = document.getElementById('ls-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('ls-ac-name')?.value || '').trim();
+  const spaceType = document.getElementById('ls-ac-type')?.value || 'classroom';
+  try {
+    await apiJson('/api/studio/life-safety/acoustics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        space_type: spaceType,
+        room_volume_m3: 240.0,
+        surface_area_m2: 240.0,
+        mean_absorption_alpha: 0.30,
+        partition_stc: 54.0,
+        floor_ceiling_iic: 52.0,
+        background_noise_dba: 32.0,
+        speech_level_dba: 62.0,
+        locked: false,
+      }),
+    });
+    await refreshLifeSafetyToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitLsAddFs() {
+  const err = document.getElementById('ls-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('ls-fs-name')?.value || '').trim();
+  const compartmentType = document.getElementById('ls-fs-type')?.value || 'stairwell_pressurization';
+  try {
+    await apiJson('/api/studio/life-safety/smoke-compartmentation', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        compartment_type: compartmentType,
+        sprinklered: true,
+        compartment_area_m2: 45.0,
+        fire_rating_hr: 2.0,
+        opening_protective_rating_hr: 1.5,
+        smoke_damper_leakage_class: 'class_i',
+        pressure_diff_pa: 37.5,
+        door_opening_force_n: 110.0,
+        smoke_exhaust_rate_m3_s: 42.0,
+        design_plume_rate_m3_s: 36.0,
+        tenable_clear_height_m: 2.4,
+        locked: false,
+      }),
+    });
+    await refreshLifeSafetyToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitLsAddEg() {
+  const err = document.getElementById('ls-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('ls-eg-name')?.value || '').trim();
+  const occupancyGroup = document.getElementById('ls-eg-occ')?.value || 'business_b';
+  try {
+    await apiJson('/api/studio/life-safety/egress', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        occupancy_group: occupancyGroup,
+        sprinklered: true,
+        floor_area_m2: 2000.0,
+        exit_count: 2,
+        total_exit_width_mm: 2200.0,
+        min_door_clear_width_mm: 914.0,
+        stair_egress: true,
+        max_travel_distance_m: 55.0,
+        common_path_of_travel_m: 20.0,
+        dead_end_corridor_m: 10.0,
+        aset_sec: 480.0,
+        pre_movement_time_sec: 60.0,
+        locked: false,
+      }),
+    });
+    await refreshLifeSafetyToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -9245,6 +9418,18 @@ function bindEvents() {
   if (sustAddBeBtn) sustAddBeBtn.addEventListener('click', submitSustAddBe);
   const sustAddWdBtn = document.getElementById('btn-sust-add-wd');
   if (sustAddWdBtn) sustAddWdBtn.addEventListener('click', submitSustAddWd);
+  const lsBtn = document.getElementById('btn-life-safety-tools');
+  if (lsBtn) lsBtn.addEventListener('click', openLifeSafetyToolsModal);
+  const lsModalEl = document.getElementById('life-safety-tools-modal');
+  if (lsModalEl) lsModalEl.addEventListener('click', e => { if (e.target === lsModalEl) closeLifeSafetyToolsModal(); });
+  const lsCloseBtn = document.getElementById('btn-ls-close');
+  if (lsCloseBtn) lsCloseBtn.addEventListener('click', closeLifeSafetyToolsModal);
+  const lsAddAcBtn = document.getElementById('btn-ls-add-ac');
+  if (lsAddAcBtn) lsAddAcBtn.addEventListener('click', submitLsAddAc);
+  const lsAddFsBtn = document.getElementById('btn-ls-add-fs');
+  if (lsAddFsBtn) lsAddFsBtn.addEventListener('click', submitLsAddFs);
+  const lsAddEgBtn = document.getElementById('btn-ls-add-eg');
+  if (lsAddEgBtn) lsAddEgBtn.addEventListener('click', submitLsAddEg);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -9697,13 +9882,18 @@ function bindEvents() {
       closeSustainabilityToolsModal();
       return;
     }
+    const lsModal = document.getElementById('life-safety-tools-modal');
+    if (e.key === 'Escape' && lsModal && lsModal.classList.contains('open')) {
+      closeLifeSafetyToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

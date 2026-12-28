@@ -173,6 +173,7 @@
       <button type="button" id="btn-construction-tools" title="Tower Cranes/Hoists (TC), Shoring/Scaffolding/Formwork (SF), and Site Logistics/Haul Routes (SL)">Construction (TC/SF/SL)</button>
       <button type="button" id="btn-fm-tools" title="Commissioning/FPT (CX), COBie Handover &amp; O&amp;M (OM), and Preventive Maintenance/Lifecycle (PM)">FM &amp; Cx (CX/OM/PM)</button>
       <button type="button" id="btn-sustainability-tools" title="Embodied Carbon LCA (EC), Building Energy &amp; EUI (BE), and Water/Waste/Circularity (WD)">Sustainability (EC/BE/WD)</button>
+      <button type="button" id="btn-life-safety-tools" title="Acoustic RT60 &amp; STC/IIC (AC), Smoke Control &amp; Fire Compartmentation (FS), and Egress &amp; Evacuation (EG)">Life Safety (AC/FS/EG)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -1962,6 +1963,71 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-sust-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="life-safety-tools-modal" role="dialog" aria-modal="true" aria-labelledby="life-safety-tools-modal-title">
+  <div class="modal-card">
+    <h3 id="life-safety-tools-modal-title">Acoustic, Fire-Smoke &amp; Life-Safety Simulation (AC / FS / EG)</h3>
+    <div class="form-grid">
+      <label class="full">Acoustic Space Name (AC — ISO 3382 / ASTM E90)
+        <input type="text" id="ls-ac-name" value="AC-Classroom-101">
+      </label>
+      <label class="full">Space Type
+        <select id="ls-ac-type">
+          <option value="classroom">Classroom (ANSI S12.60)</option>
+          <option value="conference">Conference Room</option>
+          <option value="office_open">Open-Plan Office (ISO 3382-3)</option>
+          <option value="healthcare">Healthcare (FGI)</option>
+          <option value="residential">Residential (IBC 1206)</option>
+          <option value="auditorium">Auditorium</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-ls-add-ac">Add Acoustic Assessment</button>
+      </div>
+      <div class="full" id="ls-ac-list"></div>
+
+      <label class="full">Smoke Compartment Name (FS — NFPA 92 / IBC Ch.7)
+        <input type="text" id="ls-fs-name" value="FS-Stair-A-Pressurized">
+      </label>
+      <label class="full">Compartment Type
+        <select id="ls-fs-type">
+          <option value="stairwell_pressurization">Stairwell Pressurization (NFPA 92)</option>
+          <option value="atrium_smoke_control">Atrium Smoke Control (IBC 909)</option>
+          <option value="healthcare_smoke_zone">Healthcare Smoke Zone (IBC 407.5)</option>
+          <option value="fire_wall_barrier">Fire Wall / Barrier (IBC 706/707)</option>
+          <option value="high_rise_zone">High-Rise Zone (IBC 403)</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-ls-add-fs">Add Smoke Compartment</button>
+      </div>
+      <div class="full" id="ls-fs-list"></div>
+
+      <label class="full">Egress Zone Name (EG — NFPA 101 / IBC Ch.10)
+        <input type="text" id="ls-eg-name" value="EG-Office-Floor3">
+      </label>
+      <label class="full">Occupancy Group
+        <select id="ls-eg-occ">
+          <option value="business_b">Business (Group B)</option>
+          <option value="assembly_a">Assembly (Group A)</option>
+          <option value="mercantile_m">Mercantile (Group M)</option>
+          <option value="institutional_i2">Institutional (Group I-2)</option>
+          <option value="educational_e">Educational (Group E)</option>
+          <option value="residential_r">Residential (Group R)</option>
+          <option value="storage_s">Storage (Group S)</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-ls-add-eg">Add Egress Simulation</button>
+      </div>
+      <div class="full" id="ls-eg-list"></div>
+      <div class="form-err full" id="ls-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-ls-close">Close</button>
     </div>
   </div>
 </div>

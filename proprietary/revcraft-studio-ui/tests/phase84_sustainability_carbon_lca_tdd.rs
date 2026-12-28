@@ -518,7 +518,7 @@ async fn phase84_water_waste_circularity_leed_breeam_and_bounds() {
 async fn phase84_mcp_255_tool_parity_and_full_rbac_contracts() {
     let (_dir, base, _admin, editor, viewer) = spawn_test_server().await;
 
-    // 1. tools/list returns exact 255 MCP tools including all 3 Phase 84 tools
+    // 1. tools/list returns exact 258 MCP tools including all 3 Phase 84 tools
     let (list_st, list_resp) = http_req(
         &base,
         "POST",
@@ -529,7 +529,7 @@ async fn phase84_mcp_255_tool_parity_and_full_rbac_contracts() {
     .await;
     assert_eq!(list_st, StatusCode::OK);
     let tools = list_resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 255, "expected 255 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 258, "expected 258 MCP tools, got {}", tools.len());
     for name in ["revcraft_manage_embodied_carbon", "revcraft_manage_energy_benchmark", "revcraft_manage_water_circularity"] {
         assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
     }
