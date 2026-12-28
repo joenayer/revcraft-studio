@@ -159,6 +159,7 @@
       <button type="button" id="btn-detail-tools" title="Filled Regions (FR/MR), Detail/Model Lines (DL/LI), and Keynotes (KN)">Detail/Keynotes (FR/DL/KN)</button>
       <button type="button" id="btn-spatial-tools" title="Room Separation Lines (RS), Area Boundaries (AB), and Color Fill Schemes (CF)">Spatial/Areas (RS/AB/CF)</button>
       <button type="button" id="btn-openings-tools" title="Shaft Openings (SH), Wall Openings (WO), and Floor/Slab Openings (FO)">Openings (SH/WO/FO)</button>
+      <button type="button" id="btn-facade-tools" title="Curtain Grids (CG), Curtain Mullions (CM), and Wall Sweeps/Reveals (WS)">Facade (CG/CM/WS)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -1097,6 +1098,61 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-op-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="facade-tools-modal" role="dialog" aria-modal="true" aria-labelledby="facade-tools-modal-title">
+  <div class="modal">
+    <h3 id="facade-tools-modal-title">Curtain Wall &amp; Facade Detailing Suite</h3>
+    <p class="modal-desc">Author Curtain Grids (CG), Curtain Mullions (CM), and Wall Sweeps &amp; Reveals (WS) hosted on placed elements.</p>
+    <div class="form-grid">
+      <label>Curtain Grid Name
+        <input type="text" id="fa-cg-name" maxlength="128" placeholder="e.g. North Grid V1" />
+      </label>
+      <label>Grid Axis
+        <select id="fa-cg-axis">
+          <option value="vertical">Vertical</option>
+          <option value="horizontal">Horizontal</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-fa-add-cg">Add Curtain Grid</button>
+      </div>
+      <div class="full" id="fa-cg-list"></div>
+      <label>Mullion Name
+        <input type="text" id="fa-cm-name" maxlength="128" placeholder="e.g. 50x150 Rect Mullion" />
+      </label>
+      <label>Profile Kind
+        <select id="fa-cm-profile">
+          <option value="rectangular">Rectangular</option>
+          <option value="circular">Circular</option>
+          <option value="l_corner">L-Corner</option>
+          <option value="trapezoid">Trapezoid</option>
+          <option value="quad_corner">Quad Corner</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-fa-add-cm">Add Curtain Mullion</button>
+      </div>
+      <div class="full" id="fa-cm-list"></div>
+      <label>Wall Sweep / Reveal Name
+        <input type="text" id="fa-ws-name" maxlength="128" placeholder="e.g. Parapet Cornice Sweep" />
+      </label>
+      <label>Sweep Kind
+        <select id="fa-ws-kind">
+          <option value="sweep">Sweep (Additive)</option>
+          <option value="reveal">Reveal (Subtractive)</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-fa-add-ws">Add Wall Sweep / Reveal</button>
+      </div>
+      <div class="full" id="fa-ws-list"></div>
+      <div class="form-err full" id="fa-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-fa-close">Close</button>
     </div>
   </div>
 </div>

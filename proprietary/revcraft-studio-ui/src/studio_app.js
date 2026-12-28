@@ -3483,6 +3483,162 @@ async function submitOpAddFloor() {
   }
 }
 
+function openFacadeToolsModal() {
+  const modal = document.getElementById('facade-tools-modal');
+  if (!modal) return;
+  modal.classList.add('open');
+  refreshFacadeToolsLists();
+  const inp = document.getElementById('fa-cg-name');
+  if (inp) inp.focus();
+}
+
+function closeFacadeToolsModal() {
+  const modal = document.getElementById('facade-tools-modal');
+  if (!modal) return;
+  modal.classList.remove('open');
+  const trigger = document.getElementById('btn-facade-tools');
+  if (trigger) trigger.focus();
+}
+
+function resolveFacadeHostId() {
+  const elems = state.scene && Array.isArray(state.scene.elements) ? state.scene.elements : [];
+  return state.selectedId != null ? state.selectedId : (elems.length > 0 ? elems[0].id : 0);
+}
+
+async function refreshFacadeToolsLists() {
+  const cgEl = document.getElementById('fa-cg-list');
+  const cmEl = document.getElementById('fa-cm-list');
+  const wsEl = document.getElementById('fa-ws-list');
+  const renderRows = (container, items, fmtText, delPath) => {
+    if (!container) return;
+    container.replaceChildren();
+    if (!items || items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = 'None yet.';
+      container.appendChild(empty);
+      return;
+    }
+    for (const item of items) {
+      const row = document.createElement('div');
+      row.className = 'list-row';
+      const lbl = document.createElement('span');
+      lbl.textContent = fmtText(item);
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.textContent = 'Delete';
+      del.addEventListener('click', async () => {
+        const err = document.getElementById('fa-form-err');
+        if (err) err.textContent = '';
+        try {
+          await apiJson(delPath + '/' + item.id, { method: 'DELETE' });
+          await refreshFacadeToolsLists();
+          await refreshAll();
+        } catch (e) {
+          if (err) err.textContent = e.message;
+        }
+      });
+      row.appendChild(lbl);
+      row.appendChild(del);
+      container.appendChild(row);
+    }
+  };
+  try {
+    const [cg, cm, ws] = await Promise.all([
+      apiJson('/api/studio/facade/curtain-grids'),
+      apiJson('/api/studio/facade/mullions'),
+      apiJson('/api/studio/facade/wall-sweeps'),
+    ]);
+    renderRows(
+      cgEl,
+      cg.curtain_grids || [],
+      g => g.name + ' [' + g.axis + ', host #' + g.host_element_id + '] (' + Number(g.segment_length_m || 0).toFixed(2) + ' m)',
+      '/api/studio/facade/curtain-grids'
+    );
+    renderRows(
+      cmEl,
+      cm.curtain_mullions || [],
+      m => m.name + ' [' + m.profile_kind + ', host #' + m.host_element_id + '] (' + Number(m.volume_m3 || 0).toFixed(4) + ' m3)',
+      '/api/studio/facade/mullions'
+    );
+    renderRows(
+      wsEl,
+      ws.wall_sweeps || [],
+      s => s.name + ' [' + s.sweep_kind + ', host #' + s.host_element_id + '] (' + Number(s.volume_m3 || 0).toFixed(3) + ' m3)',
+      '/api/studio/facade/wall-sweeps'
+    );
+  } catch (e) {
+    const err = document.getElementById('fa-form-err');
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitFaAddCurtainGrid() {
+  const err = document.getElementById('fa-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('fa-cg-name')?.value || '').trim();
+  const axis = (document.getElementById('fa-cg-axis')?.value || 'vertical').trim();
+  if (!name) { if (err) err.textContent = 'Enter a curtain grid name.'; return; }
+  const hostId = resolveFacadeHostId();
+  if (!hostId) { if (err) err.textContent = 'No placed host element available.'; return; }
+  try {
+    await apiJson('/api/studio/facade/curtain-grids', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, host_element_id: hostId, axis, offset_m: 1.5, span_start_m: 0.0, span_end_m: 3.6, locked: false }),
+    });
+    await refreshFacadeToolsLists();
+    await refreshAll();
+    setStatus('Created curtain grid: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitFaAddMullion() {
+  const err = document.getElementById('fa-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('fa-cm-name')?.value || '').trim();
+  const profileKind = (document.getElementById('fa-cm-profile')?.value || 'rectangular').trim();
+  if (!name) { if (err) err.textContent = 'Enter a mullion name.'; return; }
+  const hostId = resolveFacadeHostId();
+  if (!hostId) { if (err) err.textContent = 'No placed host element available.'; return; }
+  try {
+    await apiJson('/api/studio/facade/mullions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, host_element_id: hostId, profile_kind: profileKind, width_m: 0.05, depth_m: 0.15, length_m: 3.0, locked: false }),
+    });
+    await refreshFacadeToolsLists();
+    await refreshAll();
+    setStatus('Created curtain mullion: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitFaAddWallSweep() {
+  const err = document.getElementById('fa-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('fa-ws-name')?.value || '').trim();
+  const sweepKind = (document.getElementById('fa-ws-kind')?.value || 'sweep').trim();
+  if (!name) { if (err) err.textContent = 'Enter a wall sweep or reveal name.'; return; }
+  const hostId = resolveFacadeHostId();
+  if (!hostId) { if (err) err.textContent = 'No placed host element available.'; return; }
+  try {
+    await apiJson('/api/studio/facade/wall-sweeps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, host_element_id: hostId, sweep_kind: sweepKind, orientation: 'horizontal', width_m: 0.15, depth_m: 0.2, length_m: 6.0, locked: false }),
+    });
+    await refreshFacadeToolsLists();
+    await refreshAll();
+    setStatus('Created wall ' + sweepKind + ': ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -6892,6 +7048,18 @@ function bindEvents() {
   if (opAddWoBtn) opAddWoBtn.addEventListener('click', submitOpAddWall);
   const opAddFoBtn = document.getElementById('btn-op-add-fo');
   if (opAddFoBtn) opAddFoBtn.addEventListener('click', submitOpAddFloor);
+  const faBtn = document.getElementById('btn-facade-tools');
+  if (faBtn) faBtn.addEventListener('click', openFacadeToolsModal);
+  const faModalEl = document.getElementById('facade-tools-modal');
+  if (faModalEl) faModalEl.addEventListener('click', e => { if (e.target === faModalEl) closeFacadeToolsModal(); });
+  const faCloseBtn = document.getElementById('btn-fa-close');
+  if (faCloseBtn) faCloseBtn.addEventListener('click', closeFacadeToolsModal);
+  const faAddCgBtn = document.getElementById('btn-fa-add-cg');
+  if (faAddCgBtn) faAddCgBtn.addEventListener('click', submitFaAddCurtainGrid);
+  const faAddCmBtn = document.getElementById('btn-fa-add-cm');
+  if (faAddCmBtn) faAddCmBtn.addEventListener('click', submitFaAddMullion);
+  const faAddWsBtn = document.getElementById('btn-fa-add-ws');
+  if (faAddWsBtn) faAddWsBtn.addEventListener('click', submitFaAddWallSweep);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -7274,13 +7442,18 @@ function bindEvents() {
       closeOpeningsToolsModal();
       return;
     }
+    const faModal = document.getElementById('facade-tools-modal');
+    if (e.key === 'Escape' && faModal && faModal.classList.contains('open')) {
+      closeFacadeToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

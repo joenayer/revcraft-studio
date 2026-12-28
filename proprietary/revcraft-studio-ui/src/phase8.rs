@@ -5979,6 +5979,93 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_curtain_grids",
+            description: "Manage Revit Curtain Grids (CG) hosted on placed elements with vertical/horizontal axis, offset, span bounds, locked 409 delete guard, parent-grid cascade pruning, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "curtain_grid_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "host_element_id": { "type": "integer", "minimum": 1 },
+                    "axis": { "type": "string", "enum": ["vertical", "horizontal"] },
+                    "offset_m": { "type": "number" },
+                    "span_start_m": { "type": "number" },
+                    "span_end_m": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_curtain_mullions",
+            description: "Manage Revit Curtain Mullions (CM) hosted on placed elements (optionally bound to a curtain grid) with profile geometry, computed section area/volume, locked 409 delete guard, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "mullion_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "host_element_id": { "type": "integer", "minimum": 1 },
+                    "grid_id": { "type": "integer", "minimum": 1 },
+                    "profile_kind": { "type": "string", "enum": ["rectangular", "circular", "l_corner", "trapezoid", "quad_corner"] },
+                    "width_m": { "type": "number" },
+                    "depth_m": { "type": "number" },
+                    "length_m": { "type": "number" },
+                    "material": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_wall_sweeps",
+            description: "Manage Revit Wall Sweeps & Reveals (WS) hosted on placed elements with additive sweep / subtractive reveal semantics, horizontal/vertical orientation, profile dimensions, locked 409 delete guard, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "wall_sweep_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "host_element_id": { "type": "integer", "minimum": 1 },
+                    "sweep_kind": { "type": "string", "enum": ["sweep", "reveal"] },
+                    "orientation": { "type": "string", "enum": ["horizontal", "vertical"] },
+                    "profile_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "elevation_offset_m": { "type": "number" },
+                    "width_m": { "type": "number" },
+                    "depth_m": { "type": "number" },
+                    "length_m": { "type": "number" },
+                    "material": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -7681,7 +7768,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_color_schemes" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_shaft_openings" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_wall_openings" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_floor_openings" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_floor_openings" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_curtain_grids" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_curtain_mullions" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_wall_sweeps" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -15415,6 +15505,42 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 "Provide action ('create', 'delete', or 'list') and required fields.",
             )?;
             let (structured, summary) = crate::phase70::mcp_manage_floor_openings(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_curtain_grids" => (async {
+            let req: crate::phase71::CurtainGridMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Curtain Grids (CG)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase71::mcp_manage_curtain_grids(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_curtain_mullions" => (async {
+            let req: crate::phase71::CurtainMullionMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Curtain Mullions (CM)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase71::mcp_manage_curtain_mullions(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_wall_sweeps" => (async {
+            let req: crate::phase71::WallSweepMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Wall Sweeps & Reveals (WS)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase71::mcp_manage_wall_sweeps(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
         })
