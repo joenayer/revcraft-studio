@@ -7187,6 +7187,106 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_embodied_carbon",
+            description: "Phase 84: List, create, or delete whole-building embodied carbon & LCA assessments (EC) per EN 15978 / EC3 (upfront A1-A5, whole-life A-C, separate biogenic carbon disclosure, and Type III EPD verified mass coverage).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "lca_id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "building_type": { "type": "string", "enum": ["office", "residential_multifamily", "school", "hospital", "warehouse", "laboratory"] },
+                    "structural_system": { "type": "string", "enum": ["concrete_cast_in_place", "steel_frame", "mass_timber", "hybrid_timber_concrete", "masonry"] },
+                    "reference_study_period_yr": { "type": "integer", "minimum": 10, "maximum": 120 },
+                    "gross_floor_area_m2": { "type": "number" },
+                    "a1_a3_product_tco2e": { "type": "number" },
+                    "a4_a5_construction_tco2e": { "type": "number" },
+                    "b4_replacement_tco2e": { "type": "number" },
+                    "c1_c4_eol_tco2e": { "type": "number" },
+                    "biogenic_sequestration_tco2e": { "type": "number" },
+                    "epd_verified_mass_pct": { "type": "number" },
+                    "target_upfront_kgco2e_m2": { "type": "number" },
+                    "target_whole_life_kgco2e_m2": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_energy_benchmark",
+            description: "Phase 84: List, create, or delete building energy & ASHRAE 90.1 / EUI benchmarks (BE) with Site & Source EUI (kWh/m2/yr and kBtu/ft2/yr), onsite renewables, WWR <= 40% prescriptive check, and operational carbon intensity.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "energy_id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "building_type": { "type": "string", "enum": ["office", "residential_multifamily", "school", "hospital", "warehouse", "laboratory"] },
+                    "climate_zone": { "type": "string", "enum": ["1A", "2A", "3A", "3B", "3C", "4A", "4C", "5A", "6A", "7"] },
+                    "fossil_fuel_type": { "type": "string", "enum": ["natural_gas", "propane", "fuel_oil", "district_steam"] },
+                    "gross_floor_area_m2": { "type": "number" },
+                    "annual_electricity_kwh": { "type": "number" },
+                    "annual_fossil_fuel_kwh": { "type": "number" },
+                    "onsite_renewable_kwh": { "type": "number" },
+                    "grid_emission_factor_kg_per_kwh": { "type": "number" },
+                    "wwr_pct": { "type": "number" },
+                    "baseline_site_eui_kwh_m2": { "type": "number" },
+                    "target_eui_reduction_pct": { "type": "number" },
+                    "max_carbon_intensity_kgco2e_m2": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_water_circularity",
+            description: "Phase 84: List, create, or delete water, C&D waste & circularity records (WD) per LEED v5 / BREEAM v6 / Living Building (potable water reduction with non-potable reuse, C&D diversion, recycled content, and ISO 20887 disassembly).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "circularity_id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "rating_system": { "type": "string", "enum": ["leed_v5", "breeam_v6", "living_building"] },
+                    "baseline_potable_water_m3_yr": { "type": "number" },
+                    "design_potable_water_m3_yr": { "type": "number" },
+                    "non_potable_reuse_m3_yr": { "type": "number" },
+                    "non_potable_demand_share_pct": { "type": "number" },
+                    "cd_waste_total_tonnes": { "type": "number" },
+                    "cd_waste_diverted_tonnes": { "type": "number" },
+                    "zero_waste_attested": { "type": "boolean" },
+                    "recycled_content_mass_pct": { "type": "number" },
+                    "reusable_disassembly_mass_pct": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -8928,7 +9028,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_site_logistics" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_commissioning_tests" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_cobie_handover" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_preventive_maintenance" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_preventive_maintenance" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_embodied_carbon" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_energy_benchmark" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_water_circularity" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -17136,6 +17239,42 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 "Provide action ('create', 'delete', or 'list') and required fields.",
             )?;
             let (structured, summary) = crate::phase83::mcp_manage_preventive_maintenance(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_embodied_carbon" => (async {
+            let req: crate::phase84::EmbodiedCarbonMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Embodied Carbon & LCA (EC)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase84::mcp_manage_embodied_carbon(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_energy_benchmark" => (async {
+            let req: crate::phase84::EnergyBenchmarkMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Building Energy & ASHRAE 90.1 / EUI Benchmarking (BE)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase84::mcp_manage_energy_benchmark(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_water_circularity" => (async {
+            let req: crate::phase84::WaterCircularityMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Water, Waste & Circularity (WD)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase84::mcp_manage_water_circularity(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
         })

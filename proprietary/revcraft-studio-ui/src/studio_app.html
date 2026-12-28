@@ -172,6 +172,7 @@
       <button type="button" id="btn-site-civil-tools" title="Site Grading/Earthworks (SG), Stormwater Drainage/Detention (SW), and Parking/ADA (PK)">Site/Civil (SG/SW/PK)</button>
       <button type="button" id="btn-construction-tools" title="Tower Cranes/Hoists (TC), Shoring/Scaffolding/Formwork (SF), and Site Logistics/Haul Routes (SL)">Construction (TC/SF/SL)</button>
       <button type="button" id="btn-fm-tools" title="Commissioning/FPT (CX), COBie Handover &amp; O&amp;M (OM), and Preventive Maintenance/Lifecycle (PM)">FM &amp; Cx (CX/OM/PM)</button>
+      <button type="button" id="btn-sustainability-tools" title="Embodied Carbon LCA (EC), Building Energy &amp; EUI (BE), and Water/Waste/Circularity (WD)">Sustainability (EC/BE/WD)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -1896,6 +1897,71 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-fm-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="sustainability-tools-modal" role="dialog" aria-modal="true" aria-labelledby="sustainability-tools-modal-title">
+  <div class="modal">
+    <h3 id="sustainability-tools-modal-title">Sustainability, Embodied Carbon &amp; Energy/LCA (EC / BE / WD)</h3>
+    <div class="form-grid">
+      <label>Embodied Carbon LCA Name (EN 15978 / EC3)
+        <input id="sust-ec-name" type="text" value="EC-Office-MassTimber-01" maxlength="80">
+      </label>
+      <label>Structural System
+        <select id="sust-ec-system">
+          <option value="mass_timber">Mass Timber</option>
+          <option value="hybrid_timber_concrete">Hybrid Timber/Concrete</option>
+          <option value="concrete_cast_in_place">Cast-in-Place Concrete</option>
+          <option value="steel_frame">Steel Frame</option>
+          <option value="masonry">Masonry</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-sust-add-ec">Add Embodied Carbon LCA</button>
+      </div>
+      <div class="full" id="sust-ec-list"></div>
+
+      <label>Building Energy Benchmark Name (ASHRAE 90.1 / EUI)
+        <input id="sust-be-name" type="text" value="BE-Office-Zone4A-01" maxlength="80">
+      </label>
+      <label>ASHRAE Climate Zone
+        <select id="sust-be-zone">
+          <option value="4A">4A (Mixed-Humid / NYC)</option>
+          <option value="1A">1A (Very Hot-Humid)</option>
+          <option value="2A">2A (Hot-Humid)</option>
+          <option value="3A">3A (Warm-Humid)</option>
+          <option value="3B">3B (Warm-Dry)</option>
+          <option value="3C">3C (Warm-Marine)</option>
+          <option value="4C">4C (Mixed-Marine)</option>
+          <option value="5A">5A (Cool-Humid)</option>
+          <option value="6A">6A (Cold-Humid)</option>
+          <option value="7">7 (Very Cold)</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-sust-add-be">Add Energy EUI Benchmark</button>
+      </div>
+      <div class="full" id="sust-be-list"></div>
+
+      <label>Water &amp; Circularity Package Name (LEED v5 / BREEAM)
+        <input id="sust-wd-name" type="text" value="WD-LEEDv5-Circular-01" maxlength="80">
+      </label>
+      <label>Rating System
+        <select id="sust-wd-rating">
+          <option value="leed_v5">LEED v5 (35% Water / 75% C&amp;D)</option>
+          <option value="breeam_v6">BREEAM v6 (40% Water / 80% C&amp;D)</option>
+          <option value="living_building">Living Building (50% Water / 90% C&amp;D)</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-sust-add-wd">Add Water &amp; Circularity Record</button>
+      </div>
+      <div class="full" id="sust-wd-list"></div>
+      <div class="form-err full" id="sust-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-sust-close">Close</button>
     </div>
   </div>
 </div>

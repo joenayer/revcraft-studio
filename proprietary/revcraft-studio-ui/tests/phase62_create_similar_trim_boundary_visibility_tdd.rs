@@ -637,7 +637,7 @@ async fn phase62_mcp_189_tools_call_and_error_contracts() {
     assert_eq!(st_l, StatusCode::OK);
     let vl: serde_json::Value = serde_json::from_slice(&b_l).unwrap();
     let tools = vl["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 252, "expected 252 MCP tools");
+    assert_eq!(tools.len(), 255, "expected 255 MCP tools");
     for name in ["revcraft_create_similar", "revcraft_trim_extend_boundary", "revcraft_element_visibility"] {
         assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
     }

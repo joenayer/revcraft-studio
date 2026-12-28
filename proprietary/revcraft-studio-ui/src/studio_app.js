@@ -5500,6 +5500,174 @@ async function submitFmAddPm() {
   }
 }
 
+function openSustainabilityToolsModal() {
+  const modal = document.getElementById('sustainability-tools-modal');
+  if (!modal) return;
+  modal.classList.add('open');
+  refreshSustainabilityToolsLists();
+}
+
+function closeSustainabilityToolsModal() {
+  const modal = document.getElementById('sustainability-tools-modal');
+  if (modal) modal.classList.remove('open');
+}
+
+function renderSustainabilityList(containerId, items, formatLabel, deletePrefix) {
+  const host = document.getElementById(containerId);
+  if (!host) return;
+  host.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    host.appendChild(empty);
+    return;
+  }
+  items.forEach(item => {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const span = document.createElement('span');
+    span.textContent = formatLabel(item);
+    row.appendChild(span);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = 'Delete';
+    del.addEventListener('click', async () => {
+      const err = document.getElementById('sust-form-err');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(deletePrefix + '/' + item.id, { method: 'DELETE' });
+        await refreshSustainabilityToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(del);
+    host.appendChild(row);
+  });
+}
+
+async function refreshSustainabilityToolsLists() {
+  try {
+    const [ecRes, beRes, wdRes] = await Promise.all([
+      apiJson('/api/studio/sustainability/embodied-carbon'),
+      apiJson('/api/studio/sustainability/energy-eui'),
+      apiJson('/api/studio/sustainability/water-circularity'),
+    ]);
+    renderSustainabilityList(
+      'sust-ec-list',
+      ecRes.embodied_carbon_assessments || [],
+      c => '#' + c.id + ' ' + c.name + ' (' + Number(c.upfront_intensity_kgco2e_m2).toFixed(0) + ' kgCO2e/m2, ' + (c.code_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/sustainability/embodied-carbon'
+    );
+    renderSustainabilityList(
+      'sust-be-list',
+      beRes.energy_benchmarks || [],
+      b => '#' + b.id + ' ' + b.name + ' (EUI ' + Number(b.net_site_eui_kwh_m2).toFixed(0) + ' kWh/m2/yr, ' + (b.code_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/sustainability/energy-eui'
+    );
+    renderSustainabilityList(
+      'sust-wd-list',
+      wdRes.water_circularity_records || [],
+      w => '#' + w.id + ' ' + w.name + ' (Water -' + Number(w.potable_water_reduction_pct).toFixed(0) + '%, C&D ' + Number(w.cd_diversion_pct).toFixed(0) + '%, ' + (w.code_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/sustainability/water-circularity'
+    );
+  } catch (e) {
+    const err = document.getElementById('sust-form-err');
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitSustAddEc() {
+  const err = document.getElementById('sust-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('sust-ec-name')?.value || '').trim();
+  const structuralSystem = document.getElementById('sust-ec-system')?.value || 'mass_timber';
+  try {
+    await apiJson('/api/studio/sustainability/embodied-carbon', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        building_type: 'office',
+        structural_system: structuralSystem,
+        gross_floor_area_m2: 10000.0,
+        a1_a3_product_tco2e: 2800.0,
+        a4_a5_construction_tco2e: 400.0,
+        b4_replacement_tco2e: 600.0,
+        c1_c4_eol_tco2e: 200.0,
+        biogenic_sequestration_tco2e: 900.0,
+        epd_verified_mass_pct: 85.0,
+        locked: false,
+      }),
+    });
+    await refreshSustainabilityToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitSustAddBe() {
+  const err = document.getElementById('sust-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('sust-be-name')?.value || '').trim();
+  const climateZone = document.getElementById('sust-be-zone')?.value || '4A';
+  try {
+    await apiJson('/api/studio/sustainability/energy-eui', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        building_type: 'office',
+        climate_zone: climateZone,
+        gross_floor_area_m2: 10000.0,
+        annual_electricity_kwh: 900000.0,
+        annual_fossil_fuel_kwh: 100000.0,
+        onsite_renewable_kwh: 200000.0,
+        grid_emission_factor_kg_per_kwh: 0.386,
+        wwr_pct: 34.0,
+        target_eui_reduction_pct: 30.0,
+        locked: false,
+      }),
+    });
+    await refreshSustainabilityToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitSustAddWd() {
+  const err = document.getElementById('sust-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('sust-wd-name')?.value || '').trim();
+  const ratingSystem = document.getElementById('sust-wd-rating')?.value || 'leed_v5';
+  try {
+    await apiJson('/api/studio/sustainability/water-circularity', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        rating_system: ratingSystem,
+        baseline_potable_water_m3_yr: 10000.0,
+        design_potable_water_m3_yr: 7000.0,
+        non_potable_reuse_m3_yr: 1000.0,
+        cd_waste_total_tonnes: 100.0,
+        cd_waste_diverted_tonnes: 85.0,
+        recycled_content_mass_pct: 28.0,
+        reusable_disassembly_mass_pct: 35.0,
+        locked: false,
+      }),
+    });
+    await refreshSustainabilityToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -9065,6 +9233,18 @@ function bindEvents() {
   if (fmAddOmBtn) fmAddOmBtn.addEventListener('click', submitFmAddOm);
   const fmAddPmBtn = document.getElementById('btn-fm-add-pm');
   if (fmAddPmBtn) fmAddPmBtn.addEventListener('click', submitFmAddPm);
+  const sustBtn = document.getElementById('btn-sustainability-tools');
+  if (sustBtn) sustBtn.addEventListener('click', openSustainabilityToolsModal);
+  const sustModalEl = document.getElementById('sustainability-tools-modal');
+  if (sustModalEl) sustModalEl.addEventListener('click', e => { if (e.target === sustModalEl) closeSustainabilityToolsModal(); });
+  const sustCloseBtn = document.getElementById('btn-sust-close');
+  if (sustCloseBtn) sustCloseBtn.addEventListener('click', closeSustainabilityToolsModal);
+  const sustAddEcBtn = document.getElementById('btn-sust-add-ec');
+  if (sustAddEcBtn) sustAddEcBtn.addEventListener('click', submitSustAddEc);
+  const sustAddBeBtn = document.getElementById('btn-sust-add-be');
+  if (sustAddBeBtn) sustAddBeBtn.addEventListener('click', submitSustAddBe);
+  const sustAddWdBtn = document.getElementById('btn-sust-add-wd');
+  if (sustAddWdBtn) sustAddWdBtn.addEventListener('click', submitSustAddWd);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -9512,13 +9692,18 @@ function bindEvents() {
       closeFmToolsModal();
       return;
     }
+    const sustModal = document.getElementById('sustainability-tools-modal');
+    if (e.key === 'Escape' && sustModal && sustModal.classList.contains('open')) {
+      closeSustainabilityToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
