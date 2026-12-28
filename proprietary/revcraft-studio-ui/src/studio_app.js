@@ -4316,6 +4316,143 @@ async function submitRnfAddTendon() {
   }
 }
 
+async function openMepHvacToolsModal() {
+  const modal = document.getElementById('mep-hvac-tools-modal');
+  if (!modal) return;
+  const err = document.getElementById('hvac-form-err');
+  if (err) err.textContent = '';
+  modal.classList.add('open');
+  await refreshMepHvacToolsLists();
+}
+
+function closeMepHvacToolsModal() {
+  const modal = document.getElementById('mep-hvac-tools-modal');
+  if (modal) modal.classList.remove('open');
+}
+
+function renderMepHvacList(containerId, items, formatter, deleteUrlPrefix) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  el.replaceChildren();
+  if (!Array.isArray(items) || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None yet.';
+    el.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const lbl = document.createElement('span');
+    lbl.textContent = formatter(item);
+    row.appendChild(lbl);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      try {
+        await apiJson(deleteUrlPrefix + '/' + item.id, { method: 'DELETE' });
+        await refreshMepHvacToolsLists();
+        await refreshAll();
+      } catch (e) {
+        const err = document.getElementById('hvac-form-err');
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(delBtn);
+    el.appendChild(row);
+  }
+}
+
+async function refreshMepHvacToolsLists() {
+  try {
+    const [dtRes, atRes, meRes] = await Promise.all([
+      apiJson('/api/studio/mep/ducts'),
+      apiJson('/api/studio/mep/air-terminals'),
+      apiJson('/api/studio/mep/equipment'),
+    ]);
+    renderMepHvacList(
+      'hvac-dt-list',
+      dtRes.ducts || [],
+      d => '#' + d.id + ' ' + d.name + ' (' + d.duct_kind + ', V=' + Number(d.velocity_m_s).toFixed(2) + ' m/s, ' + (d.ashrae_duct_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/mep/ducts'
+    );
+    renderMepHvacList(
+      'hvac-at-list',
+      atRes.air_terminals || [],
+      t => '#' + t.id + ' ' + t.name + ' (' + t.terminal_kind + ', NC=' + Number(t.nc_rating).toFixed(0) + ', ' + (t.terminal_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/mep/air-terminals'
+    );
+    renderMepHvacList(
+      'hvac-me-list',
+      meRes.equipment || [],
+      e => '#' + e.id + ' ' + e.name + ' (' + e.equipment_kind + ', COP=' + Number(e.cop).toFixed(2) + ', ' + (e.equipment_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/mep/equipment'
+    );
+  } catch (e) {
+    const err = document.getElementById('hvac-form-err');
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitHvacAddDuct() {
+  const err = document.getElementById('hvac-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('hvac-dt-name')?.value || '').trim();
+  const ductKind = document.getElementById('hvac-dt-kind')?.value || 'supply_main';
+  try {
+    await apiJson('/api/studio/mep/ducts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, duct_kind: ductKind, width_mm: 600.0, height_mm: 400.0, length_m: 18.0, airflow_l_s: 1200.0, locked: false }),
+    });
+    await refreshMepHvacToolsLists();
+    await refreshAll();
+    setStatus('Created MEP duct run: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitHvacAddTerminal() {
+  const err = document.getElementById('hvac-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('hvac-at-name')?.value || '').trim();
+  const terminalKind = document.getElementById('hvac-at-kind')?.value || 'supply_diffuser';
+  try {
+    await apiJson('/api/studio/mep/air-terminals', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, terminal_kind: terminalKind, airflow_cfm: 300.0, face_area_ft2: 1.0, throw_m: 3.0, characteristic_length_m: 4.0, nc_rating: 26.0, locked: false }),
+    });
+    await refreshMepHvacToolsLists();
+    await refreshAll();
+    setStatus('Created MEP air terminal: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitHvacAddEquipment() {
+  const err = document.getElementById('hvac-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('hvac-me-name')?.value || '').trim();
+  const equipmentKind = document.getElementById('hvac-me-kind')?.value || 'ahu';
+  try {
+    await apiJson('/api/studio/mep/equipment', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, equipment_kind: equipmentKind, cooling_capacity_kw: 120.0, heating_capacity_kw: 80.0, electrical_input_kw: 30.0, design_airflow_l_s: 4000.0, connected_airflow_l_s: 3900.0, external_static_pressure_pa: 500.0, system_pressure_drop_pa: 420.0, locked: false }),
+    });
+    await refreshMepHvacToolsLists();
+    await refreshAll();
+    setStatus('Created MEP mechanical equipment: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -7797,6 +7934,18 @@ function bindEvents() {
   if (rnfAddScBtn) rnfAddScBtn.addEventListener('click', submitRnfAddConnection);
   const rnfAddPtBtn = document.getElementById('btn-rnf-add-pt');
   if (rnfAddPtBtn) rnfAddPtBtn.addEventListener('click', submitRnfAddTendon);
+  const hvacBtn = document.getElementById('btn-mep-hvac-tools');
+  if (hvacBtn) hvacBtn.addEventListener('click', openMepHvacToolsModal);
+  const hvacModalEl = document.getElementById('mep-hvac-tools-modal');
+  if (hvacModalEl) hvacModalEl.addEventListener('click', e => { if (e.target === hvacModalEl) closeMepHvacToolsModal(); });
+  const hvacCloseBtn = document.getElementById('btn-hvac-close');
+  if (hvacCloseBtn) hvacCloseBtn.addEventListener('click', closeMepHvacToolsModal);
+  const hvacAddDtBtn = document.getElementById('btn-hvac-add-dt');
+  if (hvacAddDtBtn) hvacAddDtBtn.addEventListener('click', submitHvacAddDuct);
+  const hvacAddAtBtn = document.getElementById('btn-hvac-add-at');
+  if (hvacAddAtBtn) hvacAddAtBtn.addEventListener('click', submitHvacAddTerminal);
+  const hvacAddMeBtn = document.getElementById('btn-hvac-add-me');
+  if (hvacAddMeBtn) hvacAddMeBtn.addEventListener('click', submitHvacAddEquipment);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -8209,13 +8358,18 @@ function bindEvents() {
       closeReinforcementToolsModal();
       return;
     }
+    const hvacModal = document.getElementById('mep-hvac-tools-modal');
+    if (e.key === 'Escape' && hvacModal && hvacModal.classList.contains('open')) {
+      closeMepHvacToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

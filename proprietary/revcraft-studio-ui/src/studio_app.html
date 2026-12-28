@@ -165,6 +165,7 @@
       <button type="button" id="btn-foundations-tools" title="Structural Footings (FT), Deep Foundation Piles (PL), and Geotechnical Retaining Walls (RW)">Foundations (FT/PL/RW)</button>
       <button type="button" id="btn-framing-tools" title="Structural Beams/Joists (BM), Lateral Bracing (BR), and Structural Trusses (TR)">Framing (BM/BR/TR)</button>
       <button type="button" id="btn-reinforcement-tools" title="Rebar Sets (RB), Steel Connections (SC), and Post-Tensioned Tendons (PT)">Rebar/Conn/PT</button>
+      <button type="button" id="btn-mep-hvac-tools" title="MEP Duct Runs (DT), Air Terminals (AT), and Mechanical Equipment/AHUs (ME)">HVAC (DT/AT/ME)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -1457,6 +1458,68 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-rnf-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="mep-hvac-tools-modal" role="dialog" aria-modal="true" aria-labelledby="mep-hvac-tools-modal-title">
+  <div class="modal-card">
+    <h3 id="mep-hvac-tools-modal-title">MEP Mechanical / HVAC Systems (DT / AT / ME)</h3>
+    <div class="form-grid">
+      <label>Duct Run Name
+        <input id="hvac-dt-name" type="text" value="SA-Main-01" maxlength="80">
+      </label>
+      <label>Duct Kind
+        <select id="hvac-dt-kind">
+          <option value="supply_main">Supply Main</option>
+          <option value="return_main">Return Main</option>
+          <option value="exhaust_main">Exhaust Main</option>
+          <option value="branch_run">Branch Run</option>
+          <option value="fresh_air_intake">Fresh Air Intake</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-hvac-add-dt">Add Duct Run</button>
+      </div>
+      <div class="full" id="hvac-dt-list"></div>
+
+      <label>Air Terminal Name
+        <input id="hvac-at-name" type="text" value="SD-Office-01" maxlength="80">
+      </label>
+      <label>Terminal Kind
+        <select id="hvac-at-kind">
+          <option value="supply_diffuser">Supply Diffuser</option>
+          <option value="return_grille">Return Grille</option>
+          <option value="exhaust_grille">Exhaust Grille</option>
+          <option value="linear_slot">Linear Slot</option>
+          <option value="jet_nozzle">Jet Nozzle</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-hvac-add-at">Add Air Terminal</button>
+      </div>
+      <div class="full" id="hvac-at-list"></div>
+
+      <label>Mechanical Equipment Name
+        <input id="hvac-me-name" type="text" value="AHU-01" maxlength="80">
+      </label>
+      <label>Equipment Kind
+        <select id="hvac-me-kind">
+          <option value="ahu">AHU</option>
+          <option value="rtu">RTU</option>
+          <option value="chiller">Chiller</option>
+          <option value="heat_pump">Heat Pump</option>
+          <option value="vav_box">VAV Box</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-hvac-add-me">Add Mechanical Equipment</button>
+      </div>
+      <div class="full" id="hvac-me-list"></div>
+      <div class="form-err full" id="hvac-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-hvac-close">Close</button>
     </div>
   </div>
 </div>

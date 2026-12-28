@@ -6511,6 +6511,92 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_ducts",
+            description: "Phase 77: Create, delete, or list Revit MEP HVAC duct runs (DT) with ASHRAE Ch. 21 Altshul-Tsal friction loss, hydraulic diameter, velocity caps, and aspect-ratio checks.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "duct_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                    "duct_kind": { "type": "string", "enum": ["supply_main", "return_main", "exhaust_main", "branch_run", "fresh_air_intake"] },
+                    "width_mm": { "type": "number" },
+                    "height_mm": { "type": "number" },
+                    "length_m": { "type": "number" },
+                    "airflow_l_s": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_air_terminals",
+            description: "Phase 77: Create, delete, or list Revit MEP air terminals and diffusers (AT) with optional host_duct_id cascade/locked guards, ADPI throw ratio, NC noise, and CFM face-velocity checks.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "terminal_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                    "terminal_kind": { "type": "string", "enum": ["supply_diffuser", "return_grille", "exhaust_grille", "linear_slot", "jet_nozzle"] },
+                    "host_duct_id": { "type": "integer", "minimum": 1 },
+                    "airflow_cfm": { "type": "number" },
+                    "face_area_ft2": { "type": "number" },
+                    "throw_m": { "type": "number" },
+                    "characteristic_length_m": { "type": "number" },
+                    "nc_rating": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_mechanical_equipment",
+            description: "Phase 77: Create, delete, or list Revit MEP mechanical equipment and AHUs (ME) with ASHRAE 90.1 COP/EER, airflow balance ratio, and external static pressure utilization checks.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "equipment_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                    "equipment_kind": { "type": "string", "enum": ["ahu", "rtu", "chiller", "heat_pump", "vav_box"] },
+                    "cooling_capacity_kw": { "type": "number" },
+                    "heating_capacity_kw": { "type": "number" },
+                    "electrical_input_kw": { "type": "number" },
+                    "design_airflow_l_s": { "type": "number" },
+                    "connected_airflow_l_s": { "type": "number" },
+                    "external_static_pressure_pa": { "type": "number" },
+                    "system_pressure_drop_pa": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -8231,7 +8317,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_trusses" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_rebar" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_connections" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_tendons" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_tendons" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_ducts" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_air_terminals" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_mechanical_equipment" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -16183,6 +16272,44 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             )?;
             let (structured, summary) =
                 crate::phase76::mcp_manage_tendons(state, actor, role, req)
+                    .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_ducts" => (async {
+            let req: crate::phase77::DuctMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "MEP Duct Runs (DT)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase77::mcp_manage_ducts(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_air_terminals" => (async {
+            let req: crate::phase77::AirTerminalMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "MEP Air Terminals & Diffusers (AT)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) =
+                crate::phase77::mcp_manage_air_terminals(state, actor, role, req)
+                    .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_mechanical_equipment" => (async {
+            let req: crate::phase77::EquipmentMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "MEP Mechanical Equipment & AHUs (ME)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) =
+                crate::phase77::mcp_manage_mechanical_equipment(state, actor, role, req)
                     .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
         })
