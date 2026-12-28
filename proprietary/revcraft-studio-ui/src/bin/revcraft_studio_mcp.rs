@@ -5,7 +5,7 @@
 //! - `revcraft-studio-mcp serve-stdio [--data-dir <dir>] [--open-file <path.ifc|.rvt>] [--actor <name>] [--read-only]`
 //!   Runs an MCP `2025-03-26` JSON-RPC 2.0 server over stdin/stdout (logs strictly to stderr).
 //! - `revcraft-studio-mcp cli tools`
-//!   Lists all 273 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
+//!   Lists all 276 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
 //! - `revcraft-studio-mcp cli call <tool_name> [--json <args>] [--data-dir <dir>] [--open-file <path>] [--actor <name>] [--read-only]`
 //!   Executes a single BIM MCP tool directly from the shell and prints structured JSON to stdout.
 
@@ -455,19 +455,28 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":26,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_materials\",\"arguments\":{\"action\":\"create\",\"kind\":\"material\",\"name\":\"Blocked\",\"material_class\":\"steel\"}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":27,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_model_warnings\",\"arguments\":{\"action\":\"list\"}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":28,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_model_warnings\",\"arguments\":{\"action\":\"update\",\"warning_key\":\"k\",\"status\":\"resolved\"}}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":29,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_run_structural_code_check\",\"arguments\":{\"design_code\":\"both\",\"include_markdown\":true}}}\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":29,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_run_structural_code_check\",\"arguments\":{\"design_code\":\"both\",\"include_markdown\":true}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":30,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_water_clarifier_filtration\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_water_clarifier_filtration\",\"arguments\":{\"action\":\"create\",\"label\":\"Blocked\",\"category\":\"circular_clarifier\",\"design_flow_m3_day\":12000,\"surface_area_m2\":400,\"basin_depth_m\":3.5,\"weir_length_m\":80,\"water_temp_c\":20,\"floc_power_kw\":0.5,\"floc_time_min\":25,\"filter_media_depth_m\":0.9,\"media_effective_size_mm\":0.85,\"media_porosity\":0.45}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":32,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_wastewater_aeration_bioreactor\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":33,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_wastewater_aeration_bioreactor\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":34,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_desalination_ro_train\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":35,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_desalination_ro_train\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n"
         );
         let mut reader = BufReader::new(input.as_bytes());
         let mut out = Vec::new();
         run_stdio_loop(&state, "mcp-test", true, &mut reader, &mut out).await.unwrap();
 
         let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        // Notification produces no output line, so 30 responses (23 prior + 4 Phase 31 read-only OK + 3 Phase 31 read-only blocked).
-        assert_eq!(lines.len(), 30);
+        // Notification produces no output line, so 36 responses (30 prior + 3 Phase 91 read-only OK + 3 Phase 91 read-only blocked).
+        assert_eq!(lines.len(), 36);
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 273);
+        assert_eq!(tools.len(), 276);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_water_clarifier_filtration"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_wastewater_aeration_bioreactor"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_desalination_ro_train"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_stadium_sightlines"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_arena_roof"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_venue_broadcast_acoustics"));
@@ -623,11 +632,11 @@ mod tests {
         assert_eq!(lines[6]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
         assert_eq!(lines[7]["result"]["isError"], true);
         assert_eq!(lines[7]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
-        // Phase 29, 30 & 31 read-only subactions (list/evaluate/audit/check) allowed; mutating subactions blocked with READ_ONLY_BLOCKED
-        for ro_ok_idx in [8, 10, 12, 14, 16, 18, 20, 22, 23, 25, 27, 29] {
+        // Phase 29, 30, 31 & 91 read-only subactions (list/evaluate/audit/check) allowed; mutating subactions blocked with READ_ONLY_BLOCKED
+        for ro_ok_idx in [8, 10, 12, 14, 16, 18, 20, 22, 23, 25, 27, 29, 30, 32, 34] {
             assert_eq!(lines[ro_ok_idx]["result"]["isError"], false, "expected read-only OK at line {ro_ok_idx}");
         }
-        for ro_blk_idx in [9, 11, 13, 15, 17, 19, 21, 24, 26, 28] {
+        for ro_blk_idx in [9, 11, 13, 15, 17, 19, 21, 24, 26, 28, 31, 33, 35] {
             assert_eq!(lines[ro_blk_idx]["result"]["isError"], true, "expected read-only blocked at line {ro_blk_idx}");
             assert_eq!(lines[ro_blk_idx]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
         }

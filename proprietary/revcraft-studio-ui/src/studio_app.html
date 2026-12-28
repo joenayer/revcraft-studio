@@ -179,6 +179,7 @@
       <button type="button" id="btn-mission-critical-tools" title="Data Center Cooling/PUE (DC), Compressed Air/Vacuum (CA), and UPS/Generator Redundancy (UP)">Mission-Critical (DC/CA/UP)</button>
       <button type="button" id="btn-transit-infra-tools" title="Airport Terminal Flow (AT), Tunnel Ventilation &amp; NFPA 130 Egress (TV), and Pedestrian Skybridge Vibration (PB)">Transit Infra (AT/TV/PB)</button>
       <button type="button" id="btn-assembly-venue-tools" title="Stadium Sightlines &amp; Vomitory Egress (SB), Long-Span Arena Roof &amp; Snow Drift (LR), and Broadcast Lighting &amp; STI Acoustics (BL)">Assembly Venue (SB/LR/BL)</button>
+      <button type="button" id="btn-water-treatment-tools" title="Water Clarifier &amp; Dual-Media Filtration (WC), Wastewater Activated Sludge Bioreactor (WW), and Desalination RO Membrane Train (RO)">Water Treatment (WC/WW/RO)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -2341,6 +2342,71 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-av-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="water-treatment-tools-modal" role="dialog" aria-modal="true" aria-labelledby="water-treatment-tools-modal-title">
+  <div class="modal">
+    <h3 id="water-treatment-tools-modal-title">Water, Wastewater &amp; Desalination Treatment Plant Systems (WC / WW / RO)</h3>
+    <div class="form-grid">
+      <div class="full"><strong>Water Clarifier, Flocculation &amp; Dual-Media Filtration (WC, Ten States / AWWA B100)</strong></div>
+      <label>Clarifier / Filter Name
+        <input id="wt-wc-name" type="text" value="WC-Primary-Clarifier-1" />
+      </label>
+      <label>Unit Category
+        <select id="wt-wc-cat">
+          <option value="circular_clarifier" selected>Circular Clarifier</option>
+          <option value="rectangular_sedimentation">Rectangular Sedimentation</option>
+          <option value="daf_clarifier">DAF Clarifier</option>
+          <option value="dual_media_filter">Dual-Media Filter</option>
+          <option value="gac_contactor">GAC Contactor</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-wt-add-wc">Add Clarifier / Filter</button>
+      </div>
+      <div class="full" id="wt-wc-list"></div>
+
+      <div class="full"><strong>Wastewater Activated Sludge Bioreactor &amp; Diffused Aeration (WW, WEF MOP 8 / Metcalf &amp; Eddy)</strong></div>
+      <label>Bioreactor Train Name
+        <input id="wt-ww-name" type="text" value="WW-BNR-Train-A" />
+      </label>
+      <label>Process Type
+        <select id="wt-ww-cat">
+          <option value="bnr_a2o" selected>BNR A2O</option>
+          <option value="conventional_activated_sludge">Conventional Activated Sludge</option>
+          <option value="mbr_bioreactor">MBR Bioreactor</option>
+          <option value="sbr_reactor">SBR Reactor</option>
+          <option value="oxidation_ditch">Oxidation Ditch</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-wt-add-ww">Add Bioreactor Train</button>
+      </div>
+      <div class="full" id="wt-ww-list"></div>
+
+      <div class="full"><strong>Desalination Reverse Osmosis (RO) Membrane Train &amp; ERD (RO, AWWA M46 / ASTM D4516)</strong></div>
+      <label>RO Train Name
+        <input id="wt-ro-name" type="text" value="RO-SWRO-Train-1-PX" />
+      </label>
+      <label>RO Train Category
+        <select id="wt-ro-cat">
+          <option value="swro_single_pass" selected>SWRO Single Pass</option>
+          <option value="swro_two_pass">SWRO Two Pass</option>
+          <option value="bwro_brackish">BWRO Brackish</option>
+          <option value="ro_water_reuse">RO Water Reuse</option>
+          <option value="zld_brine_concentrator">ZLD Brine Concentrator</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-wt-add-ro">Add RO Membrane Train</button>
+      </div>
+      <div class="full" id="wt-ro-list"></div>
+      <div class="form-err full" id="wt-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-wt-close">Close</button>
     </div>
   </div>
 </div>

@@ -1,7 +1,7 @@
 //! Phase 90 RED -> GREEN TDD: Sports, Stadium & Large-Assembly Venue Systems Suite
-//! (270 -> 273 MCP tools: SB #271 Stadium Bowl Sightlines, C-Value & Vomitory Egress Sizing,
+//! (270 -> 276 MCP tools: SB #271 Stadium Bowl Sightlines, C-Value & Vomitory Egress Sizing,
 //! LR #272 Long-Span Arena Roof Truss, Snow Drift & Cable-Net Deflection Sizing,
-//! BL #273 Broadcast Sports Lighting, Glare (GR) & Acoustic Speech Intelligibility (STI/RT60)).
+//! BL #276 Broadcast Sports Lighting, Glare (GR) & Acoustic Speech Intelligibility (STI/RT60)).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -127,7 +127,7 @@ async fn phase90_stadium_sightlines_crud_physics_undo_redo_and_lock() {
     let rake = created["rake_angle_deg"].as_f64().expect("rake_angle_deg");
     assert!((rake - 20.629).abs() < 0.1, "rake={rake}");
     let t_clear = created["egress_clearance_min"].as_f64().expect("egress_clearance_min");
-    assert!((t_clear - 2.273).abs() < 0.05, "t_clear={t_clear}");
+    assert!((t_clear - 2.276).abs() < 0.05, "t_clear={t_clear}");
     assert_eq!(created["compliant"].as_bool(), Some(true));
 
     // Level/ramped vomitory uses 82 pax/m/min and 3.8 mm/occ (smoke-protected)
@@ -505,7 +505,7 @@ async fn phase90_mcp_dispatch_273_tools_rbac_and_scene_reset() {
     .await;
     assert_eq!(st, StatusCode::OK);
     let tools = list["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 273, "expected 273 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 276, "expected 276 MCP tools, got {}", tools.len());
     for name in ["revcraft_manage_stadium_sightlines", "revcraft_manage_arena_roof", "revcraft_manage_venue_broadcast_acoustics"] {
         assert!(tools.iter().any(|t| t["name"].as_str() == Some(name)), "missing MCP tool {name}");
     }

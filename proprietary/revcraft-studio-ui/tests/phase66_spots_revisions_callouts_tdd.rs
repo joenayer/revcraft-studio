@@ -376,7 +376,7 @@ async fn phase66_mcp_201_tools_call_and_error_contracts() {
     let (st, list_resp) = mcp_call(addr, &alice, "tools/list", json!({})).await;
     assert_eq!(st, StatusCode::OK);
     let tools = list_resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 273, "expected 273 MCP tools");
+    assert_eq!(tools.len(), 276, "expected 276 MCP tools");
     for name in ["revcraft_manage_spot_annotations", "revcraft_manage_revision_clouds", "revcraft_manage_callout_views"] {
         assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
     }

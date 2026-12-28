@@ -7900,6 +7900,108 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_water_clarifier_filtration",
+            description: "Manage water treatment rapid-mix flocculation, circular clarifier, DAF, dual-media filter, and GAC contactor sizing (Ten States Standards, AWWA B100, Camp-Stein G/Gt, Kozeny-Carman headloss). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "category": { "type": "string", "enum": ["circular_clarifier", "rectangular_sedimentation", "daf_clarifier", "dual_media_filter", "gac_contactor"] },
+                    "design_flow_m3_day": { "type": "number", "minimum": 100.0, "maximum": 500000.0 },
+                    "surface_area_m2": { "type": "number", "minimum": 5.0, "maximum": 50000.0 },
+                    "basin_depth_m": { "type": "number", "minimum": 0.5, "maximum": 12.0 },
+                    "weir_length_m": { "type": "number", "minimum": 2.0, "maximum": 2000.0 },
+                    "water_temp_c": { "type": "number", "minimum": 1.0, "maximum": 40.0 },
+                    "floc_power_kw": { "type": "number", "minimum": 0.05, "maximum": 500.0 },
+                    "floc_time_min": { "type": "number", "minimum": 1.0, "maximum": 90.0 },
+                    "filter_media_depth_m": { "type": "number", "minimum": 0.3, "maximum": 3.0 },
+                    "media_effective_size_mm": { "type": "number", "minimum": 0.35, "maximum": 2.0 },
+                    "media_porosity": { "type": "number", "minimum": 0.35, "maximum": 0.55 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_wastewater_aeration_bioreactor",
+            description: "Manage activated sludge bioreactor, diffused aeration SOTR/blower sizing, and secondary clarifier SLR (WEF MOP 8, Metcalf & Eddy). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "category": { "type": "string", "enum": ["conventional_activated_sludge", "bnr_a2o", "mbr_bioreactor", "sbr_reactor", "oxidation_ditch"] },
+                    "design_flow_m3_day": { "type": "number", "minimum": 50.0, "maximum": 500000.0 },
+                    "influent_bod5_mg_l": { "type": "number", "minimum": 50.0, "maximum": 2500.0 },
+                    "effluent_bod5_mg_l": { "type": "number", "minimum": 1.0, "maximum": 100.0 },
+                    "influent_nh4_n_mg_l": { "type": "number", "minimum": 0.0, "maximum": 200.0 },
+                    "effluent_nh4_n_mg_l": { "type": "number", "minimum": 0.0, "maximum": 50.0 },
+                    "reactor_volume_m3": { "type": "number", "minimum": 20.0, "maximum": 250000.0 },
+                    "mlss_mg_l": { "type": "number", "minimum": 1000.0, "maximum": 15000.0 },
+                    "mlvss_fraction": { "type": "number", "minimum": 0.55, "maximum": 0.90 },
+                    "srt_days": { "type": "number", "minimum": 2.0, "maximum": 40.0 },
+                    "diffuser_submergence_m": { "type": "number", "minimum": 2.5, "maximum": 9.0 },
+                    "alpha_factor": { "type": "number", "minimum": 0.30, "maximum": 0.95 },
+                    "fouling_factor": { "type": "number", "minimum": 0.60, "maximum": 1.00 },
+                    "clarifier_area_m2": { "type": "number", "minimum": 10.0, "maximum": 25000.0 },
+                    "ras_ratio": { "type": "number", "minimum": 0.25, "maximum": 4.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_desalination_ro_train",
+            description: "Manage Reverse Osmosis (RO) desalination membrane train sizing, osmotic pressure, isobaric PX/Pelton energy recovery SEC, and brine TDS (AWWA M46, ASTM D4516). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "category": { "type": "string", "enum": ["swro_single_pass", "swro_two_pass", "bwro_brackish", "ro_water_reuse", "zld_brine_concentrator"] },
+                    "permeate_flow_m3_day": { "type": "number", "minimum": 50.0, "maximum": 300000.0 },
+                    "feed_tds_mg_l": { "type": "number", "minimum": 500.0, "maximum": 55000.0 },
+                    "recovery_pct": { "type": "number", "minimum": 25.0, "maximum": 92.0 },
+                    "water_temp_c": { "type": "number", "minimum": 5.0, "maximum": 40.0 },
+                    "target_flux_lmh": { "type": "number", "minimum": 8.0, "maximum": 35.0 },
+                    "elements_per_vessel": { "type": "integer", "minimum": 4, "maximum": 8 },
+                    "salt_rejection_pct": { "type": "number", "minimum": 95.0, "maximum": 99.95 },
+                    "erd_type": { "type": "string", "enum": ["isobaric_px", "pelton_turbine", "none"] },
+                    "high_pressure_pump_eff": { "type": "number", "minimum": 0.65, "maximum": 0.92 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -9662,7 +9764,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_pedestrian_bridge" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_stadium_sightlines" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_arena_roof" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_venue_broadcast_acoustics" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_venue_broadcast_acoustics" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_water_clarifier_filtration" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_wastewater_aeration_bioreactor" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_desalination_ro_train" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -18088,6 +18193,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase90::mcp_manage_venue_broadcast_acoustics(state, actor, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Venue broadcast lighting & acoustic STI assessment updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_water_clarifier_filtration" => (async {
+            let structured = crate::phase91::mcp_manage_water_clarifier_filtration(state, actor, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Water clarifier & dual-media filtration assessment updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_wastewater_aeration_bioreactor" => (async {
+            let structured = crate::phase91::mcp_manage_wastewater_aeration_bioreactor(state, actor, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Wastewater activated sludge & diffused aeration assessment updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_desalination_ro_train" => (async {
+            let structured = crate::phase91::mcp_manage_desalination_ro_train(state, actor, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Desalination RO membrane train & energy recovery assessment updated".to_string(), None))
         })
         .await,
 

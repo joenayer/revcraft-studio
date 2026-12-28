@@ -6583,6 +6583,184 @@ async function submitAvAddBl() {
   }
 }
 
+function openWaterTreatmentToolsModal() {
+  const m = document.getElementById('water-treatment-tools-modal');
+  if (m) m.classList.add('open');
+  refreshWaterTreatmentToolsLists();
+}
+
+function closeWaterTreatmentToolsModal() {
+  const m = document.getElementById('water-treatment-tools-modal');
+  if (m) m.classList.remove('open');
+}
+
+function renderWaterTreatmentList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const label = document.createElement('span');
+    label.textContent = formatter(item);
+    row.appendChild(label);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      const err = document.getElementById('wt-form-err');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${item.id}`, { method: 'DELETE' });
+        await refreshWaterTreatmentToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshWaterTreatmentToolsLists() {
+  const err = document.getElementById('wt-form-err');
+  if (err) err.textContent = '';
+  try {
+    const [wcs, wws, ros] = await Promise.all([
+      apiJson('/api/studio/water-treatment/clarifier-filtration'),
+      apiJson('/api/studio/water-treatment/wastewater-bioreactor'),
+      apiJson('/api/studio/water-treatment/desalination-ro'),
+    ]);
+    renderWaterTreatmentList(
+      'wt-wc-list',
+      wcs.items || [],
+      x => '#' + x.id + ' ' + x.label + ' (' + x.category + ', SOR=' + x.surface_overflow_rate_m_h + ' m/h, ' + (x.compliant ? 'OK' : 'NON-COMPLIANT') + ')',
+      '/api/studio/water-treatment/clarifier-filtration'
+    );
+    renderWaterTreatmentList(
+      'wt-ww-list',
+      wws.items || [],
+      x => '#' + x.id + ' ' + x.label + ' (' + x.category + ', F/M=' + x.fm_ratio_day_inv + ', ' + x.blower_power_kw + ' kW, ' + (x.compliant ? 'OK' : 'NON-COMPLIANT') + ')',
+      '/api/studio/water-treatment/wastewater-bioreactor'
+    );
+    renderWaterTreatmentList(
+      'wt-ro-list',
+      ros.items || [],
+      x => '#' + x.id + ' ' + x.label + ' (' + x.category + ', SEC=' + x.sec_kwh_m3 + ' kWh/m3, ' + (x.compliant ? 'OK' : 'NON-COMPLIANT') + ')',
+      '/api/studio/water-treatment/desalination-ro'
+    );
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitWtAddWc() {
+  const err = document.getElementById('wt-form-err');
+  if (err) err.textContent = '';
+  const label = (document.getElementById('wt-wc-name')?.value || '').trim();
+  const category = document.getElementById('wt-wc-cat')?.value || 'circular_clarifier';
+  try {
+    await apiJson('/api/studio/water-treatment/clarifier-filtration', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        label,
+        category,
+        design_flow_m3_day: 24000.0,
+        surface_area_m2: 800.0,
+        basin_depth_m: 4.0,
+        weir_length_m: 120.0,
+        water_temp_c: 20.0,
+        floc_power_kw: 1.0,
+        floc_time_min: 30.0,
+        filter_media_depth_m: 0.9,
+        media_effective_size_mm: 0.85,
+        media_porosity: 0.45,
+        locked: false,
+      }),
+    });
+    await refreshWaterTreatmentToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitWtAddWw() {
+  const err = document.getElementById('wt-form-err');
+  if (err) err.textContent = '';
+  const label = (document.getElementById('wt-ww-name')?.value || '').trim();
+  const category = document.getElementById('wt-ww-cat')?.value || 'bnr_a2o';
+  try {
+    await apiJson('/api/studio/water-treatment/wastewater-bioreactor', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        label,
+        category,
+        design_flow_m3_day: 20000.0,
+        influent_bod5_mg_l: 240.0,
+        effluent_bod5_mg_l: 10.0,
+        influent_nh4_n_mg_l: 35.0,
+        effluent_nh4_n_mg_l: 1.5,
+        reactor_volume_m3: 8000.0,
+        mlss_mg_l: 3500.0,
+        mlvss_fraction: 0.78,
+        srt_days: 14.0,
+        diffuser_submergence_m: 5.5,
+        alpha_factor: 0.55,
+        fouling_factor: 0.85,
+        clarifier_area_m2: 1200.0,
+        ras_ratio: 0.75,
+        locked: false,
+      }),
+    });
+    await refreshWaterTreatmentToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitWtAddRo() {
+  const err = document.getElementById('wt-form-err');
+  if (err) err.textContent = '';
+  const label = (document.getElementById('wt-ro-name')?.value || '').trim();
+  const category = document.getElementById('wt-ro-cat')?.value || 'swro_single_pass';
+  try {
+    await apiJson('/api/studio/water-treatment/desalination-ro', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        label,
+        category,
+        permeate_flow_m3_day: 25000.0,
+        feed_tds_mg_l: 35000.0,
+        recovery_pct: 45.0,
+        water_temp_c: 22.0,
+        target_flux_lmh: 14.0,
+        elements_per_vessel: 7,
+        salt_rejection_pct: 99.6,
+        erd_type: 'isobaric_px',
+        high_pressure_pump_eff: 0.85,
+        locked: false,
+      }),
+    });
+    await refreshWaterTreatmentToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -10389,6 +10567,18 @@ function bindEvents() {
   if (avAddLrBtn) avAddLrBtn.addEventListener('click', submitAvAddLr);
   const avAddBlBtn = document.getElementById('btn-av-add-bl');
   if (avAddBlBtn) avAddBlBtn.addEventListener('click', submitAvAddBl);
+  const wtBtn = document.getElementById('btn-water-treatment-tools');
+  if (wtBtn) wtBtn.addEventListener('click', openWaterTreatmentToolsModal);
+  const wtModalEl = document.getElementById('water-treatment-tools-modal');
+  if (wtModalEl) wtModalEl.addEventListener('click', e => { if (e.target === wtModalEl) closeWaterTreatmentToolsModal(); });
+  const wtCloseBtn = document.getElementById('btn-wt-close');
+  if (wtCloseBtn) wtCloseBtn.addEventListener('click', closeWaterTreatmentToolsModal);
+  const wtAddWcBtn = document.getElementById('btn-wt-add-wc');
+  if (wtAddWcBtn) wtAddWcBtn.addEventListener('click', submitWtAddWc);
+  const wtAddWwBtn = document.getElementById('btn-wt-add-ww');
+  if (wtAddWwBtn) wtAddWwBtn.addEventListener('click', submitWtAddWw);
+  const wtAddRoBtn = document.getElementById('btn-wt-add-ro');
+  if (wtAddRoBtn) wtAddRoBtn.addEventListener('click', submitWtAddRo);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
