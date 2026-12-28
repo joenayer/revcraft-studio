@@ -7691,6 +7691,106 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_airport_terminal",
+            description: "List, create, or delete IATA ADRM (11th Ed.) / FAA AC 150/5360-13A airport terminal passenger flow, gate count, holdroom LoS, security checkpoint lane, and baggage claim carousel sizing assessments.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "aircraft_mix": { "type": "string", "enum": ["regional", "narrowbody", "mixed", "widebody"] },
+                    "target_los": { "type": "string", "enum": ["optimum", "suboptimum"] },
+                    "peak_hour_departing_pax": { "type": "integer", "minimum": 1 },
+                    "peak_hour_arriving_pax": { "type": "integer", "minimum": 1 },
+                    "avg_seats_per_flight": { "type": "integer", "minimum": 1 },
+                    "turnaround_min": { "type": "number" },
+                    "gate_count": { "type": "integer", "minimum": 1 },
+                    "holdroom_area_m2": { "type": "number" },
+                    "security_lanes": { "type": "integer", "minimum": 1 },
+                    "lane_throughput_pax_hr": { "type": "number" },
+                    "baggage_carousels": { "type": "integer", "minimum": 1 },
+                    "carousel_claim_length_m": { "type": "number" },
+                    "baggage_hall_area_m2": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_tunnel_ventilation",
+            description: "List, create, or delete NFPA 130 (2023) Annex B / ASHRAE Ch. 15 transit tunnel ventilation, Kennedy iterative critical velocity with downhill slope factor, Darcy-Weisbach/Swamee-Jain wall friction, jet-fan thrust, and 4-min/6-min station emergency egress assessments.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "lining_material": { "type": "string", "enum": ["smooth_precast", "concrete_lined", "shotcrete"] },
+                    "tunnel_length_m": { "type": "number" },
+                    "tunnel_area_m2": { "type": "number" },
+                    "tunnel_height_m": { "type": "number" },
+                    "tunnel_grade_pct": { "type": "number" },
+                    "design_fire_mw": { "type": "number" },
+                    "jet_fan_thrust_n": { "type": "number" },
+                    "jet_fan_count": { "type": "integer", "minimum": 1 },
+                    "platform_occupant_load": { "type": "integer", "minimum": 1 },
+                    "platform_egress_width_m": { "type": "number" },
+                    "total_egress_width_m": { "type": "number" },
+                    "max_travel_distance_m": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_pedestrian_bridge",
+            description: "List, create, or delete AASHTO LRFD Pedestrian Bridge / AISC Design Guide 11 / ISO 10137 skybridge and concourse deck live-load, L/360 deflection, vertical/lateral fundamental frequency, and synchronous walking acceleration assessments.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "support_condition": { "type": "string", "enum": ["simply_supported", "continuous_two_span", "fixed_fixed"] },
+                    "environment_class": { "type": "string", "enum": ["indoor_concourse", "outdoor_skybridge"] },
+                    "span_length_m": { "type": "number" },
+                    "deck_clear_width_m": { "type": "number" },
+                    "dead_load_kpa": { "type": "number" },
+                    "design_live_load_kpa": { "type": "number" },
+                    "flexural_rigidity_ei_mn_m2": { "type": "number" },
+                    "lateral_frequency_hz": { "type": "number" },
+                    "damping_ratio": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -9447,7 +9547,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_fume_hood" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_data_center_cooling" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_compressed_air" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_ups_generator" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_ups_generator" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_airport_terminal" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_tunnel_ventilation" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_pedestrian_bridge" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -17837,6 +17940,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let (structured, summary) = crate::phase88::mcp_manage_ups_generator(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_airport_terminal" => (async {
+            let structured = crate::phase89::mcp_manage_airport_terminal(state, actor, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Airport terminal passenger flow assessment updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_tunnel_ventilation" => (async {
+            let structured = crate::phase89::mcp_manage_tunnel_ventilation(state, actor, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Transit tunnel ventilation & NFPA 130 egress assessment updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_pedestrian_bridge" => (async {
+            let structured = crate::phase89::mcp_manage_pedestrian_bridge(state, actor, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Pedestrian skybridge vibration & live-load assessment updated".to_string(), None))
         })
         .await,
 

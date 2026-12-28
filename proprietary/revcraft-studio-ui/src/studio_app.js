@@ -6228,6 +6228,180 @@ function closeHealthcareToolsModal() {
   if (modal) modal.classList.remove('open');
 }
 
+function openTransitInfraToolsModal() {
+  const modal = document.getElementById('transit-infra-tools-modal');
+  if (!modal) return;
+  modal.classList.add('open');
+  refreshTransitInfraToolsLists();
+}
+
+function closeTransitInfraToolsModal() {
+  const modal = document.getElementById('transit-infra-tools-modal');
+  if (modal) modal.classList.remove('open');
+}
+
+function renderTransitInfraList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const label = document.createElement('span');
+    label.textContent = formatter(item);
+    row.appendChild(label);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      const err = document.getElementById('ti-form-err');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${item.id}`, { method: 'DELETE' });
+        await refreshTransitInfraToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshTransitInfraToolsLists() {
+  const err = document.getElementById('ti-form-err');
+  if (err) err.textContent = '';
+  try {
+    const [atRes, tvRes, pbRes] = await Promise.all([
+      apiJson('/api/studio/transit-infra/airport-terminal'),
+      apiJson('/api/studio/transit-infra/tunnel-ventilation'),
+      apiJson('/api/studio/transit-infra/pedestrian-bridge'),
+    ]);
+    renderTransitInfraList(
+      'ti-at-list',
+      atRes.airport_terminals || [],
+      a => `#${a.id} ${a.name} (${a.aircraft_mix}, gates=${a.gate_count}/${a.required_gates}, ${a.code_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/transit-infra/airport-terminal'
+    );
+    renderTransitInfraList(
+      'ti-tv-list',
+      tvRes.tunnel_ventilations || [],
+      t => `#${t.id} ${t.name} (${t.lining_material}, v=${t.achieved_velocity_m_s}/${t.critical_velocity_m_s} m/s, ${t.code_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/transit-infra/tunnel-ventilation'
+    );
+    renderTransitInfraList(
+      'ti-pb-list',
+      pbRes.pedestrian_bridges || [],
+      p => `#${p.id} ${p.name} (${p.environment_class}, fv=${p.vertical_frequency_hz} Hz, ${p.code_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/transit-infra/pedestrian-bridge'
+    );
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitTiAddAt() {
+  const err = document.getElementById('ti-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('ti-at-name') || {}).value || 'AT-Concourse-B-Hub';
+  const aircraft_mix = (document.getElementById('ti-at-mix') || {}).value || 'mixed';
+  try {
+    await apiJson('/api/studio/transit-infra/airport-terminal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        aircraft_mix,
+        target_los: 'optimum',
+        peak_hour_departing_pax: 1200,
+        peak_hour_arriving_pax: 1000,
+        avg_seats_per_flight: 180,
+        turnaround_min: 55.0,
+        gate_count: 10,
+        holdroom_area_m2: 2400.0,
+        security_lanes: 10,
+        lane_throughput_pax_hr: 150.0,
+        baggage_carousels: 4,
+        carousel_claim_length_m: 60.0,
+        baggage_hall_area_m2: 2000.0,
+      }),
+    });
+    await refreshTransitInfraToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitTiAddTv() {
+  const err = document.getElementById('ti-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('ti-tv-name') || {}).value || 'TV-Metro-Line2-Bore';
+  const lining_material = (document.getElementById('ti-tv-lining') || {}).value || 'concrete_lined';
+  try {
+    await apiJson('/api/studio/transit-infra/tunnel-ventilation', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        lining_material,
+        tunnel_length_m: 800.0,
+        tunnel_area_m2: 45.0,
+        tunnel_height_m: 6.0,
+        tunnel_grade_pct: -2.0,
+        design_fire_mw: 15.0,
+        jet_fan_thrust_n: 800.0,
+        jet_fan_count: 6,
+        platform_occupant_load: 900,
+        platform_egress_width_m: 10.5,
+        total_egress_width_m: 10.5,
+        max_travel_distance_m: 72.0,
+      }),
+    });
+    await refreshTransitInfraToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitTiAddPb() {
+  const err = document.getElementById('ti-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('ti-pb-name') || {}).value || 'PB-Terminal-Skybridge-1';
+  const environment_class = (document.getElementById('ti-pb-env') || {}).value || 'indoor_concourse';
+  try {
+    await apiJson('/api/studio/transit-infra/pedestrian-bridge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        support_condition: 'simply_supported',
+        environment_class,
+        span_length_m: 24.0,
+        deck_clear_width_m: 4.5,
+        dead_load_kpa: 7.5,
+        design_live_load_kpa: 4.5,
+        flexural_rigidity_ei_mn_m2: 8000.0,
+        lateral_frequency_hz: 1.8,
+        damping_ratio: 0.025,
+      }),
+    });
+    await refreshTransitInfraToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -10010,6 +10184,18 @@ function bindEvents() {
   if (mcAddCaBtn) mcAddCaBtn.addEventListener('click', submitMcAddCa);
   const mcAddUpBtn = document.getElementById('btn-mc-add-up');
   if (mcAddUpBtn) mcAddUpBtn.addEventListener('click', submitMcAddUp);
+  const tiBtn = document.getElementById('btn-transit-infra-tools');
+  if (tiBtn) tiBtn.addEventListener('click', openTransitInfraToolsModal);
+  const tiModalEl = document.getElementById('transit-infra-tools-modal');
+  if (tiModalEl) tiModalEl.addEventListener('click', e => { if (e.target === tiModalEl) closeTransitInfraToolsModal(); });
+  const tiCloseBtn = document.getElementById('btn-ti-close');
+  if (tiCloseBtn) tiCloseBtn.addEventListener('click', closeTransitInfraToolsModal);
+  const tiAddAtBtn = document.getElementById('btn-ti-add-at');
+  if (tiAddAtBtn) tiAddAtBtn.addEventListener('click', submitTiAddAt);
+  const tiAddTvBtn = document.getElementById('btn-ti-add-tv');
+  if (tiAddTvBtn) tiAddTvBtn.addEventListener('click', submitTiAddTv);
+  const tiAddPbBtn = document.getElementById('btn-ti-add-pb');
+  if (tiAddPbBtn) tiAddPbBtn.addEventListener('click', submitTiAddPb);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -10482,13 +10668,18 @@ function bindEvents() {
       closeMissionCriticalToolsModal();
       return;
     }
+    const tiModal = document.getElementById('transit-infra-tools-modal');
+    if (e.key === 'Escape' && tiModal && tiModal.classList.contains('open')) {
+      closeTransitInfraToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

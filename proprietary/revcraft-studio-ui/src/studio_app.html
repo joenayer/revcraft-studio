@@ -177,6 +177,7 @@
       <button type="button" id="btn-structural-loads-tools" title="Seismic ELF &amp; Drift (SM), MWFRS &amp; Cladding Wind Loads (WL), and Shallow/Deep Foundations (FN)">Seismic/Wind/Fdn (SM/WL/FN)</button>
       <button type="button" id="btn-healthcare-tools" title="Medical Gas &amp; Vacuum (MG), ISO 14644 Cleanrooms (CR), and Lab Fume Hoods (FH)">Healthcare/Lab (MG/CR/FH)</button>
       <button type="button" id="btn-mission-critical-tools" title="Data Center Cooling/PUE (DC), Compressed Air/Vacuum (CA), and UPS/Generator Redundancy (UP)">Mission-Critical (DC/CA/UP)</button>
+      <button type="button" id="btn-transit-infra-tools" title="Airport Terminal Flow (AT), Tunnel Ventilation &amp; NFPA 130 Egress (TV), and Pedestrian Skybridge Vibration (PB)">Transit Infra (AT/TV/PB)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -2218,6 +2219,65 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-mc-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="transit-infra-tools-modal" role="dialog" aria-modal="true" aria-labelledby="transit-infra-tools-modal-title">
+  <div class="modal modal-wide">
+    <h3 id="transit-infra-tools-modal-title">Aviation, Rail &amp; Transit Infrastructure Systems (AT / TV / PB)</h3>
+    <div class="form-grid">
+      <div class="full"><strong>Airport Terminal Passenger Flow &amp; Gate/Baggage Sizing (AT, IATA ADRM)</strong></div>
+      <label>Terminal Concourse Name
+        <input id="ti-at-name" type="text" value="AT-Concourse-B-Hub" />
+      </label>
+      <label>Aircraft Mix
+        <select id="ti-at-mix">
+          <option value="regional">Regional</option>
+          <option value="narrowbody">Narrowbody</option>
+          <option value="mixed" selected>Mixed Hub</option>
+          <option value="widebody">Widebody</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-ti-add-at">Add Airport Terminal</button>
+      </div>
+      <div class="full" id="ti-at-list"></div>
+
+      <div class="full"><strong>Transit Tunnel Ventilation &amp; NFPA 130 Emergency Egress (TV)</strong></div>
+      <label>Tunnel / Station Name
+        <input id="ti-tv-name" type="text" value="TV-Metro-Line2-Bore" />
+      </label>
+      <label>Tunnel Lining Material
+        <select id="ti-tv-lining">
+          <option value="smooth_precast">Smooth Precast</option>
+          <option value="concrete_lined" selected>Concrete Lined</option>
+          <option value="shotcrete">Shotcrete</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-ti-add-tv">Add Tunnel Ventilation</button>
+      </div>
+      <div class="full" id="ti-tv-list"></div>
+
+      <div class="full"><strong>Pedestrian Skybridge / Concourse Vibration &amp; Live-Load Deck (PB, AASHTO / AISC DG11)</strong></div>
+      <label>Skybridge Name
+        <input id="ti-pb-name" type="text" value="PB-Terminal-Skybridge-1" />
+      </label>
+      <label>Environment Class
+        <select id="ti-pb-env">
+          <option value="indoor_concourse" selected>Indoor Concourse</option>
+          <option value="outdoor_skybridge">Outdoor Skybridge</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-ti-add-pb">Add Pedestrian Bridge</button>
+      </div>
+      <div class="full" id="ti-pb-list"></div>
+      <div class="form-err full" id="ti-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-ti-close">Close</button>
     </div>
   </div>
 </div>
