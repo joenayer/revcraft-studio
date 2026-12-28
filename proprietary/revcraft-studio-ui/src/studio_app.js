@@ -2346,6 +2346,226 @@ async function measureSelectedReferencesDi() {
   }
 }
 
+async function refreshDocToolsLists() {
+  const spotsEl = document.getElementById('doc-spots-list');
+  const revsEl = document.getElementById('doc-revs-list');
+  const calloutsEl = document.getElementById('doc-callouts-list');
+  const err = document.getElementById('doc-form-err');
+  if (err) err.textContent = '';
+  try {
+    const [spRes, revRes, coRes] = await Promise.all([
+      apiJson('/api/studio/annotations/spots'),
+      apiJson('/api/studio/annotations/revisions'),
+      apiJson('/api/studio/views/callouts'),
+    ]);
+    if (spotsEl) {
+      while (spotsEl.firstChild) spotsEl.removeChild(spotsEl.firstChild);
+      const list = Array.isArray(spRes.spots) ? spRes.spots : [];
+      if (list.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'muted';
+        empty.textContent = 'No spot annotations yet.';
+        spotsEl.appendChild(empty);
+      } else {
+        for (const s of list) {
+          const row = document.createElement('div');
+          row.className = 'row-between';
+          const lbl = document.createElement('span');
+          lbl.textContent = '#' + s.id + ' [' + s.kind + '] ' + s.label;
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.textContent = 'Delete';
+          del.addEventListener('click', async () => {
+            try {
+              await apiJson('/api/studio/annotations/spots/' + encodeURIComponent(String(s.id)), { method: 'DELETE' });
+              await refreshDocToolsLists();
+              await refreshAll();
+            } catch (e) {
+              if (err) err.textContent = e.message;
+            }
+          });
+          row.appendChild(lbl);
+          row.appendChild(del);
+          spotsEl.appendChild(row);
+        }
+      }
+    }
+    if (revsEl) {
+      while (revsEl.firstChild) revsEl.removeChild(revsEl.firstChild);
+      const list = Array.isArray(revRes.revisions) ? revRes.revisions : [];
+      if (list.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'muted';
+        empty.textContent = 'No revision clouds yet.';
+        revsEl.appendChild(empty);
+      } else {
+        for (const r of list) {
+          const row = document.createElement('div');
+          row.className = 'row-between';
+          const lbl = document.createElement('span');
+          lbl.textContent = 'Rev #' + r.sequence_number + ' [' + r.status + '] ' + r.description;
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.textContent = 'Delete';
+          del.addEventListener('click', async () => {
+            try {
+              await apiJson('/api/studio/annotations/revisions/' + encodeURIComponent(String(r.id)), { method: 'DELETE' });
+              await refreshDocToolsLists();
+              await refreshAll();
+            } catch (e) {
+              if (err) err.textContent = e.message;
+            }
+          });
+          row.appendChild(lbl);
+          row.appendChild(del);
+          revsEl.appendChild(row);
+        }
+      }
+    }
+    if (calloutsEl) {
+      while (calloutsEl.firstChild) calloutsEl.removeChild(calloutsEl.firstChild);
+      const list = Array.isArray(coRes.callouts) ? coRes.callouts : [];
+      if (list.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'muted';
+        empty.textContent = 'No callout views yet.';
+        calloutsEl.appendChild(empty);
+      } else {
+        for (const c of list) {
+          const row = document.createElement('div');
+          row.className = 'row-between';
+          const lbl = document.createElement('span');
+          lbl.textContent = c.name + ' (' + c.view_kind + ', ' + c.scale_label + ', ' + c.elements_in_crop + ' el)';
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.textContent = 'Delete';
+          del.addEventListener('click', async () => {
+            try {
+              await apiJson('/api/studio/views/callouts/' + encodeURIComponent(String(c.id)), { method: 'DELETE' });
+              await refreshDocToolsLists();
+              await refreshAll();
+            } catch (e) {
+              if (err) err.textContent = e.message;
+            }
+          });
+          row.appendChild(lbl);
+          row.appendChild(del);
+          calloutsEl.appendChild(row);
+        }
+      }
+    }
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+function openDocToolsModal() {
+  const modal = document.getElementById('doc-tools-modal');
+  if (!modal) return;
+  modal.classList.add('open');
+  refreshDocToolsLists();
+  const inp = document.getElementById('doc-spot-kind');
+  if (inp) inp.focus();
+}
+
+function closeDocToolsModal() {
+  const modal = document.getElementById('doc-tools-modal');
+  if (!modal) return;
+  modal.classList.remove('open');
+  const trigger = document.getElementById('btn-doc-tools');
+  if (trigger) trigger.focus();
+}
+
+async function submitDocAddSpot() {
+  const err = document.getElementById('doc-form-err');
+  if (err) err.textContent = '';
+  const kind = (document.getElementById('doc-spot-kind')?.value || 'elevation').trim();
+  const datum = Number(document.getElementById('doc-spot-datum')?.value || '0');
+  if (!Number.isFinite(datum)) {
+    if (err) err.textContent = 'Datum offset must be a finite number.';
+    return;
+  }
+  const ids = getLiveSelectedIds();
+  const payload = ids.length > 0
+    ? { kind, element_id: ids[0], datum_offset_m: datum }
+    : (kind === 'slope'
+        ? { kind, point_m: [0, 0, 0], to_point_m: [5, 0, 0.5], datum_offset_m: datum }
+        : { kind, point_m: [0, 0, 0], datum_offset_m: datum });
+  try {
+    await apiJson('/api/studio/annotations/spots', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    await refreshDocToolsLists();
+    await refreshAll();
+    setStatus('Created spot ' + kind + ' annotation');
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitDocAddRevision() {
+  const err = document.getElementById('doc-form-err');
+  if (err) err.textContent = '';
+  const desc = (document.getElementById('doc-rev-desc')?.value || '').trim();
+  const status = (document.getElementById('doc-rev-status')?.value || 'Open').trim();
+  if (!desc) {
+    if (err) err.textContent = 'Enter a revision description.';
+    return;
+  }
+  const ids = getLiveSelectedIds();
+  const payload = ids.length > 0
+    ? { description: desc, status, element_ids: ids.slice(0, 64), padding_m: 0.5 }
+    : { description: desc, status, min_m: [-5, -5, 0], max_m: [10, 10, 4] };
+  try {
+    await apiJson('/api/studio/annotations/revisions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    await refreshDocToolsLists();
+    await refreshAll();
+    setStatus('Created revision cloud: ' + desc);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitDocAddCallout() {
+  const err = document.getElementById('doc-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('doc-callout-name')?.value || '').trim();
+  const viewKind = (document.getElementById('doc-callout-kind')?.value || 'detail').trim();
+  const scaleDenom = Number(document.getElementById('doc-callout-scale')?.value || '20');
+  if (!name) {
+    if (err) err.textContent = 'Enter a callout view name.';
+    return;
+  }
+  if (!Number.isFinite(scaleDenom) || scaleDenom < 1 || scaleDenom > 5000) {
+    if (err) err.textContent = 'Scale denominator must be between 1 and 5000.';
+    return;
+  }
+  try {
+    await apiJson('/api/studio/views/callouts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        view_kind: viewKind,
+        scale_denom: Math.trunc(scaleDenom),
+        min_m: [-10, -10, -2],
+        max_m: [30, 30, 12],
+      }),
+    });
+    await refreshDocToolsLists();
+    await refreshAll();
+    setStatus('Created callout view: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -5695,6 +5915,18 @@ function bindEvents() {
   if (tgApplyBtn) tgApplyBtn.addEventListener('click', submitTagAll);
   const diBtn = document.getElementById('btn-measure-di');
   if (diBtn) diBtn.addEventListener('click', measureSelectedReferencesDi);
+  const docBtn = document.getElementById('btn-doc-tools');
+  if (docBtn) docBtn.addEventListener('click', openDocToolsModal);
+  const docModalEl = document.getElementById('doc-tools-modal');
+  if (docModalEl) docModalEl.addEventListener('click', e => { if (e.target === docModalEl) closeDocToolsModal(); });
+  const docCloseBtn = document.getElementById('btn-doc-close');
+  if (docCloseBtn) docCloseBtn.addEventListener('click', closeDocToolsModal);
+  const docAddSpotBtn = document.getElementById('btn-doc-add-spot');
+  if (docAddSpotBtn) docAddSpotBtn.addEventListener('click', submitDocAddSpot);
+  const docAddRevBtn = document.getElementById('btn-doc-add-rev');
+  if (docAddRevBtn) docAddRevBtn.addEventListener('click', submitDocAddRevision);
+  const docAddCalloutBtn = document.getElementById('btn-doc-add-callout');
+  if (docAddCalloutBtn) docAddCalloutBtn.addEventListener('click', submitDocAddCallout);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -6052,13 +6284,18 @@ function bindEvents() {
       closeTagAllModal();
       return;
     }
+    const docModal = document.getElementById('doc-tools-modal');
+    if (e.key === 'Escape' && docModal && docModal.classList.contains('open')) {
+      closeDocToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

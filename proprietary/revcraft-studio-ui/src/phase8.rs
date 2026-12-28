@@ -5544,6 +5544,88 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_spot_annotations",
+            description: "Revit Spot Elevation (EL) & Spot Slope (SL) Annotations: create, delete, or list spot elevation and spot slope annotations attached to 3D elements or explicit 3D points with Undo/Redo.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "spot_id": { "type": "integer", "minimum": 1 },
+                    "kind": { "type": "string", "enum": ["elevation", "slope"] },
+                    "element_id": { "type": "integer", "minimum": 1 },
+                    "point_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                    "to_point_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                    "reference": { "type": "string", "enum": ["top", "bottom", "center"] },
+                    "datum_offset_m": { "type": "number" },
+                    "label": { "type": "string", "minLength": 1, "maxLength": 128 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_revision_clouds",
+            description: "Revit Revision Clouds & Issue Register: create, delete, or list numbered revision clouds with issue metadata, auto-fit element bounds or explicit 3D bounds, and Undo/Redo.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "revision_id": { "type": "integer", "minimum": 1 },
+                    "description": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "issued_by": { "type": "string", "maxLength": 128 },
+                    "issued_to": { "type": "string", "maxLength": 128 },
+                    "issue_date": { "type": "string", "maxLength": 32 },
+                    "status": { "type": "string", "enum": ["Open", "Issued", "Closed"] },
+                    "element_ids": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "type": "integer", "minimum": 1 } },
+                    "min_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                    "max_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                    "padding_m": { "type": "number", "minimum": 0.0, "maximum": 50.0 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_callout_views",
+            description: "Revit Callout / Section / Detail Views: create, delete, or list named plan callouts, wall sections, building sections, and detail views with crop box bounds, drawing scale, live element count, and Undo/Redo.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "callout_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "view_kind": { "type": "string", "enum": ["plan_callout", "wall_section", "building_section", "detail"] },
+                    "scale_denom": { "type": "integer", "minimum": 1, "maximum": 5000 },
+                    "parent_view": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "min_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                    "max_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } }
+                }
+            }),
+        },
     ]
 }
 
@@ -7231,7 +7313,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_override_element_graphics" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_selection_box_bx" && matches!(subaction_ref, Some("status")))
         || (tool_name == "revcraft_manage_view_filter" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_tag_all_elements" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_tag_all_elements" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_spot_annotations" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_revision_clouds" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_callout_views" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -14772,6 +14857,54 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             let dist = structured.get("total_distance_3d_m").and_then(Value::as_f64).unwrap_or(0.0);
             let summary = format!("Measured total 3D distance {dist:.3} m.");
+            Ok((structured, summary, None))
+        })
+        .await,
+
+        "revcraft_manage_spot_annotations" => (async {
+            let req: crate::phase66::SpotAnnotationMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Spot Elevation (EL) & Spot Slope (SL) Annotations",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let action_label = req.action.trim().to_ascii_lowercase();
+            let structured = crate::phase66::manage_spot_annotations_mcp_inner(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let total = structured.get("total_spots").and_then(Value::as_u64).unwrap_or(0);
+            let summary = format!("Spot annotations ({action_label}): {total} active spot(s).");
+            Ok((structured, summary, None))
+        })
+        .await,
+
+        "revcraft_manage_revision_clouds" => (async {
+            let req: crate::phase66::RevisionCloudMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Revision Clouds & Issue Register",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let action_label = req.action.trim().to_ascii_lowercase();
+            let structured = crate::phase66::manage_revision_clouds_mcp_inner(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let total = structured.get("total_revisions").and_then(Value::as_u64).unwrap_or(0);
+            let summary = format!("Revision clouds ({action_label}): {total} active revision(s).");
+            Ok((structured, summary, None))
+        })
+        .await,
+
+        "revcraft_manage_callout_views" => (async {
+            let req: crate::phase66::CalloutViewMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Callout / Section / Detail Views",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let action_label = req.action.trim().to_ascii_lowercase();
+            let structured = crate::phase66::manage_callout_views_mcp_inner(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let total = structured.get("total_callouts").and_then(Value::as_u64).unwrap_or(0);
+            let summary = format!("Callout views ({action_label}): {total} active callout view(s).");
             Ok((structured, summary, None))
         })
         .await,

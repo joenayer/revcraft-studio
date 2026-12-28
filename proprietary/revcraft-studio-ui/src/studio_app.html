@@ -154,6 +154,7 @@
       <button type="button" id="btn-linear-array" title="Linear Array selected element(s) (AR)" disabled>Linear Array</button>
       <button type="button" id="btn-tag-all" title="Tag All Not Tagged elements (TG)">Tag All</button>
       <button type="button" id="btn-measure-di" title="Measure distance between selected elements (DI)" disabled>Measure (DI)</button>
+      <button type="button" id="btn-doc-tools" title="Spot Elevation/Slope (EL/SL), Revision Clouds, and Callout Views">Docs (EL/Rev/Callout)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -777,6 +778,64 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-tg-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="doc-tools-modal" role="dialog" aria-modal="true" aria-labelledby="doc-tools-modal-title">
+  <div class="modal">
+    <h3 id="doc-tools-modal-title">Documentation: Spot EL/SL, Revisions &amp; Callouts</h3>
+    <p class="modal-desc">Create and manage Spot Elevation/Slope annotations, Revision Clouds, and Callout/Section Views.</p>
+    <div class="form-grid">
+      <label>Spot Kind
+        <select id="doc-spot-kind">
+          <option value="elevation">Spot Elevation (EL)</option>
+          <option value="slope">Spot Slope (SL)</option>
+        </select>
+      </label>
+      <label>Datum Offset (m)
+        <input type="number" id="doc-spot-datum" step="0.1" value="0" />
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-doc-add-spot">Add Spot on Selection</button>
+      </div>
+      <div class="full" id="doc-spots-list"></div>
+      <label>Revision Description
+        <input type="text" id="doc-rev-desc" maxlength="128" placeholder="e.g. RFI-042 Wall Shift" />
+      </label>
+      <label>Revision Status
+        <select id="doc-rev-status">
+          <option value="Open">Open</option>
+          <option value="Issued">Issued</option>
+          <option value="Closed">Closed</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-doc-add-rev">Add Revision Cloud</button>
+      </div>
+      <div class="full" id="doc-revs-list"></div>
+      <label>Callout View Name
+        <input type="text" id="doc-callout-name" maxlength="128" placeholder="e.g. Wall Section A-A" />
+      </label>
+      <label>Callout Kind &amp; Scale (1:N)
+        <select id="doc-callout-kind">
+          <option value="plan_callout">Plan Callout</option>
+          <option value="wall_section">Wall Section</option>
+          <option value="building_section">Building Section</option>
+          <option value="detail">Detail View</option>
+        </select>
+      </label>
+      <label>Scale Denominator
+        <input type="number" id="doc-callout-scale" min="1" max="5000" step="1" value="20" />
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-doc-add-callout">Add Callout View</button>
+      </div>
+      <div class="full" id="doc-callouts-list"></div>
+      <div class="form-err full" id="doc-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-doc-close">Close</button>
     </div>
   </div>
 </div>
