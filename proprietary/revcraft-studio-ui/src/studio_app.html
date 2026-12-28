@@ -167,6 +167,7 @@
       <button type="button" id="btn-reinforcement-tools" title="Rebar Sets (RB), Steel Connections (SC), and Post-Tensioned Tendons (PT)">Rebar/Conn/PT</button>
       <button type="button" id="btn-mep-hvac-tools" title="MEP Duct Runs (DT), Air Terminals (AT), and Mechanical Equipment/AHUs (ME)">HVAC (DT/AT/ME)</button>
       <button type="button" id="btn-mep-plumbing-tools" title="MEP Pipe Runs (PP), Plumbing Fixtures (PF), and Fire Sprinklers (FS)">Plumbing/Fire (PP/PF/FS)</button>
+      <button type="button" id="btn-mep-electrical-tools" title="MEP Panelboards (EP), Lighting Circuits (LT), and Conduits/Trays (CT)">Electrical (EP/LT/CT)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -1583,6 +1584,68 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-plumb-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="mep-electrical-tools-modal" role="dialog" aria-modal="true" aria-labelledby="mep-electrical-tools-modal-title">
+  <div class="modal">
+    <h3 id="mep-electrical-tools-modal-title">MEP Electrical Systems (EP / LT / CT)</h3>
+    <div class="form-grid">
+      <label>Panelboard Name
+        <input id="elec-ep-name" type="text" value="LP-1A" maxlength="80">
+      </label>
+      <label>Occupancy (NEC 220)
+        <select id="elec-ep-occupancy">
+          <option value="office">Office</option>
+          <option value="retail">Retail</option>
+          <option value="residential">Residential</option>
+          <option value="industrial">Industrial</option>
+          <option value="healthcare">Healthcare</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-elec-add-ep">Add Panelboard</button>
+      </div>
+      <div class="full" id="elec-ep-list"></div>
+
+      <label>Lighting Circuit Name
+        <input id="elec-lt-name" type="text" value="LT-Office-101" maxlength="80">
+      </label>
+      <label>Space Type (IES / ASHRAE 90.1)
+        <select id="elec-lt-space">
+          <option value="office">Office</option>
+          <option value="corridor">Corridor</option>
+          <option value="classroom">Classroom</option>
+          <option value="warehouse">Warehouse</option>
+          <option value="lobby">Lobby</option>
+          <option value="retail">Retail</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-elec-add-lt">Add Lighting Circuit</button>
+      </div>
+      <div class="full" id="elec-lt-list"></div>
+
+      <label>Conduit / Tray Name
+        <input id="elec-ct-name" type="text" value="CT-Feeder-01" maxlength="80">
+      </label>
+      <label>Raceway Kind (NEC Ch. 9)
+        <select id="elec-ct-raceway">
+          <option value="emt">EMT</option>
+          <option value="pvc_sch40">PVC Sch 40</option>
+          <option value="rmc">RMC</option>
+          <option value="cable_tray">Cable Tray</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-elec-add-ct">Add Conduit / Tray</button>
+      </div>
+      <div class="full" id="elec-ct-list"></div>
+      <div class="form-err full" id="elec-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-elec-close">Close</button>
     </div>
   </div>
 </div>

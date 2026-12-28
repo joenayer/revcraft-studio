@@ -4620,6 +4620,183 @@ async function submitPlumbAddSprinkler() {
   }
 }
 
+async function openMepElectricalToolsModal() {
+  const modal = document.getElementById('mep-electrical-tools-modal');
+  if (!modal) return;
+  const err = document.getElementById('elec-form-err');
+  if (err) err.textContent = '';
+  modal.classList.add('open');
+  await refreshMepElectricalToolsLists();
+}
+
+function closeMepElectricalToolsModal() {
+  const modal = document.getElementById('mep-electrical-tools-modal');
+  if (modal) modal.classList.remove('open');
+}
+
+function renderMepElectricalList(containerId, items, formatter, deleteUrlPrefix) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  el.replaceChildren();
+  if (!Array.isArray(items) || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None yet.';
+    el.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const lbl = document.createElement('span');
+    lbl.textContent = formatter(item);
+    row.appendChild(lbl);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      try {
+        await apiJson(deleteUrlPrefix + '/' + item.id, { method: 'DELETE' });
+        await refreshMepElectricalToolsLists();
+        await refreshAll();
+      } catch (e) {
+        const err = document.getElementById('elec-form-err');
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(delBtn);
+    el.appendChild(row);
+  }
+}
+
+async function refreshMepElectricalToolsLists() {
+  try {
+    const [epRes, ltRes, ctRes] = await Promise.all([
+      apiJson('/api/studio/mep/panels'),
+      apiJson('/api/studio/mep/lighting'),
+      apiJson('/api/studio/mep/conduits'),
+    ]);
+    renderMepElectricalList(
+      'elec-ep-list',
+      epRes.panels || [],
+      p => '#' + p.id + ' ' + p.name + ' (' + p.occupancy_kind + ', ' + Number(p.demand_load_kva).toFixed(1) + ' kVA, ' + (p.panel_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/mep/panels'
+    );
+    renderMepElectricalList(
+      'elec-lt-list',
+      ltRes.lighting_circuits || [],
+      l => '#' + l.id + ' ' + l.name + ' (' + l.space_type + ', ' + Number(l.average_illuminance_lux).toFixed(0) + ' lux, ' + Number(l.lpd_w_m2).toFixed(2) + ' W/m2, ' + (l.lighting_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/mep/lighting'
+    );
+    renderMepElectricalList(
+      'elec-ct-list',
+      ctRes.conduits || [],
+      c => '#' + c.id + ' ' + c.name + ' (' + c.raceway_kind + ', fill=' + Number(c.fill_ratio_pct).toFixed(1) + '%, Vd=' + Number(c.voltage_drop_pct).toFixed(2) + '%, ' + (c.conduit_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/mep/conduits'
+    );
+  } catch (e) {
+    const err = document.getElementById('elec-form-err');
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitElecAddPanel() {
+  const err = document.getElementById('elec-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('elec-ep-name')?.value || '').trim();
+  const occupancyKind = document.getElementById('elec-ep-occupancy')?.value || 'office';
+  try {
+    await apiJson('/api/studio/mep/panels', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        system_voltage_v: 208.0,
+        phases: 3,
+        main_breaker_a: 225.0,
+        aic_rating_ka: 22.0,
+        available_fault_ka: 12.0,
+        phase_a_kva: 15.0,
+        phase_b_kva: 15.0,
+        phase_c_kva: 15.0,
+        occupancy_kind: occupancyKind,
+        locked: false,
+      }),
+    });
+    await refreshMepElectricalToolsLists();
+    await refreshAll();
+    setStatus('Created MEP panelboard: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitElecAddLighting() {
+  const err = document.getElementById('elec-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('elec-lt-name')?.value || '').trim();
+  const spaceType = document.getElementById('elec-lt-space')?.value || 'office';
+  try {
+    await apiJson('/api/studio/mep/lighting', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        space_type: spaceType,
+        fixture_count: 16,
+        lumens_per_fixture: 4200.0,
+        watts_per_fixture: 30.0,
+        room_area_m2: 100.0,
+        coefficient_of_utilization: 0.72,
+        light_loss_factor: 0.80,
+        circuit_voltage_v: 277.0,
+        circuit_breaker_a: 20.0,
+        locked: false,
+      }),
+    });
+    await refreshMepElectricalToolsLists();
+    await refreshAll();
+    setStatus('Created MEP lighting circuit: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitElecAddConduit() {
+  const err = document.getElementById('elec-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('elec-ct-name')?.value || '').trim();
+  const racewayKind = document.getElementById('elec-ct-raceway')?.value || 'emt';
+  try {
+    await apiJson('/api/studio/mep/conduits', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        raceway_kind: racewayKind,
+        circuit_role: 'feeder',
+        conductor_material: 'copper',
+        phases: 3,
+        system_voltage_v: 480.0,
+        load_current_a: 100.0,
+        conductor_ampacity_a: 150.0,
+        length_m: 40.0,
+        conductor_count: 4,
+        conductor_area_mm2: 53.5,
+        conductor_outer_area_mm2: 85.0,
+        raceway_inner_area_mm2: 1316.0,
+        power_factor: 0.90,
+        locked: false,
+      }),
+    });
+    await refreshMepElectricalToolsLists();
+    await refreshAll();
+    setStatus('Created MEP conduit/tray: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -8125,6 +8302,18 @@ function bindEvents() {
   if (plumbAddPfBtn) plumbAddPfBtn.addEventListener('click', submitPlumbAddFixture);
   const plumbAddFsBtn = document.getElementById('btn-plumb-add-fs');
   if (plumbAddFsBtn) plumbAddFsBtn.addEventListener('click', submitPlumbAddSprinkler);
+  const elecBtn = document.getElementById('btn-mep-electrical-tools');
+  if (elecBtn) elecBtn.addEventListener('click', openMepElectricalToolsModal);
+  const elecModalEl = document.getElementById('mep-electrical-tools-modal');
+  if (elecModalEl) elecModalEl.addEventListener('click', e => { if (e.target === elecModalEl) closeMepElectricalToolsModal(); });
+  const elecCloseBtn = document.getElementById('btn-elec-close');
+  if (elecCloseBtn) elecCloseBtn.addEventListener('click', closeMepElectricalToolsModal);
+  const elecAddEpBtn = document.getElementById('btn-elec-add-ep');
+  if (elecAddEpBtn) elecAddEpBtn.addEventListener('click', submitElecAddPanel);
+  const elecAddLtBtn = document.getElementById('btn-elec-add-lt');
+  if (elecAddLtBtn) elecAddLtBtn.addEventListener('click', submitElecAddLighting);
+  const elecAddCtBtn = document.getElementById('btn-elec-add-ct');
+  if (elecAddCtBtn) elecAddCtBtn.addEventListener('click', submitElecAddConduit);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -8547,13 +8736,18 @@ function bindEvents() {
       closeMepPlumbingToolsModal();
       return;
     }
+    const elecModal = document.getElementById('mep-electrical-tools-modal');
+    if (e.key === 'Escape' && elecModal && elecModal.classList.contains('open')) {
+      closeMepElectricalToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

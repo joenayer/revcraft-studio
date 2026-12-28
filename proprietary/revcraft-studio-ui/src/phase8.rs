@@ -6684,6 +6684,104 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_panels",
+            description: "Phase 79: Create, delete, or list Revit MEP electrical panelboards (EP) with NEC 220 demand factors, 3-phase load balancing, 80% continuous breaker utilization, and NEC 110.9 AIC fault-current checks.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "panel_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                    "system_voltage_v": { "type": "number" },
+                    "phases": { "type": "integer", "enum": [1, 3] },
+                    "main_breaker_a": { "type": "number" },
+                    "aic_rating_ka": { "type": "number" },
+                    "available_fault_ka": { "type": "number" },
+                    "phase_a_kva": { "type": "number" },
+                    "phase_b_kva": { "type": "number" },
+                    "phase_c_kva": { "type": "number" },
+                    "occupancy_kind": { "type": "string", "enum": ["office", "retail", "residential", "industrial", "healthcare"] },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_lighting",
+            description: "Phase 79: Create, delete, or list Revit MEP lighting fixtures & circuits (LT) with optional host_panel_id cascade/locked guards, IES lumen-method illuminance, ASHRAE 90.1-2022 LPD, and 80% circuit utilization checks.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "lighting_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                    "space_type": { "type": "string", "enum": ["office", "corridor", "classroom", "warehouse", "lobby", "retail"] },
+                    "host_panel_id": { "type": "integer", "minimum": 1 },
+                    "fixture_count": { "type": "integer", "minimum": 1, "maximum": 5000 },
+                    "lumens_per_fixture": { "type": "number" },
+                    "watts_per_fixture": { "type": "number" },
+                    "room_area_m2": { "type": "number" },
+                    "coefficient_of_utilization": { "type": "number" },
+                    "light_loss_factor": { "type": "number" },
+                    "circuit_voltage_v": { "type": "number" },
+                    "circuit_breaker_a": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_conduits",
+            description: "Phase 79: Create, delete, or list Revit MEP conduits & cable trays (CT) with NEC Chapter 9 Table 1 / Article 392 fill-ratio caps, conductor ampacity, and Table 8 75C voltage-drop <= 3%/5% checks.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "conduit_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                    "raceway_kind": { "type": "string", "enum": ["emt", "pvc_sch40", "rmc", "cable_tray"] },
+                    "circuit_role": { "type": "string", "enum": ["branch", "feeder", "combined"] },
+                    "conductor_material": { "type": "string", "enum": ["copper", "aluminum"] },
+                    "phases": { "type": "integer", "enum": [1, 3] },
+                    "system_voltage_v": { "type": "number" },
+                    "load_current_a": { "type": "number" },
+                    "conductor_ampacity_a": { "type": "number" },
+                    "length_m": { "type": "number" },
+                    "conductor_count": { "type": "integer", "minimum": 1, "maximum": 200 },
+                    "conductor_area_mm2": { "type": "number" },
+                    "conductor_outer_area_mm2": { "type": "number" },
+                    "raceway_inner_area_mm2": { "type": "number" },
+                    "power_factor": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -8410,7 +8508,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_mechanical_equipment" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_pipes" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_plumbing_fixtures" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_fire_sprinklers" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_fire_sprinklers" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_panels" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_lighting" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_conduits" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -16439,6 +16540,42 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let (structured, summary) =
                 crate::phase78::mcp_manage_fire_sprinklers(state, actor, role, req)
                     .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_panels" => (async {
+            let req: crate::phase79::PanelMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "MEP Electrical Panelboards (EP)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase79::mcp_manage_panels(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_lighting" => (async {
+            let req: crate::phase79::LightingMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "MEP Lighting Fixtures & Circuits (LT)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase79::mcp_manage_lighting(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_conduits" => (async {
+            let req: crate::phase79::ConduitMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "MEP Conduits & Cable Trays (CT)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase79::mcp_manage_conduits(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
         })
         .await,
