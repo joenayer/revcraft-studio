@@ -4050,6 +4050,139 @@ async function submitFndAddRetainingWall() {
   }
 }
 
+function openFramingToolsModal() {
+  const modal = document.getElementById('framing-tools-modal');
+  if (!modal) return;
+  const err = document.getElementById('frm-form-err');
+  if (err) err.textContent = '';
+  modal.classList.add('open');
+  refreshFramingToolsLists();
+}
+
+function closeFramingToolsModal() {
+  const modal = document.getElementById('framing-tools-modal');
+  if (!modal) return;
+  modal.classList.remove('open');
+}
+
+async function refreshFramingToolsLists() {
+  const err = document.getElementById('frm-form-err');
+  try {
+    const [bmRes, brRes, trRes] = await Promise.all([
+      apiJson('/api/studio/structure/beams'),
+      apiJson('/api/studio/structure/bracing'),
+      apiJson('/api/studio/structure/trusses'),
+    ]);
+    const renderList = (containerId, items, labelFn, deletePrefix) => {
+      const box = document.getElementById(containerId);
+      if (!box) return;
+      box.replaceChildren();
+      for (const item of items) {
+        const row = document.createElement('div');
+        row.className = 'sheet-list-row';
+        const span = document.createElement('span');
+        span.textContent = labelFn(item);
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.textContent = 'Delete';
+        del.addEventListener('click', async () => {
+          if (err) err.textContent = '';
+          try {
+            await apiJson(deletePrefix + '/' + item.id, { method: 'DELETE' });
+            await refreshFramingToolsLists();
+            await refreshAll();
+          } catch (e) {
+            if (err) err.textContent = e.message;
+          }
+        });
+        row.appendChild(span);
+        row.appendChild(del);
+        box.appendChild(row);
+      }
+    };
+    renderList(
+      'frm-bm-list',
+      bmRes.beams || [],
+      b => `#${b.id} ${b.name} (${b.beam_kind}, L/d ${b.span_to_depth_ratio.toFixed(1)}, util ${(b.governing_utilization_ratio * 100).toFixed(0)}%, Code ${b.code_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/structure/beams'
+    );
+    renderList(
+      'frm-br-list',
+      brRes.bracing || [],
+      b => `#${b.id} ${b.name} (${b.bracing_kind}, KL/r ${b.slenderness_kl_over_r.toFixed(0)}, util ${(b.axial_utilization_ratio * 100).toFixed(0)}%, AISC ${b.aisc_buckling_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/structure/bracing'
+    );
+    renderList(
+      'frm-tr-list',
+      trRes.trusses || [],
+      t => `#${t.id} ${t.name} (${t.truss_kind}, L/d ${t.span_to_depth_ratio.toFixed(1)}, chord ${(t.chord_utilization_ratio * 100).toFixed(0)}%, Truss ${t.truss_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/structure/trusses'
+    );
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitFrmAddBeam() {
+  const err = document.getElementById('frm-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('frm-bm-name')?.value || '').trim();
+  const beamKind = (document.getElementById('frm-bm-kind')?.value || 'wide_flange_steel').trim();
+  if (!name) { if (err) err.textContent = 'Enter a beam name.'; return; }
+  try {
+    await apiJson('/api/studio/structure/beams', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, beam_kind: beamKind, span_m: 8.0, depth_m: 0.45, width_m: 0.2, factored_moment_knm: 180.0, moment_capacity_knm: 260.0, factored_shear_kn: 95.0, shear_capacity_kn: 180.0, locked: false }),
+    });
+    await refreshFramingToolsLists();
+    await refreshAll();
+    setStatus('Created beam: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitFrmAddBracing() {
+  const err = document.getElementById('frm-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('frm-br-name')?.value || '').trim();
+  const bracingKind = (document.getElementById('frm-br-kind')?.value || 'diagonal_x_brace').trim();
+  if (!name) { if (err) err.textContent = 'Enter a brace name.'; return; }
+  try {
+    await apiJson('/api/studio/structure/bracing', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, bracing_kind: bracingKind, unbraced_length_m: 4.5, effective_length_k: 1.0, radius_of_gyration_mm: 55.0, axial_force_kn: 320.0, axial_capacity_kn: 500.0, locked: false }),
+    });
+    await refreshFramingToolsLists();
+    await refreshAll();
+    setStatus('Created brace: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitFrmAddTruss() {
+  const err = document.getElementById('frm-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('frm-tr-name')?.value || '').trim();
+  const trussKind = (document.getElementById('frm-tr-kind')?.value || 'pratt_steel').trim();
+  if (!name) { if (err) err.textContent = 'Enter a truss name.'; return; }
+  try {
+    await apiJson('/api/studio/structure/trusses', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, truss_kind: trussKind, span_m: 18.0, depth_m: 1.5, panel_count: 6, uniform_load_kn_m: 12.0, chord_capacity_kn: 450.0, locked: false }),
+    });
+    await refreshFramingToolsLists();
+    await refreshAll();
+    setStatus('Created truss: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -7507,6 +7640,18 @@ function bindEvents() {
   if (fndAddPlBtn) fndAddPlBtn.addEventListener('click', submitFndAddPile);
   const fndAddRwBtn = document.getElementById('btn-fnd-add-rw');
   if (fndAddRwBtn) fndAddRwBtn.addEventListener('click', submitFndAddRetainingWall);
+  const frmBtn = document.getElementById('btn-framing-tools');
+  if (frmBtn) frmBtn.addEventListener('click', openFramingToolsModal);
+  const frmModalEl = document.getElementById('framing-tools-modal');
+  if (frmModalEl) frmModalEl.addEventListener('click', e => { if (e.target === frmModalEl) closeFramingToolsModal(); });
+  const frmCloseBtn = document.getElementById('btn-frm-close');
+  if (frmCloseBtn) frmCloseBtn.addEventListener('click', closeFramingToolsModal);
+  const frmAddBmBtn = document.getElementById('btn-frm-add-bm');
+  if (frmAddBmBtn) frmAddBmBtn.addEventListener('click', submitFrmAddBeam);
+  const frmAddBrBtn = document.getElementById('btn-frm-add-br');
+  if (frmAddBrBtn) frmAddBrBtn.addEventListener('click', submitFrmAddBracing);
+  const frmAddTrBtn = document.getElementById('btn-frm-add-tr');
+  if (frmAddTrBtn) frmAddTrBtn.addEventListener('click', submitFrmAddTruss);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -7909,13 +8054,18 @@ function bindEvents() {
       closeFoundationsToolsModal();
       return;
     }
+    const frmModal = document.getElementById('framing-tools-modal');
+    if (e.key === 'Escape' && frmModal && frmModal.classList.contains('open')) {
+      closeFramingToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

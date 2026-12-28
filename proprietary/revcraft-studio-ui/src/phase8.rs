@@ -6329,6 +6329,96 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_beams",
+            description: "Manage Revit Structural Beams & Joists (BM: wide_flange_steel, rc_rectangular, open_web_joist, glulam_timber, composite_steel) with AISC/ACI span-to-depth and shear/moment utilization checks, locked & bound-bracing 409 delete guards, atomic beam->bracing cascade, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "beam_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "beam_kind": { "type": "string", "enum": ["wide_flange_steel", "rc_rectangular", "open_web_joist", "glulam_timber", "composite_steel"] },
+                    "span_m": { "type": "number" },
+                    "depth_m": { "type": "number" },
+                    "width_m": { "type": "number" },
+                    "factored_moment_knm": { "type": "number" },
+                    "moment_capacity_knm": { "type": "number" },
+                    "factored_shear_kn": { "type": "number" },
+                    "shear_capacity_kn": { "type": "number" },
+                    "material": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_bracing",
+            description: "Manage Revit Lateral Bracing & Shear Connections (BR: diagonal_x_brace, chevron_inverted_v, k_brace, eccentric_ebf, buckling_restrained_brb) hosted on a beam or standalone with AISC 360 KL/r buckling & axial utilization checks, locked 409 delete guard, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "bracing_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "host_beam_id": { "type": "integer", "minimum": 1 },
+                    "bracing_kind": { "type": "string", "enum": ["diagonal_x_brace", "chevron_inverted_v", "k_brace", "eccentric_ebf", "buckling_restrained_brb"] },
+                    "unbraced_length_m": { "type": "number" },
+                    "radius_of_gyration_mm": { "type": "number" },
+                    "effective_length_k": { "type": "number" },
+                    "axial_force_kn": { "type": "number" },
+                    "axial_capacity_kn": { "type": "number" },
+                    "material": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_trusses",
+            description: "Manage Revit Structural Trusses (TR: pratt_steel, warren_steel, howe_timber, bowstring_arch, vierendeel_frame) with panel length, midspan moment, max chord force, L/d & chord utilization compliance, locked 409 delete guard, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "truss_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "truss_kind": { "type": "string", "enum": ["pratt_steel", "warren_steel", "howe_timber", "bowstring_arch", "vierendeel_frame"] },
+                    "span_m": { "type": "number" },
+                    "depth_m": { "type": "number" },
+                    "panel_count": { "type": "integer", "minimum": 2, "maximum": 64 },
+                    "uniform_load_kn_m": { "type": "number" },
+                    "chord_capacity_kn": { "type": "number" },
+                    "material": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -8043,7 +8133,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_skylights" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_footings" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_piles" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_retaining_walls" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_retaining_walls" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_beams" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_bracing" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_trusses" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -15921,6 +16014,42 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 "Provide action ('create', 'delete', or 'list') and required fields.",
             )?;
             let (structured, summary) = crate::phase74::mcp_manage_retaining_walls(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_beams" => (async {
+            let req: crate::phase75::BeamMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Structural Beams & Joists (BM)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase75::mcp_manage_beams(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_bracing" => (async {
+            let req: crate::phase75::BracingMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Lateral Bracing & Shear Connections (BR)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase75::mcp_manage_bracing(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_trusses" => (async {
+            let req: crate::phase75::TrussMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Structural Trusses (TR)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase75::mcp_manage_trusses(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
         })

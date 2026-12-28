@@ -163,6 +163,7 @@
       <button type="button" id="btn-circulation-tools" title="Stairs (ST), Accessibility Ramps (RP), and Railings (RL)">Circulation (ST/RP/RL)</button>
       <button type="button" id="btn-envelope-tools" title="Ceilings (CL), Roof Soffits &amp; Gutters (SO), and Skylights (SK)">Envelope (CL/SO/SK)</button>
       <button type="button" id="btn-foundations-tools" title="Structural Footings (FT), Deep Foundation Piles (PL), and Geotechnical Retaining Walls (RW)">Foundations (FT/PL/RW)</button>
+      <button type="button" id="btn-framing-tools" title="Structural Beams/Joists (BM), Lateral Bracing (BR), and Structural Trusses (TR)">Framing (BM/BR/TR)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -1333,6 +1334,67 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-fnd-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="framing-tools-modal" role="dialog" aria-modal="true" aria-labelledby="framing-tools-modal-title">
+  <div class="modal">
+    <h3 id="framing-tools-modal-title">Structural Framing &amp; Bracing Suite</h3>
+    <p class="modal-desc">Author Structural Beams/Joists (BM), Lateral Bracing (BR), and Structural Trusses (TR) with AISC 360-22 / ACI 318 span-to-depth, shear/moment utilization, and buckling checks.</p>
+    <div class="form-grid">
+      <label>Beam / Joist Name
+        <input type="text" id="frm-bm-name" maxlength="128" placeholder="e.g. Steel Girder W18x50 B-1" />
+      </label>
+      <label>Beam Kind
+        <select id="frm-bm-kind">
+          <option value="wide_flange_steel">Wide Flange Steel</option>
+          <option value="rc_rectangular">RC Rectangular</option>
+          <option value="open_web_joist">Open Web Joist</option>
+          <option value="glulam_timber">Glulam Timber</option>
+          <option value="composite_steel">Composite Steel</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-frm-add-bm">Add Beam</button>
+      </div>
+      <div class="full" id="frm-bm-list"></div>
+      <label>Lateral Brace Name
+        <input type="text" id="frm-br-name" maxlength="128" placeholder="e.g. Diagonal X-Brace BR-1" />
+      </label>
+      <label>Bracing Kind
+        <select id="frm-br-kind">
+          <option value="diagonal_x_brace">Diagonal X-Brace</option>
+          <option value="chevron_inverted_v">Chevron Inverted-V</option>
+          <option value="k_brace">K-Brace</option>
+          <option value="eccentric_ebf">Eccentric EBF</option>
+          <option value="buckling_restrained_brb">Buckling-Restrained BRB</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-frm-add-br">Add Brace</button>
+      </div>
+      <div class="full" id="frm-br-list"></div>
+      <label>Truss Name
+        <input type="text" id="frm-tr-name" maxlength="128" placeholder="e.g. Roof Pratt Truss TR-1" />
+      </label>
+      <label>Truss Kind
+        <select id="frm-tr-kind">
+          <option value="pratt_steel">Pratt Steel</option>
+          <option value="warren_steel">Warren Steel</option>
+          <option value="howe_timber">Howe Timber</option>
+          <option value="bowstring_arch">Bowstring Arch</option>
+          <option value="vierendeel_frame">Vierendeel Frame</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-frm-add-tr">Add Truss</button>
+      </div>
+      <div class="full" id="frm-tr-list"></div>
+      <div class="form-err full" id="frm-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-frm-close">Close</button>
     </div>
   </div>
 </div>
