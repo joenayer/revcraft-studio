@@ -5841,6 +5841,200 @@ async function submitLsAddEg() {
   }
 }
 
+function openStructuralLoadsToolsModal() {
+  const modal = document.getElementById('structural-loads-tools-modal');
+  if (!modal) return;
+  modal.classList.add('open');
+  refreshStructuralLoadsToolsLists();
+}
+
+function closeStructuralLoadsToolsModal() {
+  const modal = document.getElementById('structural-loads-tools-modal');
+  if (modal) modal.classList.remove('open');
+}
+
+function renderStructuralLoadsList(containerId, items, formatLabel, deletePrefix) {
+  const host = document.getElementById(containerId);
+  if (!host) return;
+  host.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    host.appendChild(empty);
+    return;
+  }
+  items.forEach(item => {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const span = document.createElement('span');
+    span.textContent = formatLabel(item) + ' ';
+    row.appendChild(span);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = 'Delete';
+    del.addEventListener('click', async () => {
+      const err = document.getElementById('sl-form-err');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(`${deletePrefix}/${item.id}`, { method: 'DELETE' });
+        await refreshStructuralLoadsToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(del);
+    host.appendChild(row);
+  });
+}
+
+async function refreshStructuralLoadsToolsLists() {
+  const err = document.getElementById('sl-form-err');
+  if (err) err.textContent = '';
+  try {
+    const [smRes, wlRes, fnRes] = await Promise.all([
+      apiJson('/api/studio/structural-loads/seismic'),
+      apiJson('/api/studio/structural-loads/wind'),
+      apiJson('/api/studio/structural-loads/foundations'),
+    ]);
+    renderStructuralLoadsList(
+      'sl-sm-list',
+      smRes.seismic_analyses || [],
+      s => `#${s.id} ${s.name} (SDC ${s.seismic_design_category}, V=${s.base_shear_kn.toFixed(0)} kN, ${s.code_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/structural-loads/seismic'
+    );
+    renderStructuralLoadsList(
+      'sl-wl-list',
+      wlRes.wind_loads || [],
+      w => `#${w.id} ${w.name} (Exp ${w.exposure_category}, qh=${w.velocity_pressure_qh_kpa.toFixed(2)} kPa, ${w.code_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/structural-loads/wind'
+    );
+    renderStructuralLoadsList(
+      'sl-fn-list',
+      fnRes.foundation_designs || [],
+      f => `#${f.id} ${f.name} (${f.foundation_type}, ${f.estimated_settlement_mm.toFixed(1)}mm, ${f.code_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/structural-loads/foundations'
+    );
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitSlAddSm() {
+  const err = document.getElementById('sl-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('sl-sm-name')?.value || '').trim() || 'SM-Tower-Core-NS';
+  const structuralSystem = document.getElementById('sl-sm-sys')?.value || 'special_rc_moment_frame';
+  try {
+    await apiJson('/api/studio/structural-loads/seismic', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        risk_category: 'II',
+        structural_system: structuralSystem,
+        sds_g: 1.0,
+        sd1_g: 0.45,
+        s1_g: 0.40,
+        building_height_m: 30.0,
+        story_height_m: 4.0,
+        seismic_weight_kn: 45000.0,
+        elastic_story_drift_mm: 10.0,
+        locked: false,
+      }),
+    });
+    await refreshStructuralLoadsToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitSlAddWl() {
+  const err = document.getElementById('sl-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('sl-wl-name')?.value || '').trim() || 'WL-Tower-ExposureC';
+  const exposureCategory = document.getElementById('sl-wl-exp')?.value || 'C';
+  try {
+    await apiJson('/api/studio/structural-loads/wind', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        exposure_category: exposureCategory,
+        enclosure_class: 'enclosed',
+        basic_wind_speed_m_s: 51.0,
+        mean_roof_height_m: 40.0,
+        elevation_m: 100.0,
+        cladding_effective_area_m2: 2.0,
+        mwfrs_design_capacity_kpa: 3.0,
+        cladding_design_capacity_kpa: 3.5,
+        locked: false,
+      }),
+    });
+    await refreshStructuralLoadsToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitSlAddFn() {
+  const err = document.getElementById('sl-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('sl-fn-name')?.value || '').trim() || 'FN-Spread-C1';
+  const foundationType = document.getElementById('sl-fn-type')?.value || 'spread_footing';
+  const isDeep = foundationType === 'driven_pile_group' || foundationType === 'drilled_shaft_group';
+  try {
+    await apiJson('/api/studio/structural-loads/foundations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(
+        isDeep
+          ? {
+              name,
+              foundation_type: foundationType,
+              service_axial_load_kn: 2800.0,
+              factored_axial_load_kn: 3920.0,
+              footing_width_m: 2.6,
+              footing_length_m: 2.6,
+              footing_thickness_m: 1.05,
+              column_width_m: 0.60,
+              concrete_fc_mpa: 35.0,
+              soil_modulus_mpa: 60.0,
+              pile_count: 4,
+              pile_rows: 2,
+              pile_cols: 2,
+              pile_diameter_m: 0.45,
+              pile_spacing_m: 1.35,
+              single_pile_allowable_kn: 1000.0,
+              locked: false,
+            }
+          : {
+              name,
+              foundation_type: foundationType,
+              service_axial_load_kn: 1200.0,
+              factored_axial_load_kn: 1680.0,
+              service_moment_kn_m: 120.0,
+              footing_width_m: 3.0,
+              footing_length_m: 3.0,
+              footing_thickness_m: 0.65,
+              column_width_m: 0.50,
+              concrete_fc_mpa: 28.0,
+              allowable_bearing_kpa: 220.0,
+              soil_modulus_mpa: 35.0,
+              locked: false,
+            }
+      ),
+    });
+    await refreshStructuralLoadsToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -9430,6 +9624,18 @@ function bindEvents() {
   if (lsAddFsBtn) lsAddFsBtn.addEventListener('click', submitLsAddFs);
   const lsAddEgBtn = document.getElementById('btn-ls-add-eg');
   if (lsAddEgBtn) lsAddEgBtn.addEventListener('click', submitLsAddEg);
+  const slBtn = document.getElementById('btn-structural-loads-tools');
+  if (slBtn) slBtn.addEventListener('click', openStructuralLoadsToolsModal);
+  const slModalEl = document.getElementById('structural-loads-tools-modal');
+  if (slModalEl) slModalEl.addEventListener('click', e => { if (e.target === slModalEl) closeStructuralLoadsToolsModal(); });
+  const slCloseBtn = document.getElementById('btn-sl-close');
+  if (slCloseBtn) slCloseBtn.addEventListener('click', closeStructuralLoadsToolsModal);
+  const slAddSmBtn = document.getElementById('btn-sl-add-sm');
+  if (slAddSmBtn) slAddSmBtn.addEventListener('click', submitSlAddSm);
+  const slAddWlBtn = document.getElementById('btn-sl-add-wl');
+  if (slAddWlBtn) slAddWlBtn.addEventListener('click', submitSlAddWl);
+  const slAddFnBtn = document.getElementById('btn-sl-add-fn');
+  if (slAddFnBtn) slAddFnBtn.addEventListener('click', submitSlAddFn);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -9887,13 +10093,18 @@ function bindEvents() {
       closeLifeSafetyToolsModal();
       return;
     }
+    const slModal = document.getElementById('structural-loads-tools-modal');
+    if (e.key === 'Escape' && slModal && slModal.classList.contains('open')) {
+      closeStructuralLoadsToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

@@ -531,7 +531,7 @@ async fn phase79_mcp_240_tools_parity_rbac_and_error_contracts() {
     let (st, tools_resp) = mcp_call(&base, &viewer_tok, "tools/list", json!({})).await;
     assert_eq!(st, StatusCode::OK);
     let tools = tools_resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 258, "expected 258 MCP tools in Phase 79, got {}", tools.len());
+    assert_eq!(tools.len(), 261, "expected 261 MCP tools in Phase 79, got {}", tools.len());
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(names.contains(&"revcraft_manage_panels"));
     assert!(names.contains(&"revcraft_manage_lighting"));

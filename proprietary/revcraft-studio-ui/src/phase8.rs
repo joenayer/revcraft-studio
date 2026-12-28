@@ -7385,6 +7385,112 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_seismic_analysis",
+            description: "Phase 86: List, create, or delete seismic base shear & story drift analyses (SM) per ASCE 7-22 Ch. 12 ELF.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "risk_category": { "type": "string", "enum": ["I", "II", "III", "IV"] },
+                    "structural_system": { "type": "string", "enum": ["special_rc_moment_frame", "special_steel_moment_frame", "special_rc_shear_wall", "steel_eccentrically_braced", "steel_special_concentrically_braced", "ordinary_rc_shear_wall"] },
+                    "sds_g": { "type": "number" },
+                    "sd1_g": { "type": "number" },
+                    "s1_g": { "type": "number" },
+                    "long_period_tl_sec": { "type": "number" },
+                    "building_height_m": { "type": "number" },
+                    "story_height_m": { "type": "number" },
+                    "seismic_weight_kn": { "type": "number" },
+                    "computed_period_sec": { "type": "number" },
+                    "elastic_story_drift_mm": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_wind_loads",
+            description: "Phase 86: List, create, or delete MWFRS & Components/Cladding wind pressure analyses (WL) per ASCE 7-22 Ch. 26-30.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "exposure_category": { "type": "string", "enum": ["B", "C", "D"] },
+                    "enclosure_class": { "type": "string", "enum": ["enclosed", "partially_enclosed", "open"] },
+                    "basic_wind_speed_m_s": { "type": "number" },
+                    "mean_roof_height_m": { "type": "number" },
+                    "elevation_m": { "type": "number" },
+                    "k_zt": { "type": "number" },
+                    "k_d": { "type": "number" },
+                    "gust_effect_g": { "type": "number" },
+                    "cladding_effective_area_m2": { "type": "number" },
+                    "mwfrs_design_capacity_kpa": { "type": "number" },
+                    "cladding_design_capacity_kpa": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_foundation_design",
+            description: "Phase 86: List, create, or delete shallow/deep foundation bearing, settlement & pile group designs (FN) per ACI 318-19 / IBC Ch. 18.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "foundation_type": { "type": "string", "enum": ["spread_footing", "mat_foundation", "driven_pile_group", "drilled_shaft_group"] },
+                    "service_axial_load_kn": { "type": "number" },
+                    "factored_axial_load_kn": { "type": "number" },
+                    "service_moment_kn_m": { "type": "number" },
+                    "footing_width_m": { "type": "number" },
+                    "footing_length_m": { "type": "number" },
+                    "footing_thickness_m": { "type": "number" },
+                    "column_width_m": { "type": "number" },
+                    "concrete_fc_mpa": { "type": "number" },
+                    "allowable_bearing_kpa": { "type": "number" },
+                    "soil_modulus_mpa": { "type": "number" },
+                    "max_settlement_mm": { "type": "number" },
+                    "pile_count": { "type": "integer", "minimum": 0, "maximum": 400 },
+                    "pile_rows": { "type": "integer", "minimum": 1, "maximum": 25 },
+                    "pile_cols": { "type": "integer", "minimum": 1, "maximum": 25 },
+                    "pile_diameter_m": { "type": "number" },
+                    "pile_spacing_m": { "type": "number" },
+                    "single_pile_allowable_kn": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -9132,7 +9238,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_water_circularity" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_acoustics" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_smoke_compartmentation" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_egress_simulation" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_egress_simulation" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_seismic_analysis" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_wind_loads" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_foundation_design" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -17412,6 +17521,42 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 "Provide action ('create', 'delete', or 'list') and required fields.",
             )?;
             let (structured, summary) = crate::phase85::mcp_manage_egress_simulation(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_seismic_analysis" => (async {
+            let req: crate::phase86::SeismicAnalysisMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Seismic Base Shear & Drift Analysis (SM)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase86::mcp_manage_seismic_analysis(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_wind_loads" => (async {
+            let req: crate::phase86::WindLoadMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "MWFRS & Cladding Wind Pressure (WL)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase86::mcp_manage_wind_loads(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_foundation_design" => (async {
+            let req: crate::phase86::FoundationDesignMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Shallow/Deep Foundation Design (FN)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase86::mcp_manage_foundation_design(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
         })

@@ -174,6 +174,7 @@
       <button type="button" id="btn-fm-tools" title="Commissioning/FPT (CX), COBie Handover &amp; O&amp;M (OM), and Preventive Maintenance/Lifecycle (PM)">FM &amp; Cx (CX/OM/PM)</button>
       <button type="button" id="btn-sustainability-tools" title="Embodied Carbon LCA (EC), Building Energy &amp; EUI (BE), and Water/Waste/Circularity (WD)">Sustainability (EC/BE/WD)</button>
       <button type="button" id="btn-life-safety-tools" title="Acoustic RT60 &amp; STC/IIC (AC), Smoke Control &amp; Fire Compartmentation (FS), and Egress &amp; Evacuation (EG)">Life Safety (AC/FS/EG)</button>
+      <button type="button" id="btn-structural-loads-tools" title="Seismic ELF &amp; Drift (SM), MWFRS &amp; Cladding Wind Loads (WL), and Shallow/Deep Foundations (FN)">Seismic/Wind/Fdn (SM/WL/FN)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -2028,6 +2029,66 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-ls-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="structural-loads-tools-modal" role="dialog" aria-modal="true" aria-labelledby="structural-loads-tools-modal-title">
+  <div class="modal-card">
+    <h3 id="structural-loads-tools-modal-title">Seismic, Wind-Load &amp; Foundation Engineering (SM / WL / FN)</h3>
+    <div class="form-grid">
+      <label class="full">Seismic Analysis Name (SM — ASCE 7-22 Ch.12 ELF &amp; Drift)
+        <input type="text" id="sl-sm-name" value="SM-Tower-Core-NS">
+      </label>
+      <label class="full">Lateral Force-Resisting System
+        <select id="sl-sm-sys">
+          <option value="special_rc_moment_frame">Special RC Moment Frame (R=8, Cd=5.5)</option>
+          <option value="special_steel_moment_frame">Special Steel Moment Frame (R=8, Cd=5.5)</option>
+          <option value="special_rc_shear_wall">Special RC Shear Wall (R=5, Cd=5.0)</option>
+          <option value="steel_eccentrically_braced">Steel Eccentrically Braced (R=8, Cd=4.0)</option>
+          <option value="steel_special_concentrically_braced">Steel SCBF (R=6, Cd=5.0)</option>
+          <option value="ordinary_rc_shear_wall">Ordinary RC Shear Wall (R=4, SDC A-C)</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-sl-add-sm">Add Seismic Analysis</button>
+      </div>
+      <div class="full" id="sl-sm-list"></div>
+
+      <label class="full">Wind Load Case Name (WL — ASCE 7-22 Ch.26-30 MWFRS/C&amp;C)
+        <input type="text" id="sl-wl-name" value="WL-Tower-ExposureC">
+      </label>
+      <label class="full">Exposure Category
+        <select id="sl-wl-exp">
+          <option value="C">Exposure C (Open Terrain)</option>
+          <option value="B">Exposure B (Urban/Suburban)</option>
+          <option value="D">Exposure D (Coastal Flat)</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-sl-add-wl">Add Wind Load</button>
+      </div>
+      <div class="full" id="sl-wl-list"></div>
+
+      <label class="full">Foundation Design Name (FN — ACI 318-19 / IBC Ch.18)
+        <input type="text" id="sl-fn-name" value="FN-Spread-C1">
+      </label>
+      <label class="full">Foundation Type
+        <select id="sl-fn-type">
+          <option value="spread_footing">Spread Footing (Shallow)</option>
+          <option value="mat_foundation">Mat Foundation (Shallow)</option>
+          <option value="driven_pile_group">Driven Pile Group (Deep)</option>
+          <option value="drilled_shaft_group">Drilled Shaft Group (Deep)</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-sl-add-fn">Add Foundation Design</button>
+      </div>
+      <div class="full" id="sl-fn-list"></div>
+      <div class="form-err full" id="sl-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-sl-close">Close</button>
     </div>
   </div>
 </div>
