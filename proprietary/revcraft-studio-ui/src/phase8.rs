@@ -5791,6 +5791,102 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_room_separations",
+            description: "Manage Revit Room Separation Lines (RS) on floor levels with planar Z-tolerance, lock-delete protection (409 Conflict), and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "room_separation_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "level_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "start_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                    "end_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                    "phase": { "type": "string", "enum": ["existing", "new_construction", "demolished"] },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_area_boundaries",
+            description: "Manage Revit Area Boundaries & Area Plans (AB) with BOMA/gross/rentable schemes, origin-shifted shoelace m2/sf/perimeter calculation, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "area_boundary_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "level_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "area_scheme": { "type": "string", "enum": ["gross_building", "rentable", "usable", "circulation", "mechanical"] },
+                    "department": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "boundary_m": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 64,
+                        "items": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_color_schemes",
+            description: "Manage Revit Color Fill Schemes & Legends (CF) for rooms, areas, spaces, and zones with unique swatch entries, #RRGGBB hex colors, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "color_scheme_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "category": { "type": "string", "enum": ["rooms", "areas", "spaces", "zones"] },
+                    "color_by": { "type": "string", "enum": ["name", "department", "area_scheme", "occupancy", "fire_rating"] },
+                    "view_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "include_in_legend": { "type": "boolean" },
+                    "entries": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 32,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["label", "color_hex"],
+                            "properties": {
+                                "label": { "type": "string", "minLength": 1, "maxLength": 64 },
+                                "color_hex": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                                "fill_pattern": { "type": "string", "enum": ["solid_fill", "diagonal_crosshatch", "horizontal", "vertical", "dots", "none"] }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
     ]
 }
 
@@ -7487,7 +7583,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_matchlines" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_filled_regions" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_detail_lines" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_keynotes" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_keynotes" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_room_separations" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_area_boundaries" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_color_schemes" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -15151,6 +15250,42 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let (structured, summary) = crate::phase68::manage_keynotes_mcp_inner(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, elem_id))
+        })
+        .await,
+        "revcraft_manage_room_separations" => (async {
+            let req: crate::phase69::RoomSeparationMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Room Separation Lines (RS)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase69::manage_room_separations_mcp_inner(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_area_boundaries" => (async {
+            let req: crate::phase69::AreaBoundaryMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Area Boundaries & Area Plans (AB)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase69::manage_area_boundaries_mcp_inner(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_color_schemes" => (async {
+            let req: crate::phase69::ColorSchemeMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Color Fill Schemes & Legends (CF)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase69::manage_color_schemes_mcp_inner(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
         })
         .await,
 

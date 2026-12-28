@@ -157,6 +157,7 @@
       <button type="button" id="btn-doc-tools" title="Spot Elevation/Slope (EL/SL), Revision Clouds, and Callout Views">Docs (EL/Rev/Callout)</button>
       <button type="button" id="btn-datum-notes" title="Reference Planes (RP), Text Notes (TX), and Matchlines (ML)">Datum/Notes (RP/TX/ML)</button>
       <button type="button" id="btn-detail-tools" title="Filled Regions (FR/MR), Detail/Model Lines (DL/LI), and Keynotes (KN)">Detail/Keynotes (FR/DL/KN)</button>
+      <button type="button" id="btn-spatial-tools" title="Room Separation Lines (RS), Area Boundaries (AB), and Color Fill Schemes (CF)">Spatial/Areas (RS/AB/CF)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -969,6 +970,73 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-dt-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="spatial-tools-modal" role="dialog" aria-modal="true" aria-labelledby="spatial-tools-modal-title">
+  <div class="modal">
+    <h3 id="spatial-tools-modal-title">Spatial Boundaries, Area Plans &amp; Color Fill Schemes</h3>
+    <p class="modal-desc">Author Room Separation Lines (RS), Area Boundaries (AB), and Color Fill Schemes &amp; Legends (CF).</p>
+    <div class="form-grid">
+      <label>Room Separation Name
+        <input type="text" id="sp-rs-name" maxlength="128" placeholder="e.g. Lobby-Corridor Split" />
+      </label>
+      <label>Phase
+        <select id="sp-rs-phase">
+          <option value="new_construction">New Construction</option>
+          <option value="existing">Existing</option>
+          <option value="demolished">Demolished</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-sp-add-rs">Add Room Separation Line</button>
+      </div>
+      <div class="full" id="sp-rs-list"></div>
+      <label>Area Boundary Name
+        <input type="text" id="sp-ab-name" maxlength="128" placeholder="e.g. Suite 100 Rentable" />
+      </label>
+      <label>Area Scheme
+        <select id="sp-ab-scheme">
+          <option value="rentable">Rentable</option>
+          <option value="gross_building">Gross Building</option>
+          <option value="usable">Usable</option>
+          <option value="circulation">Circulation</option>
+          <option value="mechanical">Mechanical</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-sp-add-ab">Add Area Boundary</button>
+      </div>
+      <div class="full" id="sp-ab-list"></div>
+      <label>Color Scheme Name
+        <input type="text" id="sp-cs-name" maxlength="128" placeholder="e.g. Level 1 Departments" />
+      </label>
+      <label>Category
+        <select id="sp-cs-category">
+          <option value="rooms">Rooms</option>
+          <option value="areas">Areas</option>
+          <option value="spaces">Spaces</option>
+          <option value="zones">Zones</option>
+        </select>
+      </label>
+      <label>Color By
+        <select id="sp-cs-by">
+          <option value="department">Department</option>
+          <option value="name">Name</option>
+          <option value="area_scheme">Area Scheme</option>
+          <option value="occupancy">Occupancy</option>
+          <option value="fire_rating">Fire Rating</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-sp-add-cs">Add Color Fill Scheme</button>
+      </div>
+      <div class="full" id="sp-cs-list"></div>
+      <div class="form-err full" id="sp-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-sp-close">Close</button>
     </div>
   </div>
 </div>

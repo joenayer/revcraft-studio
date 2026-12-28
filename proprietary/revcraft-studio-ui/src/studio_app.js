@@ -3026,6 +3026,231 @@ async function submitDtAddKeynote() {
   }
 }
 
+async function refreshSpatialToolsLists() {
+  const rsEl = document.getElementById('sp-rs-list');
+  const abEl = document.getElementById('sp-ab-list');
+  const csEl = document.getElementById('sp-cs-list');
+  const err = document.getElementById('sp-form-err');
+  if (err) err.textContent = '';
+  try {
+    const [rsRes, abRes, csRes] = await Promise.all([
+      apiJson('/api/studio/spatial/room-separations'),
+      apiJson('/api/studio/spatial/area-boundaries'),
+      apiJson('/api/studio/spatial/color-schemes'),
+    ]);
+    if (rsEl) {
+      while (rsEl.firstChild) rsEl.removeChild(rsEl.firstChild);
+      const list = Array.isArray(rsRes.room_separations) ? rsRes.room_separations : [];
+      if (list.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'muted';
+        empty.textContent = 'No room separation lines yet.';
+        rsEl.appendChild(empty);
+      } else {
+        for (const rs of list) {
+          const row = document.createElement('div');
+          row.className = 'row-between';
+          const lbl = document.createElement('span');
+          const lenVal = Number(rs.length_m);
+          lbl.textContent = rs.name + ' [' + rs.phase + '] (' + (Number.isFinite(lenVal) ? lenVal.toFixed(2) : '0.00') + ' m)';
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.textContent = 'Delete';
+          del.addEventListener('click', async () => {
+            try {
+              await apiJson('/api/studio/spatial/room-separations/' + encodeURIComponent(String(rs.id)), { method: 'DELETE' });
+              await refreshSpatialToolsLists();
+              await refreshAll();
+            } catch (e) {
+              if (err) err.textContent = e.message;
+            }
+          });
+          row.appendChild(lbl);
+          row.appendChild(del);
+          rsEl.appendChild(row);
+        }
+      }
+    }
+    if (abEl) {
+      while (abEl.firstChild) abEl.removeChild(abEl.firstChild);
+      const list = Array.isArray(abRes.area_boundaries) ? abRes.area_boundaries : [];
+      if (list.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'muted';
+        empty.textContent = 'No area boundaries yet.';
+        abEl.appendChild(empty);
+      } else {
+        for (const ab of list) {
+          const row = document.createElement('div');
+          row.className = 'row-between';
+          const lbl = document.createElement('span');
+          const areaVal = Number(ab.area_m2);
+          lbl.textContent = ab.name + ' [' + ab.area_scheme + '] (' + (Number.isFinite(areaVal) ? areaVal.toFixed(2) : '0.00') + ' m2)';
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.textContent = 'Delete';
+          del.addEventListener('click', async () => {
+            try {
+              await apiJson('/api/studio/spatial/area-boundaries/' + encodeURIComponent(String(ab.id)), { method: 'DELETE' });
+              await refreshSpatialToolsLists();
+              await refreshAll();
+            } catch (e) {
+              if (err) err.textContent = e.message;
+            }
+          });
+          row.appendChild(lbl);
+          row.appendChild(del);
+          abEl.appendChild(row);
+        }
+      }
+    }
+    if (csEl) {
+      while (csEl.firstChild) csEl.removeChild(csEl.firstChild);
+      const list = Array.isArray(csRes.color_schemes) ? csRes.color_schemes : [];
+      if (list.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'muted';
+        empty.textContent = 'No color fill schemes yet.';
+        csEl.appendChild(empty);
+      } else {
+        for (const cs of list) {
+          const row = document.createElement('div');
+          row.className = 'row-between';
+          const lbl = document.createElement('span');
+          const cnt = Array.isArray(cs.entries) ? cs.entries.length : 0;
+          lbl.textContent = cs.name + ' [' + cs.category + '/' + cs.color_by + '] (' + cnt + ' entries)';
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.textContent = 'Delete';
+          del.addEventListener('click', async () => {
+            try {
+              await apiJson('/api/studio/spatial/color-schemes/' + encodeURIComponent(String(cs.id)), { method: 'DELETE' });
+              await refreshSpatialToolsLists();
+              await refreshAll();
+            } catch (e) {
+              if (err) err.textContent = e.message;
+            }
+          });
+          row.appendChild(lbl);
+          row.appendChild(del);
+          csEl.appendChild(row);
+        }
+      }
+    }
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+function openSpatialToolsModal() {
+  const modal = document.getElementById('spatial-tools-modal');
+  if (!modal) return;
+  modal.classList.add('open');
+  refreshSpatialToolsLists();
+  const inp = document.getElementById('sp-rs-name');
+  if (inp) inp.focus();
+}
+
+function closeSpatialToolsModal() {
+  const modal = document.getElementById('spatial-tools-modal');
+  if (!modal) return;
+  modal.classList.remove('open');
+  const trigger = document.getElementById('btn-spatial-tools');
+  if (trigger) trigger.focus();
+}
+
+async function submitSpAddRoomSeparation() {
+  const err = document.getElementById('sp-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('sp-rs-name')?.value || '').trim();
+  const phase = (document.getElementById('sp-rs-phase')?.value || 'new_construction').trim();
+  if (!name) {
+    if (err) err.textContent = 'Enter a room separation name.';
+    return;
+  }
+  try {
+    await apiJson('/api/studio/spatial/room-separations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        level_name: 'Level 1',
+        start_m: [0, 0, 0],
+        end_m: [6, 0, 0],
+        phase,
+        locked: false,
+      }),
+    });
+    await refreshSpatialToolsLists();
+    await refreshAll();
+    setStatus('Created room separation: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitSpAddAreaBoundary() {
+  const err = document.getElementById('sp-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('sp-ab-name')?.value || '').trim();
+  const areaScheme = (document.getElementById('sp-ab-scheme')?.value || 'rentable').trim();
+  if (!name) {
+    if (err) err.textContent = 'Enter an area boundary name.';
+    return;
+  }
+  try {
+    await apiJson('/api/studio/spatial/area-boundaries', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        level_name: 'Level 1',
+        area_scheme: areaScheme,
+        boundary_m: [[0, 0], [10, 0], [10, 5], [0, 5]],
+      }),
+    });
+    await refreshSpatialToolsLists();
+    await refreshAll();
+    setStatus('Created area boundary: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitSpAddColorScheme() {
+  const err = document.getElementById('sp-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('sp-cs-name')?.value || '').trim();
+  const category = (document.getElementById('sp-cs-category')?.value || 'rooms').trim();
+  const colorBy = (document.getElementById('sp-cs-by')?.value || 'department').trim();
+  if (!name) {
+    if (err) err.textContent = 'Enter a color scheme name.';
+    return;
+  }
+  try {
+    await apiJson('/api/studio/spatial/color-schemes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        category,
+        color_by: colorBy,
+        view_name: 'Level 1 Plan',
+        include_in_legend: true,
+        entries: [
+          { label: 'Engineering', color_hex: '#3B82F6', fill_pattern: 'solid_fill' },
+          { label: 'Circulation', color_hex: '#E5E7EB', fill_pattern: 'diagonal_crosshatch' },
+        ],
+      }),
+    });
+    await refreshSpatialToolsLists();
+    await refreshAll();
+    setStatus('Created color fill scheme: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -6411,6 +6636,18 @@ function bindEvents() {
   if (dtAddDlBtn) dtAddDlBtn.addEventListener('click', submitDtAddDetailLine);
   const dtAddKnBtn = document.getElementById('btn-dt-add-kn');
   if (dtAddKnBtn) dtAddKnBtn.addEventListener('click', submitDtAddKeynote);
+  const spBtn = document.getElementById('btn-spatial-tools');
+  if (spBtn) spBtn.addEventListener('click', openSpatialToolsModal);
+  const spModalEl = document.getElementById('spatial-tools-modal');
+  if (spModalEl) spModalEl.addEventListener('click', e => { if (e.target === spModalEl) closeSpatialToolsModal(); });
+  const spCloseBtn = document.getElementById('btn-sp-close');
+  if (spCloseBtn) spCloseBtn.addEventListener('click', closeSpatialToolsModal);
+  const spAddRsBtn = document.getElementById('btn-sp-add-rs');
+  if (spAddRsBtn) spAddRsBtn.addEventListener('click', submitSpAddRoomSeparation);
+  const spAddAbBtn = document.getElementById('btn-sp-add-ab');
+  if (spAddAbBtn) spAddAbBtn.addEventListener('click', submitSpAddAreaBoundary);
+  const spAddCsBtn = document.getElementById('btn-sp-add-cs');
+  if (spAddCsBtn) spAddCsBtn.addEventListener('click', submitSpAddColorScheme);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -6783,13 +7020,18 @@ function bindEvents() {
       closeDetailToolsModal();
       return;
     }
+    const spModal = document.getElementById('spatial-tools-modal');
+    if (e.key === 'Escape' && spModal && spModal.classList.contains('open')) {
+      closeSpatialToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
