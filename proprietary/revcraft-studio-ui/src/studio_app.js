@@ -309,6 +309,14 @@ function updateDeleteButton() {
   if (pasteLvlsBtn) {
     pasteLvlsBtn.disabled = liveIds.length === 0 || liveIds.length > 64;
   }
+  const eodBtn = document.getElementById('btn-override-graphics');
+  if (eodBtn) {
+    eodBtn.disabled = liveIds.length === 0 || liveIds.length > 64;
+  }
+  const bxBtn = document.getElementById('btn-selection-box-bx');
+  if (bxBtn) {
+    bxBtn.disabled = liveIds.length === 0 || liveIds.length > 64;
+  }
   const badge = document.getElementById('sel-count-badge');
   if (badge) {
     badge.textContent = liveIds.length + ' selected';
@@ -1979,6 +1987,186 @@ async function saveCurrentSelectionSet() {
       const liveIds = getLiveSelectedIds();
       saveBtn.disabled = liveIds.length === 0 || liveIds.length > 256;
     }
+  }
+}
+
+function openOverrideGraphicsModal() {
+  const ids = getLiveSelectedIds();
+  if (ids.length === 0 || ids.length > 64) return;
+  const err = document.getElementById('eod-form-err');
+  if (err) err.textContent = '';
+  const summary = document.getElementById('override-graphics-summary');
+  if (summary) summary.textContent = 'Override graphics for ' + ids.length + ' selected element(s):';
+  const m = document.getElementById('override-graphics-modal');
+  if (m) m.classList.add('open');
+  const colorInp = document.getElementById('eod-color-hex');
+  if (colorInp) colorInp.focus();
+}
+
+function closeOverrideGraphicsModal() {
+  const m = document.getElementById('override-graphics-modal');
+  if (m) m.classList.remove('open');
+  const trigger = document.getElementById('btn-override-graphics');
+  if (trigger && !trigger.disabled) trigger.focus();
+}
+
+async function submitOverrideGraphics(clear) {
+  const ids = getLiveSelectedIds();
+  if (ids.length === 0 || ids.length > 64) return;
+  const err = document.getElementById('eod-form-err');
+  const applyBtn = document.getElementById('btn-eod-apply');
+  const clearBtn = document.getElementById('btn-eod-clear');
+  if (err) err.textContent = '';
+  const payload = { element_ids: ids, clear: Boolean(clear) };
+  if (!clear) {
+    const colorInp = document.getElementById('eod-color-hex');
+    const transInp = document.getElementById('eod-transparency');
+    const lwInp = document.getElementById('eod-line-weight');
+    const htInp = document.getElementById('eod-halftone');
+    if (colorInp && colorInp.value.trim()) payload.color_hex = colorInp.value.trim();
+    if (transInp && transInp.value !== '') payload.transparency_pct = Number(transInp.value);
+    if (lwInp && lwInp.value !== '') payload.line_weight = Number(lwInp.value);
+    if (htInp) payload.halftone = Boolean(htInp.checked);
+  }
+  if (applyBtn) applyBtn.disabled = true;
+  if (clearBtn) clearBtn.disabled = true;
+  try {
+    const res = await apiJson('/api/studio/view/overrides', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    closeOverrideGraphicsModal();
+    await refreshAll();
+    setStatus((clear ? 'Cleared' : 'Applied') + ' graphic overrides (' + res.total_overrides + ' active, Ctrl+Z to undo)');
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (applyBtn) applyBtn.disabled = false;
+    if (clearBtn) clearBtn.disabled = false;
+  }
+}
+
+async function fitSelectionBoxBx() {
+  const ids = getLiveSelectedIds();
+  if (ids.length === 0 || ids.length > 64) return;
+  const bxBtn = document.getElementById('btn-selection-box-bx');
+  if (bxBtn) bxBtn.disabled = true;
+  try {
+    const res = await apiJson('/api/studio/section-box/from-selection', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ element_ids: ids, padding_m: 0.5 }),
+    });
+    if (res && res.section_box) state.sectionBox = res.section_box;
+    await refreshAll();
+    setStatus('Fitted 3D Selection Box (BX) around ' + res.fitted_count + ' element(s) (Ctrl+Z to undo)');
+  } catch (e) {
+    setStatus('Selection Box (BX) failed: ' + e.message);
+  } finally {
+    updateDeleteButton();
+  }
+}
+
+async function refreshViewFiltersModalList() {
+  const listEl = document.getElementById('vf-list');
+  const err = document.getElementById('vf-form-err');
+  if (!listEl) return;
+  while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
+  try {
+    const data = await apiJson('/api/studio/view/filters');
+    const filters = Array.isArray(data.filters) ? data.filters : [];
+    if (filters.length === 0) {
+      const empty = document.createElement('div');
+      empty.textContent = 'No view filters defined yet.';
+      listEl.appendChild(empty);
+      return;
+    }
+    for (const f of filters) {
+      const row = document.createElement('div');
+      row.style.display = 'flex';
+      row.style.alignItems = 'center';
+      row.style.justifyContent = 'space-between';
+      row.style.gap = '6px';
+      row.style.marginBottom = '4px';
+      const title = document.createElement('span');
+      title.textContent = f.name + ' (' + f.matched_count + ' matched' + (f.visible ? '' : ', hidden') + ')';
+      row.appendChild(title);
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', async () => {
+        delBtn.disabled = true;
+        try {
+          await apiJson('/api/studio/view/filters/' + encodeURIComponent(f.name), { method: 'DELETE' });
+          await refreshViewFiltersModalList();
+          await refreshAll();
+          setStatus('Deleted view filter "' + f.name + '" (Ctrl+Z to undo)');
+        } catch (e) {
+          if (err) err.textContent = e.message;
+        } finally {
+          delBtn.disabled = false;
+        }
+      });
+      row.appendChild(delBtn);
+      listEl.appendChild(row);
+    }
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function openViewFiltersModal() {
+  const err = document.getElementById('vf-form-err');
+  if (err) err.textContent = '';
+  await refreshViewFiltersModalList();
+  const m = document.getElementById('view-filters-modal');
+  if (m) m.classList.add('open');
+  const inp = document.getElementById('vf-name');
+  if (inp) inp.focus();
+}
+
+function closeViewFiltersModal() {
+  const m = document.getElementById('view-filters-modal');
+  if (m) m.classList.remove('open');
+  const trigger = document.getElementById('btn-view-filters');
+  if (trigger) trigger.focus();
+}
+
+async function saveViewFilter() {
+  const err = document.getElementById('vf-form-err');
+  const saveBtn = document.getElementById('btn-vf-save');
+  if (err) err.textContent = '';
+  const nameInp = document.getElementById('vf-name');
+  const catInp = document.getElementById('vf-category');
+  const lvlInp = document.getElementById('vf-level');
+  const colorInp = document.getElementById('vf-color');
+  const visInp = document.getElementById('vf-visible');
+  const name = nameInp ? nameInp.value.trim() : '';
+  if (!name) {
+    if (err) err.textContent = 'Enter a filter name.';
+    return;
+  }
+  const payload = { name, visible: visInp ? Boolean(visInp.checked) : true, enabled: true };
+  if (catInp && catInp.value.trim()) payload.category = catInp.value.trim();
+  if (lvlInp && lvlInp.value.trim()) payload.level_name = lvlInp.value.trim();
+  if (colorInp && colorInp.value.trim()) payload.color_hex = colorInp.value.trim();
+  if (saveBtn) saveBtn.disabled = true;
+  try {
+    const res = await apiJson('/api/studio/view/filters', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (nameInp) nameInp.value = '';
+    await refreshViewFiltersModalList();
+    await refreshAll();
+    const matched = res && res.filter ? res.filter.matched_count : 0;
+    setStatus('Saved view filter "' + name + '" (' + matched + ' matched)');
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
   }
 }
 
@@ -5293,6 +5481,26 @@ function bindEvents() {
   if (selSetsCloseBtn) selSetsCloseBtn.addEventListener('click', closeSelectionSetsModal);
   const selSetSaveBtn = document.getElementById('btn-sel-set-save');
   if (selSetSaveBtn) selSetSaveBtn.addEventListener('click', saveCurrentSelectionSet);
+  const eodBtn = document.getElementById('btn-override-graphics');
+  if (eodBtn) eodBtn.addEventListener('click', openOverrideGraphicsModal);
+  const eodModalEl = document.getElementById('override-graphics-modal');
+  if (eodModalEl) eodModalEl.addEventListener('click', e => { if (e.target === eodModalEl) closeOverrideGraphicsModal(); });
+  const eodCancelBtn = document.getElementById('btn-eod-cancel');
+  if (eodCancelBtn) eodCancelBtn.addEventListener('click', closeOverrideGraphicsModal);
+  const eodApplyBtn = document.getElementById('btn-eod-apply');
+  if (eodApplyBtn) eodApplyBtn.addEventListener('click', () => submitOverrideGraphics(false));
+  const eodClearBtn = document.getElementById('btn-eod-clear');
+  if (eodClearBtn) eodClearBtn.addEventListener('click', () => submitOverrideGraphics(true));
+  const bxBtn = document.getElementById('btn-selection-box-bx');
+  if (bxBtn) bxBtn.addEventListener('click', fitSelectionBoxBx);
+  const vfBtn = document.getElementById('btn-view-filters');
+  if (vfBtn) vfBtn.addEventListener('click', openViewFiltersModal);
+  const vfModalEl = document.getElementById('view-filters-modal');
+  if (vfModalEl) vfModalEl.addEventListener('click', e => { if (e.target === vfModalEl) closeViewFiltersModal(); });
+  const vfCloseBtn = document.getElementById('btn-vf-close');
+  if (vfCloseBtn) vfCloseBtn.addEventListener('click', closeViewFiltersModal);
+  const vfSaveBtn = document.getElementById('btn-vf-save');
+  if (vfSaveBtn) vfSaveBtn.addEventListener('click', saveViewFilter);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -5630,13 +5838,23 @@ function bindEvents() {
       closeSelectionSetsModal();
       return;
     }
+    const eodModal = document.getElementById('override-graphics-modal');
+    if (e.key === 'Escape' && eodModal && eodModal.classList.contains('open')) {
+      closeOverrideGraphicsModal();
+      return;
+    }
+    const vfModal = document.getElementById('view-filters-modal');
+    if (e.key === 'Escape' && vfModal && vfModal.classList.contains('open')) {
+      closeViewFiltersModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

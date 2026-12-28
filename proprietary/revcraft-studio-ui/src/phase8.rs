@@ -5384,6 +5384,92 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_override_element_graphics",
+            description: "Revit Override Graphics in View by Element (EOD): apply, clear, or list per-element color (#RRGGBB), transparency (0-90%), halftone, and line weight (1-16) overrides with Undo/Redo.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["apply", "clear", "list"] },
+                    "element_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "uniqueItems": true,
+                        "items": { "type": "integer", "minimum": 1 }
+                    },
+                    "color_hex": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                    "transparency_pct": { "type": "integer", "minimum": 0, "maximum": 90 },
+                    "halftone": { "type": "boolean" },
+                    "line_weight": { "type": "integer", "minimum": 1, "maximum": 16 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_selection_box_bx",
+            description: "Revit Selection Box (BX): fit the 3D Section Box tightly around selected elements with configurable padding (0-50 m), inspect status, or clear with Undo/Redo.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["fit", "clear", "status"] },
+                    "element_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "uniqueItems": true,
+                        "items": { "type": "integer", "minimum": 1 }
+                    },
+                    "padding_m": { "type": "number", "minimum": 0.0, "maximum": 50.0 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_view_filter",
+            description: "Revit Rule-Based View Filters (VV/VG): upsert, delete, or list named visibility & graphic override rules matching category, level, workset, or mark substring with Undo/Redo.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["upsert", "delete", "list"] },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "category": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "level_name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                    "workset": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "mark_contains": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "color_hex": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                    "transparency_pct": { "type": "integer", "minimum": 0, "maximum": 90 },
+                    "halftone": { "type": "boolean" },
+                    "visible": { "type": "boolean" },
+                    "enabled": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -6751,7 +6837,7 @@ pub fn list_mcp_resources() -> Vec<McpResourceSpec> {
     ]
 }
 
-fn role_satisfies(actual: Role, required: Role) -> bool {
+pub(crate) fn role_satisfies(actual: Role, required: Role) -> bool {
     match required {
         Role::Viewer => true,
         Role::Reviewer => matches!(actual, Role::Reviewer | Role::Editor | Role::Admin),
@@ -7049,7 +7135,8 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         });
     }
 
-    let subaction = args.as_object().and_then(|o| o.get("action")).and_then(Value::as_str).map(str::trim);
+    let subaction = args.as_object().and_then(|o| o.get("action")).and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase());
+    let subaction_ref = subaction.as_deref();
     let is_readonly_subaction = (matches!(
         tool_name,
         "revcraft_manage_view_filters"
@@ -7064,9 +7151,12 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             | "revcraft_manage_phase_filters"
             | "revcraft_manage_materials"
             | "revcraft_manage_model_warnings"
-    ) && subaction == Some("list"))
-        || (tool_name == "revcraft_manage_family_formulas" && matches!(subaction, Some("list") | Some("evaluate")))
-        || (tool_name == "revcraft_manage_selection_set" && matches!(subaction, Some("list") | Some("load")));
+    ) && subaction_ref == Some("list"))
+        || (tool_name == "revcraft_manage_family_formulas" && matches!(subaction_ref, Some("list") | Some("evaluate")))
+        || (tool_name == "revcraft_manage_selection_set" && matches!(subaction_ref, Some("list") | Some("load")))
+        || (tool_name == "revcraft_override_element_graphics" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_selection_box_bx" && matches!(subaction_ref, Some("status")))
+        || (tool_name == "revcraft_manage_view_filter" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -14517,6 +14607,51 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase63::manage_selection_set_mcp_inner(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             let summary = format!("Selection set action '{action_label}' completed.");
+            Ok((structured, summary, None))
+        })
+        .await,
+
+        "revcraft_override_element_graphics" => (async {
+            let req: crate::phase64::OverrideElementGraphicsMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Override element graphics in view (EOD)",
+                "Provide action ('apply'|'clear'|'list') and element_ids / color_hex / transparency_pct / halftone / line_weight.",
+            )?;
+            let action_label = req.action.clone();
+            let structured = crate::phase64::override_element_graphics_mcp_inner(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!("Element graphics override action '{action_label}' completed.");
+            Ok((structured, summary, None))
+        })
+        .await,
+
+        "revcraft_selection_box_bx" => (async {
+            let req: crate::phase64::SelectionBoxBxMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Fit 3D Selection Box (BX) around selected elements",
+                "Provide action ('fit'|'clear'|'status') and optional element_ids / padding_m.",
+            )?;
+            let action_label = req.action.clone();
+            let structured = crate::phase64::selection_box_bx_mcp_inner(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!("Selection Box (BX) action '{action_label}' completed.");
+            Ok((structured, summary, None))
+        })
+        .await,
+
+        "revcraft_manage_view_filter" => (async {
+            let req: crate::phase64::ManageViewFilterMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Manage rule-based View Graphic Filters (VV/VG)",
+                "Provide action ('upsert'|'delete'|'list') and name/predicates/graphic overrides.",
+            )?;
+            let action_label = req.action.clone();
+            let structured = crate::phase64::manage_view_filter_mcp_inner(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!("View filter action '{action_label}' completed.");
             Ok((structured, summary, None))
         })
         .await,

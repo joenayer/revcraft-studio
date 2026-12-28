@@ -148,6 +148,9 @@
       <button type="button" id="btn-select-similar" title="Select all visible instances of the selected category (SA)" disabled>Select Similar</button>
       <button type="button" id="btn-paste-levels-selected" title="Paste selected element(s) aligned to target levels" disabled>Paste Levels</button>
       <button type="button" id="btn-selection-sets" title="Save, load, or delete named Selection Sets">Selection Sets</button>
+      <button type="button" id="btn-override-graphics" title="Override Graphics in View by Element (EOD)" disabled>Override Graphics</button>
+      <button type="button" id="btn-selection-box-bx" title="Fit 3D Section Box around selected elements (BX)" disabled>Selection Box (BX)</button>
+      <button type="button" id="btn-view-filters" title="Manage rule-based View Graphic Filters (VV/VG)">View Filters</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -655,6 +658,67 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-sel-sets-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="override-graphics-modal" role="dialog" aria-modal="true" aria-labelledby="override-graphics-modal-title">
+  <div class="modal">
+    <h3 id="override-graphics-modal-title">Override Graphics in View (EOD)</h3>
+    <p class="modal-desc" id="override-graphics-summary">Override color, transparency, halftone, or line weight for selected elements.</p>
+    <div class="form-grid">
+      <label>Color (#RRGGBB)
+        <input type="text" id="eod-color-hex" maxlength="7" value="#E63946" placeholder="#E63946" />
+      </label>
+      <label>Transparency (0-90%)
+        <input type="number" id="eod-transparency" min="0" max="90" value="25" />
+      </label>
+      <label>Line Weight (1-16)
+        <input type="number" id="eod-line-weight" min="1" max="16" value="3" />
+      </label>
+      <label style="display:flex;align-items:center;gap:6px;">
+        <input type="checkbox" id="eod-halftone" />
+        <span>Halftone</span>
+      </label>
+      <div class="form-err full" id="eod-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-eod-clear">Clear Overrides</button>
+      <button type="button" id="btn-eod-cancel">Cancel</button>
+      <button type="button" class="primary" id="btn-eod-apply">Apply Overrides</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="view-filters-modal" role="dialog" aria-modal="true" aria-labelledby="view-filters-modal-title">
+  <div class="modal">
+    <h3 id="view-filters-modal-title">View Graphic Filters (VV/VG)</h3>
+    <p class="modal-desc">Create rule-based color, transparency, or visibility filters across the active view.</p>
+    <div class="form-grid">
+      <label>Filter Name
+        <input type="text" id="vf-name" maxlength="64" placeholder="e.g. L1 Walls" />
+      </label>
+      <label>Category
+        <input type="text" id="vf-category" maxlength="64" placeholder="e.g. Wall" />
+      </label>
+      <label>Level Name (optional)
+        <input type="text" id="vf-level" maxlength="80" placeholder="e.g. Level 1" />
+      </label>
+      <label>Color (#RRGGBB)
+        <input type="text" id="vf-color" maxlength="7" value="#2A9D8F" placeholder="#2A9D8F" />
+      </label>
+      <label style="display:flex;align-items:center;gap:6px;">
+        <input type="checkbox" id="vf-visible" checked />
+        <span>Visible</span>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-vf-save">Save Filter</button>
+      </div>
+      <div class="full" id="vf-list"></div>
+      <div class="form-err full" id="vf-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-vf-close">Close</button>
     </div>
   </div>
 </div>
