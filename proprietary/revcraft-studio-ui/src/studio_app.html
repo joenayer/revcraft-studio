@@ -175,6 +175,7 @@
       <button type="button" id="btn-sustainability-tools" title="Embodied Carbon LCA (EC), Building Energy &amp; EUI (BE), and Water/Waste/Circularity (WD)">Sustainability (EC/BE/WD)</button>
       <button type="button" id="btn-life-safety-tools" title="Acoustic RT60 &amp; STC/IIC (AC), Smoke Control &amp; Fire Compartmentation (FS), and Egress &amp; Evacuation (EG)">Life Safety (AC/FS/EG)</button>
       <button type="button" id="btn-structural-loads-tools" title="Seismic ELF &amp; Drift (SM), MWFRS &amp; Cladding Wind Loads (WL), and Shallow/Deep Foundations (FN)">Seismic/Wind/Fdn (SM/WL/FN)</button>
+      <button type="button" id="btn-healthcare-tools" title="Medical Gas &amp; Vacuum (MG), ISO 14644 Cleanrooms (CR), and Lab Fume Hoods (FH)">Healthcare/Lab (MG/CR/FH)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -2089,6 +2090,71 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-sl-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="healthcare-tools-modal" role="dialog" aria-modal="true" aria-labelledby="healthcare-tools-modal-title">
+  <div class="modal modal-wide">
+    <h3 id="healthcare-tools-modal-title">Healthcare, Laboratory &amp; Cleanroom Systems (MG / CR / FH)</h3>
+    <div class="form-grid">
+      <div class="full"><strong>Medical Gas &amp; Vacuum Sizing (MG, NFPA 99)</strong></div>
+      <label>System Name
+        <input id="hc-mg-name" type="text" value="MG-ICU-O2-Riser" />
+      </label>
+      <label>Gas Service
+        <select id="hc-mg-service">
+          <option value="oxygen" selected>Oxygen (O2)</option>
+          <option value="medical_air">Medical Air</option>
+          <option value="nitrous_oxide">Nitrous Oxide (N2O)</option>
+          <option value="nitrogen">Nitrogen (N2)</option>
+          <option value="medical_vacuum">Medical Vacuum</option>
+          <option value="wagd">WAGD</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-hc-add-mg">Add Medical Gas System</button>
+      </div>
+      <div class="full" id="hc-mg-list"></div>
+
+      <div class="full"><strong>Cleanroom ACH, Filtration &amp; Pressurization (CR, ISO 14644)</strong></div>
+      <label>Cleanroom Name
+        <input id="hc-cr-name" type="text" value="CR-ISO7-Compounding" />
+      </label>
+      <label>ISO Class
+        <select id="hc-cr-class">
+          <option value="5">ISO Class 5</option>
+          <option value="6">ISO Class 6</option>
+          <option value="7" selected>ISO Class 7</option>
+          <option value="8">ISO Class 8</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-hc-add-cr">Add Cleanroom Design</button>
+      </div>
+      <div class="full" id="hc-cr-list"></div>
+
+      <div class="full"><strong>Lab Fume Hood Exhaust &amp; VAV Control (FH, ANSI/ASSP Z9.5)</strong></div>
+      <label>Fume Hood Name
+        <input id="hc-fh-name" type="text" value="FH-ChemLab-01" />
+      </label>
+      <label>Hood Type
+        <select id="hc-fh-type">
+          <option value="vav_bench" selected>VAV Bench</option>
+          <option value="cav_bench">CAV Bench</option>
+          <option value="walk_in">Walk-In</option>
+          <option value="radioisotope">Radioisotope</option>
+          <option value="perchloric">Perchloric</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-hc-add-fh">Add Fume Hood Design</button>
+      </div>
+      <div class="full" id="hc-fh-list"></div>
+      <div class="form-err full" id="hc-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-hc-close">Close</button>
     </div>
   </div>
 </div>

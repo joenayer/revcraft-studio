@@ -7491,6 +7491,100 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_medical_gas",
+            description: "Phase 87: List, create, or delete NFPA 99 medical gas & vacuum pipe sizing analyses (MG).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "gas_service": { "type": "string", "enum": ["oxygen", "medical_air", "nitrous_oxide", "nitrogen", "medical_vacuum", "wagd"] },
+                    "risk_category": { "type": "string", "enum": ["category_1", "category_2", "category_3"] },
+                    "outlet_count": { "type": "integer", "minimum": 1, "maximum": 2000 },
+                    "per_outlet_flow_lpm": { "type": "number" },
+                    "diversity_factor": { "type": "number" },
+                    "pipe_nominal_diameter_mm": { "type": "number" },
+                    "equivalent_pipe_length_m": { "type": "number" },
+                    "source_pressure_kpa": { "type": "number" },
+                    "zone_valve_box_installed": { "type": "boolean" },
+                    "master_area_alarms_installed": { "type": "boolean" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_cleanroom",
+            description: "Phase 87: List, create, or delete ISO 14644 cleanroom ACH, HEPA/ULPA filtration & pressurization designs (CR).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "iso_class": { "type": "integer", "minimum": 3, "maximum": 8 },
+                    "room_area_m2": { "type": "number" },
+                    "ceiling_height_m": { "type": "number" },
+                    "supply_airflow_m3_h": { "type": "number" },
+                    "exhaust_return_airflow_m3_h": { "type": "number" },
+                    "filter_grade": { "type": "string", "enum": ["MERV14", "H13", "H14", "U15", "U16", "U17"] },
+                    "ceiling_filter_coverage_pct": { "type": "number" },
+                    "design_diff_pressure_pa": { "type": "number" },
+                    "pressurization_mode": { "type": "string", "enum": ["positive", "negative"] },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_fume_hood",
+            description: "Phase 87: List, create, or delete ANSI/ASSP Z9.5 laboratory fume hood exhaust, face velocity & VAV designs (FH).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "hood_type": { "type": "string", "enum": ["vav_bench", "cav_bench", "walk_in", "radioisotope", "perchloric"] },
+                    "sash_width_m": { "type": "number" },
+                    "operating_sash_height_m": { "type": "number" },
+                    "exhaust_airflow_m3_h": { "type": "number" },
+                    "vav_turndown_ratio": { "type": "number" },
+                    "exhaust_duct_diameter_mm": { "type": "number" },
+                    "stack_discharge_velocity_m_s": { "type": "number" },
+                    "lab_volume_m3": { "type": "number" },
+                    "face_velocity_alarm_installed": { "type": "boolean" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -9241,7 +9335,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_egress_simulation" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_seismic_analysis" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_wind_loads" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_foundation_design" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_foundation_design" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_medical_gas" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_cleanroom" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_fume_hood" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -17557,6 +17654,42 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 "Provide action ('create', 'delete', or 'list') and required fields.",
             )?;
             let (structured, summary) = crate::phase86::mcp_manage_foundation_design(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_medical_gas" => (async {
+            let req: crate::phase87::MedicalGasMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Medical Gas & Vacuum Sizing (MG)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase87::mcp_manage_medical_gas(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_cleanroom" => (async {
+            let req: crate::phase87::CleanroomMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Cleanroom ACH, Filtration & Pressurization (CR)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase87::mcp_manage_cleanroom(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_fume_hood" => (async {
+            let req: crate::phase87::FumeHoodMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Laboratory Fume Hood Exhaust & VAV Control (FH)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase87::mcp_manage_fume_hood(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
         })

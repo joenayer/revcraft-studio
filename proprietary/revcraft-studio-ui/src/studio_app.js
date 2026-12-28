@@ -6035,6 +6035,175 @@ async function submitSlAddFn() {
   }
 }
 
+function openHealthcareToolsModal() {
+  const modal = document.getElementById('healthcare-tools-modal');
+  if (!modal) return;
+  modal.classList.add('open');
+  refreshHealthcareToolsLists();
+}
+
+function closeHealthcareToolsModal() {
+  const modal = document.getElementById('healthcare-tools-modal');
+  if (modal) modal.classList.remove('open');
+}
+
+function renderHealthcareList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const label = document.createElement('span');
+    label.textContent = formatter(item);
+    row.appendChild(label);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      const err = document.getElementById('hc-form-err');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${item.id}`, { method: 'DELETE' });
+        await refreshHealthcareToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshHealthcareToolsLists() {
+  const err = document.getElementById('hc-form-err');
+  if (err) err.textContent = '';
+  try {
+    const [mgRes, crRes, fhRes] = await Promise.all([
+      apiJson('/api/studio/healthcare/medical-gas'),
+      apiJson('/api/studio/healthcare/cleanroom'),
+      apiJson('/api/studio/healthcare/fume-hood'),
+    ]);
+    renderHealthcareList(
+      'hc-mg-list',
+      mgRes.medical_gas_systems || [],
+      m => `#${m.id} ${m.name} (${m.gas_service}, Q=${m.design_flow_slpm} SLPM, ${m.code_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/healthcare/medical-gas'
+    );
+    renderHealthcareList(
+      'hc-cr-list',
+      crRes.cleanrooms || [],
+      c => `#${c.id} ${c.name} (ISO ${c.iso_class}, ${c.achieved_ach} ACH, ${c.code_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/healthcare/cleanroom'
+    );
+    renderHealthcareList(
+      'hc-fh-list',
+      fhRes.fume_hoods || [],
+      f => `#${f.id} ${f.name} (${f.hood_type}, Vface=${f.face_velocity_m_s} m/s, ${f.code_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/healthcare/fume-hood'
+    );
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitHcAddMg() {
+  const err = document.getElementById('hc-form-err');
+  if (err) err.textContent = '';
+  try {
+    const name = (document.getElementById('hc-mg-name')?.value || 'MG-ICU-O2-Riser').trim();
+    const gasService = document.getElementById('hc-mg-service')?.value || 'oxygen';
+    await apiJson('/api/studio/healthcare/medical-gas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        gas_service: gasService,
+        risk_category: 'category_1',
+        outlet_count: 24,
+        pipe_nominal_diameter_mm: 25.4,
+        equivalent_pipe_length_m: 60.0,
+        zone_valve_box_installed: true,
+        master_area_alarms_installed: true,
+        locked: false,
+      }),
+    });
+    await refreshHealthcareToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitHcAddCr() {
+  const err = document.getElementById('hc-form-err');
+  if (err) err.textContent = '';
+  try {
+    const name = (document.getElementById('hc-cr-name')?.value || 'CR-ISO7-Compounding').trim();
+    const isoClass = parseInt(document.getElementById('hc-cr-class')?.value || '7', 10);
+    await apiJson('/api/studio/healthcare/cleanroom', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        iso_class: isoClass,
+        room_area_m2: 60.0,
+        ceiling_height_m: 3.0,
+        supply_airflow_m3_h: isoClass <= 5 ? 48000.0 : isoClass === 6 ? 15000.0 : 7200.0,
+        exhaust_return_airflow_m3_h: isoClass <= 5 ? 45000.0 : isoClass === 6 ? 14000.0 : 6500.0,
+        filter_grade: isoClass <= 6 ? 'H14' : 'H13',
+        ceiling_filter_coverage_pct: isoClass <= 5 ? 65.0 : isoClass === 6 ? 30.0 : 25.0,
+        design_diff_pressure_pa: 15.0,
+        pressurization_mode: 'positive',
+        locked: false,
+      }),
+    });
+    await refreshHealthcareToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitHcAddFh() {
+  const err = document.getElementById('hc-form-err');
+  if (err) err.textContent = '';
+  try {
+    const name = (document.getElementById('hc-fh-name')?.value || 'FH-ChemLab-01').trim();
+    const hoodType = document.getElementById('hc-fh-type')?.value || 'vav_bench';
+    const isCav = hoodType === 'cav_bench' || hoodType === 'perchloric';
+    await apiJson('/api/studio/healthcare/fume-hood', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        hood_type: hoodType,
+        sash_width_m: 1.5,
+        operating_sash_height_m: 0.45,
+        exhaust_airflow_m3_h: hoodType === 'radioisotope' || hoodType === 'perchloric' ? 1350.0 : 1215.0,
+        vav_turndown_ratio: isCav ? 1.0 : 0.40,
+        exhaust_duct_diameter_mm: 250.0,
+        stack_discharge_velocity_m_s: 16.5,
+        lab_volume_m3: 100.0,
+        face_velocity_alarm_installed: true,
+        locked: false,
+      }),
+    });
+    await refreshHealthcareToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -9636,6 +9805,18 @@ function bindEvents() {
   if (slAddWlBtn) slAddWlBtn.addEventListener('click', submitSlAddWl);
   const slAddFnBtn = document.getElementById('btn-sl-add-fn');
   if (slAddFnBtn) slAddFnBtn.addEventListener('click', submitSlAddFn);
+  const hcBtn = document.getElementById('btn-healthcare-tools');
+  if (hcBtn) hcBtn.addEventListener('click', openHealthcareToolsModal);
+  const hcModalEl = document.getElementById('healthcare-tools-modal');
+  if (hcModalEl) hcModalEl.addEventListener('click', e => { if (e.target === hcModalEl) closeHealthcareToolsModal(); });
+  const hcCloseBtn = document.getElementById('btn-hc-close');
+  if (hcCloseBtn) hcCloseBtn.addEventListener('click', closeHealthcareToolsModal);
+  const hcAddMgBtn = document.getElementById('btn-hc-add-mg');
+  if (hcAddMgBtn) hcAddMgBtn.addEventListener('click', submitHcAddMg);
+  const hcAddCrBtn = document.getElementById('btn-hc-add-cr');
+  if (hcAddCrBtn) hcAddCrBtn.addEventListener('click', submitHcAddCr);
+  const hcAddFhBtn = document.getElementById('btn-hc-add-fh');
+  if (hcAddFhBtn) hcAddFhBtn.addEventListener('click', submitHcAddFh);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -10098,13 +10279,18 @@ function bindEvents() {
       closeStructuralLoadsToolsModal();
       return;
     }
+    const hcModal = document.getElementById('healthcare-tools-modal');
+    if (e.key === 'Escape' && hcModal && hcModal.classList.contains('open')) {
+      closeHealthcareToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
