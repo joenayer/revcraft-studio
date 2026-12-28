@@ -158,6 +158,7 @@
       <button type="button" id="btn-datum-notes" title="Reference Planes (RP), Text Notes (TX), and Matchlines (ML)">Datum/Notes (RP/TX/ML)</button>
       <button type="button" id="btn-detail-tools" title="Filled Regions (FR/MR), Detail/Model Lines (DL/LI), and Keynotes (KN)">Detail/Keynotes (FR/DL/KN)</button>
       <button type="button" id="btn-spatial-tools" title="Room Separation Lines (RS), Area Boundaries (AB), and Color Fill Schemes (CF)">Spatial/Areas (RS/AB/CF)</button>
+      <button type="button" id="btn-openings-tools" title="Shaft Openings (SH), Wall Openings (WO), and Floor/Slab Openings (FO)">Openings (SH/WO/FO)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -1037,6 +1038,65 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-sp-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="openings-tools-modal" role="dialog" aria-modal="true" aria-labelledby="openings-tools-modal-title">
+  <div class="modal">
+    <h3 id="openings-tools-modal-title">Openings Suite (Shaft, Wall &amp; Floor/Slab)</h3>
+    <p class="modal-desc">Author multi-level Shaft Openings (SH), hosted Wall Openings (WO), and Floor/Slab Openings (FO).</p>
+    <div class="form-grid">
+      <label>Shaft Opening Name
+        <input type="text" id="op-sh-name" maxlength="128" placeholder="e.g. Core Elevator Shaft A" />
+      </label>
+      <label>Shaft Kind
+        <select id="op-sh-kind">
+          <option value="elevator">Elevator</option>
+          <option value="stair">Stair</option>
+          <option value="mep_riser">MEP Riser</option>
+          <option value="atrium">Atrium</option>
+          <option value="utility">Utility</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-op-add-sh">Add Shaft Opening</button>
+      </div>
+      <div class="full" id="op-sh-list"></div>
+      <label>Wall Opening Name
+        <input type="text" id="op-wo-name" maxlength="128" placeholder="e.g. Corridor Pass-Through" />
+      </label>
+      <label>Wall Opening Kind
+        <select id="op-wo-kind">
+          <option value="rectangular">Rectangular</option>
+          <option value="pass_through">Pass-Through</option>
+          <option value="structural_chase">Structural Chase</option>
+          <option value="louver">Louver</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-op-add-wo">Add Wall Opening (Host #1)</button>
+      </div>
+      <div class="full" id="op-wo-list"></div>
+      <label>Floor Opening Name
+        <input type="text" id="op-fo-name" maxlength="128" placeholder="e.g. Atrium Skylight Well" />
+      </label>
+      <label>Floor Opening Kind
+        <select id="op-fo-kind">
+          <option value="vertical_penetration">Vertical Penetration</option>
+          <option value="skylight_well">Skylight Well</option>
+          <option value="mechanical_curb">Mechanical Curb</option>
+          <option value="stair_well">Stair Well</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-op-add-fo">Add Floor Opening</button>
+      </div>
+      <div class="full" id="op-fo-list"></div>
+      <div class="form-err full" id="op-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-op-close">Close</button>
     </div>
   </div>
 </div>

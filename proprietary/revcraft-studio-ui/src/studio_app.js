@@ -3251,6 +3251,238 @@ async function submitSpAddColorScheme() {
   }
 }
 
+async function refreshOpeningsToolsLists() {
+  const err = document.getElementById('op-form-err');
+  const shEl = document.getElementById('op-sh-list');
+  const woEl = document.getElementById('op-wo-list');
+  const foEl = document.getElementById('op-fo-list');
+  if (err) err.textContent = '';
+  try {
+    const [shRes, woRes, foRes] = await Promise.all([
+      apiJson('/api/studio/openings/shafts'),
+      apiJson('/api/studio/openings/walls'),
+      apiJson('/api/studio/openings/floors'),
+    ]);
+    if (shEl) {
+      while (shEl.firstChild) shEl.removeChild(shEl.firstChild);
+      const list = Array.isArray(shRes.shaft_openings) ? shRes.shaft_openings : [];
+      if (list.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'muted';
+        empty.textContent = 'No shaft openings yet.';
+        shEl.appendChild(empty);
+      } else {
+        for (const sh of list) {
+          const row = document.createElement('div');
+          row.className = 'row-between';
+          const lbl = document.createElement('span');
+          const vol = Number(sh.volume_m3);
+          lbl.textContent = sh.name + ' [' + sh.shaft_kind + '] (' + (Number.isFinite(vol) ? vol.toFixed(1) : '0.0') + ' m3)';
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.textContent = 'Delete';
+          del.addEventListener('click', async () => {
+            try {
+              await apiJson('/api/studio/openings/shafts/' + encodeURIComponent(String(sh.id)), { method: 'DELETE' });
+              await refreshOpeningsToolsLists();
+              await refreshAll();
+            } catch (e) {
+              if (err) err.textContent = e.message;
+            }
+          });
+          row.appendChild(lbl);
+          row.appendChild(del);
+          shEl.appendChild(row);
+        }
+      }
+    }
+    if (woEl) {
+      while (woEl.firstChild) woEl.removeChild(woEl.firstChild);
+      const list = Array.isArray(woRes.wall_openings) ? woRes.wall_openings : [];
+      if (list.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'muted';
+        empty.textContent = 'No wall openings yet.';
+        woEl.appendChild(empty);
+      } else {
+        for (const wo of list) {
+          const row = document.createElement('div');
+          row.className = 'row-between';
+          const lbl = document.createElement('span');
+          const areaVal = Number(wo.area_m2);
+          lbl.textContent = wo.name + ' [' + wo.opening_kind + ', host #' + wo.host_element_id + '] (' + (Number.isFinite(areaVal) ? areaVal.toFixed(2) : '0.00') + ' m2)';
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.textContent = 'Delete';
+          del.addEventListener('click', async () => {
+            try {
+              await apiJson('/api/studio/openings/walls/' + encodeURIComponent(String(wo.id)), { method: 'DELETE' });
+              await refreshOpeningsToolsLists();
+              await refreshAll();
+            } catch (e) {
+              if (err) err.textContent = e.message;
+            }
+          });
+          row.appendChild(lbl);
+          row.appendChild(del);
+          woEl.appendChild(row);
+        }
+      }
+    }
+    if (foEl) {
+      while (foEl.firstChild) foEl.removeChild(foEl.firstChild);
+      const list = Array.isArray(foRes.floor_openings) ? foRes.floor_openings : [];
+      if (list.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'muted';
+        empty.textContent = 'No floor openings yet.';
+        foEl.appendChild(empty);
+      } else {
+        for (const fo of list) {
+          const row = document.createElement('div');
+          row.className = 'row-between';
+          const lbl = document.createElement('span');
+          const areaVal = Number(fo.area_m2);
+          lbl.textContent = fo.name + ' [' + fo.opening_kind + '] (' + (Number.isFinite(areaVal) ? areaVal.toFixed(2) : '0.00') + ' m2)';
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.textContent = 'Delete';
+          del.addEventListener('click', async () => {
+            try {
+              await apiJson('/api/studio/openings/floors/' + encodeURIComponent(String(fo.id)), { method: 'DELETE' });
+              await refreshOpeningsToolsLists();
+              await refreshAll();
+            } catch (e) {
+              if (err) err.textContent = e.message;
+            }
+          });
+          row.appendChild(lbl);
+          row.appendChild(del);
+          foEl.appendChild(row);
+        }
+      }
+    }
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+function openOpeningsToolsModal() {
+  const modal = document.getElementById('openings-tools-modal');
+  if (!modal) return;
+  modal.classList.add('open');
+  refreshOpeningsToolsLists();
+  const inp = document.getElementById('op-sh-name');
+  if (inp) inp.focus();
+}
+
+function closeOpeningsToolsModal() {
+  const modal = document.getElementById('openings-tools-modal');
+  if (!modal) return;
+  modal.classList.remove('open');
+  const trigger = document.getElementById('btn-openings-tools');
+  if (trigger) trigger.focus();
+}
+
+async function submitOpAddShaft() {
+  const err = document.getElementById('op-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('op-sh-name')?.value || '').trim();
+  const shaftKind = (document.getElementById('op-sh-kind')?.value || 'elevator').trim();
+  if (!name) {
+    if (err) err.textContent = 'Enter a shaft opening name.';
+    return;
+  }
+  try {
+    await apiJson('/api/studio/openings/shafts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        shaft_kind: shaftKind,
+        base_level: 'Level 1',
+        top_level: 'Roof',
+        base_elevation_m: 0,
+        top_elevation_m: 12,
+        boundary_m: [[0, 0], [3, 0], [3, 2.5], [0, 2.5]],
+        locked: false,
+      }),
+    });
+    await refreshOpeningsToolsLists();
+    await refreshAll();
+    setStatus('Created shaft opening: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitOpAddWall() {
+  const err = document.getElementById('op-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('op-wo-name')?.value || '').trim();
+  const openingKind = (document.getElementById('op-wo-kind')?.value || 'rectangular').trim();
+  if (!name) {
+    if (err) err.textContent = 'Enter a wall opening name.';
+    return;
+  }
+  const elems = state.scene && Array.isArray(state.scene.elements) ? state.scene.elements : [];
+  const hostId = state.selectedId != null ? state.selectedId : (elems.length > 0 ? elems[0].id : 0);
+  if (!hostId) {
+    if (err) err.textContent = 'No placed host element available for wall opening.';
+    return;
+  }
+  try {
+    await apiJson('/api/studio/openings/walls', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        host_element_id: hostId,
+        opening_kind: openingKind,
+        width_m: 1.5,
+        height_m: 1.2,
+        sill_height_m: 0.9,
+        offset_along_wall_m: 1.0,
+        locked: false,
+      }),
+    });
+    await refreshOpeningsToolsLists();
+    await refreshAll();
+    setStatus('Created wall opening: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitOpAddFloor() {
+  const err = document.getElementById('op-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('op-fo-name')?.value || '').trim();
+  const openingKind = (document.getElementById('op-fo-kind')?.value || 'vertical_penetration').trim();
+  if (!name) {
+    if (err) err.textContent = 'Enter a floor opening name.';
+    return;
+  }
+  try {
+    await apiJson('/api/studio/openings/floors', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        level_name: 'Level 2',
+        opening_kind: openingKind,
+        boundary_m: [[0, 0], [4, 0], [4, 3], [0, 3]],
+        locked: false,
+      }),
+    });
+    await refreshOpeningsToolsLists();
+    await refreshAll();
+    setStatus('Created floor opening: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -6648,6 +6880,18 @@ function bindEvents() {
   if (spAddAbBtn) spAddAbBtn.addEventListener('click', submitSpAddAreaBoundary);
   const spAddCsBtn = document.getElementById('btn-sp-add-cs');
   if (spAddCsBtn) spAddCsBtn.addEventListener('click', submitSpAddColorScheme);
+  const opBtn = document.getElementById('btn-openings-tools');
+  if (opBtn) opBtn.addEventListener('click', openOpeningsToolsModal);
+  const opModalEl = document.getElementById('openings-tools-modal');
+  if (opModalEl) opModalEl.addEventListener('click', e => { if (e.target === opModalEl) closeOpeningsToolsModal(); });
+  const opCloseBtn = document.getElementById('btn-op-close');
+  if (opCloseBtn) opCloseBtn.addEventListener('click', closeOpeningsToolsModal);
+  const opAddShBtn = document.getElementById('btn-op-add-sh');
+  if (opAddShBtn) opAddShBtn.addEventListener('click', submitOpAddShaft);
+  const opAddWoBtn = document.getElementById('btn-op-add-wo');
+  if (opAddWoBtn) opAddWoBtn.addEventListener('click', submitOpAddWall);
+  const opAddFoBtn = document.getElementById('btn-op-add-fo');
+  if (opAddFoBtn) opAddFoBtn.addEventListener('click', submitOpAddFloor);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -7023,6 +7267,11 @@ function bindEvents() {
     const spModal = document.getElementById('spatial-tools-modal');
     if (e.key === 'Escape' && spModal && spModal.classList.contains('open')) {
       closeSpatialToolsModal();
+      return;
+    }
+    const opModal = document.getElementById('openings-tools-modal');
+    if (e.key === 'Escape' && opModal && opModal.classList.contains('open')) {
+      closeOpeningsToolsModal();
       return;
     }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {

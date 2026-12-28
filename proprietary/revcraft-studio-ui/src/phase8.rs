@@ -5887,6 +5887,98 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_shaft_openings",
+            description: "Manage Revit multi-level Shaft Openings (SH) with 2D simple polygon boundaries, base/top elevations, computed area/perimeter/height/volume, locked 409 delete guard, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "shaft_opening_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "shaft_kind": { "type": "string", "enum": ["elevator", "stair", "mep_riser", "atrium", "utility"] },
+                    "base_level": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "top_level": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "base_elevation_m": { "type": "number" },
+                    "top_elevation_m": { "type": "number" },
+                    "boundary_m": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 64,
+                        "items": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } }
+                    },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_wall_openings",
+            description: "Manage Revit hosted Wall Openings (WO) with width, height, sill height, offset along wall, locked 409 delete guard, host-element pruning, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "wall_opening_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "host_element_id": { "type": "integer", "minimum": 1 },
+                    "opening_kind": { "type": "string", "enum": ["rectangular", "pass_through", "structural_chase", "louver"] },
+                    "width_m": { "type": "number", "minimum": 0.1, "maximum": 50.0 },
+                    "height_m": { "type": "number", "minimum": 0.1, "maximum": 50.0 },
+                    "sill_height_m": { "type": "number", "minimum": 0.0, "maximum": 50.0 },
+                    "offset_along_wall_m": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_floor_openings",
+            description: "Manage Revit Floor/Slab Openings (FO) with 2D simple polygon cutouts, optional host element pruning, locked 409 delete guard, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "floor_opening_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "level_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "host_element_id": { "type": "integer", "minimum": 1 },
+                    "opening_kind": { "type": "string", "enum": ["vertical_penetration", "skylight_well", "mechanical_curb", "stair_well"] },
+                    "boundary_m": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 64,
+                        "items": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } }
+                    },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -7586,7 +7678,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_keynotes" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_room_separations" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_area_boundaries" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_color_schemes" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_color_schemes" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_shaft_openings" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_wall_openings" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_floor_openings" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -15284,6 +15379,42 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 "Provide action ('create', 'delete', or 'list') and required fields.",
             )?;
             let (structured, summary) = crate::phase69::manage_color_schemes_mcp_inner(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_shaft_openings" => (async {
+            let req: crate::phase70::ShaftOpeningMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Shaft Openings (SH)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase70::mcp_manage_shaft_openings(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_wall_openings" => (async {
+            let req: crate::phase70::WallOpeningMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Wall Openings (WO)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase70::mcp_manage_wall_openings(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_floor_openings" => (async {
+            let req: crate::phase70::FloorOpeningMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Floor/Slab Openings (FO)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase70::mcp_manage_floor_openings(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
         })
