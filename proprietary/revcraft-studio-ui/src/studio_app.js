@@ -317,6 +317,14 @@ function updateDeleteButton() {
   if (bxBtn) {
     bxBtn.disabled = liveIds.length === 0 || liveIds.length > 64;
   }
+  const laBtn = document.getElementById('btn-linear-array');
+  if (laBtn) {
+    laBtn.disabled = liveIds.length === 0 || liveIds.length > 16;
+  }
+  const diBtn = document.getElementById('btn-measure-di');
+  if (diBtn) {
+    diBtn.disabled = liveIds.length < 2 || liveIds.length > 32;
+  }
   const badge = document.getElementById('sel-count-badge');
   if (badge) {
     badge.textContent = liveIds.length + ' selected';
@@ -2167,6 +2175,174 @@ async function saveViewFilter() {
     if (err) err.textContent = e.message;
   } finally {
     if (saveBtn) saveBtn.disabled = false;
+  }
+}
+
+function openLinearArrayModal() {
+  const ids = getLiveSelectedIds();
+  if (ids.length === 0 || ids.length > 16) return;
+  const err = document.getElementById('la-form-err');
+  if (err) err.textContent = '';
+  const m = document.getElementById('linear-array-modal');
+  if (m) m.classList.add('open');
+  const inp = document.getElementById('la-count');
+  if (inp) inp.focus();
+}
+
+function closeLinearArrayModal() {
+  const m = document.getElementById('linear-array-modal');
+  if (m) m.classList.remove('open');
+  const trigger = document.getElementById('btn-linear-array');
+  if (trigger) trigger.focus();
+}
+
+async function submitLinearArray() {
+  const ids = getLiveSelectedIds();
+  const err = document.getElementById('la-form-err');
+  const applyBtn = document.getElementById('btn-la-apply');
+  if (err) err.textContent = '';
+  if (ids.length === 0 || ids.length > 16) {
+    if (err) err.textContent = 'Select 1 to 16 elements first.';
+    return;
+  }
+  const countVal = Number(document.getElementById('la-count').value);
+  const modeVal = document.getElementById('la-mode').value || 'move_to_second';
+  const dx = Number(document.getElementById('la-dx').value);
+  const dy = Number(document.getElementById('la-dy').value);
+  const dz = Number(document.getElementById('la-dz').value);
+  if (!Number.isFinite(countVal) || !Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) {
+    if (err) err.textContent = 'Count and offset values must be finite numbers.';
+    return;
+  }
+  if (applyBtn) applyBtn.disabled = true;
+  try {
+    const res = await apiJson('/api/studio/elements/linear-array', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        element_ids: ids,
+        count: Math.trunc(countVal),
+        offset_m: [dx, dy, dz],
+        mode: modeVal,
+      }),
+    });
+    closeLinearArrayModal();
+    await refreshAll();
+    setStatus('Linear Array (AR) created ' + (res.created_count || 0) + ' element(s)');
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (applyBtn) applyBtn.disabled = false;
+  }
+}
+
+async function refreshTagAllModalList() {
+  const listEl = document.getElementById('tg-list');
+  if (!listEl) return;
+  while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
+  try {
+    const res = await apiJson('/api/studio/tags');
+    const tags = Array.isArray(res.tags) ? res.tags : [];
+    if (tags.length === 0) {
+      const p = document.createElement('p');
+      p.className = 'modal-desc';
+      p.textContent = 'No element tags yet.';
+      listEl.appendChild(p);
+      return;
+    }
+    for (const t of tags) {
+      const row = document.createElement('div');
+      row.style.display = 'flex';
+      row.style.justifyContent = 'space-between';
+      row.style.alignItems = 'center';
+      row.style.gap = '8px';
+      row.style.marginBottom = '4px';
+      const label = document.createElement('span');
+      label.textContent = '#' + t.element_id + ' [' + t.category + '] ' + t.tag_label;
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', async () => {
+        try {
+          await apiJson('/api/studio/tags/' + encodeURIComponent(String(t.element_id)), { method: 'DELETE' });
+          await refreshTagAllModalList();
+          await refreshAll();
+        } catch (e) {
+          const err = document.getElementById('tg-form-err');
+          if (err) err.textContent = e.message;
+        }
+      });
+      row.appendChild(label);
+      row.appendChild(delBtn);
+      listEl.appendChild(row);
+    }
+  } catch (e) {
+    const err = document.getElementById('tg-form-err');
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function openTagAllModal() {
+  const err = document.getElementById('tg-form-err');
+  if (err) err.textContent = '';
+  await refreshTagAllModalList();
+  const m = document.getElementById('tag-all-modal');
+  if (m) m.classList.add('open');
+  const inp = document.getElementById('tg-category');
+  if (inp) inp.focus();
+}
+
+function closeTagAllModal() {
+  const m = document.getElementById('tag-all-modal');
+  if (m) m.classList.remove('open');
+  const trigger = document.getElementById('btn-tag-all');
+  if (trigger) trigger.focus();
+}
+
+async function submitTagAll() {
+  const err = document.getElementById('tg-form-err');
+  const btn = document.getElementById('btn-tg-apply');
+  if (err) err.textContent = '';
+  const catInp = document.getElementById('tg-category');
+  const prefInp = document.getElementById('tg-prefix');
+  const payload = {};
+  if (catInp && catInp.value.trim()) payload.category = catInp.value.trim();
+  if (prefInp && prefInp.value.trim()) payload.prefix = prefInp.value.trim();
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiJson('/api/studio/tags/tag-all', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    await refreshTagAllModalList();
+    await refreshAll();
+    setStatus('Tagged ' + (res.tagged_count || 0) + ' element(s) (' + (res.total_tags || 0) + ' total)');
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function measureSelectedReferencesDi() {
+  const ids = getLiveSelectedIds();
+  if (ids.length < 2 || ids.length > 32) return;
+  const btn = document.getElementById('btn-measure-di');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiJson('/api/studio/measure', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ element_ids: ids }),
+    });
+    const d3 = typeof res.total_distance_3d_m === 'number' ? res.total_distance_3d_m.toFixed(3) : '0.000';
+    const gapPart = typeof res.clear_gap_m === 'number' ? ' | Clear gap: ' + res.clear_gap_m.toFixed(3) + ' m' : '';
+    setStatus('Measure (DI): ' + d3 + ' m' + gapPart);
+  } catch (e) {
+    setStatus('Measure (DI) failed: ' + e.message);
+  } finally {
+    updateDeleteButton();
   }
 }
 
@@ -5501,6 +5677,24 @@ function bindEvents() {
   if (vfCloseBtn) vfCloseBtn.addEventListener('click', closeViewFiltersModal);
   const vfSaveBtn = document.getElementById('btn-vf-save');
   if (vfSaveBtn) vfSaveBtn.addEventListener('click', saveViewFilter);
+  const laBtn = document.getElementById('btn-linear-array');
+  if (laBtn) laBtn.addEventListener('click', openLinearArrayModal);
+  const laModalEl = document.getElementById('linear-array-modal');
+  if (laModalEl) laModalEl.addEventListener('click', e => { if (e.target === laModalEl) closeLinearArrayModal(); });
+  const laCancelBtn = document.getElementById('btn-la-cancel');
+  if (laCancelBtn) laCancelBtn.addEventListener('click', closeLinearArrayModal);
+  const laApplyBtn = document.getElementById('btn-la-apply');
+  if (laApplyBtn) laApplyBtn.addEventListener('click', submitLinearArray);
+  const tgBtn = document.getElementById('btn-tag-all');
+  if (tgBtn) tgBtn.addEventListener('click', openTagAllModal);
+  const tgModalEl = document.getElementById('tag-all-modal');
+  if (tgModalEl) tgModalEl.addEventListener('click', e => { if (e.target === tgModalEl) closeTagAllModal(); });
+  const tgCloseBtn = document.getElementById('btn-tg-close');
+  if (tgCloseBtn) tgCloseBtn.addEventListener('click', closeTagAllModal);
+  const tgApplyBtn = document.getElementById('btn-tg-apply');
+  if (tgApplyBtn) tgApplyBtn.addEventListener('click', submitTagAll);
+  const diBtn = document.getElementById('btn-measure-di');
+  if (diBtn) diBtn.addEventListener('click', measureSelectedReferencesDi);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -5848,13 +6042,23 @@ function bindEvents() {
       closeViewFiltersModal();
       return;
     }
+    const laModal = document.getElementById('linear-array-modal');
+    if (e.key === 'Escape' && laModal && laModal.classList.contains('open')) {
+      closeLinearArrayModal();
+      return;
+    }
+    const tgModal = document.getElementById('tag-all-modal');
+    if (e.key === 'Escape' && tgModal && tgModal.classList.contains('open')) {
+      closeTagAllModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

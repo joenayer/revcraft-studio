@@ -151,6 +151,9 @@
       <button type="button" id="btn-override-graphics" title="Override Graphics in View by Element (EOD)" disabled>Override Graphics</button>
       <button type="button" id="btn-selection-box-bx" title="Fit 3D Section Box around selected elements (BX)" disabled>Selection Box (BX)</button>
       <button type="button" id="btn-view-filters" title="Manage rule-based View Graphic Filters (VV/VG)">View Filters</button>
+      <button type="button" id="btn-linear-array" title="Linear Array selected element(s) (AR)" disabled>Linear Array</button>
+      <button type="button" id="btn-tag-all" title="Tag All Not Tagged elements (TG)">Tag All</button>
+      <button type="button" id="btn-measure-di" title="Measure distance between selected elements (DI)" disabled>Measure (DI)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -719,6 +722,61 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-vf-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="linear-array-modal" role="dialog" aria-modal="true" aria-labelledby="linear-array-modal-title">
+  <div class="modal">
+    <h3 id="linear-array-modal-title">Linear Array (AR)</h3>
+    <p class="modal-desc">Copy selected element(s) along a 3D vector using Move To 2nd or Move To Last spacing.</p>
+    <div class="form-grid">
+      <label>Total Count (2..=32)
+        <input type="number" id="la-count" min="2" max="32" step="1" value="3" />
+      </label>
+      <label>Mode
+        <select id="la-mode">
+          <option value="move_to_second" selected>Move To 2nd</option>
+          <option value="move_to_last">Move To Last</option>
+        </select>
+      </label>
+      <label>Offset X (m)
+        <input type="number" id="la-dx" step="0.1" value="3.0" />
+      </label>
+      <label>Offset Y (m)
+        <input type="number" id="la-dy" step="0.1" value="0.0" />
+      </label>
+      <label>Offset Z (m)
+        <input type="number" id="la-dz" step="0.1" value="0.0" />
+      </label>
+      <div class="form-err full" id="la-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-la-cancel">Cancel</button>
+      <button type="button" class="primary" id="btn-la-apply">Apply Array</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="tag-all-modal" role="dialog" aria-modal="true" aria-labelledby="tag-all-modal-title">
+  <div class="modal">
+    <h3 id="tag-all-modal-title">Tag All Not Tagged (TG)</h3>
+    <p class="modal-desc">Batch-tag placed elements by category or level while preserving existing tags.</p>
+    <div class="form-grid">
+      <label>Category (optional)
+        <input type="text" id="tg-category" maxlength="64" placeholder="e.g. Wall" />
+      </label>
+      <label>Prefix (optional)
+        <input type="text" id="tg-prefix" maxlength="24" placeholder="e.g. W-" />
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-tg-apply">Tag All Not Tagged</button>
+      </div>
+      <div class="full" id="tg-list"></div>
+      <div class="form-err full" id="tg-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-tg-close">Close</button>
     </div>
   </div>
 </div>

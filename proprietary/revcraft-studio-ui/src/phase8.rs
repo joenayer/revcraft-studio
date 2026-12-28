@@ -5470,6 +5470,80 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_linear_array",
+            description: "Revit Linear Array (AR — Move To 2nd or Move To Last): copy 1..=16 placed 3D elements count times (2..=32) along a 3D offset vector with unique marks, workset lease checks, and 1-step Undo/Redo.",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["element_ids", "count", "offset_m"],
+                "properties": {
+                    "element_ids": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "type": "integer", "minimum": 1 } },
+                    "count": { "type": "integer", "minimum": 2, "maximum": 32 },
+                    "offset_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                    "mode": { "type": "string", "enum": ["move_to_second", "move_to_last"] }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_tag_all_elements",
+            description: "Revit Tag All Not Tagged (TG): batch-tag elements by category, level, or element_ids (skipping already-tagged unless overwrite_existing=true), delete a single tag, or list live element tags with Undo/Redo.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["tag_all", "delete", "list"] },
+                    "element_id": { "type": "integer", "minimum": 1 },
+                    "category": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "level_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "element_ids": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "type": "integer", "minimum": 1 } },
+                    "prefix": { "type": "string", "maxLength": 24 },
+                    "leader_offset_m": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } },
+                    "has_leader": { "type": "boolean" },
+                    "overwrite_existing": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_measure_references",
+            description: "Revit Measure Between Two References / Chain Distance (DI): read-only 3D distance, horizontal XY distance, delta-Z, bearing, AABB clear gap/overlap (for 2 elements), and optional closed polygon area/perimeter.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "element_ids": { "type": "array", "minItems": 2, "maxItems": 32, "items": { "type": "integer", "minimum": 1 } },
+                    "points_m": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 32,
+                        "items": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } }
+                    },
+                    "closed": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -7156,7 +7230,8 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_selection_set" && matches!(subaction_ref, Some("list") | Some("load")))
         || (tool_name == "revcraft_override_element_graphics" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_selection_box_bx" && matches!(subaction_ref, Some("status")))
-        || (tool_name == "revcraft_manage_view_filter" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_view_filter" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_tag_all_elements" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -14652,6 +14727,51 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase64::manage_view_filter_mcp_inner(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             let summary = format!("View filter action '{action_label}' completed.");
+            Ok((structured, summary, None))
+        })
+        .await,
+
+        "revcraft_linear_array" => (async {
+            let req: crate::phase65::LinearArrayRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Linear Array (AR) placed 3D elements",
+                "Provide element_ids (1..=16), count (2..=32), offset_m [dx, dy, dz], and optional mode ('move_to_second'|'move_to_last').",
+            )?;
+            let structured = crate::phase65::linear_array_mcp_inner(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let created = structured.get("created_count").and_then(Value::as_u64).unwrap_or(0);
+            let summary = format!("Linear Array (AR) created {created} element(s).");
+            Ok((structured, summary, None))
+        })
+        .await,
+
+        "revcraft_tag_all_elements" => (async {
+            let req: crate::phase65::TagAllMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Tag All Not Tagged (TG) element annotations",
+                "Provide action ('tag_all'|'delete'|'list') and optional category/level_name/element_ids/prefix/leader_offset_m.",
+            )?;
+            let action_label = req.action.clone();
+            let structured = crate::phase65::tag_all_elements_mcp_inner(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!("Element tag action '{action_label}' completed.");
+            Ok((structured, summary, None))
+        })
+        .await,
+
+        "revcraft_measure_references" => (async {
+            let req: crate::phase65::MeasureReferencesRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Measure Between Two References / Chain Distance (DI)",
+                "Provide either element_ids (2..=32) or points_m (2..=32 [x,y,z] points) and optional closed=true.",
+            )?;
+            let structured = crate::phase65::measure_references_mcp_inner(state, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let dist = structured.get("total_distance_3d_m").and_then(Value::as_f64).unwrap_or(0.0);
+            let summary = format!("Measured total 3D distance {dist:.3} m.");
             Ok((structured, summary, None))
         })
         .await,
