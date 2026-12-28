@@ -155,6 +155,7 @@
       <button type="button" id="btn-tag-all" title="Tag All Not Tagged elements (TG)">Tag All</button>
       <button type="button" id="btn-measure-di" title="Measure distance between selected elements (DI)" disabled>Measure (DI)</button>
       <button type="button" id="btn-doc-tools" title="Spot Elevation/Slope (EL/SL), Revision Clouds, and Callout Views">Docs (EL/Rev/Callout)</button>
+      <button type="button" id="btn-datum-notes" title="Reference Planes (RP), Text Notes (TX), and Matchlines (ML)">Datum/Notes (RP/TX/ML)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -836,6 +837,65 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-doc-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="datum-notes-modal" role="dialog" aria-modal="true" aria-labelledby="datum-notes-modal-title">
+  <div class="modal">
+    <h3 id="datum-notes-modal-title">Datum &amp; Notes: Reference Planes, Text Notes &amp; Matchlines</h3>
+    <p class="modal-desc">Create and manage Reference Planes (RP), Text Notes &amp; Leaders (TX), and Matchlines (ML).</p>
+    <div class="form-grid">
+      <label>Reference Plane Name
+        <input type="text" id="dn-rp-name" maxlength="128" placeholder="e.g. Grid A-1 Offset" />
+      </label>
+      <label>Plane Strength
+        <select id="dn-rp-strength">
+          <option value="strong_reference">Strong Reference</option>
+          <option value="weak_reference">Weak Reference</option>
+          <option value="not_a_reference">Not a Reference</option>
+          <option value="center_left_right">Center (Left/Right)</option>
+          <option value="center_front_back">Center (Front/Back)</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-dn-add-rp">Add Reference Plane</button>
+      </div>
+      <div class="full" id="dn-rp-list"></div>
+      <label>Text Note Content
+        <input type="text" id="dn-tn-text" maxlength="512" placeholder="e.g. VERIFY IN FIELD" />
+      </label>
+      <label>Alignment
+        <select id="dn-tn-align">
+          <option value="left">Left</option>
+          <option value="center">Center</option>
+          <option value="right">Right</option>
+        </select>
+      </label>
+      <label>Text Size (mm)
+        <input type="number" id="dn-tn-size" min="1" max="50" step="0.5" value="2.5" />
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-dn-add-tn">Add Text Note</button>
+      </div>
+      <div class="full" id="dn-tn-list"></div>
+      <label>Matchline Name
+        <input type="text" id="dn-ml-name" maxlength="128" placeholder="e.g. Matchline East-West" />
+      </label>
+      <label>Left Sheet
+        <input type="text" id="dn-ml-left" maxlength="64" value="A101-A" />
+      </label>
+      <label>Right Sheet
+        <input type="text" id="dn-ml-right" maxlength="64" value="A101-B" />
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-dn-add-ml">Add Matchline</button>
+      </div>
+      <div class="full" id="dn-ml-list"></div>
+      <div class="form-err full" id="dn-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-dn-close">Close</button>
     </div>
   </div>
 </div>

@@ -5626,6 +5626,86 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_reference_planes",
+            description: "Manage named Revit Reference Planes (RP) with strength classification, optional Scope Box binding, pin state, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "reference_plane_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "start_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                    "end_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                    "strength": { "type": "string", "enum": ["strong_reference", "weak_reference", "not_a_reference", "center_left_right", "center_front_back"] },
+                    "scope_box_id": { "type": "integer", "minimum": 1 },
+                    "pinned": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_text_notes",
+            description: "Manage view-anchored Revit Text Notes & Leader Callouts (TX) with multi-line text, optional host element attachment/pruning, alignment, bold styling, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "text_note_id": { "type": "integer", "minimum": 1 },
+                    "text": { "type": "string", "minLength": 1, "maxLength": 512 },
+                    "view_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "anchor_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                    "leader_end_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                    "element_id": { "type": "integer", "minimum": 1 },
+                    "text_size_mm": { "type": "number", "minimum": 1.0, "maximum": 50.0 },
+                    "alignment": { "type": "string", "enum": ["left", "center", "right"] },
+                    "bold": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_matchlines",
+            description: "Manage Revit Matchlines & Dependent View Splits (ML) with left/right sheet references, live 2D side-split element counts, and 1-step Undo/Redo (list: Viewer+, create/delete: Editor+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "matchline_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "parent_view": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "left_sheet": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "right_sheet": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "start_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                    "end_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } }
+                }
+            }),
+        },
     ]
 }
 
@@ -7316,7 +7396,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_tag_all_elements" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_spot_annotations" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_revision_clouds" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_callout_views" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_callout_views" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_reference_planes" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_text_notes" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_matchlines" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -14905,6 +14988,43 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             let total = structured.get("total_callouts").and_then(Value::as_u64).unwrap_or(0);
             let summary = format!("Callout views ({action_label}): {total} active callout view(s).");
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_reference_planes" => (async {
+            let req: crate::phase67::ReferencePlaneMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Reference Planes (RP)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase67::manage_reference_planes_mcp_inner(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_text_notes" => (async {
+            let req: crate::phase67::TextNoteMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Text Notes & Leaders (TX)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let elem_id = req.element_id;
+            let (structured, summary) = crate::phase67::manage_text_notes_mcp_inner(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, elem_id))
+        })
+        .await,
+        "revcraft_manage_matchlines" => (async {
+            let req: crate::phase67::MatchlineMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "Matchlines & Dependent View Splits (ML)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase67::manage_matchlines_mcp_inner(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
         })
         .await,

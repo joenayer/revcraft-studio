@@ -2566,6 +2566,241 @@ async function submitDocAddCallout() {
   }
 }
 
+async function refreshDatumNotesLists() {
+  const err = document.getElementById('dn-form-err');
+  if (err) err.textContent = '';
+  const rpEl = document.getElementById('dn-rp-list');
+  const tnEl = document.getElementById('dn-tn-list');
+  const mlEl = document.getElementById('dn-ml-list');
+  try {
+    const [rpRes, tnRes, mlRes] = await Promise.all([
+      apiJson('/api/studio/datum/reference-planes'),
+      apiJson('/api/studio/annotations/text-notes'),
+      apiJson('/api/studio/views/matchlines'),
+    ]);
+    if (rpEl) {
+      while (rpEl.firstChild) rpEl.removeChild(rpEl.firstChild);
+      const list = Array.isArray(rpRes.reference_planes) ? rpRes.reference_planes : [];
+      if (list.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'muted';
+        empty.textContent = 'No reference planes yet.';
+        rpEl.appendChild(empty);
+      } else {
+        for (const rp of list) {
+          const row = document.createElement('div');
+          row.className = 'row-between';
+          const lbl = document.createElement('span');
+          const rpLen = Number(rp.length_m);
+          lbl.textContent = rp.name + ' [' + rp.strength + '] (' + (Number.isFinite(rpLen) ? rpLen.toFixed(1) : '0.0') + ' m)';
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.textContent = 'Delete';
+          del.addEventListener('click', async () => {
+            try {
+              await apiJson('/api/studio/datum/reference-planes/' + encodeURIComponent(String(rp.id)), { method: 'DELETE' });
+              await refreshDatumNotesLists();
+              await refreshAll();
+            } catch (e) {
+              if (err) err.textContent = e.message;
+            }
+          });
+          row.appendChild(lbl);
+          row.appendChild(del);
+          rpEl.appendChild(row);
+        }
+      }
+    }
+    if (tnEl) {
+      while (tnEl.firstChild) tnEl.removeChild(tnEl.firstChild);
+      const list = Array.isArray(tnRes.text_notes) ? tnRes.text_notes : [];
+      if (list.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'muted';
+        empty.textContent = 'No text notes yet.';
+        tnEl.appendChild(empty);
+      } else {
+        for (const tn of list) {
+          const row = document.createElement('div');
+          row.className = 'row-between';
+          const lbl = document.createElement('span');
+          const tnSize = Number(tn.text_size_mm);
+          lbl.textContent = '[' + tn.view_name + '] ' + tn.text + ' (' + (Number.isFinite(tnSize) ? tnSize.toFixed(1) : '2.5') + ' mm)';
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.textContent = 'Delete';
+          del.addEventListener('click', async () => {
+            try {
+              await apiJson('/api/studio/annotations/text-notes/' + encodeURIComponent(String(tn.id)), { method: 'DELETE' });
+              await refreshDatumNotesLists();
+              await refreshAll();
+            } catch (e) {
+              if (err) err.textContent = e.message;
+            }
+          });
+          row.appendChild(lbl);
+          row.appendChild(del);
+          tnEl.appendChild(row);
+        }
+      }
+    }
+    if (mlEl) {
+      while (mlEl.firstChild) mlEl.removeChild(mlEl.firstChild);
+      const list = Array.isArray(mlRes.matchlines) ? mlRes.matchlines : [];
+      if (list.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'muted';
+        empty.textContent = 'No matchlines yet.';
+        mlEl.appendChild(empty);
+      } else {
+        for (const ml of list) {
+          const row = document.createElement('div');
+          row.className = 'row-between';
+          const lbl = document.createElement('span');
+          lbl.textContent = ml.name + ' (' + ml.left_sheet + ': ' + ml.left_elements_count + ' | ' + ml.right_sheet + ': ' + ml.right_elements_count + ')';
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.textContent = 'Delete';
+          del.addEventListener('click', async () => {
+            try {
+              await apiJson('/api/studio/views/matchlines/' + encodeURIComponent(String(ml.id)), { method: 'DELETE' });
+              await refreshDatumNotesLists();
+              await refreshAll();
+            } catch (e) {
+              if (err) err.textContent = e.message;
+            }
+          });
+          row.appendChild(lbl);
+          row.appendChild(del);
+          mlEl.appendChild(row);
+        }
+      }
+    }
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+function openDatumNotesModal() {
+  const modal = document.getElementById('datum-notes-modal');
+  if (!modal) return;
+  modal.classList.add('open');
+  refreshDatumNotesLists();
+  const inp = document.getElementById('dn-rp-name');
+  if (inp) inp.focus();
+}
+
+function closeDatumNotesModal() {
+  const modal = document.getElementById('datum-notes-modal');
+  if (!modal) return;
+  modal.classList.remove('open');
+  const trigger = document.getElementById('btn-datum-notes');
+  if (trigger) trigger.focus();
+}
+
+async function submitDnAddRefPlane() {
+  const err = document.getElementById('dn-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('dn-rp-name')?.value || '').trim();
+  const strength = (document.getElementById('dn-rp-strength')?.value || 'strong_reference').trim();
+  if (!name) {
+    if (err) err.textContent = 'Enter a reference plane name.';
+    return;
+  }
+  try {
+    await apiJson('/api/studio/datum/reference-planes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        start_m: [0, 0, 0],
+        end_m: [12, 0, 0],
+        strength,
+        pinned: false,
+      }),
+    });
+    await refreshDatumNotesLists();
+    await refreshAll();
+    setStatus('Created reference plane: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitDnAddTextNote() {
+  const err = document.getElementById('dn-form-err');
+  if (err) err.textContent = '';
+  const text = (document.getElementById('dn-tn-text')?.value || '').trim();
+  const alignment = (document.getElementById('dn-tn-align')?.value || 'left').trim();
+  const sizeMm = Number(document.getElementById('dn-tn-size')?.value || '2.5');
+  if (!text) {
+    if (err) err.textContent = 'Enter text note content.';
+    return;
+  }
+  if (!Number.isFinite(sizeMm) || sizeMm < 1.0 || sizeMm > 50.0) {
+    if (err) err.textContent = 'Text size must be between 1.0 and 50.0 mm.';
+    return;
+  }
+  const ids = getLiveSelectedIds();
+  const payload = {
+    text,
+    view_name: 'Level 1 Plan',
+    anchor_m: [2, 2, 0],
+    leader_end_m: [0.5, 0.5, 0],
+    text_size_mm: sizeMm,
+    alignment,
+    bold: false,
+  };
+  if (ids.length > 0) payload.element_id = ids[0];
+  try {
+    await apiJson('/api/studio/annotations/text-notes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    await refreshDatumNotesLists();
+    await refreshAll();
+    setStatus('Created text note');
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitDnAddMatchline() {
+  const err = document.getElementById('dn-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('dn-ml-name')?.value || '').trim();
+  const leftSheet = (document.getElementById('dn-ml-left')?.value || 'A101-A').trim();
+  const rightSheet = (document.getElementById('dn-ml-right')?.value || 'A101-B').trim();
+  if (!name) {
+    if (err) err.textContent = 'Enter a matchline name.';
+    return;
+  }
+  if (!leftSheet || !rightSheet) {
+    if (err) err.textContent = 'Enter both left and right sheet references.';
+    return;
+  }
+  try {
+    await apiJson('/api/studio/views/matchlines', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        parent_view: 'Level 1 Overall Plan',
+        left_sheet: leftSheet,
+        right_sheet: rightSheet,
+        start_m: [5, -10, 0],
+        end_m: [5, 20, 0],
+      }),
+    });
+    await refreshDatumNotesLists();
+    await refreshAll();
+    setStatus('Created matchline: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -5927,6 +6162,18 @@ function bindEvents() {
   if (docAddRevBtn) docAddRevBtn.addEventListener('click', submitDocAddRevision);
   const docAddCalloutBtn = document.getElementById('btn-doc-add-callout');
   if (docAddCalloutBtn) docAddCalloutBtn.addEventListener('click', submitDocAddCallout);
+  const dnBtn = document.getElementById('btn-datum-notes');
+  if (dnBtn) dnBtn.addEventListener('click', openDatumNotesModal);
+  const dnModalEl = document.getElementById('datum-notes-modal');
+  if (dnModalEl) dnModalEl.addEventListener('click', e => { if (e.target === dnModalEl) closeDatumNotesModal(); });
+  const dnCloseBtn = document.getElementById('btn-dn-close');
+  if (dnCloseBtn) dnCloseBtn.addEventListener('click', closeDatumNotesModal);
+  const dnAddRpBtn = document.getElementById('btn-dn-add-rp');
+  if (dnAddRpBtn) dnAddRpBtn.addEventListener('click', submitDnAddRefPlane);
+  const dnAddTnBtn = document.getElementById('btn-dn-add-tn');
+  if (dnAddTnBtn) dnAddTnBtn.addEventListener('click', submitDnAddTextNote);
+  const dnAddMlBtn = document.getElementById('btn-dn-add-ml');
+  if (dnAddMlBtn) dnAddMlBtn.addEventListener('click', submitDnAddMatchline);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -6289,13 +6536,18 @@ function bindEvents() {
       closeDocToolsModal();
       return;
     }
+    const dnModal = document.getElementById('datum-notes-modal');
+    if (e.key === 'Escape' && dnModal && dnModal.classList.contains('open')) {
+      closeDatumNotesModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
