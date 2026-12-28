@@ -12,6 +12,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/target}"
+export RUST_MIN_STACK="${RUST_MIN_STACK:-16777216}"
 
 echo "==> [1/6] Upstream isolation check (crates/core, crates/rvt, crates/cowork, Cargo.toml)"
 if git -C "$REPO_ROOT" rev-parse --verify upstream/main >/dev/null 2>&1; then

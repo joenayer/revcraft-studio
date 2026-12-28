@@ -5,7 +5,7 @@
 //! - `revcraft-studio-mcp serve-stdio [--data-dir <dir>] [--open-file <path.ifc|.rvt>] [--actor <name>] [--read-only]`
 //!   Runs an MCP `2025-03-26` JSON-RPC 2.0 server over stdin/stdout (logs strictly to stderr).
 //! - `revcraft-studio-mcp cli tools`
-//!   Lists all 270 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
+//!   Lists all 273 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
 //! - `revcraft-studio-mcp cli call <tool_name> [--json <args>] [--data-dir <dir>] [--open-file <path>] [--actor <name>] [--read-only]`
 //!   Executes a single BIM MCP tool directly from the shell and prints structured JSON to stdout.
 
@@ -467,7 +467,10 @@ mod tests {
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 270);
+        assert_eq!(tools.len(), 273);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_stadium_sightlines"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_arena_roof"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_venue_broadcast_acoustics"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_airport_terminal"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_tunnel_ventilation"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_pedestrian_bridge"));

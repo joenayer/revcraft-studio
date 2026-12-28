@@ -6402,6 +6402,187 @@ async function submitTiAddPb() {
   }
 }
 
+function openAssemblyVenueToolsModal() {
+  const modal = document.getElementById('assembly-venue-tools-modal');
+  if (!modal) return;
+  modal.classList.add('open');
+  refreshAssemblyVenueToolsLists();
+}
+
+function closeAssemblyVenueToolsModal() {
+  const modal = document.getElementById('assembly-venue-tools-modal');
+  if (modal) modal.classList.remove('open');
+}
+
+function renderAssemblyVenueList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const label = document.createElement('span');
+    label.textContent = formatter(item);
+    row.appendChild(label);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      const err = document.getElementById('av-form-err');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(deleteBase + '/' + item.id, { method: 'DELETE' });
+        await refreshAssemblyVenueToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshAssemblyVenueToolsLists() {
+  const err = document.getElementById('av-form-err');
+  if (err) err.textContent = '';
+  try {
+    const [sbs, lrs, bls] = await Promise.all([
+      apiJson('/api/studio/assembly-venue/stadium-sightlines'),
+      apiJson('/api/studio/assembly-venue/arena-roof'),
+      apiJson('/api/studio/assembly-venue/broadcast-acoustics'),
+    ]);
+    renderAssemblyVenueList(
+      'av-sb-list',
+      sbs.stadium_sightlines || [],
+      x => '#' + x.id + ' ' + x.name + ' (' + x.tier_type + ', C=' + x.c_value_mm + ' mm, ' + (x.compliant ? 'OK' : 'NON-COMPLIANT') + ')',
+      '/api/studio/assembly-venue/stadium-sightlines'
+    );
+    renderAssemblyVenueList(
+      'av-lr-list',
+      lrs.arena_roofs || [],
+      x => '#' + x.id + ' ' + x.name + ' (' + x.roof_system + ', util=' + x.chord_utilization + ', ' + (x.compliant ? 'OK' : 'NON-COMPLIANT') + ')',
+      '/api/studio/assembly-venue/arena-roof'
+    );
+    renderAssemblyVenueList(
+      'av-bl-list',
+      bls.venue_broadcast_acoustics || [],
+      x => '#' + x.id + ' ' + x.name + ' (' + x.lighting_class + ', STI=' + x.sti + ', ' + (x.compliant ? 'OK' : 'NON-COMPLIANT') + ')',
+      '/api/studio/assembly-venue/broadcast-acoustics'
+    );
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitAvAddSb() {
+  const err = document.getElementById('av-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('av-sb-name')?.value || '').trim();
+  const tier_type = document.getElementById('av-sb-tier')?.value || 'lower_bowl';
+  try {
+    await apiJson('/api/studio/assembly-venue/stadium-sightlines', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        tier_type,
+        focal_distance_m: 30.0,
+        eye_height_above_focal_m: 6.0,
+        riser_height_mm: 320.0,
+        tread_depth_mm: 850.0,
+        tier_occupants: 2400,
+        vomitory_clear_width_m: 16.0,
+        smoke_protected_seating: true,
+      }),
+    });
+    await refreshAssemblyVenueToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitAvAddLr() {
+  const err = document.getElementById('av-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('av-lr-name')?.value || '').trim();
+  const roof_system = document.getElementById('av-lr-sys')?.value || 'long_span_truss';
+  try {
+    await apiJson('/api/studio/assembly-venue/arena-roof', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        roof_system,
+        span_m: 90.0,
+        truss_depth_m: 6.5,
+        bay_spacing_m: 12.0,
+        roof_slope_pct: 3.0,
+        dead_load_kpa: 1.4,
+        ground_snow_pg_kpa: 1.8,
+        exposure_ce: 1.0,
+        thermal_ct: 1.0,
+        winter_wind_w2: 0.45,
+        drift_fetch_lu_m: 30.0,
+        step_height_hc_m: 2.5,
+        rigging_point_load_kn: 250.0,
+        flexural_rigidity_ei_mn_m2: 220000.0,
+        chord_area_cm2: 450.0,
+        steel_fy_mpa: 345.0,
+        unbraced_chord_len_m: 6.0,
+        chord_radius_gyration_mm: 120.0,
+      }),
+    });
+    await refreshAssemblyVenueToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitAvAddBl() {
+  const err = document.getElementById('av-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('av-bl-name')?.value || '').trim();
+  const lighting_class = document.getElementById('av-bl-class')?.value || 'broadcast_4k_uhd';
+  try {
+    await apiJson('/api/studio/assembly-venue/broadcast-acoustics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        lighting_class,
+        field_area_m2: 7140.0,
+        maintained_eh_lux: 2200.0,
+        maintained_ev_lux: 1600.0,
+        uniformity_u1: 0.78,
+        glare_rating_gr: 44.0,
+        cri: 92.0,
+        luminaire_lumens: 180000.0,
+        luminaire_watts: 1500.0,
+        utilization_cu: 0.68,
+        maintenance_mf: 0.85,
+        venue_volume_m3: 180000.0,
+        surface_area_m2: 42000.0,
+        mean_absorption_alpha: 0.38,
+        pa_snr_db: 18.0,
+      }),
+    });
+    await refreshAssemblyVenueToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -10196,6 +10377,18 @@ function bindEvents() {
   if (tiAddTvBtn) tiAddTvBtn.addEventListener('click', submitTiAddTv);
   const tiAddPbBtn = document.getElementById('btn-ti-add-pb');
   if (tiAddPbBtn) tiAddPbBtn.addEventListener('click', submitTiAddPb);
+  const avBtn = document.getElementById('btn-assembly-venue-tools');
+  if (avBtn) avBtn.addEventListener('click', openAssemblyVenueToolsModal);
+  const avModalEl = document.getElementById('assembly-venue-tools-modal');
+  if (avModalEl) avModalEl.addEventListener('click', e => { if (e.target === avModalEl) closeAssemblyVenueToolsModal(); });
+  const avCloseBtn = document.getElementById('btn-av-close');
+  if (avCloseBtn) avCloseBtn.addEventListener('click', closeAssemblyVenueToolsModal);
+  const avAddSbBtn = document.getElementById('btn-av-add-sb');
+  if (avAddSbBtn) avAddSbBtn.addEventListener('click', submitAvAddSb);
+  const avAddLrBtn = document.getElementById('btn-av-add-lr');
+  if (avAddLrBtn) avAddLrBtn.addEventListener('click', submitAvAddLr);
+  const avAddBlBtn = document.getElementById('btn-av-add-bl');
+  if (avAddBlBtn) avAddBlBtn.addEventListener('click', submitAvAddBl);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -10673,13 +10866,18 @@ function bindEvents() {
       closeTransitInfraToolsModal();
       return;
     }
+    const avModal = document.getElementById('assembly-venue-tools-modal');
+    if (e.key === 'Escape' && avModal && avModal.classList.contains('open')) {
+      closeAssemblyVenueToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

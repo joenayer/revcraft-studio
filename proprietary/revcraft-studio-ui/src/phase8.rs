@@ -7791,6 +7791,115 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_stadium_sightlines",
+            description: "List, create, or delete FIFA / SGSA Green Guide (6th Ed.) / IBC 1030 stadium bowl sightline C-value, seating rake angle, 8-minute bowl clearance, and stepped vomitory egress width assessments.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "tier_type": { "type": "string", "enum": ["lower_bowl", "club_tier", "upper_bowl", "standing_terrace"] },
+                    "vomitory_type": { "type": "string", "enum": ["stepped", "level_or_ramp"] },
+                    "focal_distance_m": { "type": "number" },
+                    "eye_height_above_focal_m": { "type": "number" },
+                    "riser_height_mm": { "type": "number" },
+                    "tread_depth_mm": { "type": "number" },
+                    "tier_occupants": { "type": "integer", "minimum": 50 },
+                    "vomitory_clear_width_m": { "type": "number" },
+                    "smoke_protected_seating": { "type": "boolean" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_arena_roof",
+            description: "List, create, or delete ASCE 7-22 Ch. 7 / AISC 360-22 / IBC 1604.3 long-span arena roof truss, snow drift surcharge, center-hung rigging chord force, L/240 live deflection, and ponding slope assessments.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "roof_system": { "type": "string", "enum": ["long_span_truss", "space_frame", "tied_arch", "cable_net"] },
+                    "span_m": { "type": "number" },
+                    "truss_depth_m": { "type": "number" },
+                    "bay_spacing_m": { "type": "number" },
+                    "roof_slope_pct": { "type": "number" },
+                    "dead_load_kpa": { "type": "number" },
+                    "ground_snow_pg_kpa": { "type": "number" },
+                    "exposure_ce": { "type": "number" },
+                    "thermal_ct": { "type": "number" },
+                    "winter_wind_w2": { "type": "number" },
+                    "drift_fetch_lu_m": { "type": "number" },
+                    "step_height_hc_m": { "type": "number" },
+                    "rigging_point_load_kn": { "type": "number" },
+                    "flexural_rigidity_ei_mn_m2": { "type": "number" },
+                    "chord_area_cm2": { "type": "number" },
+                    "steel_fy_mpa": { "type": "number" },
+                    "unbraced_chord_len_m": { "type": "number" },
+                    "chord_radius_gyration_mm": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_venue_broadcast_acoustics",
+            description: "List, create, or delete EN 12193 4K UHD broadcast sports lighting, CIE 112 Glare Rating, lumen-method luminaire sizing, Sabine/Eyring-Norris RT60 with ISO 9613-1 air absorption, and 14-frequency IEC 60268-16 PA/VA STI speech intelligibility assessments.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+                    "name": { "type": "string" },
+                    "lighting_class": { "type": "string", "enum": ["broadcast_4k_uhd", "class_i_international", "class_ii_regional", "class_iii_recreational"] },
+                    "venue_environment": { "type": "string", "enum": ["outdoor", "indoor"] },
+                    "field_area_m2": { "type": "number" },
+                    "maintained_eh_lux": { "type": "number" },
+                    "maintained_ev_lux": { "type": "number" },
+                    "uniformity_u1": { "type": "number" },
+                    "glare_rating_gr": { "type": "number" },
+                    "cri": { "type": "number" },
+                    "luminaire_lumens": { "type": "number" },
+                    "luminaire_watts": { "type": "number" },
+                    "utilization_cu": { "type": "number" },
+                    "maintenance_mf": { "type": "number" },
+                    "venue_volume_m3": { "type": "number" },
+                    "surface_area_m2": { "type": "number" },
+                    "mean_absorption_alpha": { "type": "number" },
+                    "pa_snr_db": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -9550,7 +9659,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_ups_generator" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_airport_terminal" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_tunnel_ventilation" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_pedestrian_bridge" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_pedestrian_bridge" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_stadium_sightlines" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_arena_roof" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_venue_broadcast_acoustics" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -17958,6 +18070,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase89::mcp_manage_pedestrian_bridge(state, actor, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Pedestrian skybridge vibration & live-load assessment updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_stadium_sightlines" => (async {
+            let structured = crate::phase90::mcp_manage_stadium_sightlines(state, actor, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Stadium bowl sightline & vomitory egress assessment updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_arena_roof" => (async {
+            let structured = crate::phase90::mcp_manage_arena_roof(state, actor, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Long-span arena roof truss & snow drift assessment updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_venue_broadcast_acoustics" => (async {
+            let structured = crate::phase90::mcp_manage_venue_broadcast_acoustics(state, actor, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Venue broadcast lighting & acoustic STI assessment updated".to_string(), None))
         })
         .await,
 

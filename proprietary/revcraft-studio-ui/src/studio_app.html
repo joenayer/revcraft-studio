@@ -178,6 +178,7 @@
       <button type="button" id="btn-healthcare-tools" title="Medical Gas &amp; Vacuum (MG), ISO 14644 Cleanrooms (CR), and Lab Fume Hoods (FH)">Healthcare/Lab (MG/CR/FH)</button>
       <button type="button" id="btn-mission-critical-tools" title="Data Center Cooling/PUE (DC), Compressed Air/Vacuum (CA), and UPS/Generator Redundancy (UP)">Mission-Critical (DC/CA/UP)</button>
       <button type="button" id="btn-transit-infra-tools" title="Airport Terminal Flow (AT), Tunnel Ventilation &amp; NFPA 130 Egress (TV), and Pedestrian Skybridge Vibration (PB)">Transit Infra (AT/TV/PB)</button>
+      <button type="button" id="btn-assembly-venue-tools" title="Stadium Sightlines &amp; Vomitory Egress (SB), Long-Span Arena Roof &amp; Snow Drift (LR), and Broadcast Lighting &amp; STI Acoustics (BL)">Assembly Venue (SB/LR/BL)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -2278,6 +2279,68 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-ti-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="assembly-venue-tools-modal" role="dialog" aria-modal="true" aria-labelledby="assembly-venue-tools-modal-title">
+  <div class="modal modal-wide">
+    <h3 id="assembly-venue-tools-modal-title">Sports, Stadium &amp; Large-Assembly Venue Systems (SB / LR / BL)</h3>
+    <div class="form-grid">
+      <div class="full"><strong>Stadium Bowl Sightlines, C-Value &amp; Vomitory Egress (SB, FIFA / Green Guide / IBC 1030)</strong></div>
+      <label>Seating Tier Name
+        <input id="av-sb-name" type="text" value="SB-Lower-East-Bowl" />
+      </label>
+      <label>Tier Type
+        <select id="av-sb-tier">
+          <option value="lower_bowl" selected>Lower Bowl</option>
+          <option value="club_tier">Club Tier</option>
+          <option value="upper_bowl">Upper Bowl</option>
+          <option value="standing_terrace">Standing Terrace</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-av-add-sb">Add Stadium Sightline</button>
+      </div>
+      <div class="full" id="av-sb-list"></div>
+
+      <div class="full"><strong>Long-Span Arena Roof Truss, Snow Drift &amp; Deflection (LR, ASCE 7-22 / AISC 360)</strong></div>
+      <label>Roof Structure Name
+        <input id="av-lr-name" type="text" value="LR-Main-Bowl-Truss" />
+      </label>
+      <label>Roof System
+        <select id="av-lr-sys">
+          <option value="long_span_truss" selected>Long-Span Truss</option>
+          <option value="space_frame">Space Frame</option>
+          <option value="tied_arch">Tied Arch</option>
+          <option value="cable_net">Cable Net</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-av-add-lr">Add Arena Roof</button>
+      </div>
+      <div class="full" id="av-lr-list"></div>
+
+      <div class="full"><strong>Broadcast Sports Lighting, Glare &amp; Acoustic STI/RT60 (BL, EN 12193 / IEC 60268-16)</strong></div>
+      <label>Venue / Broadcast Zone Name
+        <input id="av-bl-name" type="text" value="BL-Arena-4K-UHD" />
+      </label>
+      <label>Lighting Class
+        <select id="av-bl-class">
+          <option value="broadcast_4k_uhd" selected>4K UHD Broadcast</option>
+          <option value="class_i_international">Class I International</option>
+          <option value="class_ii_regional">Class II Regional</option>
+          <option value="class_iii_recreational">Class III Recreational</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-av-add-bl">Add Broadcast &amp; Acoustics</button>
+      </div>
+      <div class="full" id="av-bl-list"></div>
+      <div class="form-err full" id="av-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-av-close">Close</button>
     </div>
   </div>
 </div>
