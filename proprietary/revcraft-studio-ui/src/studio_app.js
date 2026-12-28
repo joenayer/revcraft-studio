@@ -4797,6 +4797,188 @@ async function submitElecAddConduit() {
   }
 }
 
+async function openMepCoordinationToolsModal() {
+  const modal = document.getElementById('mep-coordination-tools-modal');
+  if (!modal) return;
+  const err = document.getElementById('coord-form-err');
+  if (err) err.textContent = '';
+  modal.classList.add('open');
+  await refreshMepCoordinationToolsLists();
+}
+
+function closeMepCoordinationToolsModal() {
+  const modal = document.getElementById('mep-coordination-tools-modal');
+  if (modal) modal.classList.remove('open');
+}
+
+function renderMepCoordinationList(containerId, items, formatter, deleteUrlPrefix) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  el.replaceChildren();
+  if (!Array.isArray(items) || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None yet.';
+    el.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const lbl = document.createElement('span');
+    lbl.textContent = formatter(item);
+    row.appendChild(lbl);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      try {
+        await apiJson(deleteUrlPrefix + '/' + item.id, { method: 'DELETE' });
+        await refreshMepCoordinationToolsLists();
+        await refreshAll();
+      } catch (e) {
+        const err = document.getElementById('coord-form-err');
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(delBtn);
+    el.appendChild(row);
+  }
+}
+
+async function refreshMepCoordinationToolsLists() {
+  try {
+    const [hsRes, inRes, bmRes] = await Promise.all([
+      apiJson('/api/studio/mep/supports'),
+      apiJson('/api/studio/mep/insulation'),
+      apiJson('/api/studio/mep/bms'),
+    ]);
+    renderMepCoordinationList(
+      'coord-hs-list',
+      hsRes.supports || [],
+      s => '#' + s.id + ' ' + s.name + ' (' + s.service_kind + ', SDC ' + s.seismic_design_category + ', Fp=' + Number(s.seismic_force_fp_kn).toFixed(2) + ' kN, ' + (s.support_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/mep/supports'
+    );
+    renderMepCoordinationList(
+      'coord-in-list',
+      inRes.insulation || [],
+      i => '#' + i.id + ' ' + i.name + ' (' + i.application_kind + ', R=' + Number(i.r_value_si_m2k_w).toFixed(2) + ', IL=' + Number(i.insertion_loss_db).toFixed(1) + ' dB, ' + (i.insulation_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/mep/insulation'
+    );
+    renderMepCoordinationList(
+      'coord-bm-list',
+      bmRes.bms_controls || [],
+      b => '#' + b.id + ' ' + b.name + ' (' + b.sequence_kind + ', ' + b.bacnet_object_type + ':' + b.bacnet_device_instance + ', ' + (b.bms_compliant ? 'OK' : 'FAIL') + ')',
+      '/api/studio/mep/bms'
+    );
+  } catch (e) {
+    const err = document.getElementById('coord-form-err');
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitCoordAddSupport() {
+  const err = document.getElementById('coord-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('coord-hs-name')?.value || '').trim();
+  const serviceKind = document.getElementById('coord-hs-service')?.value || 'fire_sprinkler';
+  try {
+    await apiJson('/api/studio/mep/supports', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        service_kind: serviceKind,
+        nominal_size_mm: 100.0,
+        hanger_spacing_m: 3.0,
+        seismic_design_category: 'D',
+        lateral_brace_spacing_m: 10.0,
+        longitudinal_brace_spacing_m: 20.0,
+        operating_weight_kg_per_m: 25.0,
+        rod_diameter_mm: 12.0,
+        sds_g: 0.9,
+        importance_factor_ip: 1.5,
+        height_ratio_z_over_h: 0.5,
+        locked: false,
+      }),
+    });
+    await refreshMepCoordinationToolsLists();
+    await refreshAll();
+    setStatus('Created MEP support: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitCoordAddInsulation() {
+  const err = document.getElementById('coord-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('coord-in-name')?.value || '').trim();
+  const applicationKind = document.getElementById('coord-in-app')?.value || 'chilled_water_pipe';
+  try {
+    await apiJson('/api/studio/mep/insulation', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        application_kind: applicationKind,
+        material_kind: 'elastomeric_foam',
+        thickness_mm: 80.0,
+        thermal_conductivity_w_mk: 0.036,
+        fluid_temp_c: 6.0,
+        ambient_temp_c: 26.0,
+        ambient_rh_pct: 60.0,
+        surface_film_r_m2k_w: 0.12,
+        acoustic_liner_length_m: 3.0,
+        acoustic_nrc: 0.70,
+        duct_perimeter_over_area_m_inv: 10.0,
+        target_insertion_loss_db: 10.0,
+        locked: false,
+      }),
+    });
+    await refreshMepCoordinationToolsLists();
+    await refreshAll();
+    setStatus('Created MEP insulation: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitCoordAddBms() {
+  const err = document.getElementById('coord-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('coord-bm-name')?.value || '').trim();
+  const sequenceKind = document.getElementById('coord-bm-seq')?.value || 'ahu_sat_reset';
+  try {
+    await apiJson('/api/studio/mep/bms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        sequence_kind: sequenceKind,
+        bacnet_device_instance: 10101,
+        bacnet_object_type: 'AV',
+        point_count: 32,
+        controller_point_capacity: 64,
+        polling_interval_sec: 5.0,
+        cooling_setpoint_c: 24.0,
+        heating_setpoint_c: 20.5,
+        trim_respond_max_requests: 4,
+        has_freeze_stat_interlock: true,
+        has_smoke_shutdown_interlock: true,
+        has_high_static_interlock: true,
+        has_flow_proving_interlock: true,
+        locked: false,
+      }),
+    });
+    await refreshMepCoordinationToolsLists();
+    await refreshAll();
+    setStatus('Created BMS control: ' + name);
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 async function deleteActiveSelection() {
   const ids = getLiveSelectedIds();
   if (ids.length === 0) return;
@@ -8314,6 +8496,18 @@ function bindEvents() {
   if (elecAddLtBtn) elecAddLtBtn.addEventListener('click', submitElecAddLighting);
   const elecAddCtBtn = document.getElementById('btn-elec-add-ct');
   if (elecAddCtBtn) elecAddCtBtn.addEventListener('click', submitElecAddConduit);
+  const coordBtn = document.getElementById('btn-mep-coordination-tools');
+  if (coordBtn) coordBtn.addEventListener('click', openMepCoordinationToolsModal);
+  const coordModalEl = document.getElementById('mep-coordination-tools-modal');
+  if (coordModalEl) coordModalEl.addEventListener('click', e => { if (e.target === coordModalEl) closeMepCoordinationToolsModal(); });
+  const coordCloseBtn = document.getElementById('btn-coord-close');
+  if (coordCloseBtn) coordCloseBtn.addEventListener('click', closeMepCoordinationToolsModal);
+  const coordAddHsBtn = document.getElementById('btn-coord-add-hs');
+  if (coordAddHsBtn) coordAddHsBtn.addEventListener('click', submitCoordAddSupport);
+  const coordAddInBtn = document.getElementById('btn-coord-add-in');
+  if (coordAddInBtn) coordAddInBtn.addEventListener('click', submitCoordAddInsulation);
+  const coordAddBmBtn = document.getElementById('btn-coord-add-bm');
+  if (coordAddBmBtn) coordAddBmBtn.addEventListener('click', submitCoordAddBms);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -8741,13 +8935,18 @@ function bindEvents() {
       closeMepElectricalToolsModal();
       return;
     }
+    const coordModal = document.getElementById('mep-coordination-tools-modal');
+    if (e.key === 'Escape' && coordModal && coordModal.classList.contains('open')) {
+      closeMepCoordinationToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

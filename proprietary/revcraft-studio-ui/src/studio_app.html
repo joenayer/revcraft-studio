@@ -168,6 +168,7 @@
       <button type="button" id="btn-mep-hvac-tools" title="MEP Duct Runs (DT), Air Terminals (AT), and Mechanical Equipment/AHUs (ME)">HVAC (DT/AT/ME)</button>
       <button type="button" id="btn-mep-plumbing-tools" title="MEP Pipe Runs (PP), Plumbing Fixtures (PF), and Fire Sprinklers (FS)">Plumbing/Fire (PP/PF/FS)</button>
       <button type="button" id="btn-mep-electrical-tools" title="MEP Panelboards (EP), Lighting Circuits (LT), and Conduits/Trays (CT)">Electrical (EP/LT/CT)</button>
+      <button type="button" id="btn-mep-coordination-tools" title="MEP Hangers/Seismic Supports (HS), Insulation/Acoustic Liners (IN), and BMS Controls (BM)">MEP Controls (HS/IN/BM)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -1646,6 +1647,68 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-elec-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="mep-coordination-tools-modal" role="dialog" aria-modal="true" aria-labelledby="mep-coordination-tools-modal-title">
+  <div class="modal">
+    <h3 id="mep-coordination-tools-modal-title">MEP Coordination, Insulation &amp; BMS Controls (HS / IN / BM)</h3>
+    <div class="form-grid">
+      <label>Support / Hanger Name
+        <input id="coord-hs-name" type="text" value="HS-FP-Main-01" maxlength="80">
+      </label>
+      <label>Service Kind (NFPA 13 / ASCE 7)
+        <select id="coord-hs-service">
+          <option value="fire_sprinkler">Fire Sprinkler</option>
+          <option value="piping">Piping</option>
+          <option value="ductwork">Ductwork</option>
+          <option value="conduit_tray">Conduit / Tray</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-coord-add-hs">Add Hanger / Seismic Support</button>
+      </div>
+      <div class="full" id="coord-hs-list"></div>
+
+      <label>Insulation / Liner Name
+        <input id="coord-in-name" type="text" value="IN-CHW-Supply-01" maxlength="80">
+      </label>
+      <label>Application (ASHRAE 90.1)
+        <select id="coord-in-app">
+          <option value="chilled_water_pipe">Chilled Water Pipe</option>
+          <option value="hot_water_pipe">Hot Water Pipe</option>
+          <option value="steam_pipe">Steam Pipe</option>
+          <option value="supply_duct_conditioned">Supply Duct (Conditioned)</option>
+          <option value="supply_duct_unconditioned">Supply Duct (Unconditioned)</option>
+          <option value="return_duct_unconditioned">Return Duct (Unconditioned)</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-coord-add-in">Add Insulation / Liner</button>
+      </div>
+      <div class="full" id="coord-in-list"></div>
+
+      <label>BMS Sequence Name
+        <input id="coord-bm-name" type="text" value="BM-AHU-01-SAT" maxlength="80">
+      </label>
+      <label>Sequence Kind (Guideline 36)
+        <select id="coord-bm-seq">
+          <option value="ahu_sat_reset">AHU SAT Reset</option>
+          <option value="vav_cooling_reheat">VAV Cooling / Reheat</option>
+          <option value="chiller_plant_lead_lag">Chiller Plant Lead/Lag</option>
+          <option value="boiler_hw_reset">Boiler HW Reset</option>
+          <option value="exhaust_demand_control">Exhaust Demand Control</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="btn-coord-add-bm">Add BMS Control</button>
+      </div>
+      <div class="full" id="coord-bm-list"></div>
+      <div class="form-err full" id="coord-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-coord-close">Close</button>
     </div>
   </div>
 </div>

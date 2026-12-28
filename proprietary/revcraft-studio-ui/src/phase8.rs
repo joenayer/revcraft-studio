@@ -6782,6 +6782,108 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_mep_supports",
+            description: "Phase 80: Create, delete, or list Revit MEP hangers & seismic supports (HS) with NFPA 13 / MSS SP-58 / SMACNA gravity hanger spacing, ASCE 7-16 Eq. 13.3-1 horizontal seismic force F_p, SDC C-F lateral & longitudinal seismic bracing spacing, and ASTM A36 threaded rod tensile load checks.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "support_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                    "service_kind": { "type": "string", "enum": ["piping", "ductwork", "fire_sprinkler", "conduit_tray"] },
+                    "nominal_size_mm": { "type": "number" },
+                    "hanger_spacing_m": { "type": "number" },
+                    "seismic_design_category": { "type": "string", "enum": ["A", "B", "C", "D", "E", "F"] },
+                    "lateral_brace_spacing_m": { "type": "number" },
+                    "longitudinal_brace_spacing_m": { "type": "number" },
+                    "operating_weight_kg_per_m": { "type": "number" },
+                    "rod_diameter_mm": { "type": "number" },
+                    "sds_g": { "type": "number" },
+                    "importance_factor_ip": { "type": "number" },
+                    "height_ratio_z_over_h": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_mep_insulation",
+            description: "Phase 80: Create, delete, or list Revit MEP pipe/duct thermal insulation & acoustic liners (IN) with ASHRAE 90.1-2022 Table 6.8.3 minimum R-value, Magnus-Tetens dew-point surface condensation check, and ASHRAE duct liner acoustic insertion-loss check.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "insulation_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                    "application_kind": { "type": "string", "enum": ["chilled_water_pipe", "hot_water_pipe", "steam_pipe", "supply_duct_conditioned", "supply_duct_unconditioned", "return_duct_unconditioned"] },
+                    "material_kind": { "type": "string", "enum": ["fiberglass", "elastomeric_foam", "mineral_wool", "cellular_glass"] },
+                    "thickness_mm": { "type": "number" },
+                    "thermal_conductivity_w_mk": { "type": "number" },
+                    "fluid_temp_c": { "type": "number" },
+                    "ambient_temp_c": { "type": "number" },
+                    "ambient_rh_pct": { "type": "number" },
+                    "surface_film_r_m2k_w": { "type": "number" },
+                    "acoustic_liner_length_m": { "type": "number" },
+                    "acoustic_nrc": { "type": "number" },
+                    "duct_perimeter_over_area_m_inv": { "type": "number" },
+                    "target_insertion_loss_db": { "type": "number" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_bms_controls",
+            description: "Phase 80: Create, delete, or list Revit MEP BMS / controls points & sequences (BM) with ANSI/ASHRAE 135 BACnet device/object mapping, ASHRAE Guideline 36 deadband & Trim-and-Respond loops, controller I/O reserve, polling rate, and safety interlock validation.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "delete", "list"] },
+                    "control_id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                    "sequence_kind": { "type": "string", "enum": ["vav_cooling_reheat", "ahu_sat_reset", "chiller_plant_lead_lag", "boiler_hw_reset", "exhaust_demand_control"] },
+                    "bacnet_device_instance": { "type": "integer", "minimum": 0, "maximum": 4194302 },
+                    "bacnet_object_type": { "type": "string", "enum": ["AI", "AO", "AV", "BI", "BO", "BV", "MSI", "MSO", "MSV"] },
+                    "point_count": { "type": "integer", "minimum": 1, "maximum": 256 },
+                    "controller_point_capacity": { "type": "integer", "minimum": 1, "maximum": 512 },
+                    "polling_interval_sec": { "type": "number" },
+                    "cooling_setpoint_c": { "type": "number" },
+                    "heating_setpoint_c": { "type": "number" },
+                    "trim_respond_max_requests": { "type": "integer", "minimum": 0, "maximum": 50 },
+                    "has_freeze_stat_interlock": { "type": "boolean" },
+                    "has_smoke_shutdown_interlock": { "type": "boolean" },
+                    "has_high_static_interlock": { "type": "boolean" },
+                    "has_flow_proving_interlock": { "type": "boolean" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -8511,7 +8613,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_fire_sprinklers" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_panels" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_lighting" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_conduits" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_conduits" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_mep_supports" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_mep_insulation" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_bms_controls" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -16575,6 +16680,42 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 "Provide action ('create', 'delete', or 'list') and required fields.",
             )?;
             let (structured, summary) = crate::phase79::mcp_manage_conduits(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_mep_supports" => (async {
+            let req: crate::phase80::MepSupportMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "MEP Hangers & Seismic Supports (HS)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase80::mcp_manage_mep_supports(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_mep_insulation" => (async {
+            let req: crate::phase80::MepInsulationMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "MEP Insulation & Acoustic Liners (IN)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase80::mcp_manage_mep_insulation(state, actor, role, req)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_manage_bms_controls" => (async {
+            let req: crate::phase80::MepBmsControlMcpRequest = parse_phase40_args(
+                tool_name,
+                &args_obj,
+                "BMS / Controls Points & Sequences (BM)",
+                "Provide action ('create', 'delete', or 'list') and required fields.",
+            )?;
+            let (structured, summary) = crate::phase80::mcp_manage_bms_controls(state, actor, role, req)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, summary, None))
         })
