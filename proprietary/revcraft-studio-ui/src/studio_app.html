@@ -89,6 +89,8 @@
   .modal { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; width: 420px; max-width: 92vw; }
   .modal-p111 { width: min(760px, 96vw); max-height: 90vh; overflow: auto; }
   .p111-list-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border, #2b3545); font-size: 12px; }
+  .modal-p112 { width: min(760px, 96vw); max-height: 90vh; overflow: auto; }
+  .p112-list-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border, #2b3545); font-size: 12px; }
   .modal h3 { margin: 0 0 8px 0; }
   .modal-desc { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
   .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
@@ -202,6 +204,7 @@
       <button type="button" id="btn-p109-open" title="Natatorium Dehumidification ASHRAE Ch. 6/62.1 (NH), Pool Filtration &amp; VGB Hydraulics MAHC/NSF-50 (PF), and Pool Heating &amp; LSI Water Chemistry (PH)">Aquatic &amp; Natatorium (NH/PF/PH)</button>
       <button type="button" id="btn-p110-open" title="Ice Rink Slab &amp; Brine Piping ASHRAE Ch. 44 (IS), Arena Desiccant Dehumidification &amp; Fog Control (ID), and Sub-Floor Frost-Heave &amp; Heat Recovery (FH)">Ice Rink &amp; Arena (IS/ID/FH)</button>
       <button type="button" id="btn-p111-open" title="Commercial Kitchen Exhaust Hood ASHRAE 154/NFPA 96 (KH), Grease Interceptor PDI-G101/IPC (GI), and UL 300 Wet-Chemical Fire Suppression (KF)">Commercial Kitchen (KH/GI/KF)</button>
+      <button type="button" id="btn-p112-open" title="Elevator Traffic &amp; Traction Bank CIBSE D / ISO 8100-32 (EL), Escalator &amp; Moving Walkway EN 115-1 (ES), and Fire-Service Hoistway Pressurization IBC §3007-3008 / NFPA 92 (FS)">Vertical Transport (EL/ES/FS)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -3807,6 +3810,106 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-p111-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-p112" role="dialog" aria-modal="true" aria-labelledby="modal-p112-title">
+  <div class="modal modal-p112">
+    <h3 id="modal-p112-title">Vertical Transportation, Elevator Traffic &amp; Fire-Service Hoistway Suite (EL / ES / FS)</h3>
+    <div class="form-grid">
+      <fieldset class="full">
+        <legend>Elevator Bank Traffic &amp; Traction Sizing (EL #337 — CIBSE Guide D / ISO 8100-32 / ASME A17.1)</legend>
+        <div class="field">
+          <label for="p112-el-name">Elevator Bank Name</label>
+          <input id="p112-el-name" type="text" value="EL-MainCore-Gearless-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p112-el-drive">Drive Type</label>
+          <select id="p112-el-drive">
+            <option value="geared_traction">Geared Traction (&le; 2.5 m/s)</option>
+            <option value="gearless_traction" selected>Gearless Traction (High-Rise)</option>
+            <option value="mrl_permanent_magnet">MRL Permanent Magnet</option>
+            <option value="hydraulic_roped">Hydraulic Roped (&le; 1.0 m/s, &le; 24 m)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p112-el-class">Building Class</label>
+          <select id="p112-el-class">
+            <option value="commercial_office_prestige">Commercial Office (Prestige)</option>
+            <option value="commercial_office_standard" selected>Commercial Office (Standard)</option>
+            <option value="hospital_clinical">Hospital / Clinical</option>
+            <option value="residential_highrise">Residential High-Rise</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p112-el-create">Add Elevator Bank</button>
+        </div>
+        <div class="full" id="p112-el-list" role="region" aria-label="Elevator Banks"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Escalator &amp; Moving Walkway Capacity &amp; Truss (ES #338 — EN 115-1 / ASME A17.1)</legend>
+        <div class="field">
+          <label for="p112-es-name">Escalator / Walkway Name</label>
+          <input id="p112-es-name" type="text" value="ES-Atrium-1000mm-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p112-es-type">System Type</label>
+          <select id="p112-es-type">
+            <option value="commercial_escalator" selected>Commercial Escalator (30&deg;)</option>
+            <option value="heavy_transit_escalator">Heavy-Transit Escalator (30&deg;)</option>
+            <option value="inclined_moving_walkway">Inclined Moving Walkway (&le; 12&deg;)</option>
+            <option value="horizontal_moving_walkway">Horizontal Moving Walkway (0&deg;)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p112-es-width">Nominal Step Width</label>
+          <select id="p112-es-width">
+            <option value="width_600_mm">600 mm Step</option>
+            <option value="width_800_mm">800 mm Step</option>
+            <option value="width_1000_mm" selected>1000 mm Step</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p112-es-create">Add Escalator / Walkway</button>
+        </div>
+        <div class="full" id="p112-es-list" role="region" aria-label="Escalators and Moving Walkways"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Fire-Service Hoistway &amp; Smoke Pressurization (FS #339 — IBC &sect;3007-3008 / NFPA 92)</legend>
+        <div class="field">
+          <label for="p112-fs-name">Hoistway Name</label>
+          <input id="p112-fs-name" type="text" value="FS-FSAE-CoreA-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p112-fs-class">Hoistway Class</label>
+          <select id="p112-fs-class">
+            <option value="fsae_ibc_3007" selected>Fire Service Access Elevator (IBC &sect;3007)</option>
+            <option value="oee_ibc_3008">Occupant Evacuation Elevator (IBC &sect;3008)</option>
+            <option value="standard_pressurized_shaft">Standard Pressurized Shaft (NFPA 92)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p112-fs-inj">Pressurization Injection</label>
+          <select id="p112-fs-inj">
+            <option value="top_injection">Top Injection (&le; 30 m shaft)</option>
+            <option value="bottom_injection">Bottom Injection (&le; 30 m shaft)</option>
+            <option value="multiple_injection" selected>Multiple Injection (&gt; 30 m shaft)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p112-fs-create">Add Fire Hoistway</button>
+        </div>
+        <div class="full" id="p112-fs-list" role="region" aria-label="Fire-Service Hoistways"></div>
+      </fieldset>
+
+      <div class="muted full" id="p112-form-status" role="status" aria-live="polite"></div>
+      <div class="form-err full" id="p112-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-p112-close">Close</button>
     </div>
   </div>
 </div>

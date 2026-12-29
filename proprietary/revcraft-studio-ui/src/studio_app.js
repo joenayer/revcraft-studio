@@ -11073,6 +11073,319 @@ async function submitP111AddKf() {
   }
 }
 
+function handleP112FocusTrap(e) {
+  if (e.key !== 'Tab') return;
+  const m = document.getElementById('modal-p112');
+  if (!m || !m.classList.contains('open')) return;
+  const focusables = Array.from(m.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"]):not([disabled])'));
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (!focusables.includes(document.activeElement)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); return; }
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+}
+
+function openVerticalTransportToolsModal() {
+  const m = document.getElementById('modal-p112');
+  if (!m) return;
+  const err = document.getElementById('p112-form-err');
+  if (err) err.textContent = '';
+  const statusEl = document.getElementById('p112-form-status');
+  if (statusEl) statusEl.textContent = '';
+  for (const id of ['p112-el-name', 'p112-es-name', 'p112-fs-name']) {
+    const inp = document.getElementById(id);
+    if (inp) {
+      inp.setAttribute('aria-invalid', 'false');
+      inp.removeAttribute('aria-describedby');
+    }
+  }
+  const isViewer = state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  for (const btnId of ['p112-el-create', 'p112-es-create', 'p112-fs-create']) {
+    const b = document.getElementById(btnId);
+    if (b) b.disabled = isViewer;
+  }
+  m.classList.add('open');
+  document.addEventListener('keydown', handleP112FocusTrap);
+  const focusTarget = document.getElementById(isViewer ? 'btn-p112-close' : 'p112-el-name');
+  if (focusTarget) focusTarget.focus();
+  refreshVerticalTransportToolsLists();
+}
+
+function closeVerticalTransportToolsModal() {
+  const m = document.getElementById('modal-p112');
+  if (m) m.classList.remove('open');
+  document.removeEventListener('keydown', handleP112FocusTrap);
+  const openBtn = document.getElementById('btn-p112-open');
+  if (openBtn) openBtn.focus();
+}
+
+function renderVerticalTransportList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  const isViewer = state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'p112-list-row';
+    const txt = document.createElement('span');
+    txt.textContent = formatter(item);
+    row.appendChild(txt);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = 'Delete';
+    del.disabled = isViewer;
+    del.setAttribute('aria-label', `Delete ${item.name || 'item'} #${item.id}`);
+    del.addEventListener('click', async () => {
+      const err = document.getElementById('p112-form-err');
+      const statusEl = document.getElementById('p112-form-status');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+        if (statusEl) statusEl.textContent = `Deleted ${item.name || 'item'} (#${item.id}).`;
+        await refreshVerticalTransportToolsLists();
+        await refreshAll();
+        const nextBtn = document.getElementById(containerId)?.querySelector('button:not([disabled])');
+        const fallbackId = containerId === 'p112-el-list' ? 'p112-el-name' : containerId === 'p112-es-list' ? 'p112-es-name' : 'p112-fs-name';
+        const fallbackEl = document.getElementById(fallbackId);
+        if (nextBtn) nextBtn.focus();
+        else if (fallbackEl) fallbackEl.focus();
+      } catch (e) {
+        if (err) err.textContent = e?.message || String(e);
+      }
+    });
+    row.appendChild(del);
+    box.appendChild(row);
+  }
+}
+
+async function refreshVerticalTransportToolsLists() {
+  const err = document.getElementById('p112-form-err');
+  try {
+    const [els, ess, fss] = await Promise.all([
+      apiJson('/api/studio/vertical-transport/elevator-banks'),
+      apiJson('/api/studio/vertical-transport/escalators'),
+      apiJson('/api/studio/vertical-transport/fire-hoistways'),
+    ]);
+    renderVerticalTransportList(
+      'p112-el-list',
+      els,
+      x => `#${x.id} ${x.name} (${x.drive_type}/${x.building_class}) | INT=${x.interval_s}s | HC5=${x.handling_capacity_5min_pct}% | P=${x.motor_power_kw} kW | ${x.cibse_asme_a17_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/vertical-transport/elevator-banks'
+    );
+    renderVerticalTransportList(
+      'p112-es-list',
+      ess,
+      x => `#${x.id} ${x.name} (${x.system_type}/${x.step_width}) | Cap=${x.practical_capacity_pph} pph | Span=${x.truss_span_m}m | P=${x.drive_power_kw} kW | ${x.en115_asme_a17_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/vertical-transport/escalators'
+    );
+    renderVerticalTransportList(
+      'p112-fs-list',
+      fss,
+      x => `#${x.id} ${x.name} (${x.hoistway_class}/${x.injection_type}) | dP=${x.design_pressure_pa} Pa | Q=${x.installed_fan_airflow_m3_s} m3/s | ${x.ibc_nfpa92_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/vertical-transport/fire-hoistways'
+    );
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  }
+}
+
+async function submitP112AddEl() {
+  const isViewer = state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  if (isViewer) return;
+  const err = document.getElementById('p112-form-err');
+  const statusEl = document.getElementById('p112-form-status');
+  const btn = document.getElementById('p112-el-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p112-el-name');
+  const name = (nameEl?.value || '').trim();
+  const drive_type = document.getElementById('p112-el-drive')?.value || 'gearless_traction';
+  const building_class = document.getElementById('p112-el-class')?.value || 'commercial_office_standard';
+  if (!name) {
+    if (nameEl) {
+      nameEl.setAttribute('aria-invalid', 'true');
+      nameEl.setAttribute('aria-describedby', 'p112-form-err');
+      nameEl.focus();
+    }
+    if (err) err.textContent = 'Elevator bank name is required.';
+    return;
+  }
+  if (nameEl) {
+    nameEl.setAttribute('aria-invalid', 'false');
+    nameEl.removeAttribute('aria-describedby');
+  }
+  const drivePresets = {
+    geared_traction: { served_floors: 10, floor_to_floor_m: 3.6, rated_speed_m_s: 2.0, cars_in_group: 6, population_served: 550, pit_depth_m: 2.2, overhead_clearance_m: 4.8 },
+    gearless_traction: { served_floors: 16, floor_to_floor_m: 3.8, rated_speed_m_s: 4.0, cars_in_group: 6, population_served: 700, pit_depth_m: 3.2, overhead_clearance_m: 6.2 },
+    mrl_permanent_magnet: { served_floors: 12, floor_to_floor_m: 3.6, rated_speed_m_s: 2.5, cars_in_group: 6, population_served: 600, pit_depth_m: 2.4, overhead_clearance_m: 5.0 },
+    hydraulic_roped: { served_floors: 4, floor_to_floor_m: 3.6, rated_speed_m_s: 0.75, cars_in_group: 4, population_served: 360, pit_depth_m: 1.8, overhead_clearance_m: 4.2 },
+  };
+  const preset = drivePresets[drive_type] || drivePresets.gearless_traction;
+  const rated_capacity_kg = building_class === 'hospital_clinical' ? 2000.0 : 1600.0;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/vertical-transport/elevator-banks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        drive_type,
+        building_class,
+        cars_in_group: preset.cars_in_group,
+        served_floors: preset.served_floors,
+        floor_to_floor_m: preset.floor_to_floor_m,
+        rated_capacity_kg,
+        rated_speed_m_s: preset.rated_speed_m_s,
+        accel_m_s2: 1.0,
+        door_cycle_time_s: 5.5,
+        population_served: preset.population_served,
+        pit_depth_m: preset.pit_depth_m,
+        overhead_clearance_m: preset.overhead_clearance_m,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added elevator bank ${name}.`;
+    await refreshVerticalTransportToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = isViewer;
+  }
+}
+
+async function submitP112AddEs() {
+  const isViewer = state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  if (isViewer) return;
+  const err = document.getElementById('p112-form-err');
+  const statusEl = document.getElementById('p112-form-status');
+  const btn = document.getElementById('p112-es-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p112-es-name');
+  const name = (nameEl?.value || '').trim();
+  const system_type = document.getElementById('p112-es-type')?.value || 'commercial_escalator';
+  const step_width = document.getElementById('p112-es-width')?.value || 'width_1000_mm';
+  if (!name) {
+    if (nameEl) {
+      nameEl.setAttribute('aria-invalid', 'true');
+      nameEl.setAttribute('aria-describedby', 'p112-form-err');
+      nameEl.focus();
+    }
+    if (err) err.textContent = 'Escalator / walkway name is required.';
+    return;
+  }
+  if (nameEl) {
+    nameEl.setAttribute('aria-invalid', 'false');
+    nameEl.removeAttribute('aria-describedby');
+  }
+  const sysPresets = {
+    commercial_escalator: { inclination_deg: 30.0, vertical_rise_m: 5.0, horizontal_run_m: 8.66, rated_speed_m_s: 0.50 },
+    heavy_transit_escalator: { inclination_deg: 30.0, vertical_rise_m: 9.0, horizontal_run_m: 15.59, rated_speed_m_s: 0.65 },
+    inclined_moving_walkway: { inclination_deg: 10.0, vertical_rise_m: 3.0, horizontal_run_m: 17.01, rated_speed_m_s: 0.50 },
+    horizontal_moving_walkway: { inclination_deg: 0.0, vertical_rise_m: 0.0, horizontal_run_m: 40.0, rated_speed_m_s: 0.65 },
+  };
+  const sp = sysPresets[system_type] || sysPresets.commercial_escalator;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/vertical-transport/escalators', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        system_type,
+        step_width,
+        vertical_rise_m: sp.vertical_rise_m,
+        inclination_deg: sp.inclination_deg,
+        horizontal_run_m: sp.horizontal_run_m,
+        rated_speed_m_s: sp.rated_speed_m_s,
+        headroom_clearance_m: 2.5,
+        truss_dead_load_kn_m: 12.0,
+        motor_efficiency: 0.85,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added escalator / walkway ${name}.`;
+    await refreshVerticalTransportToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = isViewer;
+  }
+}
+
+async function submitP112AddFs() {
+  const isViewer = state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  if (isViewer) return;
+  const err = document.getElementById('p112-form-err');
+  const statusEl = document.getElementById('p112-form-status');
+  const btn = document.getElementById('p112-fs-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p112-fs-name');
+  const name = (nameEl?.value || '').trim();
+  const hoistway_class = document.getElementById('p112-fs-class')?.value || 'fsae_ibc_3007';
+  const injection_type = document.getElementById('p112-fs-inj')?.value || 'multiple_injection';
+  if (!name) {
+    if (nameEl) {
+      nameEl.setAttribute('aria-invalid', 'true');
+      nameEl.setAttribute('aria-describedby', 'p112-form-err');
+      nameEl.focus();
+    }
+    if (err) err.textContent = 'Fire-service hoistway name is required.';
+    return;
+  }
+  if (nameEl) {
+    nameEl.setAttribute('aria-invalid', 'false');
+    nameEl.removeAttribute('aria-describedby');
+  }
+  const isMulti = injection_type === 'multiple_injection';
+  const shaft_height_m = isMulti ? 60.0 : 26.0;
+  const served_floors = isMulti ? 15 : 7;
+  const installed_fan_airflow_m3_s = isMulti ? 16.0 : 9.0;
+  const lobby_area_m2 = hoistway_class === 'oee_ibc_3008' ? 28.0 : 16.0;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/vertical-transport/fire-hoistways', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        hoistway_class,
+        injection_type,
+        shaft_height_m,
+        served_floors,
+        cars_in_hoistway: 2,
+        design_pressure_pa: 37.5,
+        installed_fan_airflow_m3_s,
+        lobby_area_m2,
+        door_width_m: 1.0,
+        door_height_m: 2.1,
+        door_closer_force_n: 45.0,
+        shaft_fire_rating_hr: 2.0,
+        standby_power_kva: 150.0,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added fire-service hoistway ${name}.`;
+    await refreshVerticalTransportToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = isViewer;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -15162,6 +15475,25 @@ function bindEvents() {
       inp.removeAttribute('aria-describedby');
     });
   }
+  const p112OpenBtn = document.getElementById('btn-p112-open');
+  if (p112OpenBtn) p112OpenBtn.addEventListener('click', openVerticalTransportToolsModal);
+  const p112ModalEl = document.getElementById('modal-p112');
+  if (p112ModalEl) p112ModalEl.addEventListener('click', e => { if (e.target === p112ModalEl) closeVerticalTransportToolsModal(); });
+  const p112CloseBtn = document.getElementById('btn-p112-close');
+  if (p112CloseBtn) p112CloseBtn.addEventListener('click', closeVerticalTransportToolsModal);
+  const p112ElBtn = document.getElementById('p112-el-create');
+  if (p112ElBtn) p112ElBtn.addEventListener('click', submitP112AddEl);
+  const p112EsBtn = document.getElementById('p112-es-create');
+  if (p112EsBtn) p112EsBtn.addEventListener('click', submitP112AddEs);
+  const p112FsBtn = document.getElementById('p112-fs-create');
+  if (p112FsBtn) p112FsBtn.addEventListener('click', submitP112AddFs);
+  for (const id of ['p112-el-name', 'p112-es-name', 'p112-fs-name']) {
+    const inp = document.getElementById(id);
+    if (inp) inp.addEventListener('input', () => {
+      inp.setAttribute('aria-invalid', 'false');
+      inp.removeAttribute('aria-describedby');
+    });
+  }
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -15749,13 +16081,18 @@ function bindEvents() {
       closeCommercialKitchenToolsModal();
       return;
     }
+    const p112Modal = document.getElementById('modal-p112');
+    if (e.key === 'Escape' && p112Modal && p112Modal.classList.contains('open')) {
+      closeVerticalTransportToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108', 'modal-p109', 'modal-p110', 'modal-p111'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108', 'modal-p109', 'modal-p110', 'modal-p111', 'modal-p112'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

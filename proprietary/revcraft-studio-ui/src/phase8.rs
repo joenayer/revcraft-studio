@@ -9990,6 +9990,106 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_elevator_bank",
+            description: "List, create, or delete vertical transportation elevator banks with CIBSE Guide D / ISO 8100-32 Barney probable stops, highest reversal floor, round-trip time, interval, 5-min handling capacity, traction motor power, and ASME A17.1 pit/overhead/drive envelope checks.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "drive_type": { "type": "string", "enum": ["geared_traction", "gearless_traction", "mrl_permanent_magnet", "hydraulic_roped"] },
+                    "building_class": { "type": "string", "enum": ["commercial_office_prestige", "commercial_office_standard", "hospital_clinical", "residential_highrise"] },
+                    "cars_in_group": { "type": "integer", "minimum": 1, "maximum": 12 },
+                    "served_floors": { "type": "integer", "minimum": 2, "maximum": 120 },
+                    "floor_to_floor_m": { "type": "number", "minimum": 2.6, "maximum": 8.0 },
+                    "rated_capacity_kg": { "type": "number", "minimum": 450.0, "maximum": 5000.0 },
+                    "rated_speed_m_s": { "type": "number", "minimum": 0.5, "maximum": 18.0 },
+                    "accel_m_s2": { "type": "number", "minimum": 0.4, "maximum": 1.8 },
+                    "door_cycle_time_s": { "type": "number", "minimum": 3.0, "maximum": 12.0 },
+                    "population_served": { "type": "integer", "minimum": 20, "maximum": 15000 },
+                    "pit_depth_m": { "type": "number", "minimum": 1.0, "maximum": 12.0 },
+                    "overhead_clearance_m": { "type": "number", "minimum": 3.2, "maximum": 15.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_escalator_walkway",
+            description: "List, create, or delete escalators and moving walkways with EN 115-1 / ASME A17.1 inclination/speed envelopes, truss span, theoretical & practical pedestrian throughput, 5.0 kN/m^2 live + dead truss support reactions, drive motor power, and >= 2.30 m headroom checks.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "system_type": { "type": "string", "enum": ["commercial_escalator", "heavy_transit_escalator", "inclined_moving_walkway", "horizontal_moving_walkway"] },
+                    "step_width": { "type": "string", "enum": ["width_600_mm", "width_800_mm", "width_1000_mm"] },
+                    "vertical_rise_m": { "type": "number", "minimum": 0.0, "maximum": 30.0 },
+                    "inclination_deg": { "type": "number", "minimum": 0.0, "maximum": 45.0 },
+                    "horizontal_run_m": { "type": "number", "minimum": 0.0, "maximum": 150.0 },
+                    "rated_speed_m_s": { "type": "number", "minimum": 0.30, "maximum": 0.90 },
+                    "headroom_clearance_m": { "type": "number", "minimum": 1.80, "maximum": 6.00 },
+                    "truss_dead_load_kn_m": { "type": "number", "minimum": 4.0, "maximum": 35.0 },
+                    "motor_efficiency": { "type": "number", "minimum": 0.50, "maximum": 0.95 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_fire_service_hoistway",
+            description: "List, create, or delete fire-service access (IBC §3007 FSAE) and occupant evacuation (IBC §3008 OEE) elevator hoistways with NFPA 92 orifice leakage airflow, 25..=75 Pa pressure window, <= 133.4 N door-opening force, lobby area, fire rating, multiple-injection height rule, and standby kVA checks.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "hoistway_class": { "type": "string", "enum": ["fsae_ibc_3007", "oee_ibc_3008", "standard_pressurized_shaft"] },
+                    "injection_type": { "type": "string", "enum": ["top_injection", "bottom_injection", "multiple_injection"] },
+                    "shaft_height_m": { "type": "number", "minimum": 6.0, "maximum": 400.0 },
+                    "served_floors": { "type": "integer", "minimum": 2, "maximum": 120 },
+                    "cars_in_hoistway": { "type": "integer", "minimum": 1, "maximum": 6 },
+                    "design_pressure_pa": { "type": "number", "minimum": 5.0, "maximum": 120.0 },
+                    "installed_fan_airflow_m3_s": { "type": "number", "minimum": 0.5, "maximum": 60.0 },
+                    "lobby_area_m2": { "type": "number", "minimum": 4.0, "maximum": 200.0 },
+                    "door_width_m": { "type": "number", "minimum": 0.80, "maximum": 1.40 },
+                    "door_height_m": { "type": "number", "minimum": 1.95, "maximum": 2.60 },
+                    "door_closer_force_n": { "type": "number", "minimum": 15.0, "maximum": 80.0 },
+                    "shaft_fire_rating_hr": { "type": "number", "minimum": 0.5, "maximum": 4.0 },
+                    "standby_power_kva": { "type": "number", "minimum": 10.0, "maximum": 2000.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -11815,7 +11915,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_rink_subfloor_heat_recovery" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_kitchen_exhaust_hood" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_grease_interceptor" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_kitchen_fire_suppression" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_kitchen_fire_suppression" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_elevator_bank" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_escalator_walkway" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_fire_service_hoistway" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -20619,6 +20722,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase111::mcp_manage_kitchen_fire_suppression(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Kitchen fire suppression system updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_elevator_bank" => (async {
+            let structured = crate::phase112::mcp_manage_elevator_bank(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Elevator bank updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_escalator_walkway" => (async {
+            let structured = crate::phase112::mcp_manage_escalator_walkway(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Escalator / moving walkway updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_fire_service_hoistway" => (async {
+            let structured = crate::phase112::mcp_manage_fire_service_hoistway(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Fire-service hoistway updated".to_string(), None))
         })
         .await,
 
