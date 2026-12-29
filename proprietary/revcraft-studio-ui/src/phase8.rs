@@ -8925,6 +8925,99 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_upw_loop",
+            description: "Manage semiconductor fab Ultra-Pure Water (UPW) distribution loops (SEMI F63 / ASTM D5127 E-1.2 / ASME BPE-2022): temperature-dependent water viscosity & density, Swamee-Jain Darcy-Weisbach pressure drop, sanitary pump power, biofilm-control velocity (1.5-3.0 m/s), dead-leg ratio (<= 2.0), resistivity (>= 18.2 MOhm*cm), and TOC (<= 1.0 ppb). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "piping_material": { "type": "string", "enum": ["pvdf_hp", "pfa_hp", "electropolished_316l"] },
+                    "loop_flow_m3_h": { "type": "number", "minimum": 0.5, "maximum": 2000.0 },
+                    "pipe_inner_diameter_mm": { "type": "number", "minimum": 10.0, "maximum": 400.0 },
+                    "loop_length_m": { "type": "number", "minimum": 10.0, "maximum": 5000.0 },
+                    "water_temp_c": { "type": "number", "minimum": 5.0, "maximum": 85.0 },
+                    "max_dead_leg_mm": { "type": "number", "minimum": 0.0, "maximum": 2000.0 },
+                    "branch_diameter_mm": { "type": "number", "minimum": 6.0, "maximum": 200.0 },
+                    "resistivity_mohm_cm": { "type": "number", "minimum": 1.0, "maximum": 18.3 },
+                    "toc_ppb": { "type": "number", "minimum": 0.0, "maximum": 500.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_lithography_pedestal",
+            description: "Manage sub-fab waffle slab & vibration-isolated lithography pedestals (IEST-RP-CC012.3 VC-D..VC-G): SDOF base-excitation harmonic transmissibility, active isolation regime (r > sqrt(2)), transmitted RMS velocity, attenuation dB, static deflection, and waffle-slab span-to-depth stiffness (<= 10.0). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "vc_class": { "type": "string", "enum": ["vc_d", "vc_e", "vc_f", "vc_g"] },
+                    "tool_mass_kg": { "type": "number", "minimum": 500.0, "maximum": 500000.0 },
+                    "isolator_stiffness_kn_m": { "type": "number", "minimum": 10.0, "maximum": 5000000.0 },
+                    "damping_ratio": { "type": "number", "minimum": 0.01, "maximum": 0.50 },
+                    "floor_vibration_um_s": { "type": "number", "minimum": 0.1, "maximum": 500.0 },
+                    "disturbance_freq_hz": { "type": "number", "minimum": 1.0, "maximum": 200.0 },
+                    "waffle_slab_depth_m": { "type": "number", "minimum": 0.4, "maximum": 3.0 },
+                    "column_span_m": { "type": "number", "minimum": 3.0, "maximum": 18.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_fab_exhaust_scrubber",
+            description: "Manage semiconductor fab acid, ammonia, solvent VOC & silane packed-bed exhaust scrubbers (SEMI S2 / NFPA 318): superficial gas velocity flooding check (<= 2.5 m/s), L/G wetting ratio (>= 1.5 L/m3), HTU/NTU removal efficiency (>= 99.0%), and NFPA 318 <= 25% LFL dilution safety for flammable streams. Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "exhaust_stream": { "type": "string", "enum": ["acid_corrosive", "ammonia_alkaline", "solvent_voc", "pyrophoric_silane"] },
+                    "gas_flow_m3_h": { "type": "number", "minimum": 500.0, "maximum": 500000.0 },
+                    "column_diameter_m": { "type": "number", "minimum": 0.4, "maximum": 8.0 },
+                    "packing_height_m": { "type": "number", "minimum": 0.5, "maximum": 12.0 },
+                    "htu_m": { "type": "number", "minimum": 0.15, "maximum": 2.5 },
+                    "liquid_recirc_l_min": { "type": "number", "minimum": 10.0, "maximum": 50000.0 },
+                    "inlet_conc_ppm": { "type": "number", "minimum": 1.0, "maximum": 50000.0 },
+                    "lfl_ppm": { "type": "number", "minimum": 1000.0, "maximum": 200000.0 },
+                    "absorption_factor": { "type": "number", "minimum": 0.5, "maximum": 50.0 },
+                    "thermal_pou_abatement": { "type": "boolean" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -10717,7 +10810,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_radiation_shield" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_launch_pad" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_wind_tunnel" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_thermal_vacuum_chamber" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_thermal_vacuum_chamber" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_upw_loop" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_lithography_pedestal" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_fab_exhaust_scrubber" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -19323,6 +19419,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase100::mcp_manage_thermal_vacuum_chamber(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "NASA-STD-7002 TVAC chamber updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_upw_loop" => (async {
+            let structured = crate::phase101::mcp_manage_upw_loop(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "SEMI F63 UPW loop updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_lithography_pedestal" => (async {
+            let structured = crate::phase101::mcp_manage_lithography_pedestal(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "IEST-RP-CC012 lithography pedestal updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_fab_exhaust_scrubber" => (async {
+            let structured = crate::phase101::mcp_manage_fab_exhaust_scrubber(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "NFPA 318 fab exhaust scrubber updated".to_string(), None))
         })
         .await,
 

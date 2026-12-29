@@ -393,7 +393,7 @@ async fn phase63_mcp_192_tools_call_and_error_contracts() {
     let (st, list_body) = mcp_call(addr, &viewer, "tools/list", json!({})).await;
     assert_eq!(st, StatusCode::OK);
     let tools = list_body["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 303, "expected 303 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 306, "expected 303 MCP tools, got {}", tools.len());
     for name in ["revcraft_paste_aligned_levels", "revcraft_select_instances", "revcraft_manage_selection_set"] {
         assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
     }

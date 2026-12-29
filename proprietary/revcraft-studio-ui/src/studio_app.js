@@ -8390,6 +8390,197 @@ async function submitAlAddTv() {
   }
 }
 
+function openSemiconductorFabToolsModal() {
+  const m = document.getElementById('modal-p101');
+  if (!m) return;
+  const err = document.getElementById('p101-form-err');
+  if (err) err.textContent = '';
+  m.classList.add('open');
+  const firstInput = document.getElementById('p101-ul-name');
+  if (firstInput) firstInput.focus();
+  refreshSemiconductorFabToolsLists();
+}
+
+function closeSemiconductorFabToolsModal() {
+  const m = document.getElementById('modal-p101');
+  if (m) m.classList.remove('open');
+  const openBtn = document.getElementById('btn-p101-open');
+  if (openBtn) openBtn.focus();
+}
+
+function renderP101List(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const label = document.createElement('span');
+    label.textContent = formatter(item);
+    row.appendChild(label);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Del';
+    delBtn.setAttribute('aria-label', 'Delete ' + (item.name || ('#' + item.id)));
+    delBtn.addEventListener('click', async () => {
+      if (delBtn.disabled) return;
+      delBtn.disabled = true;
+      const err = document.getElementById('p101-form-err');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(deleteBase + '/' + encodeURIComponent(item.id), { method: 'DELETE' });
+        await refreshSemiconductorFabToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e.message;
+      } finally {
+        delBtn.disabled = false;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshSemiconductorFabToolsLists() {
+  try {
+    const [uls, vfs, exs] = await Promise.all([
+      apiJson('/api/studio/semiconductor-fab/upw-loops'),
+      apiJson('/api/studio/semiconductor-fab/lithography-pedestals'),
+      apiJson('/api/studio/semiconductor-fab/exhaust-scrubbers'),
+    ]);
+    renderP101List(
+      'p101-ul-list',
+      uls,
+      x => '#' + x.id + ' ' + x.name + ' [' + x.piping_material + '] v=' + x.velocity_m_s + 'm/s dP=' + x.pressure_drop_kpa + 'kPa L/D=' + x.dead_leg_ratio + (x.upw_compliant ? ' OK' : ' FAIL'),
+      '/api/studio/semiconductor-fab/upw-loops'
+    );
+    renderP101List(
+      'p101-vf-list',
+      vfs,
+      x => '#' + x.id + ' ' + x.name + ' [' + x.vc_class + '] fn=' + x.natural_freq_hz + 'Hz Tr=' + x.transmissibility + ' v=' + x.transmitted_um_s + 'um/s' + (x.vc_compliant ? ' OK' : ' FAIL'),
+      '/api/studio/semiconductor-fab/lithography-pedestals'
+    );
+    renderP101List(
+      'p101-ex-list',
+      exs,
+      x => '#' + x.id + ' ' + x.name + ' [' + x.exhaust_stream + '] vg=' + x.superficial_gas_velocity_m_s + 'm/s eff=' + x.removal_efficiency_pct + '%' + (x.scrubber_compliant ? ' OK' : ' FAIL'),
+      '/api/studio/semiconductor-fab/exhaust-scrubbers'
+    );
+  } catch (e) {
+    const err = document.getElementById('p101-form-err');
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitP101AddUl() {
+  const err = document.getElementById('p101-form-err');
+  const btn = document.getElementById('p101-ul-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  const name = (document.getElementById('p101-ul-name')?.value || '').trim();
+  const piping_material = document.getElementById('p101-ul-mat')?.value || 'pvdf_hp';
+  if (!name) {
+    if (err) err.textContent = 'Name is required.';
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByMat = {
+      pvdf_hp: { loop_flow_m3_h: 40.0, pipe_inner_diameter_mm: 80.0, loop_length_m: 300.0, water_temp_c: 22.0, max_dead_leg_mm: 12.0, branch_diameter_mm: 20.0, resistivity_mohm_cm: 18.24, toc_ppb: 0.45 },
+      pfa_hp: { loop_flow_m3_h: 25.0, pipe_inner_diameter_mm: 63.0, loop_length_m: 220.0, water_temp_c: 22.0, max_dead_leg_mm: 10.0, branch_diameter_mm: 20.0, resistivity_mohm_cm: 18.25, toc_ppb: 0.30 },
+      electropolished_316l: { loop_flow_m3_h: 45.0, pipe_inner_diameter_mm: 80.0, loop_length_m: 260.0, water_temp_c: 75.0, max_dead_leg_mm: 15.0, branch_diameter_mm: 25.0, resistivity_mohm_cm: 18.22, toc_ppb: 0.50 },
+    };
+    const d = Object.hasOwn(defaultsByMat, piping_material) ? defaultsByMat[piping_material] : defaultsByMat.pvdf_hp;
+    await apiJson('/api/studio/semiconductor-fab/upw-loops', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, piping_material, ...d, locked: false }),
+    });
+    await refreshSemiconductorFabToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP101AddVf() {
+  const err = document.getElementById('p101-form-err');
+  const btn = document.getElementById('p101-vf-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  const name = (document.getElementById('p101-vf-name')?.value || '').trim();
+  const vc_class = document.getElementById('p101-vf-vc')?.value || 'vc_g';
+  if (!name) {
+    if (err) err.textContent = 'Name is required.';
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByVc = {
+      vc_d: { tool_mass_kg: 12000.0, isolator_stiffness_kn_m: 2000.0, damping_ratio: 0.10, floor_vibration_um_s: 20.0, disturbance_freq_hz: 12.0, waffle_slab_depth_m: 1.0, column_span_m: 7.2 },
+      vc_e: { tool_mass_kg: 15000.0, isolator_stiffness_kn_m: 1600.0, damping_ratio: 0.08, floor_vibration_um_s: 15.0, disturbance_freq_hz: 12.0, waffle_slab_depth_m: 1.1, column_span_m: 7.2 },
+      vc_f: { tool_mass_kg: 16000.0, isolator_stiffness_kn_m: 1400.0, damping_ratio: 0.08, floor_vibration_um_s: 12.0, disturbance_freq_hz: 12.0, waffle_slab_depth_m: 1.2, column_span_m: 7.2 },
+      vc_g: { tool_mass_kg: 18000.0, isolator_stiffness_kn_m: 1200.0, damping_ratio: 0.08, floor_vibration_um_s: 12.0, disturbance_freq_hz: 12.0, waffle_slab_depth_m: 1.2, column_span_m: 7.2 },
+    };
+    const d = Object.hasOwn(defaultsByVc, vc_class) ? defaultsByVc[vc_class] : defaultsByVc.vc_g;
+    await apiJson('/api/studio/semiconductor-fab/lithography-pedestals', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, vc_class, ...d, locked: false }),
+    });
+    await refreshSemiconductorFabToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP101AddEx() {
+  const err = document.getElementById('p101-form-err');
+  const btn = document.getElementById('p101-ex-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  const name = (document.getElementById('p101-ex-name')?.value || '').trim();
+  const exhaust_stream = document.getElementById('p101-ex-stream')?.value || 'solvent_voc';
+  if (!name) {
+    if (err) err.textContent = 'Name is required.';
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByStream = {
+      solvent_voc: { gas_flow_m3_h: 36000.0, column_diameter_m: 2.6, packing_height_m: 4.0, htu_m: 0.65, liquid_recirc_l_min: 1200.0, inlet_conc_ppm: 1500.0, lfl_ppm: 20000.0, absorption_factor: 4.0, thermal_pou_abatement: false },
+      acid_corrosive: { gas_flow_m3_h: 45000.0, column_diameter_m: 3.0, packing_height_m: 4.5, htu_m: 0.60, liquid_recirc_l_min: 1500.0, inlet_conc_ppm: 800.0, lfl_ppm: 50000.0, absorption_factor: 4.0, thermal_pou_abatement: false },
+      ammonia_alkaline: { gas_flow_m3_h: 30000.0, column_diameter_m: 2.4, packing_height_m: 4.0, htu_m: 0.55, liquid_recirc_l_min: 1000.0, inlet_conc_ppm: 500.0, lfl_ppm: 150000.0, absorption_factor: 4.0, thermal_pou_abatement: false },
+      pyrophoric_silane: { gas_flow_m3_h: 12000.0, column_diameter_m: 1.6, packing_height_m: 3.5, htu_m: 0.50, liquid_recirc_l_min: 450.0, inlet_conc_ppm: 1000.0, lfl_ppm: 13700.0, absorption_factor: 4.0, thermal_pou_abatement: true },
+    };
+    const d = Object.hasOwn(defaultsByStream, exhaust_stream) ? defaultsByStream[exhaust_stream] : defaultsByStream.solvent_voc;
+    await apiJson('/api/studio/semiconductor-fab/exhaust-scrubbers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, exhaust_stream, ...d, locked: false }),
+    });
+    await refreshSemiconductorFabToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -12316,6 +12507,18 @@ function bindEvents() {
   if (alAddWtBtn) alAddWtBtn.addEventListener('click', submitAlAddWt);
   const alAddTvBtn = document.getElementById('al-tv-create-btn');
   if (alAddTvBtn) alAddTvBtn.addEventListener('click', submitAlAddTv);
+  const p101OpenBtn = document.getElementById('btn-p101-open');
+  if (p101OpenBtn) p101OpenBtn.addEventListener('click', openSemiconductorFabToolsModal);
+  const p101ModalEl = document.getElementById('modal-p101');
+  if (p101ModalEl) p101ModalEl.addEventListener('click', e => { if (e.target === p101ModalEl) closeSemiconductorFabToolsModal(); });
+  const p101CloseBtn = document.getElementById('btn-p101-close');
+  if (p101CloseBtn) p101CloseBtn.addEventListener('click', closeSemiconductorFabToolsModal);
+  const p101UlBtn = document.getElementById('p101-ul-create');
+  if (p101UlBtn) p101UlBtn.addEventListener('click', submitP101AddUl);
+  const p101VfBtn = document.getElementById('p101-vf-create');
+  if (p101VfBtn) p101VfBtn.addEventListener('click', submitP101AddVf);
+  const p101ExBtn = document.getElementById('p101-ex-create');
+  if (p101ExBtn) p101ExBtn.addEventListener('click', submitP101AddEx);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -12848,13 +13051,18 @@ function bindEvents() {
       closeAerospaceLaunchToolsModal();
       return;
     }
+    const p101Modal = document.getElementById('modal-p101');
+    if (e.key === 'Escape' && p101Modal && p101Modal.classList.contains('open')) {
+      closeSemiconductorFabToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

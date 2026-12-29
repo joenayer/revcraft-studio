@@ -189,6 +189,7 @@
       <button type="button" id="btn-cryo-vessel-flare-tools" title="Cryogenic Storage Tank API 620 (CT), Pressure Vessel ASME VIII-1 (PV), and Industrial Flare Stack API 521 (FS)">Cryo/Vessel/Flare (CT/PV/FS)</button>
       <button type="button" id="btn-nuclear-shielding-tools" title="Nuclear Containment ASME III (NC), Spent Fuel Pool NRC SRP 9.1.3 (SF), and Radiation Shield ANSI/ANS-6.4 (RS)">Nuclear/Shielding (NC/SF/RS)</button>
       <button type="button" id="btn-aerospace-launch-tools" title="Launch Pad NASA-STD-5005 (LP), Wind Tunnel AIAA S-071A (WT), and Spacecraft TVAC Chamber NASA-STD-7002 (TV)">Aerospace/Launch/TVAC (LP/WT/TV)</button>
+      <button type="button" id="btn-p101-open" title="UPW Loop SEMI F63 (UL), Lithography Pedestal IEST-RP-CC012 (VF), and Fab Exhaust Scrubber NFPA 318 (EX)">Semiconductor Fab (UL/VF/EX)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -2966,6 +2967,74 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-aerospace-launch-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-p101" role="dialog" aria-modal="true" aria-labelledby="modal-p101-title">
+  <div class="modal">
+    <h3 id="modal-p101-title">Semiconductor Fab &amp; Ultra-Pure Facilities Suite (UL / VF / EX)</h3>
+    <div class="form-grid">
+      <fieldset class="full">
+        <legend>UPW Loop (UL #304 — SEMI F63 / ASTM D5127 E-1.2)</legend>
+        <label class="full">UPW Loop Name
+          <input id="p101-ul-name" type="text" value="Fab1-UPW-Polish-Loop-A" maxlength="120">
+        </label>
+        <label class="full">UPW Piping Material
+          <select id="p101-ul-mat">
+            <option value="pvdf_hp" selected>PVDF-HP (High-Purity)</option>
+            <option value="pfa_hp">PFA-HP (Ultra-Pure)</option>
+            <option value="electropolished_316l">Electropolished 316L SS</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p101-ul-create">Add UPW Loop</button>
+        </div>
+        <div class="full" id="p101-ul-list" role="region" aria-label="UPW Loops"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Lithography Pedestal (VF #305 — IEST-RP-CC012.3 VC-D..G)</legend>
+        <label class="full">Lithography Pedestal Name
+          <input id="p101-vf-name" type="text" value="EUV-Bay-01-Pedestal" maxlength="120">
+        </label>
+        <label class="full">Vibration Criterion Class
+          <select id="p101-vf-vc">
+            <option value="vc_d">VC-D (6.25 um/s)</option>
+            <option value="vc_e">VC-E (3.125 um/s)</option>
+            <option value="vc_f">VC-F (1.56 um/s)</option>
+            <option value="vc_g" selected>VC-G (0.78 um/s)</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p101-vf-create">Add Lithography Pedestal</button>
+        </div>
+        <div class="full" id="p101-vf-list" role="region" aria-label="Lithography Pedestals"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Fab Exhaust Scrubber (EX #306 — SEMI S2 / NFPA 318)</legend>
+        <label class="full">Fab Exhaust Scrubber Name
+          <input id="p101-ex-name" type="text" value="SubFab-Solvent-Scrubber-01" maxlength="120">
+        </label>
+        <label class="full">Exhaust Stream
+          <select id="p101-ex-stream">
+            <option value="solvent_voc" selected>Solvent / VOC (Flammable)</option>
+            <option value="acid_corrosive">Acid / Corrosive</option>
+            <option value="ammonia_alkaline">Ammonia / Alkaline</option>
+            <option value="pyrophoric_silane">Pyrophoric Silane (Thermal POU + Scrubber)</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p101-ex-create">Add Exhaust Scrubber</button>
+        </div>
+        <div class="full" id="p101-ex-list" role="region" aria-label="Fab Exhaust Scrubbers"></div>
+      </fieldset>
+
+      <div class="form-err full" id="p101-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-p101-close">Close</button>
     </div>
   </div>
 </div>
