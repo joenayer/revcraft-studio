@@ -187,6 +187,7 @@
       <button type="button" id="btn-offshore-geo-tools" title="Offshore Wind Monopile (OW), Subsea Pipeline DNV-ST-F101 (SP), and Geothermal Power Plant (GT)">Offshore/Subsea/Geo (OW/SP/GT)</button>
       <button type="button" id="btn-mining-processing-tools" title="Tailings Embankment GISTM (TS), Mine Ventilation Atkinson (MV), and Ore Comminution Mill (MC)">Mining/Tailings/Mill (TS/MV/MC)</button>
       <button type="button" id="btn-cryo-vessel-flare-tools" title="Cryogenic Storage Tank API 620 (CT), Pressure Vessel ASME VIII-1 (PV), and Industrial Flare Stack API 521 (FS)">Cryo/Vessel/Flare (CT/PV/FS)</button>
+      <button type="button" id="btn-nuclear-shielding-tools" title="Nuclear Containment ASME III (NC), Spent Fuel Pool NRC SRP 9.1.3 (SF), and Radiation Shield ANSI/ANS-6.4 (RS)">Nuclear/Shielding (NC/SF/RS)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -2847,6 +2848,65 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-cryo-vessel-flare-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="nuclear-shielding-tools-modal" role="dialog" aria-modal="true" aria-labelledby="nuclear-shielding-tools-modal-title">
+  <div class="modal">
+    <h3 id="nuclear-shielding-tools-modal-title">Nuclear Containment, Spent Fuel &amp; Shielding (NC / SF / RS)</h3>
+    <div class="form-grid">
+      <label class="full">Nuclear Containment Name (ASME III / ACI 359)
+        <input id="ns-nc-name" type="text" value="Vogtle-Unit3-Containment" maxlength="120">
+      </label>
+      <label class="full">Containment Type
+        <select id="ns-nc-type">
+          <option value="prestressed_concrete_dry" selected>Prestressed Concrete Dry</option>
+          <option value="free_standing_steel">Free-Standing Steel</option>
+          <option value="ice_condenser_concrete">Ice Condenser Concrete</option>
+          <option value="boiling_water_mark_iii">BWR Mark III</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="ns-nc-create-btn">Add Nuclear Containment</button>
+      </div>
+      <div class="full" id="ns-nc-list"></div>
+
+      <label class="full">Spent Fuel Pool Name (NRC SRP 9.1.3)
+        <input id="ns-sf-name" type="text" value="Unit3-Spent-Fuel-Pool" maxlength="120">
+      </label>
+      <label class="full">Pool Type
+        <select id="ns-sf-type">
+          <option value="pwr_borated_pool" selected>PWR Borated Pool</option>
+          <option value="bwr_demineralized_pool">BWR Demineralized Pool</option>
+          <option value="dry_cask_transfer_bay">Dry Cask Transfer Bay</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="ns-sf-create-btn">Add Spent Fuel Pool</button>
+      </div>
+      <div class="full" id="ns-sf-list"></div>
+
+      <label class="full">Radiation Shield Name (ANSI/ANS-6.4 / 10 CFR 20)
+        <input id="ns-rs-name" type="text" value="Hot-Cell-BioShield-W1" maxlength="120">
+      </label>
+      <label class="full">Shield Material
+        <select id="ns-rs-mat">
+          <option value="ordinary_concrete" selected>Ordinary Concrete</option>
+          <option value="barite_heavy_concrete">Barite Heavy Concrete</option>
+          <option value="carbon_steel">Carbon Steel</option>
+          <option value="lead_plate">Lead Plate</option>
+          <option value="borated_polyethylene">Borated Polyethylene</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="ns-rs-create-btn">Add Radiation Shield</button>
+      </div>
+      <div class="full" id="ns-rs-list"></div>
+      <div class="form-err full" id="nuclear-shielding-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-nuclear-shielding-close">Close</button>
     </div>
   </div>
 </div>

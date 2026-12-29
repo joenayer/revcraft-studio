@@ -612,7 +612,7 @@ async fn phase91_mcp_dispatch_276_tools_full_crud_rbac_and_scene_reset() {
             .await;
     assert_eq!(st, StatusCode::OK);
     let tools = resp["result"]["tools"].as_array().expect("tools");
-    assert_eq!(tools.len(), 297, "expected 297 MCP tools in Phase 91");
+    assert_eq!(tools.len(), 300, "expected 300 MCP tools in Phase 91");
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(names.contains(&"revcraft_manage_water_clarifier_filtration"));
     assert!(names.contains(&"revcraft_manage_wastewater_aeration_bioreactor"));

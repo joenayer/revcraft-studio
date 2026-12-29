@@ -8742,6 +8742,96 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_nuclear_containment",
+            description: "Manage nuclear reactor containment structures (ASME BPVC Section III Div. 2 / ACI 359 prestressed concrete, Subsec. NE free-standing steel, ice condenser & BWR Mark III, 10 CFR 50 App. J Type A leak rate screening): net free internal volume (20% internals displacement), thin-shell or Lame thick-wall (R/t < 10) hoop stress, net hoop stress (prestress applied only to prestressed_concrete_dry), and SSE seismic PGA envelope (<= 0.50 g). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "containment_type": { "type": "string", "enum": ["prestressed_concrete_dry", "free_standing_steel", "ice_condenser_concrete", "boiling_water_mark_iii"] },
+                    "inside_diameter_m": { "type": "number", "minimum": 15.0, "maximum": 65.0 },
+                    "cylinder_height_m": { "type": "number", "minimum": 20.0, "maximum": 75.0 },
+                    "wall_thickness_m": { "type": "number", "minimum": 0.025, "maximum": 2.5 },
+                    "design_pressure_kpa": { "type": "number", "minimum": 50.0, "maximum": 600.0 },
+                    "prestress_compression_mpa": { "type": "number", "minimum": 0.0, "maximum": 25.0 },
+                    "liner_leak_rate_pct_day": { "type": "number", "minimum": 0.01, "maximum": 1.0 },
+                    "seismic_pga_g": { "type": "number", "minimum": 0.05, "maximum": 1.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_spent_fuel_pool",
+            description: "Manage spent fuel storage pools (ANS-5.1 / NRC SRP 9.1.3 thermal-hydraulic screening): pool water thermal inventory, net cooling margin, adiabatic time-to-boil on loss of cooling (>= 4.0 hr), saturated steam boil-off makeup rate, normal bulk water temp (<= 60 C), and minimum biological water submergence (>= 6.0 m). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "pool_type": { "type": "string", "enum": ["pwr_borated_pool", "bwr_demineralized_pool", "dry_cask_transfer_bay"] },
+                    "pool_length_m": { "type": "number", "minimum": 6.0, "maximum": 30.0 },
+                    "pool_width_m": { "type": "number", "minimum": 4.0, "maximum": 20.0 },
+                    "water_depth_m": { "type": "number", "minimum": 8.0, "maximum": 16.0 },
+                    "decay_heat_mw": { "type": "number", "minimum": 0.5, "maximum": 25.0 },
+                    "cooling_capacity_mw": { "type": "number", "minimum": 0.5, "maximum": 35.0 },
+                    "bulk_water_temp_c": { "type": "number", "minimum": 20.0, "maximum": 95.0 },
+                    "submergence_above_fuel_m": { "type": "number", "minimum": 3.0, "maximum": 10.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_radiation_shield",
+            description: "Manage biological gamma radiation shielding barriers (ANSI/ANS-6.4.3 / NCRP 147 / 10 CFR 20 broad-beam screening): material-specific NIST XCOM-anchored linear attenuation coefficient, tenth-value layer (TVL), material/energy-aware broad-beam buildup factor, photon yield per decay, unweighted physical shielded dose rate vs occupancy-weighted effective dose rate (uSv/hr) against 10 CFR 20 dose limits (gamma-only scope on borated_polyethylene). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "shield_material": { "type": "string", "enum": ["ordinary_concrete", "barite_heavy_concrete", "carbon_steel", "lead_plate", "borated_polyethylene"] },
+                    "source_activity_tbq": { "type": "number", "minimum": 0.01, "maximum": 10000.0 },
+                    "gamma_energy_mev": { "type": "number", "minimum": 0.1, "maximum": 10.0 },
+                    "shield_thickness_cm": { "type": "number", "minimum": 1.0, "maximum": 300.0 },
+                    "standoff_distance_m": { "type": "number", "minimum": 0.5, "maximum": 50.0 },
+                    "occupancy_factor": { "type": "number", "minimum": 0.05, "maximum": 1.0 },
+                    "dose_limit_usv_hr": { "type": "number", "minimum": 0.5, "maximum": 25.0 },
+                    "photon_yield_per_decay": { "type": "number", "minimum": 0.01, "maximum": 10.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -10528,7 +10618,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_ore_comminution" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_cryogenic_tank" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_pressure_vessel" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_flare_stack" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_flare_stack" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_nuclear_containment" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_spent_fuel_pool" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_radiation_shield" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -19098,6 +19191,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase98::mcp_manage_flare_stack(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "API STD 521 industrial flare stack updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_nuclear_containment" => (async {
+            let structured = crate::phase99::mcp_manage_nuclear_containment(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "ASME III / ACI 359 nuclear containment updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_spent_fuel_pool" => (async {
+            let structured = crate::phase99::mcp_manage_spent_fuel_pool(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "NRC SRP 9.1.3 spent fuel pool updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_radiation_shield" => (async {
+            let structured = crate::phase99::mcp_manage_radiation_shield(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "ANSI/ANS-6.4 radiation shield updated".to_string(), None))
         })
         .await,
 

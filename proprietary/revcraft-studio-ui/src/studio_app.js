@@ -8015,6 +8015,191 @@ async function submitCvfAddFs() {
   }
 }
 
+function openNuclearShieldingToolsModal() {
+  const m = document.getElementById('nuclear-shielding-tools-modal');
+  if (!m) return;
+  const err = document.getElementById('nuclear-shielding-form-err');
+  if (err) err.textContent = '';
+  m.classList.add('open');
+  refreshNuclearShieldingToolsLists();
+}
+
+function closeNuclearShieldingToolsModal() {
+  const m = document.getElementById('nuclear-shielding-tools-modal');
+  if (m) m.classList.remove('open');
+}
+
+function renderNsList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const span = document.createElement('span');
+    span.textContent = formatter(item);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = 'Del';
+    del.addEventListener('click', async () => {
+      const err = document.getElementById('nuclear-shielding-form-err');
+      if (err) err.textContent = '';
+      if (!Number.isSafeInteger(item.id) || item.id <= 0) return;
+      if (del.disabled) return;
+      del.disabled = true;
+      try {
+        await apiJson(`${deleteBase}/${encodeURIComponent(String(item.id))}`, { method: 'DELETE' });
+        await refreshNuclearShieldingToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e.message;
+      } finally {
+        del.disabled = false;
+      }
+    });
+    row.appendChild(span);
+    row.appendChild(del);
+    box.appendChild(row);
+  }
+}
+
+async function refreshNuclearShieldingToolsLists() {
+  try {
+    const [ncs, sfs, rss] = await Promise.all([
+      apiJson('/api/studio/nuclear-shielding/containments'),
+      apiJson('/api/studio/nuclear-shielding/spent-fuel-pools'),
+      apiJson('/api/studio/nuclear-shielding/radiation-shields'),
+    ]);
+    renderNsList(
+      'ns-nc-list',
+      ncs,
+      x => `#${x.id} ${x.name} (${x.containment_type}, net=${x.net_hoop_stress_mpa}MPa, V=${x.free_volume_m3}m3, ${x.compliant ? 'OK' : 'CHECK'})`,
+      '/api/studio/nuclear-shielding/containments'
+    );
+    renderNsList(
+      'ns-sf-list',
+      sfs,
+      x => `#${x.id} ${x.name} (${x.pool_type}, tboil=${x.time_to_boil_hr}h, dQ=${x.cooling_margin_mw}MW, ${x.compliant ? 'OK' : 'CHECK'})`,
+      '/api/studio/nuclear-shielding/spent-fuel-pools'
+    );
+    renderNsList(
+      'ns-rs-list',
+      rss,
+      x => `#${x.id} ${x.name} (${x.shield_material}, H=${x.shielded_dose_usv_hr}uSv/h, TVL=${x.tvl_cm}cm, ${x.compliant ? 'OK' : 'CHECK'})`,
+      '/api/studio/nuclear-shielding/radiation-shields'
+    );
+  } catch (e) {
+    const err = document.getElementById('nuclear-shielding-form-err');
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitNsAddNc() {
+  const err = document.getElementById('nuclear-shielding-form-err');
+  const btn = document.getElementById('ns-nc-create-btn');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  const name = (document.getElementById('ns-nc-name')?.value || '').trim();
+  const containment_type = document.getElementById('ns-nc-type')?.value || 'prestressed_concrete_dry';
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/nuclear-shielding/containments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify((() => {
+        const defaultsByType = {
+          prestressed_concrete_dry: { inside_diameter_m: 42.0, cylinder_height_m: 45.0, wall_thickness_m: 1.2, design_pressure_kpa: 415.0, prestress_compression_mpa: 9.0, liner_leak_rate_pct_day: 0.08, seismic_pga_g: 0.30 },
+          free_standing_steel: { inside_diameter_m: 40.0, cylinder_height_m: 45.0, wall_thickness_m: 0.045, design_pressure_kpa: 280.0, prestress_compression_mpa: 0.0, liner_leak_rate_pct_day: 0.08, seismic_pga_g: 0.30 },
+          ice_condenser_concrete: { inside_diameter_m: 36.0, cylinder_height_m: 40.0, wall_thickness_m: 1.0, design_pressure_kpa: 80.0, prestress_compression_mpa: 0.0, liner_leak_rate_pct_day: 0.20, seismic_pga_g: 0.30 },
+          boiling_water_mark_iii: { inside_diameter_m: 38.0, cylinder_height_m: 42.0, wall_thickness_m: 1.0, design_pressure_kpa: 75.0, prestress_compression_mpa: 0.0, liner_leak_rate_pct_day: 0.20, seismic_pga_g: 0.25 },
+        };
+        const d = defaultsByType[containment_type] || defaultsByType.prestressed_concrete_dry;
+        return { name, containment_type, ...d, locked: false };
+      })()),
+    });
+    await refreshNuclearShieldingToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitNsAddSf() {
+  const err = document.getElementById('nuclear-shielding-form-err');
+  const btn = document.getElementById('ns-sf-create-btn');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  const name = (document.getElementById('ns-sf-name')?.value || '').trim();
+  const pool_type = document.getElementById('ns-sf-type')?.value || 'pwr_borated_pool';
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/nuclear-shielding/spent-fuel-pools', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        pool_type,
+        pool_length_m: 14.0,
+        pool_width_m: 10.0,
+        water_depth_m: 12.5,
+        decay_heat_mw: 6.5,
+        cooling_capacity_mw: 10.0,
+        bulk_water_temp_c: 38.0,
+        submergence_above_fuel_m: 7.2,
+        locked: false,
+      }),
+    });
+    await refreshNuclearShieldingToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitNsAddRs() {
+  const err = document.getElementById('nuclear-shielding-form-err');
+  const btn = document.getElementById('ns-rs-create-btn');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  const name = (document.getElementById('ns-rs-name')?.value || '').trim();
+  const shield_material = document.getElementById('ns-rs-mat')?.value || 'ordinary_concrete';
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/nuclear-shielding/radiation-shields', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        shield_material,
+        source_activity_tbq: 50.0,
+        gamma_energy_mev: 1.25,
+        shield_thickness_cm: 165.0,
+        standoff_distance_m: 4.0,
+        occupancy_factor: 1.0,
+        dose_limit_usv_hr: 2.5,
+        locked: false,
+      }),
+    });
+    await refreshNuclearShieldingToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -11917,6 +12102,18 @@ function bindEvents() {
   if (cvfAddPvBtn) cvfAddPvBtn.addEventListener('click', submitCvfAddPv);
   const cvfAddFsBtn = document.getElementById('cvf-fs-create-btn');
   if (cvfAddFsBtn) cvfAddFsBtn.addEventListener('click', submitCvfAddFs);
+  const nsBtn = document.getElementById('btn-nuclear-shielding-tools');
+  if (nsBtn) nsBtn.addEventListener('click', openNuclearShieldingToolsModal);
+  const nsModalEl = document.getElementById('nuclear-shielding-tools-modal');
+  if (nsModalEl) nsModalEl.addEventListener('click', e => { if (e.target === nsModalEl) closeNuclearShieldingToolsModal(); });
+  const nsCloseBtn = document.getElementById('btn-nuclear-shielding-close');
+  if (nsCloseBtn) nsCloseBtn.addEventListener('click', closeNuclearShieldingToolsModal);
+  const nsAddNcBtn = document.getElementById('ns-nc-create-btn');
+  if (nsAddNcBtn) nsAddNcBtn.addEventListener('click', submitNsAddNc);
+  const nsAddSfBtn = document.getElementById('ns-sf-create-btn');
+  if (nsAddSfBtn) nsAddSfBtn.addEventListener('click', submitNsAddSf);
+  const nsAddRsBtn = document.getElementById('ns-rs-create-btn');
+  if (nsAddRsBtn) nsAddRsBtn.addEventListener('click', submitNsAddRs);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -12439,13 +12636,18 @@ function bindEvents() {
       closeCryoVesselFlareToolsModal();
       return;
     }
+    const nsModal = document.getElementById('nuclear-shielding-tools-modal');
+    if (e.key === 'Escape' && nsModal && nsModal.classList.contains('open')) {
+      closeNuclearShieldingToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

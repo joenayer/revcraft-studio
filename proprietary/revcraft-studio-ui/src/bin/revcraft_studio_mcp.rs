@@ -5,7 +5,7 @@
 //! - `revcraft-studio-mcp serve-stdio [--data-dir <dir>] [--open-file <path.ifc|.rvt>] [--actor <name>] [--read-only]`
 //!   Runs an MCP `2025-03-26` JSON-RPC 2.0 server over stdin/stdout (logs strictly to stderr).
 //! - `revcraft-studio-mcp cli tools`
-//!   Lists all 297 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
+//!   Lists all 300 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
 //! - `revcraft-studio-mcp cli call <tool_name> [--json <args>] [--data-dir <dir>] [--open-file <path>] [--actor <name>] [--read-only]`
 //!   Executes a single BIM MCP tool directly from the shell and prints structured JSON to stdout.
 
@@ -512,19 +512,31 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":83,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_flare_stack\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":84,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_cryogenic_tank\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-CT\",\"tank_type\":\"full_containment_lng\",\"inner_diameter_m\":80,\"liquid_height_m\":38,\"insulation_thickness_m\":1,\"insulation_k_w_mk\":0.032,\"ambient_temp_c\":25,\"design_pressure_kpa\":25}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":85,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_pressure_vessel\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-PV\",\"head_type\":\"ellipsoidal_2to1\",\"inside_diameter_m\":2.4,\"tangent_length_m\":8,\"design_pressure_mpa\":2.5,\"allowable_stress_mpa\":138,\"joint_efficiency\":1,\"corrosion_allowance_mm\":3,\"nominal_wall_mm\":30}}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":86,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_flare_stack\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-FS\",\"tip_type\":\"pipe_flare\",\"mass_flow_kg_s\":25,\"molecular_weight_kg_kmol\":28,\"lower_heating_value_mj_kg\":46,\"gas_temp_k\":350,\"tip_diameter_m\":1.2,\"stack_height_m\":85,\"sterile_radius_m\":120,\"max_radiation_kw_m2\":4.73}}}\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":86,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_flare_stack\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-FS\",\"tip_type\":\"pipe_flare\",\"mass_flow_kg_s\":25,\"molecular_weight_kg_kmol\":28,\"lower_heating_value_mj_kg\":46,\"gas_temp_k\":350,\"tip_diameter_m\":1.2,\"stack_height_m\":85,\"sterile_radius_m\":120,\"max_radiation_kw_m2\":4.73}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":87,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_nuclear_containment\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":88,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_nuclear_containment\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":89,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_spent_fuel_pool\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":90,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_spent_fuel_pool\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":91,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_radiation_shield\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":92,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_radiation_shield\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":93,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_nuclear_containment\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-NC\",\"containment_type\":\"prestressed_concrete_dry\",\"inside_diameter_m\":42,\"cylinder_height_m\":45,\"wall_thickness_m\":1.2,\"design_pressure_kpa\":415,\"prestress_compression_mpa\":9,\"liner_leak_rate_pct_day\":0.08,\"seismic_pga_g\":0.30}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":94,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_spent_fuel_pool\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-SF\",\"pool_type\":\"pwr_borated_pool\",\"pool_length_m\":14,\"pool_width_m\":10,\"water_depth_m\":12.5,\"decay_heat_mw\":6.5,\"cooling_capacity_mw\":10,\"bulk_water_temp_c\":38,\"submergence_above_fuel_m\":7.2}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":95,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_radiation_shield\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-RS\",\"shield_material\":\"ordinary_concrete\",\"source_activity_tbq\":50,\"gamma_energy_mev\":1.25,\"shield_thickness_cm\":135,\"standoff_distance_m\":4,\"occupancy_factor\":1,\"dose_limit_usv_hr\":2.5}}}\n"
         );
         let mut reader = BufReader::new(input.as_bytes());
         let mut out = Vec::new();
         run_stdio_loop(&state, "mcp-test", true, &mut reader, &mut out).await.unwrap();
 
         let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        // Notification produces no output line, so 87 responses (78 prior + 3 Phase 98 read-only OK + 6 Phase 98 read-only blocked).
-        assert_eq!(lines.len(), 87);
+        // Notification produces no output line, so 96 responses (87 prior + 3 Phase 99 read-only OK + 6 Phase 99 read-only blocked).
+        assert_eq!(lines.len(), 96);
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 297);
+        assert_eq!(tools.len(), 300);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_nuclear_containment"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_spent_fuel_pool"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_radiation_shield"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_cryogenic_tank"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_pressure_vessel"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_flare_stack"));
@@ -704,16 +716,16 @@ mod tests {
         assert_eq!(lines[6]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
         assert_eq!(lines[7]["result"]["isError"], true);
         assert_eq!(lines[7]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
-        // Phase 29, 30, 31, 91, 92, 93, 94, 95, 96, 97 & 98 read-only subactions (list/evaluate/audit/check) allowed; mutating subactions blocked with READ_ONLY_BLOCKED
+        // Phase 29, 30, 31, 91, 92, 93, 94, 95, 96, 97, 98 & 99 read-only subactions (list/evaluate/audit/check) allowed; mutating subactions blocked with READ_ONLY_BLOCKED
         for ro_ok_idx in [
             8, 10, 12, 14, 16, 18, 20, 22, 23, 25, 27, 29, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64, 69, 71,
-            73, 78, 80, 82,
+            73, 78, 80, 82, 87, 89, 91,
         ] {
             assert_eq!(lines[ro_ok_idx]["result"]["isError"], false, "expected read-only OK at line {ro_ok_idx}");
         }
         for ro_blk_idx in [
             9, 11, 13, 15, 17, 19, 21, 24, 26, 28, 31, 33, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53, 55, 57, 59, 61, 63, 65, 66, 67, 68, 70,
-            72, 74, 75, 76, 77, 79, 81, 83, 84, 85, 86,
+            72, 74, 75, 76, 77, 79, 81, 83, 84, 85, 86, 88, 90, 92, 93, 94, 95,
         ] {
             assert_eq!(lines[ro_blk_idx]["result"]["isError"], true, "expected read-only blocked at line {ro_blk_idx}");
             assert_eq!(lines[ro_blk_idx]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");

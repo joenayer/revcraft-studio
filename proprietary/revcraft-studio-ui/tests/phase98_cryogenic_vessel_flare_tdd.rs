@@ -1,7 +1,7 @@
-//! Phase 98 TDD: Cryogenic LNG Storage, Process Pressure Vessel & Industrial Flare Systems Suite (294 -> 297 MCP tools).
+//! Phase 98 TDD: Cryogenic LNG Storage, Process Pressure Vessel & Industrial Flare Systems Suite (294 -> 300 MCP tools).
 //! - CT #295: `revcraft_manage_cryogenic_tank` (`/api/studio/cryo-vessel-flare/cryogenic-tanks`)
 //! - PV #296: `revcraft_manage_pressure_vessel` (`/api/studio/cryo-vessel-flare/pressure-vessels`)
-//! - FS #297: `revcraft_manage_flare_stack` (`/api/studio/cryo-vessel-flare/flare-stacks`)
+//! - FS #300: `revcraft_manage_flare_stack` (`/api/studio/cryo-vessel-flare/flare-stacks`)
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1198,7 +1198,7 @@ async fn phase98_mcp_dispatch_297_tools_full_crud_rbac_and_scene_reset() {
     let (st, list_resp) = mcp_call(&base, &viewer, "tools/list", json!({})).await;
     assert_eq!(st, 200);
     let tools = list_resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 297, "expected 297 MCP tools");
+    assert_eq!(tools.len(), 300, "expected 300 MCP tools");
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(names.contains(&"revcraft_manage_cryogenic_tank"));
     assert!(names.contains(&"revcraft_manage_pressure_vessel"));
