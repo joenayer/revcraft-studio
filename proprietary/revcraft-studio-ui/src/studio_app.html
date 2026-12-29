@@ -87,6 +87,8 @@
   .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.7); display: none; align-items: center; justify-content: center; z-index: 20; }
   .modal-backdrop.open { display: flex; }
   .modal { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; width: 420px; max-width: 92vw; }
+  .modal-p111 { width: min(760px, 96vw); max-height: 90vh; overflow: auto; }
+  .p111-list-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border, #2b3545); font-size: 12px; }
   .modal h3 { margin: 0 0 8px 0; }
   .modal-desc { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
   .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
@@ -199,6 +201,7 @@
       <button type="button" id="btn-p108-open" title="Vertical Farm Grow Rack ASABE S640 (VF), Greenhouse Envelope &amp; Pad-and-Fan HVAC ASABE EP406.4 (GH), and Hydroponic Fertigation UV-C/DO Loop (HF)">Controlled Ag &amp; CEA (VF/GH/HF)</button>
       <button type="button" id="btn-p109-open" title="Natatorium Dehumidification ASHRAE Ch. 6/62.1 (NH), Pool Filtration &amp; VGB Hydraulics MAHC/NSF-50 (PF), and Pool Heating &amp; LSI Water Chemistry (PH)">Aquatic &amp; Natatorium (NH/PF/PH)</button>
       <button type="button" id="btn-p110-open" title="Ice Rink Slab &amp; Brine Piping ASHRAE Ch. 44 (IS), Arena Desiccant Dehumidification &amp; Fog Control (ID), and Sub-Floor Frost-Heave &amp; Heat Recovery (FH)">Ice Rink &amp; Arena (IS/ID/FH)</button>
+      <button type="button" id="btn-p111-open" title="Commercial Kitchen Exhaust Hood ASHRAE 154/NFPA 96 (KH), Grease Interceptor PDI-G101/IPC (GI), and UL 300 Wet-Chemical Fire Suppression (KF)">Commercial Kitchen (KH/GI/KF)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -3703,6 +3706,107 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-p110-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-p111" role="dialog" aria-modal="true" aria-labelledby="modal-p111-title">
+  <div class="modal modal-p111">
+    <h3 id="modal-p111-title">Commercial Kitchen Exhaust Hood, Grease Interceptor &amp; UL 300 Fire Suppression Suite (KH / GI / KF)</h3>
+    <div class="form-grid">
+      <fieldset class="full">
+        <legend>Kitchen Exhaust Hood &amp; Makeup Air (KH #334 — ASHRAE 154 / IMC §506-507 / NFPA 96)</legend>
+        <div class="field">
+          <label for="p111-kh-name">Exhaust Hood Name</label>
+          <input id="p111-kh-name" type="text" value="KH-Cookline-TypeI-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p111-kh-type">Hood Type</label>
+          <select id="p111-kh-type">
+            <option value="type_i_wall_canopy">Type I Wall Canopy (Grease)</option>
+            <option value="type_i_island_canopy">Type I Island Canopy (Grease)</option>
+            <option value="type_i_backshelf">Type I Backshelf (Grease)</option>
+            <option value="type_ii_condensate">Type II Condensate / Heat</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p111-kh-duty">Cooking Duty Class</label>
+          <select id="p111-kh-duty">
+            <option value="light_duty">Light Duty</option>
+            <option value="medium_duty">Medium Duty</option>
+            <option value="heavy_duty" selected>Heavy Duty</option>
+            <option value="extra_heavy_duty">Extra-Heavy Duty (Solid Fuel/Wok)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p111-kh-create">Add Exhaust Hood</button>
+        </div>
+        <div class="full" id="p111-kh-list" role="region" aria-label="Commercial Kitchen Exhaust Hoods"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Grease Interceptor &amp; Kitchen Drainage (GI #335 — IPC §1003 / PDI-G101 / Darcy-Weisbach)</legend>
+        <div class="field">
+          <label for="p111-gi-name">Grease Interceptor Name</label>
+          <input id="p111-gi-name" type="text" value="GI-Exterior-Gravity-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p111-gi-type">Interceptor Type</label>
+          <select id="p111-gi-type">
+            <option value="gravity_exterior_tank">Gravity Exterior Tank (&ge; 30 min)</option>
+            <option value="hydromechanical_pdi_g101">Hydromechanical (PDI-G101)</option>
+            <option value="automatic_grease_removal">Automatic Grease Removal (AGRU)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p111-gi-facility">Facility Class</label>
+          <select id="p111-gi-facility">
+            <option value="quick_service_cafe">Quick-Service / Cafe</option>
+            <option value="full_service_restaurant" selected>Full-Service Restaurant</option>
+            <option value="hotel_banquet_kitchen">Hotel / Banquet Kitchen</option>
+            <option value="hospital_commissary">Hospital / Commissary</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p111-gi-create">Add Grease Interceptor</button>
+        </div>
+        <div class="full" id="p111-gi-list" role="region" aria-label="Commercial Grease Interceptors"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Wet-Chemical Fire Suppression &amp; Interlock (KF #336 — NFPA 96 / NFPA 17A / UL 300)</legend>
+        <div class="field">
+          <label for="p111-kf-name">Fire Suppression System Name</label>
+          <input id="p111-kf-name" type="text" value="KF-UL300-WetChem-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p111-kf-agent">Suppression Agent</label>
+          <select id="p111-kf-agent">
+            <option value="potassium_carbonate_wet_chem">Potassium Carbonate Wet Chemical</option>
+            <option value="potassium_acetate_wet_chem">Potassium Acetate Wet Chemical</option>
+            <option value="water_mist_ul300">UL 300 Water Mist</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p111-kf-hazard">Appliance Hazard Class</label>
+          <select id="p111-kf-hazard">
+            <option value="deep_fat_fryer_line">Deep-Fat Fryer Line</option>
+            <option value="charbroiler_griddle_line">Charbroiler / Griddle Line</option>
+            <option value="wok_range_line">Wok / Open-Burner Range Line</option>
+            <option value="mixed_commercial_cookline">Mixed Commercial Cookline</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p111-kf-create">Add Fire Suppression</button>
+        </div>
+        <div class="full" id="p111-kf-list" role="region" aria-label="Kitchen Fire Suppression Systems"></div>
+      </fieldset>
+
+      <div class="muted full" id="p111-form-status" role="status" aria-live="polite"></div>
+      <div class="form-err full" id="p111-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-p111-close">Close</button>
     </div>
   </div>
 </div>

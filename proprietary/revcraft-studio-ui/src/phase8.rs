@@ -9888,6 +9888,108 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_kitchen_exhaust_hood",
+            description: "List, create, or delete commercial kitchen exhaust hood & makeup-air systems with ASHRAE 154 / IMC §506-507 / NFPA 96 linear capture exhaust rates, ASHRAE Ch. 21 Huebscher equivalent diameter & Altshul-Tsal duct friction, grease transport velocity, fan static pressure/power, and makeup air negative-pressure balance.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "hood_type": { "type": "string", "enum": ["type_i_wall_canopy", "type_i_island_canopy", "type_i_backshelf", "type_ii_condensate"] },
+                    "duty_class": { "type": "string", "enum": ["light_duty", "medium_duty", "heavy_duty", "extra_heavy_duty"] },
+                    "hood_length_m": { "type": "number", "minimum": 0.6, "maximum": 20.0 },
+                    "hood_width_m": { "type": "number", "minimum": 0.5, "maximum": 6.0 },
+                    "hood_overhang_mm": { "type": "number", "minimum": 0.0, "maximum": 1000.0 },
+                    "exhaust_airflow_l_s": { "type": "number", "minimum": 50.0, "maximum": 50000.0 },
+                    "makeup_air_l_s": { "type": "number", "minimum": 0.0, "maximum": 50000.0 },
+                    "duct_width_mm": { "type": "number", "minimum": 100.0, "maximum": 2500.0 },
+                    "duct_height_mm": { "type": "number", "minimum": 100.0, "maximum": 2500.0 },
+                    "duct_length_m": { "type": "number", "minimum": 1.0, "maximum": 200.0 },
+                    "fitting_loss_coeff_sum": { "type": "number", "minimum": 0.0, "maximum": 40.0 },
+                    "filter_pressure_drop_pa": { "type": "number", "minimum": 10.0, "maximum": 800.0 },
+                    "fan_efficiency": { "type": "number", "minimum": 0.20, "maximum": 0.90 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_grease_interceptor",
+            description: "List, create, or delete commercial grease interceptors & kitchen grease-waste drainage runs with IPC §1003 / ASME A112.14.3 / PDI-G101 hydraulic retention time, meal-based FOG storage utilization, <= 60 C thermal emulsification limit, and 3-regime Darcy-Weisbach self-cleansing drain hydraulics.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "interceptor_type": { "type": "string", "enum": ["hydromechanical_pdi_g101", "gravity_exterior_tank", "automatic_grease_removal"] },
+                    "facility_class": { "type": "string", "enum": ["quick_service_cafe", "full_service_restaurant", "hotel_banquet_kitchen", "hospital_commissary"] },
+                    "fixture_unit_dfu": { "type": "integer", "minimum": 1, "maximum": 500 },
+                    "peak_influent_flow_l_s": { "type": "number", "minimum": 0.2, "maximum": 50.0 },
+                    "interceptor_liquid_vol_l": { "type": "number", "minimum": 50.0, "maximum": 50000.0 },
+                    "rated_flow_capacity_l_s": { "type": "number", "minimum": 0.2, "maximum": 60.0 },
+                    "fog_storage_capacity_kg": { "type": "number", "minimum": 5.0, "maximum": 10000.0 },
+                    "daily_meals_served": { "type": "integer", "minimum": 10, "maximum": 20000 },
+                    "pumpout_interval_days": { "type": "integer", "minimum": 1, "maximum": 180 },
+                    "influent_temp_c": { "type": "number", "minimum": 15.0, "maximum": 95.0 },
+                    "drain_pipe_dn_mm": { "type": "number", "minimum": 50.0, "maximum": 400.0 },
+                    "drain_pipe_length_m": { "type": "number", "minimum": 1.0, "maximum": 200.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_kitchen_fire_suppression",
+            description: "List, create, or delete commercial kitchen wet-chemical fire suppression & gas/electric shunt-trip interlock systems with NFPA 96 / NFPA 17A / UL 300 flow-point demand, agent cylinder volume, >= 30 s discharge duration, manual pull & Class K extinguisher travel distance compliance.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "agent": { "type": "string", "enum": ["potassium_carbonate_wet_chem", "potassium_acetate_wet_chem", "water_mist_ul300"] },
+                    "hazard_class": { "type": "string", "enum": ["deep_fat_fryer_line", "charbroiler_griddle_line", "wok_range_line", "mixed_commercial_cookline"] },
+                    "hood_length_m": { "type": "number", "minimum": 0.6, "maximum": 20.0 },
+                    "protected_appliances_count": { "type": "integer", "minimum": 1, "maximum": 40 },
+                    "duct_exhaust_collars_count": { "type": "integer", "minimum": 1, "maximum": 12 },
+                    "installed_flow_points": { "type": "integer", "minimum": 1, "maximum": 200 },
+                    "installed_agent_volume_l": { "type": "number", "minimum": 5.0, "maximum": 500.0 },
+                    "discharge_duration_s": { "type": "number", "minimum": 10.0, "maximum": 120.0 },
+                    "fuel_electric_shunt_interlock": { "type": "boolean" },
+                    "manual_pull_distance_m": { "type": "number", "minimum": 0.5, "maximum": 40.0 },
+                    "class_k_extinguisher_distance_m": { "type": "number", "minimum": 0.5, "maximum": 40.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -11710,7 +11812,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_pool_thermal_chemical_balance" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_ice_rink_slab_piping" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_ice_arena_dehumidification" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_rink_subfloor_heat_recovery" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_rink_subfloor_heat_recovery" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_kitchen_exhaust_hood" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_grease_interceptor" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_kitchen_fire_suppression" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -20496,6 +20601,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase110::mcp_manage_rink_subfloor_heat_recovery(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Rink subfloor heat recovery system updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_kitchen_exhaust_hood" => (async {
+            let structured = crate::phase111::mcp_manage_kitchen_exhaust_hood(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Kitchen exhaust hood system updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_grease_interceptor" => (async {
+            let structured = crate::phase111::mcp_manage_grease_interceptor(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Grease interceptor system updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_kitchen_fire_suppression" => (async {
+            let structured = crate::phase111::mcp_manage_kitchen_fire_suppression(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Kitchen fire suppression system updated".to_string(), None))
         })
         .await,
 

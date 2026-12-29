@@ -10770,6 +10770,309 @@ async function submitP110AddFh() {
   }
 }
 
+function handleP111FocusTrap(e) {
+  if (e.key !== 'Tab') return;
+  const m = document.getElementById('modal-p111');
+  if (!m || !m.classList.contains('open')) return;
+  const focusables = Array.from(m.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"]):not([disabled])'));
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (!focusables.includes(document.activeElement)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); return; }
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+}
+
+function openCommercialKitchenToolsModal() {
+  const m = document.getElementById('modal-p111');
+  if (!m) return;
+  const err = document.getElementById('p111-form-err');
+  if (err) err.textContent = '';
+  const statusEl = document.getElementById('p111-form-status');
+  if (statusEl) statusEl.textContent = '';
+  for (const id of ['p111-kh-name', 'p111-gi-name', 'p111-kf-name']) {
+    const inp = document.getElementById(id);
+    if (inp) {
+      inp.setAttribute('aria-invalid', 'false');
+      inp.removeAttribute('aria-describedby');
+    }
+  }
+  const isViewer = state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  for (const btnId of ['p111-kh-create', 'p111-gi-create', 'p111-kf-create']) {
+    const b = document.getElementById(btnId);
+    if (b) b.disabled = isViewer;
+  }
+  m.classList.add('open');
+  document.addEventListener('keydown', handleP111FocusTrap);
+  const firstInput = document.getElementById('p111-kh-name');
+  if (firstInput) firstInput.focus();
+  refreshCommercialKitchenToolsLists();
+}
+
+function closeCommercialKitchenToolsModal() {
+  const m = document.getElementById('modal-p111');
+  if (m) m.classList.remove('open');
+  document.removeEventListener('keydown', handleP111FocusTrap);
+  const openBtn = document.getElementById('btn-p111-open');
+  if (openBtn) openBtn.focus();
+}
+
+function renderCommercialKitchenList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  const isViewer = state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'p111-list-row';
+    const txt = document.createElement('span');
+    txt.textContent = formatter(item);
+    row.appendChild(txt);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = 'Delete';
+    del.disabled = isViewer;
+    del.setAttribute('aria-label', `Delete ${item.name || 'item'} #${item.id}`);
+    del.addEventListener('click', async () => {
+      const err = document.getElementById('p111-form-err');
+      const statusEl = document.getElementById('p111-form-status');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+        if (statusEl) statusEl.textContent = `Deleted ${item.name || 'item'} (#${item.id}).`;
+        await refreshCommercialKitchenToolsLists();
+        await refreshAll();
+        const nextBtn = document.getElementById(containerId)?.querySelector('button:not([disabled])');
+        const fallbackId = containerId === 'p111-kh-list' ? 'p111-kh-name' : containerId === 'p111-gi-list' ? 'p111-gi-name' : 'p111-kf-name';
+        const fallbackEl = document.getElementById(fallbackId);
+        if (nextBtn) nextBtn.focus();
+        else if (fallbackEl) fallbackEl.focus();
+      } catch (e) {
+        if (err) err.textContent = e?.message || String(e);
+      }
+    });
+    row.appendChild(del);
+    box.appendChild(row);
+  }
+}
+
+async function refreshCommercialKitchenToolsLists() {
+  const err = document.getElementById('p111-form-err');
+  try {
+    const [khs, gis, kfs] = await Promise.all([
+      apiJson('/api/studio/kitchen/exhaust-hoods'),
+      apiJson('/api/studio/kitchen/grease-interceptors'),
+      apiJson('/api/studio/kitchen/fire-suppression'),
+    ]);
+    renderCommercialKitchenList(
+      'p111-kh-list',
+      khs,
+      x => `#${x.id} ${x.name} (${x.hood_type}/${x.duty_class}) | Q=${x.exhaust_airflow_l_s} L/s | v=${x.duct_velocity_m_s} m/s | Ps=${x.fan_static_pressure_pa} Pa | ${x.ashrae_154_nfpa_96_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/kitchen/exhaust-hoods'
+    );
+    renderCommercialKitchenList(
+      'p111-gi-list',
+      gis,
+      x => `#${x.id} ${x.name} (${x.interceptor_type}/${x.facility_class}) | RT=${x.retention_time_min} min | FOG=${x.fog_utilization_pct}% | v=${x.drain_velocity_m_s} m/s | ${x.ipc_pdi_g101_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/kitchen/grease-interceptors'
+    );
+    renderCommercialKitchenList(
+      'p111-kf-list',
+      kfs,
+      x => `#${x.id} ${x.name} (${x.agent}/${x.hazard_class}) | Pts=${x.installed_flow_points}/${x.required_flow_points} | Vol=${x.installed_agent_volume_l} L | ${x.nfpa_96_ul300_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/kitchen/fire-suppression'
+    );
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  }
+}
+
+async function submitP111AddKh() {
+  const err = document.getElementById('p111-form-err');
+  const statusEl = document.getElementById('p111-form-status');
+  const btn = document.getElementById('p111-kh-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p111-kh-name');
+  const name = (nameEl?.value || '').trim();
+  const hood_type = document.getElementById('p111-kh-type')?.value || 'type_i_wall_canopy';
+  const duty_class = document.getElementById('p111-kh-duty')?.value || 'heavy_duty';
+  if (!name) {
+    if (nameEl) {
+      nameEl.setAttribute('aria-invalid', 'true');
+      nameEl.setAttribute('aria-describedby', 'p111-form-err');
+      nameEl.focus();
+    }
+    if (err) err.textContent = 'Exhaust hood name is required.';
+    return;
+  }
+  const linearRates = {
+    type_i_wall_canopy: { light_duty: 310, medium_duty: 465, heavy_duty: 620, extra_heavy_duty: 850 },
+    type_i_island_canopy: { light_duty: 620, medium_duty: 775, heavy_duty: 930, extra_heavy_duty: 1085 },
+    type_i_backshelf: { light_duty: 310, medium_duty: 465, heavy_duty: 620, extra_heavy_duty: 775 },
+    type_ii_condensate: { light_duty: 230, medium_duty: 260, heavy_duty: 310, extra_heavy_duty: 350 },
+  };
+  const hood_length_m = 3.6;
+  const rate = (linearRates[hood_type] || linearRates.type_i_wall_canopy)[duty_class] || 620;
+  const exhaust_airflow_l_s = Math.round(rate * hood_length_m * 1.15);
+  const makeup_air_l_s = Math.round(exhaust_airflow_l_s * 0.85);
+  const targetAreaM2 = (exhaust_airflow_l_s / 1000.0) / 7.2;
+  const sideMm = Math.max(250, Math.round((Math.sqrt(targetAreaM2) * 1000.0) / 25.0) * 25);
+  const duct_width_mm = Math.min(2000, sideMm + 50);
+  const duct_height_mm = Math.max(200, sideMm - 25);
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/kitchen/exhaust-hoods', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        hood_type,
+        duty_class,
+        hood_length_m,
+        hood_width_m: 1.35,
+        hood_overhang_mm: 200.0,
+        exhaust_airflow_l_s,
+        makeup_air_l_s,
+        duct_width_mm,
+        duct_height_mm,
+        duct_length_m: 24.0,
+        fitting_loss_coeff_sum: 4.2,
+        filter_pressure_drop_pa: 140.0,
+        fan_efficiency: 0.68,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added kitchen exhaust hood ${name}.`;
+    await refreshCommercialKitchenToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP111AddGi() {
+  const err = document.getElementById('p111-form-err');
+  const statusEl = document.getElementById('p111-form-status');
+  const btn = document.getElementById('p111-gi-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p111-gi-name');
+  const name = (nameEl?.value || '').trim();
+  const interceptor_type = document.getElementById('p111-gi-type')?.value || 'gravity_exterior_tank';
+  const facility_class = document.getElementById('p111-gi-facility')?.value || 'full_service_restaurant';
+  if (!name) {
+    if (nameEl) {
+      nameEl.setAttribute('aria-invalid', 'true');
+      nameEl.setAttribute('aria-describedby', 'p111-form-err');
+      nameEl.focus();
+    }
+    if (err) err.textContent = 'Grease interceptor name is required.';
+    return;
+  }
+  const giPresets = {
+    gravity_exterior_tank: { interceptor_liquid_vol_l: 7500.0, fog_storage_capacity_kg: 500.0, pumpout_interval_days: 30 },
+    hydromechanical_pdi_g101: { interceptor_liquid_vol_l: 450.0, fog_storage_capacity_kg: 200.0, pumpout_interval_days: 14 },
+    automatic_grease_removal: { interceptor_liquid_vol_l: 320.0, fog_storage_capacity_kg: 120.0, pumpout_interval_days: 7 },
+  };
+  const giSizing = giPresets[interceptor_type] || giPresets.gravity_exterior_tank;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/kitchen/grease-interceptors', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        interceptor_type,
+        facility_class,
+        fixture_unit_dfu: 28,
+        peak_influent_flow_l_s: 3.2,
+        interceptor_liquid_vol_l: giSizing.interceptor_liquid_vol_l,
+        rated_flow_capacity_l_s: 4.5,
+        fog_storage_capacity_kg: giSizing.fog_storage_capacity_kg,
+        daily_meals_served: 400,
+        pumpout_interval_days: giSizing.pumpout_interval_days,
+        influent_temp_c: 48.0,
+        drain_pipe_dn_mm: 75.0,
+        drain_pipe_length_m: 22.0,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added grease interceptor ${name}.`;
+    await refreshCommercialKitchenToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP111AddKf() {
+  const err = document.getElementById('p111-form-err');
+  const statusEl = document.getElementById('p111-form-status');
+  const btn = document.getElementById('p111-kf-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p111-kf-name');
+  const name = (nameEl?.value || '').trim();
+  const agent = document.getElementById('p111-kf-agent')?.value || 'potassium_carbonate_wet_chem';
+  const hazard_class = document.getElementById('p111-kf-hazard')?.value || 'deep_fat_fryer_line';
+  if (!name) {
+    if (nameEl) {
+      nameEl.setAttribute('aria-invalid', 'true');
+      nameEl.setAttribute('aria-describedby', 'p111-form-err');
+      nameEl.focus();
+    }
+    if (err) err.textContent = 'Fire suppression system name is required.';
+    return;
+  }
+  const kfAgentVolume = {
+    potassium_carbonate_wet_chem: 48.0,
+    potassium_acetate_wet_chem: 44.0,
+    water_mist_ul300: 90.0,
+  };
+  const installed_agent_volume_l = kfAgentVolume[agent] || 48.0;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/kitchen/fire-suppression', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        agent,
+        hazard_class,
+        hood_length_m: 3.6,
+        protected_appliances_count: 6,
+        duct_exhaust_collars_count: 2,
+        installed_flow_points: 26,
+        installed_agent_volume_l,
+        discharge_duration_s: 45.0,
+        fuel_electric_shunt_interlock: true,
+        manual_pull_distance_m: 5.5,
+        class_k_extinguisher_distance_m: 6.5,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added kitchen fire suppression system ${name}.`;
+    await refreshCommercialKitchenToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -14840,6 +15143,25 @@ function bindEvents() {
     const inp = document.getElementById(id);
     if (inp) inp.addEventListener('input', () => inp.setAttribute('aria-invalid', 'false'));
   }
+  const p111OpenBtn = document.getElementById('btn-p111-open');
+  if (p111OpenBtn) p111OpenBtn.addEventListener('click', openCommercialKitchenToolsModal);
+  const p111ModalEl = document.getElementById('modal-p111');
+  if (p111ModalEl) p111ModalEl.addEventListener('click', e => { if (e.target === p111ModalEl) closeCommercialKitchenToolsModal(); });
+  const p111CloseBtn = document.getElementById('btn-p111-close');
+  if (p111CloseBtn) p111CloseBtn.addEventListener('click', closeCommercialKitchenToolsModal);
+  const p111KhBtn = document.getElementById('p111-kh-create');
+  if (p111KhBtn) p111KhBtn.addEventListener('click', submitP111AddKh);
+  const p111GiBtn = document.getElementById('p111-gi-create');
+  if (p111GiBtn) p111GiBtn.addEventListener('click', submitP111AddGi);
+  const p111KfBtn = document.getElementById('p111-kf-create');
+  if (p111KfBtn) p111KfBtn.addEventListener('click', submitP111AddKf);
+  for (const id of ['p111-kh-name', 'p111-gi-name', 'p111-kf-name']) {
+    const inp = document.getElementById(id);
+    if (inp) inp.addEventListener('input', () => {
+      inp.setAttribute('aria-invalid', 'false');
+      inp.removeAttribute('aria-describedby');
+    });
+  }
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -15422,13 +15744,18 @@ function bindEvents() {
       closeIceRinkToolsModal();
       return;
     }
+    const p111Modal = document.getElementById('modal-p111');
+    if (e.key === 'Escape' && p111Modal && p111Modal.classList.contains('open')) {
+      closeCommercialKitchenToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108', 'modal-p109', 'modal-p110'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108', 'modal-p109', 'modal-p110', 'modal-p111'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
