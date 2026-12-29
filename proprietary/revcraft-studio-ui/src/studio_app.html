@@ -181,6 +181,7 @@
       <button type="button" id="btn-assembly-venue-tools" title="Stadium Sightlines &amp; Vomitory Egress (SB), Long-Span Arena Roof &amp; Snow Drift (LR), and Broadcast Lighting &amp; STI Acoustics (BL)">Assembly Venue (SB/LR/BL)</button>
       <button type="button" id="btn-water-treatment-tools" title="Water Clarifier &amp; Dual-Media Filtration (WC), Wastewater Activated Sludge Bioreactor (WW), and Desalination RO Membrane Train (RO)">Water Treatment (WC/WW/RO)</button>
       <button type="button" id="btn-renewable-energy-tools" title="Utility-Scale Solar PV Array (PV), Grid-Scale BESS Storage (BS), and Substation Step-Up Transformer (ST)">Renewable Energy (PV/BS/ST)</button>
+      <button type="button" id="btn-maritime-coastal-tools" title="Breakwater &amp; Revetment Armor (BW), Quay Wall &amp; Fender Berth (QW), and Graving Drydock &amp; Dewatering (DD)">Maritime/Coastal (BW/QW/DD)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -2476,6 +2477,74 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-re-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="maritime-coastal-tools-modal" role="dialog" aria-modal="true" aria-labelledby="maritime-coastal-tools-modal-title">
+  <div class="modal">
+    <h3 id="maritime-coastal-tools-modal-title">Maritime, Ports, Coastal &amp; Offshore Infrastructure (BW / QW / DD)</h3>
+    <div class="form-grid">
+      <div class="full"><strong>Breakwater &amp; Coastal Revetment Armor Sizing (BW, USACE CEM / EurOtop 2018)</strong></div>
+      <label>Breakwater Name
+        <input id="mc-bw-name" type="text" value="BW-North-Breakwater-1" />
+      </label>
+      <label>Breakwater Category
+        <select id="mc-bw-cat">
+          <option value="rubble_mound_rock" selected>Rubble Mound Rock</option>
+          <option value="dolos_armor_unit">Dolos Armor Unit</option>
+          <option value="accropode_single_layer">Accropode Single Layer</option>
+          <option value="tetrapod_armor">Tetrapod Armor</option>
+          <option value="caisson_vertical_wall">Caisson Vertical Wall</option>
+          <option value="coastal_revetment_riprap">Coastal Revetment Riprap</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="bw-create-btn">Add Breakwater</button>
+      </div>
+      <div class="full" id="mc-bw-list"></div>
+
+      <div class="full"><strong>Quay Wall, Fender Energy &amp; Mooring Bollard Berth (QW, PIANC WG 33 / OCIMF)</strong></div>
+      <label>Quay Berth Name
+        <input id="mc-qw-name" type="text" value="QW-Container-Berth-1" />
+      </label>
+      <label>Berth Category
+        <select id="mc-qw-cat">
+          <option value="container_post_panamax" selected>Container Post-Panamax</option>
+          <option value="bulk_carrier_capesize">Bulk Carrier Capesize</option>
+          <option value="lng_cryogenic_jetty">LNG Cryogenic Jetty</option>
+          <option value="cruise_passenger_terminal">Cruise Passenger Terminal</option>
+          <option value="ro_ro_ferry_berth">Ro-Ro Ferry Berth</option>
+          <option value="general_cargo_wharf">General Cargo Wharf</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="qw-create-btn">Add Quay Wall Berth</button>
+      </div>
+      <div class="full" id="mc-qw-list"></div>
+
+      <div class="full"><strong>Graving Drydock Dewatering, Keel-Block &amp; Uplift (DD, UFC 4-213-10 / BS 6349-3)</strong></div>
+      <label>Drydock Name
+        <input id="mc-dd-name" type="text" value="DD-Graving-Dock-1" />
+      </label>
+      <label>Drydock Category
+        <select id="mc-dd-cat">
+          <option value="graving_drydock_concrete" selected>Graving Drydock Concrete</option>
+          <option value="floating_drydock_steel">Floating Drydock Steel</option>
+          <option value="synchrolift_shiplift">Synchrolift Shiplift</option>
+          <option value="slipway_marine_railway">Slipway Marine Railway</option>
+          <option value="submersible_barge_dock">Submersible Barge Dock</option>
+          <option value="naval_repair_basin">Naval Repair Basin</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="dd-create-btn">Add Graving Drydock</button>
+      </div>
+      <div class="full" id="mc-dd-list"></div>
+      <div class="form-err full" id="maritime-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-maritime-close">Close</button>
     </div>
   </div>
 </div>

@@ -5,7 +5,7 @@
 //! - `revcraft-studio-mcp serve-stdio [--data-dir <dir>] [--open-file <path.ifc|.rvt>] [--actor <name>] [--read-only]`
 //!   Runs an MCP `2025-03-26` JSON-RPC 2.0 server over stdin/stdout (logs strictly to stderr).
 //! - `revcraft-studio-mcp cli tools`
-//!   Lists all 279 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
+//!   Lists all 282 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
 //! - `revcraft-studio-mcp cli call <tool_name> [--json <args>] [--data-dir <dir>] [--open-file <path>] [--actor <name>] [--read-only]`
 //!   Executes a single BIM MCP tool directly from the shell and prints structured JSON to stdout.
 
@@ -467,19 +467,28 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":38,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_bess_storage\",\"arguments\":{\"action\":\"list\"}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":39,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_bess_storage\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":40,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_substation_transformer\",\"arguments\":{\"action\":\"list\"}}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":41,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_substation_transformer\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":41,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_substation_transformer\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_breakwater_revetment\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":43,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_breakwater_revetment\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":44,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_quay_wall_berth\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":45,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_quay_wall_berth\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":46,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_drydock_graving_pump\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":47,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_drydock_graving_pump\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n"
         );
         let mut reader = BufReader::new(input.as_bytes());
         let mut out = Vec::new();
         run_stdio_loop(&state, "mcp-test", true, &mut reader, &mut out).await.unwrap();
 
         let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        // Notification produces no output line, so 42 responses (36 prior + 3 Phase 92 read-only OK + 3 Phase 92 read-only blocked).
-        assert_eq!(lines.len(), 42);
+        // Notification produces no output line, so 48 responses (42 prior + 3 Phase 93 read-only OK + 3 Phase 93 read-only blocked).
+        assert_eq!(lines.len(), 48);
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 279);
+        assert_eq!(tools.len(), 282);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_breakwater_revetment"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_quay_wall_berth"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_drydock_graving_pump"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_solar_pv_array"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_bess_storage"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_substation_transformer"));
@@ -641,11 +650,11 @@ mod tests {
         assert_eq!(lines[6]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
         assert_eq!(lines[7]["result"]["isError"], true);
         assert_eq!(lines[7]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
-        // Phase 29, 30, 31, 91 & 92 read-only subactions (list/evaluate/audit/check) allowed; mutating subactions blocked with READ_ONLY_BLOCKED
-        for ro_ok_idx in [8, 10, 12, 14, 16, 18, 20, 22, 23, 25, 27, 29, 30, 32, 34, 36, 38, 40] {
+        // Phase 29, 30, 31, 91, 92 & 93 read-only subactions (list/evaluate/audit/check) allowed; mutating subactions blocked with READ_ONLY_BLOCKED
+        for ro_ok_idx in [8, 10, 12, 14, 16, 18, 20, 22, 23, 25, 27, 29, 30, 32, 34, 36, 38, 40, 42, 44, 46] {
             assert_eq!(lines[ro_ok_idx]["result"]["isError"], false, "expected read-only OK at line {ro_ok_idx}");
         }
-        for ro_blk_idx in [9, 11, 13, 15, 17, 19, 21, 24, 26, 28, 31, 33, 35, 37, 39, 41] {
+        for ro_blk_idx in [9, 11, 13, 15, 17, 19, 21, 24, 26, 28, 31, 33, 35, 37, 39, 41, 43, 45, 47] {
             assert_eq!(lines[ro_blk_idx]["result"]["isError"], true, "expected read-only blocked at line {ro_blk_idx}");
             assert_eq!(lines[ro_blk_idx]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
         }

@@ -6948,6 +6948,192 @@ async function submitReAddSt() {
   }
 }
 
+function openMaritimeCoastalToolsModal() {
+  const m = document.getElementById('maritime-coastal-tools-modal');
+  if (m) m.classList.add('open');
+  refreshMaritimeCoastalToolsLists();
+}
+
+function closeMaritimeCoastalToolsModal() {
+  const m = document.getElementById('maritime-coastal-tools-modal');
+  if (m) m.classList.remove('open');
+}
+
+function renderMaritimeCoastalList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const span = document.createElement('span');
+    span.textContent = formatter(item);
+    row.appendChild(span);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      const err = document.getElementById('maritime-form-err');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${item.id}`, { method: 'DELETE' });
+        await refreshMaritimeCoastalToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshMaritimeCoastalToolsLists() {
+  const err = document.getElementById('maritime-form-err');
+  try {
+    const [bw, qw, dd] = await Promise.all([
+      apiJson('/api/studio/maritime-coastal/breakwaters'),
+      apiJson('/api/studio/maritime-coastal/quay-walls'),
+      apiJson('/api/studio/maritime-coastal/drydocks'),
+    ]);
+    renderMaritimeCoastalList(
+      'mc-bw-list',
+      bw.items || [],
+      x => `#${x.id} ${x.name} (${x.category}, W50=${x.req_hudson_mass_t} t, q=${x.overtopping_q_l_s_m} L/s/m, ${x.compliant ? 'OK' : 'NON-COMPLIANT'})`,
+      '/api/studio/maritime-coastal/breakwaters',
+    );
+    renderMaritimeCoastalList(
+      'mc-qw-list',
+      qw.items || [],
+      x => `#${x.id} ${x.name} (${x.category}, Ea=${x.abnormal_berthing_energy_kj} kJ, UKC=${x.under_keel_clearance_m} m, ${x.compliant ? 'OK' : 'NON-COMPLIANT'})`,
+      '/api/studio/maritime-coastal/quay-walls',
+    );
+    renderMaritimeCoastalList(
+      'mc-dd-list',
+      dd.items || [],
+      x => `#${x.id} ${x.name} (${x.category}, t=${x.dewater_time_h} h, FS=${x.uplift_safety_factor}, ${x.compliant ? 'OK' : 'NON-COMPLIANT'})`,
+      '/api/studio/maritime-coastal/drydocks',
+    );
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitMcAddBw() {
+  const err = document.getElementById('maritime-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('mc-bw-name')?.value || '').trim();
+  const category = document.getElementById('mc-bw-cat')?.value || 'rubble_mound_rock';
+  try {
+    await apiJson('/api/studio/maritime-coastal/breakwaters', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        category,
+        sig_wave_height_m: 4.5,
+        peak_wave_period_s: 11.0,
+        water_depth_m: 14.0,
+        armor_density_kg_m3: 2650.0,
+        seawater_density_kg_m3: 1025.0,
+        slope_cot_alpha: 2.0,
+        kd_stability_coeff: 4.0,
+        crest_freeboard_m: 7.5,
+        armor_layers: 2,
+        layer_coeff_k_delta: 1.0,
+        design_unit_mass_t: 12.0,
+        roughness_gamma_f: 0.55,
+        locked: false,
+      }),
+    });
+    await refreshMaritimeCoastalToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitMcAddQw() {
+  const err = document.getElementById('maritime-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('mc-qw-name')?.value || '').trim();
+  const category = document.getElementById('mc-qw-cat')?.value || 'container_post_panamax';
+  try {
+    await apiJson('/api/studio/maritime-coastal/quay-walls', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        category,
+        vessel_displacement_t: 85000.0,
+        berthing_velocity_m_s: 0.12,
+        eccentricity_ce: 0.65,
+        virtual_mass_cm: 1.60,
+        softness_cs: 0.95,
+        berth_config_cc: 0.90,
+        abnormal_factor_cab: 1.50,
+        fender_rated_energy_kj: 1200.0,
+        chart_depth_m: 17.5,
+        vessel_draft_m: 14.0,
+        block_coeff_cb: 0.72,
+        approach_speed_knots: 4.0,
+        wind_lateral_area_m2: 6500.0,
+        design_wind_m_s: 28.0,
+        bollard_swl_kn: 1500.0,
+        active_mooring_lines: 6,
+        locked: false,
+      }),
+    });
+    await refreshMaritimeCoastalToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitMcAddDd() {
+  const err = document.getElementById('maritime-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('mc-dd-name')?.value || '').trim();
+  const category = document.getElementById('mc-dd-cat')?.value || 'graving_drydock_concrete';
+  try {
+    await apiJson('/api/studio/maritime-coastal/drydocks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        category,
+        basin_length_m: 260.0,
+        basin_width_m: 44.0,
+        water_depth_over_sill_m: 11.5,
+        vessel_displacement_t: 55000.0,
+        seawater_density_kg_m3: 1025.0,
+        pump_flow_m3_h: 24000.0,
+        pump_tdh_m: 15.0,
+        pump_efficiency: 0.82,
+        keel_block_count: 140,
+        keel_block_area_m2: 2.0,
+        floor_slab_thickness_m: 3.5,
+        concrete_density_kg_m3: 2450.0,
+        anchor_uplift_capacity_kn: 1400000.0,
+        max_dewater_time_h: 6.0,
+        locked: false,
+      }),
+    });
+    await refreshMaritimeCoastalToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -10778,6 +10964,18 @@ function bindEvents() {
   if (reAddBsBtn) reAddBsBtn.addEventListener('click', submitReAddBs);
   const reAddStBtn = document.getElementById('st-create-btn');
   if (reAddStBtn) reAddStBtn.addEventListener('click', submitReAddSt);
+  const maritimeBtn = document.getElementById('btn-maritime-coastal-tools');
+  if (maritimeBtn) maritimeBtn.addEventListener('click', openMaritimeCoastalToolsModal);
+  const maritimeModalEl = document.getElementById('maritime-coastal-tools-modal');
+  if (maritimeModalEl) maritimeModalEl.addEventListener('click', e => { if (e.target === maritimeModalEl) closeMaritimeCoastalToolsModal(); });
+  const maritimeCloseBtn = document.getElementById('btn-maritime-close');
+  if (maritimeCloseBtn) maritimeCloseBtn.addEventListener('click', closeMaritimeCoastalToolsModal);
+  const maritimeAddBwBtn = document.getElementById('bw-create-btn');
+  if (maritimeAddBwBtn) maritimeAddBwBtn.addEventListener('click', submitMcAddBw);
+  const maritimeAddQwBtn = document.getElementById('qw-create-btn');
+  if (maritimeAddQwBtn) maritimeAddQwBtn.addEventListener('click', submitMcAddQw);
+  const maritimeAddDdBtn = document.getElementById('dd-create-btn');
+  if (maritimeAddDdBtn) maritimeAddDdBtn.addEventListener('click', submitMcAddDd);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -11270,13 +11468,18 @@ function bindEvents() {
       closeRenewableEnergyToolsModal();
       return;
     }
+    const maritimeModal = document.getElementById('maritime-coastal-tools-modal');
+    if (e.key === 'Escape' && maritimeModal && maritimeModal.classList.contains('open')) {
+      closeMaritimeCoastalToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

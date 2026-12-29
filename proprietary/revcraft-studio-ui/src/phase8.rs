@@ -8114,6 +8114,117 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_breakwater_revetment",
+            description: "Manage rubble-mound & armored breakwater / coastal revetment sizing: USACE CEM Hudson armor unit mass W50, nominal diameter Dn50, layer thickness, Iribarren breaker number, and EurOtop (2018) 2% wave run-up & mean overtopping discharge. Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "category": { "type": "string", "enum": ["rubble_mound_rock", "dolos_armor_unit", "accropode_single_layer", "tetrapod_armor", "caisson_vertical_wall", "coastal_revetment_riprap"] },
+                    "sig_wave_height_m": { "type": "number", "minimum": 0.3, "maximum": 18.0 },
+                    "peak_wave_period_s": { "type": "number", "minimum": 3.0, "maximum": 25.0 },
+                    "water_depth_m": { "type": "number", "minimum": 1.5, "maximum": 60.0 },
+                    "armor_density_kg_m3": { "type": "number", "minimum": 2200.0, "maximum": 3200.0 },
+                    "seawater_density_kg_m3": { "type": "number", "minimum": 1000.0, "maximum": 1040.0 },
+                    "slope_cot_alpha": { "type": "number", "minimum": 1.0, "maximum": 6.0 },
+                    "kd_stability_coeff": { "type": "number", "minimum": 1.5, "maximum": 35.0 },
+                    "crest_freeboard_m": { "type": "number", "minimum": 0.5, "maximum": 25.0 },
+                    "armor_layers": { "type": "integer", "minimum": 1, "maximum": 3 },
+                    "layer_coeff_k_delta": { "type": "number", "minimum": 0.8, "maximum": 1.4 },
+                    "design_unit_mass_t": { "type": "number", "minimum": 0.05, "maximum": 120.0 },
+                    "roughness_gamma_f": { "type": "number", "minimum": 0.35, "maximum": 1.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_quay_wall_berth",
+            description: "Manage quay wall, fender energy absorption, Barrass vessel squat & UKC, and OCIMF wind mooring bollard utilization (PIANC WG 33 / WG 121, BS 6349, OCIMF MEG4). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "category": { "type": "string", "enum": ["container_post_panamax", "bulk_carrier_capesize", "lng_cryogenic_jetty", "cruise_passenger_terminal", "ro_ro_ferry_berth", "general_cargo_wharf"] },
+                    "vessel_displacement_t": { "type": "number", "minimum": 500.0, "maximum": 400000.0 },
+                    "berthing_velocity_m_s": { "type": "number", "minimum": 0.03, "maximum": 0.50 },
+                    "eccentricity_ce": { "type": "number", "minimum": 0.40, "maximum": 1.00 },
+                    "virtual_mass_cm": { "type": "number", "minimum": 1.20, "maximum": 2.20 },
+                    "softness_cs": { "type": "number", "minimum": 0.90, "maximum": 1.00 },
+                    "berth_config_cc": { "type": "number", "minimum": 0.80, "maximum": 1.00 },
+                    "abnormal_factor_cab": { "type": "number", "minimum": 1.25, "maximum": 2.00 },
+                    "fender_rated_energy_kj": { "type": "number", "minimum": 50.0, "maximum": 15000.0 },
+                    "chart_depth_m": { "type": "number", "minimum": 4.0, "maximum": 30.0 },
+                    "vessel_draft_m": { "type": "number", "minimum": 2.0, "maximum": 24.0 },
+                    "block_coeff_cb": { "type": "number", "minimum": 0.50, "maximum": 0.90 },
+                    "approach_speed_knots": { "type": "number", "minimum": 0.5, "maximum": 12.0 },
+                    "wind_lateral_area_m2": { "type": "number", "minimum": 100.0, "maximum": 20000.0 },
+                    "design_wind_m_s": { "type": "number", "minimum": 5.0, "maximum": 55.0 },
+                    "bollard_swl_kn": { "type": "number", "minimum": 100.0, "maximum": 4000.0 },
+                    "active_mooring_lines": { "type": "integer", "minimum": 2, "maximum": 24 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_drydock_graving_pump",
+            description: "Manage graving drydock & shipyard dewatering hydraulics, pump shaft power, keel-block bearing pressure, and hydrostatic slab uplift safety factor (UFC 4-213-10 / BS 6349-3). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "category": { "type": "string", "enum": ["graving_drydock_concrete", "floating_drydock_steel", "synchrolift_shiplift", "slipway_marine_railway", "submersible_barge_dock", "naval_repair_basin"] },
+                    "basin_length_m": { "type": "number", "minimum": 30.0, "maximum": 500.0 },
+                    "basin_width_m": { "type": "number", "minimum": 10.0, "maximum": 100.0 },
+                    "water_depth_over_sill_m": { "type": "number", "minimum": 3.0, "maximum": 22.0 },
+                    "vessel_displacement_t": { "type": "number", "minimum": 500.0, "maximum": 400000.0 },
+                    "seawater_density_kg_m3": { "type": "number", "minimum": 1000.0, "maximum": 1040.0 },
+                    "pump_flow_m3_h": { "type": "number", "minimum": 500.0, "maximum": 120000.0 },
+                    "pump_tdh_m": { "type": "number", "minimum": 4.0, "maximum": 35.0 },
+                    "pump_efficiency": { "type": "number", "minimum": 0.50, "maximum": 0.92 },
+                    "keel_block_count": { "type": "integer", "minimum": 10, "maximum": 1000 },
+                    "keel_block_area_m2": { "type": "number", "minimum": 0.25, "maximum": 6.0 },
+                    "floor_slab_thickness_m": { "type": "number", "minimum": 0.5, "maximum": 8.0 },
+                    "concrete_density_kg_m3": { "type": "number", "minimum": 2200.0, "maximum": 2600.0 },
+                    "anchor_uplift_capacity_kn": { "type": "number", "minimum": 0.0, "maximum": 5000000.0 },
+                    "max_dewater_time_h": { "type": "number", "minimum": 1.0, "maximum": 24.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -9882,7 +9993,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_desalination_ro_train" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_solar_pv_array" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_bess_storage" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_substation_transformer" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_substation_transformer" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_breakwater_revetment" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_quay_wall_berth" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_drydock_graving_pump" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -18344,6 +18458,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase92::mcp_manage_substation_transformer(state, actor, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Utility substation transformer & IEC 60909 / IEEE 80 assessment updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_breakwater_revetment" => (async {
+            let structured = crate::phase93::mcp_manage_breakwater_revetment(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Coastal breakwater & revetment USACE CEM / EurOtop assessment updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_quay_wall_berth" => (async {
+            let structured = crate::phase93::mcp_manage_quay_wall_berth(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Quay wall fender energy, Barrass squat & OCIMF bollard berth updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_drydock_graving_pump" => (async {
+            let structured = crate::phase93::mcp_manage_drydock_graving_pump(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Graving drydock dewatering, keel-block & hydrostatic uplift updated".to_string(), None))
         })
         .await,
 
