@@ -638,19 +638,31 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":209,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_condensate_return\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":210,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_steam_piping_traps\",\"arguments\":{\"action\":\"list\"}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":211,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_steam_piping_traps\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-ST\"}}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":212,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_steam_piping_traps\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":212,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_steam_piping_traps\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":213,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_chilled_water_plant\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":214,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_chilled_water_plant\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-CW\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":215,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_chilled_water_plant\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":216,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_cooling_tower_system\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":217,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_cooling_tower_system\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-CT\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":218,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_cooling_tower_system\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":219,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_hydronic_distribution\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":220,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_hydronic_distribution\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-HP\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":221,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_hydronic_distribution\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n"
         );
         let mut reader = BufReader::new(input.as_bytes());
         let mut out = Vec::new();
         run_stdio_loop(&state, "mcp-test", true, &mut reader, &mut out).await.unwrap();
 
         let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        // Notification produces no output line, so 213 responses (204 prior + 3 Phase 114 read-only OK + 6 Phase 114 read-only blocked).
-        assert_eq!(lines.len(), 213);
+        // Notification produces no output line, so 222 responses (213 prior + 3 Phase 115 read-only OK + 6 Phase 115 read-only blocked).
+        assert_eq!(lines.len(), 222);
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 345);
+        assert_eq!(tools.len(), 348);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_chilled_water_plant"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_cooling_tower_system"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_hydronic_distribution"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_steam_boiler_plant"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_condensate_return"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_steam_piping_traps"));
@@ -878,11 +890,12 @@ mod tests {
         assert_eq!(lines[6]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
         assert_eq!(lines[7]["result"]["isError"], true);
         assert_eq!(lines[7]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
-        // Phase 29..114 read-only subactions (list/evaluate/audit/check) allowed; mutating subactions blocked with READ_ONLY_BLOCKED
+        // Phase 29..115 read-only subactions (list/evaluate/audit/check) allowed; mutating subactions blocked with READ_ONLY_BLOCKED
         for ro_ok_idx in [
             8, 10, 12, 14, 16, 18, 20, 22, 23, 25, 27, 29, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64, 69, 71,
             73, 78, 80, 82, 87, 89, 91, 96, 98, 100, 105, 107, 109, 114, 116, 118, 123, 125, 127, 132, 134, 136, 141, 143, 145, 150, 152,
             154, 159, 161, 163, 168, 170, 172, 174, 176, 178, 180, 182, 184, 186, 188, 190, 192, 194, 196, 198, 200, 202, 204, 207, 210,
+            213, 216, 219,
         ] {
             assert_eq!(lines[ro_ok_idx]["result"]["isError"], false, "expected read-only OK at line {ro_ok_idx}");
         }
@@ -891,7 +904,7 @@ mod tests {
             72, 74, 75, 76, 77, 79, 81, 83, 84, 85, 86, 88, 90, 92, 93, 94, 95, 97, 99, 101, 102, 103, 104, 106, 108, 110, 111, 112, 113,
             115, 117, 119, 120, 121, 122, 124, 126, 128, 129, 130, 131, 133, 135, 137, 138, 139, 140, 142, 144, 146, 147, 148, 149, 151,
             153, 155, 156, 157, 158, 160, 162, 164, 165, 166, 167, 169, 171, 173, 175, 177, 179, 181, 183, 185, 187, 189, 191, 193, 195,
-            197, 199, 201, 203, 205, 206, 208, 209, 211, 212,
+            197, 199, 201, 203, 205, 206, 208, 209, 211, 212, 214, 215, 217, 218, 220, 221,
         ] {
             assert_eq!(lines[ro_blk_idx]["result"]["isError"], true, "expected read-only blocked at line {ro_blk_idx}");
             assert_eq!(lines[ro_blk_idx]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");

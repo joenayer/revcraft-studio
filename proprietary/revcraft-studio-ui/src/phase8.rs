@@ -10287,6 +10287,105 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_chilled_water_plant",
+            description: "List, create, or delete central chilled water plant systems with AHRI 550/590 full-load & IPLV efficiency, ASHRAE 90.1 Table 6.8.1-3 compliance, N+1 firm capacity, chilled water delta-T flow (L/s), and ASHRAE 15 machinery room ventilation.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "chiller_type": { "type": "string", "enum": ["water_cooled_centrifugal", "magnetic_bearing_oil_free", "water_cooled_screw", "air_cooled_scroll"] },
+                    "refrigerant_class": { "type": "string", "enum": ["r1233zd_e_a1", "r1234ze_a2l", "r513a_a1", "r134a_a1"] },
+                    "chiller_count": { "type": "integer", "minimum": 1, "maximum": 16 },
+                    "unit_capacity_rt": { "type": "number", "minimum": 50.0, "maximum": 5000.0 },
+                    "design_load_rt": { "type": "number", "minimum": 10.0, "maximum": 50000.0 },
+                    "full_load_kw_per_rt": { "type": "number", "minimum": 0.35, "maximum": 1.50 },
+                    "iplv_kw_per_rt": { "type": "number", "minimum": 0.25, "maximum": 1.30 },
+                    "chw_supply_temp_c": { "type": "number", "minimum": 3.0, "maximum": 15.0 },
+                    "chw_return_temp_c": { "type": "number", "minimum": 6.0, "maximum": 24.0 },
+                    "machinery_room_volume_m3": { "type": "number", "minimum": 20.0, "maximum": 20000.0 },
+                    "ventilation_cfm": { "type": "number", "minimum": 100.0, "maximum": 100000.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_cooling_tower_system",
+            description: "List, create, or delete cooling tower & condenser water systems with CTI STD-201 range/approach thermal effectiveness, ASHRAE 90.1 fan efficiency (gpm/hp), and ASHRAE 188 evaporation, blowdown, drift & makeup water rates.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "tower_type": { "type": "string", "enum": ["induced_counterflow", "induced_crossflow", "closed_circuit_cooler"] },
+                    "fill_media": { "type": "string", "enum": ["pvc_film", "splash_bar", "hybrid_coil"] },
+                    "cell_count": { "type": "integer", "minimum": 1, "maximum": 16 },
+                    "heat_rejection_kw": { "type": "number", "minimum": 50.0, "maximum": 100000.0 },
+                    "entering_water_temp_c": { "type": "number", "minimum": 24.0, "maximum": 55.0 },
+                    "leaving_water_temp_c": { "type": "number", "minimum": 18.0, "maximum": 45.0 },
+                    "ambient_wet_bulb_c": { "type": "number", "minimum": 5.0, "maximum": 34.0 },
+                    "cycles_of_concentration": { "type": "number", "minimum": 2.0, "maximum": 12.0 },
+                    "drift_loss_pct": { "type": "number", "minimum": 0.0001, "maximum": 0.05 },
+                    "fan_power_kw": { "type": "number", "minimum": 1.0, "maximum": 2000.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_hydronic_distribution",
+            description: "List, create, or delete hydronic pumping & piping distribution systems with 3-regime Darcy-Weisbach friction (laminar, C1 Hermite transition, Swamee-Jain turbulent), velocity & friction gradient caps, ASHRAE 90.1 §6.5.4.1 specific pump power (<= 22 W/gpm), and NPSH margin.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "pumping_topology": { "type": "string", "enum": ["variable_primary", "primary_secondary", "distributed_secondary"] },
+                    "hydronic_fluid": { "type": "string", "enum": ["chilled_water", "glycol_30pct", "condenser_water"] },
+                    "flow_rate_l_s": { "type": "number", "minimum": 0.5, "maximum": 2000.0 },
+                    "pipe_id_mm": { "type": "number", "minimum": 25.0, "maximum": 1200.0 },
+                    "pipe_length_m": { "type": "number", "minimum": 5.0, "maximum": 5000.0 },
+                    "minor_loss_k": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+                    "roughness_mm": { "type": "number", "minimum": 0.001, "maximum": 2.0 },
+                    "pump_efficiency": { "type": "number", "minimum": 0.40, "maximum": 0.92 },
+                    "motor_efficiency": { "type": "number", "minimum": 0.75, "maximum": 0.98 },
+                    "system_volume_m3": { "type": "number", "minimum": 0.5, "maximum": 500.0 },
+                    "static_npsh_available_m": { "type": "number", "minimum": 1.0, "maximum": 50.0 },
+                    "pump_npsh_required_m": { "type": "number", "minimum": 0.5, "maximum": 20.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -12121,7 +12220,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_ev_fire_protection" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_steam_boiler_plant" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_condensate_return" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_steam_piping_traps" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_steam_piping_traps" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_chilled_water_plant" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_cooling_tower_system" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_hydronic_distribution" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -20979,6 +21081,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase114::mcp_manage_steam_piping_traps(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Steam piping and traps updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_chilled_water_plant" => (async {
+            let structured = crate::phase115::mcp_manage_chilled_water_plant(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Chilled water plant updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_cooling_tower_system" => (async {
+            let structured = crate::phase115::mcp_manage_cooling_tower_system(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Cooling tower system updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_hydronic_distribution" => (async {
+            let structured = crate::phase115::mcp_manage_hydronic_distribution(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Hydronic distribution updated".to_string(), None))
         })
         .await,
 

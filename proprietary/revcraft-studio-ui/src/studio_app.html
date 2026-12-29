@@ -96,6 +96,9 @@
   .modal-p114 { width: min(760px, 96vw); max-height: 90vh; overflow: auto; }
   .p114-list-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border, #2b3545); font-size: 12px; }
   .p114-list-row > span { overflow-wrap: anywhere; }
+  .modal-p115 { width: min(760px, 96vw); max-height: 90vh; overflow: auto; }
+  .p115-list-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border, #2b3545); font-size: 12px; }
+  .p115-list-row > span { overflow-wrap: anywhere; }
   .modal h3 { margin: 0 0 8px 0; }
   .modal-desc { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
   .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
@@ -212,6 +215,7 @@
       <button type="button" id="btn-p112-open" title="Elevator Traffic &amp; Traction Bank CIBSE D / ISO 8100-32 (EL), Escalator &amp; Moving Walkway EN 115-1 (ES), and Fire-Service Hoistway Pressurization IBC §3007-3008 / NFPA 92 (FS)">Vertical Transport (EL/ES/FS)</button>
       <button type="button" id="btn-p113-open" title="Enclosed Parking Garage Ventilation IMC §404 / ASHRAE 62.1 (PG), EV Charging Load Management NEC Art. 625 (EV), and EV Fire Protection NFPA 88A / NFPA 13 (EF)">Parking &amp; EV MEP (PG/EV/EF)</button>
       <button type="button" id="btn-p114-open" title="Steam Boiler Plant ASME BPVC (SB), Condensate Return & Deaerator (CR), and Steam Piping & Traps ASME B31.1 (ST)">Steam Boiler MEP (SB/CR/ST)</button>
+      <button type="button" id="btn-p115-open" title="Chilled Water Central Plant AHRI 550/590 (CW), Cooling Towers CTI STD-201 (CT), and Hydronic Pumping & Piping Distribution (HP)">Chiller Plant MEP (CW/CT/HP)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -4117,6 +4121,105 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-p114-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-p115" role="dialog" aria-modal="true" aria-labelledby="modal-p115-title">
+  <div class="modal modal-p115">
+    <h3 id="modal-p115-title">Chilled Water Central Plant, Cooling Towers &amp; Hydronic Distribution Suite (CW / CT / HP)</h3>
+    <div class="form-grid">
+      <fieldset class="full">
+        <legend>Chilled Water Central Plant (CW #346 — AHRI 550/590 / ASHRAE 90.1 / ASHRAE 15)</legend>
+        <div class="field">
+          <label for="p115-cw-name">Chiller Plant Name</label>
+          <input id="p115-cw-name" type="text" value="CW-CentralPlant-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p115-cw-type">Chiller Type</label>
+          <select id="p115-cw-type">
+            <option value="water_cooled_centrifugal" selected>Water-Cooled Centrifugal (&le;0.56 kW/RT)</option>
+            <option value="magnetic_bearing_oil_free">Magnetic-Bearing Oil-Free (&le;0.56 kW/RT)</option>
+            <option value="water_cooled_screw">Water-Cooled Screw (&le;0.68 kW/RT)</option>
+            <option value="air_cooled_scroll">Air-Cooled Scroll (&le;1.18 kW/RT)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p115-cw-ref">Refrigerant Class</label>
+          <select id="p115-cw-ref">
+            <option value="r1233zd_e_a1" selected>R-1233zd(E) (A1 Ultra-Low GWP)</option>
+            <option value="r1234ze_a2l">R-1234ze(E) (A2L Low GWP)</option>
+            <option value="r513a_a1">R-513A (A1 Medium GWP)</option>
+            <option value="r134a_a1">R-134a (A1 Legacy)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p115-cw-create">Add Chiller Plant</button>
+        </div>
+        <div class="full" id="p115-cw-list" role="region" aria-label="Chilled Water Plants"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Cooling Tower &amp; Condenser Water System (CT #347 — CTI STD-201 / ASHRAE 90.1 / ASHRAE 188)</legend>
+        <div class="field">
+          <label for="p115-ct-name">Cooling Tower Name</label>
+          <input id="p115-ct-name" type="text" value="CT-NorthBank-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p115-ct-type">Tower Type</label>
+          <select id="p115-ct-type">
+            <option value="induced_counterflow" selected>Induced Draft Counterflow</option>
+            <option value="induced_crossflow">Induced Draft Crossflow</option>
+            <option value="closed_circuit_cooler">Closed-Circuit Fluid Cooler</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p115-ct-fill">Fill Media</label>
+          <select id="p115-ct-fill">
+            <option value="pvc_film" selected>PVC Film Fill</option>
+            <option value="splash_bar">Splash Bar Fill</option>
+            <option value="hybrid_coil">Hybrid Coil</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p115-ct-create">Add Cooling Tower</button>
+        </div>
+        <div class="full" id="p115-ct-list" role="region" aria-label="Cooling Tower Systems"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Hydronic Pumping &amp; Piping Distribution (HP #348 — 3-Regime Darcy-Weisbach / ASHRAE 90.1 &sect;6.5.4.1)</legend>
+        <div class="field">
+          <label for="p115-hp-name">Hydronic Loop Name</label>
+          <input id="p115-hp-name" type="text" value="HP-ChwPrimaryLoop-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p115-hp-topo">Pumping Topology</label>
+          <select id="p115-hp-topo">
+            <option value="variable_primary" selected>Variable Primary Flow (VPF)</option>
+            <option value="primary_secondary">Primary-Secondary Decoupled</option>
+            <option value="distributed_secondary">Distributed Secondary Pumps</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p115-hp-fluid">Hydronic Fluid</label>
+          <select id="p115-hp-fluid">
+            <option value="chilled_water" selected>Chilled Water (7&deg;C)</option>
+            <option value="glycol_30pct">30% Propylene Glycol</option>
+            <option value="condenser_water">Condenser Water (32&deg;C)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p115-hp-create">Add Hydronic Loop</button>
+        </div>
+        <div class="full" id="p115-hp-list" role="region" aria-label="Hydronic Distribution Systems"></div>
+      </fieldset>
+
+      <div class="muted full" id="p115-form-status" role="status" aria-live="polite"></div>
+      <div class="form-err full" id="p115-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-p115-close">Close</button>
     </div>
   </div>
 </div>

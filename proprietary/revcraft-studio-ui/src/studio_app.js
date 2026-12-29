@@ -12023,6 +12023,313 @@ async function submitP114AddSt() {
   }
 }
 
+function handleP115FocusTrap(e) {
+  if (e.key !== 'Tab') return;
+  const m = document.getElementById('modal-p115');
+  if (!m || !m.classList.contains('open')) return;
+  const focusables = Array.from(m.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"]):not([disabled])'));
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (!focusables.includes(document.activeElement)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); return; }
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+}
+
+function openChillerPlantToolsModal() {
+  const m = document.getElementById('modal-p115');
+  if (!m) return;
+  const err = document.getElementById('p115-form-err');
+  if (err) err.textContent = '';
+  const statusEl = document.getElementById('p115-form-status');
+  if (statusEl) statusEl.textContent = '';
+  for (const id of ['p115-cw-name', 'p115-ct-name', 'p115-hp-name']) {
+    const inp = document.getElementById(id);
+    if (inp) {
+      inp.setAttribute('aria-invalid', 'false');
+      inp.removeAttribute('aria-describedby');
+    }
+  }
+  const isViewer = state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  for (const btnId of ['p115-cw-create', 'p115-ct-create', 'p115-hp-create']) {
+    const b = document.getElementById(btnId);
+    if (b) b.disabled = isViewer;
+  }
+  m.classList.add('open');
+  document.addEventListener('keydown', handleP115FocusTrap);
+  const focusTarget = document.getElementById(isViewer ? 'btn-p115-close' : 'p115-cw-name');
+  if (focusTarget) focusTarget.focus();
+  refreshChillerPlantToolsLists();
+}
+
+function closeChillerPlantToolsModal() {
+  const m = document.getElementById('modal-p115');
+  if (m) m.classList.remove('open');
+  document.removeEventListener('keydown', handleP115FocusTrap);
+  const openBtn = document.getElementById('btn-p115-open');
+  if (openBtn) openBtn.focus();
+}
+
+function renderChillerPlantList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  const isP115ReadOnly = () => state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'p115-list-row';
+    const txt = document.createElement('span');
+    txt.textContent = formatter(item);
+    row.appendChild(txt);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = 'Delete';
+    del.disabled = isP115ReadOnly();
+    del.setAttribute('aria-label', `Delete ${item.name || 'item'} #${item.id}`);
+    del.addEventListener('click', async () => {
+      if (isP115ReadOnly()) return;
+      const err = document.getElementById('p115-form-err');
+      const statusEl = document.getElementById('p115-form-status');
+      if (err) err.textContent = '';
+      if (statusEl) statusEl.textContent = '';
+      del.disabled = true;
+      try {
+        await apiJson(`${deleteBase}/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+        if (statusEl) statusEl.textContent = `Deleted ${item.name || 'item'} (#${item.id}).`;
+        await refreshChillerPlantToolsLists();
+        await refreshAll();
+        const modal = document.getElementById('modal-p115');
+        if (modal && modal.classList.contains('open')) {
+          const nextBtn = document.getElementById(containerId)?.querySelector('button:not([disabled])');
+          const fallbackId = containerId === 'p115-cw-list' ? 'p115-cw-name' : containerId === 'p115-ct-list' ? 'p115-ct-name' : 'p115-hp-name';
+          const fallbackEl = document.getElementById(fallbackId);
+          if (nextBtn) nextBtn.focus();
+          else if (fallbackEl) fallbackEl.focus();
+        }
+      } catch (e) {
+        if (err) err.textContent = e?.message || String(e);
+      } finally {
+        if (del.isConnected) del.disabled = isP115ReadOnly();
+      }
+    });
+    row.appendChild(del);
+    box.appendChild(row);
+  }
+}
+
+async function refreshChillerPlantToolsLists() {
+  const err = document.getElementById('p115-form-err');
+  try {
+    const [cws, cts, hps] = await Promise.all([
+      apiJson('/api/studio/chiller-plant/chillers'),
+      apiJson('/api/studio/chiller-plant/cooling-towers'),
+      apiJson('/api/studio/chiller-plant/hydronic-distribution'),
+    ]);
+    renderChillerPlantList(
+      'p115-cw-list',
+      cws,
+      x => `#${x.id} ${x.name} (${x.chiller_type}/${x.refrigerant_class}) | Cap=${x.installed_capacity_rt} RT (N+1=${x.firm_n_plus_1_rt}) | COP=${x.full_load_cop} | Q=${x.evaporator_flow_l_s} L/s | ${x.ashrae_90_1_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/chiller-plant/chillers'
+    );
+    renderChillerPlantList(
+      'p115-ct-list',
+      cts,
+      x => `#${x.id} ${x.name} (${x.tower_type}/${x.fill_media}) | R=${x.range_c}C Appr=${x.approach_c}C | Fan=${x.fan_efficiency_gpm_per_hp} gpm/hp | MU=${x.total_makeup_l_s} L/s | ${x.cti_ashrae188_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/chiller-plant/cooling-towers'
+    );
+    renderChillerPlantList(
+      'p115-hp-list',
+      hps,
+      x => `#${x.id} ${x.name} (${x.pumping_topology}/${x.hydronic_fluid}) | v=${x.velocity_m_s} m/s | dH=${x.head_loss_m} m | ${x.specific_pump_power_w_per_gpm} W/gpm | ${x.ashrae_hydronic_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/chiller-plant/hydronic-distribution'
+    );
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  }
+}
+
+async function submitP115AddCw() {
+  const isViewer = () => state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  if (isViewer()) return;
+  const err = document.getElementById('p115-form-err');
+  const statusEl = document.getElementById('p115-form-status');
+  const btn = document.getElementById('p115-cw-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p115-cw-name');
+  const name = (nameEl?.value || '').trim();
+  const chiller_type = document.getElementById('p115-cw-type')?.value || 'water_cooled_centrifugal';
+  const refrigerant_class = document.getElementById('p115-cw-ref')?.value || 'r1233zd_e_a1';
+  if (!name) {
+    if (nameEl) {
+      nameEl.setAttribute('aria-invalid', 'true');
+      nameEl.setAttribute('aria-describedby', 'p115-form-err');
+      nameEl.focus();
+    }
+    if (err) err.textContent = 'Chiller plant name is required.';
+    return;
+  }
+  if (nameEl) {
+    nameEl.setAttribute('aria-invalid', 'false');
+    nameEl.removeAttribute('aria-describedby');
+  }
+  const effPresets = {
+    water_cooled_centrifugal: { fl: 0.50, iplv: 0.36 },
+    magnetic_bearing_oil_free: { fl: 0.48, iplv: 0.32 },
+    water_cooled_screw: { fl: 0.60, iplv: 0.46 },
+    air_cooled_scroll: { fl: 1.02, iplv: 0.76 },
+  };
+  const ep = effPresets[chiller_type] || effPresets.water_cooled_centrifugal;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/chiller-plant/chillers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        chiller_type,
+        refrigerant_class,
+        chiller_count: 3,
+        unit_capacity_rt: 500.0,
+        design_load_rt: 900.0,
+        full_load_kw_per_rt: ep.fl,
+        iplv_kw_per_rt: ep.iplv,
+        chw_supply_temp_c: 6.5,
+        chw_return_temp_c: 13.5,
+        machinery_room_volume_m3: 1200.0,
+        ventilation_cfm: 2600.0,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added chilled water plant ${name}.`;
+    await refreshChillerPlantToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = isViewer();
+  }
+}
+
+async function submitP115AddCt() {
+  const isViewer = () => state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  if (isViewer()) return;
+  const err = document.getElementById('p115-form-err');
+  const statusEl = document.getElementById('p115-form-status');
+  const btn = document.getElementById('p115-ct-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p115-ct-name');
+  const name = (nameEl?.value || '').trim();
+  const tower_type = document.getElementById('p115-ct-type')?.value || 'induced_counterflow';
+  const fill_media = document.getElementById('p115-ct-fill')?.value || 'pvc_film';
+  if (!name) {
+    if (nameEl) {
+      nameEl.setAttribute('aria-invalid', 'true');
+      nameEl.setAttribute('aria-describedby', 'p115-form-err');
+      nameEl.focus();
+    }
+    if (err) err.textContent = 'Cooling tower name is required.';
+    return;
+  }
+  if (nameEl) {
+    nameEl.setAttribute('aria-invalid', 'false');
+    nameEl.removeAttribute('aria-describedby');
+  }
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/chiller-plant/cooling-towers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        tower_type,
+        fill_media,
+        cell_count: 3,
+        heat_rejection_kw: 4600.0,
+        entering_water_temp_c: 35.0,
+        leaving_water_temp_c: 29.4,
+        ambient_wet_bulb_c: 25.5,
+        cycles_of_concentration: 5.0,
+        drift_loss_pct: 0.001,
+        fan_power_kw: 45.0,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added cooling tower system ${name}.`;
+    await refreshChillerPlantToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = isViewer();
+  }
+}
+
+async function submitP115AddHp() {
+  const isViewer = () => state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  if (isViewer()) return;
+  const err = document.getElementById('p115-form-err');
+  const statusEl = document.getElementById('p115-form-status');
+  const btn = document.getElementById('p115-hp-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p115-hp-name');
+  const name = (nameEl?.value || '').trim();
+  const pumping_topology = document.getElementById('p115-hp-topo')?.value || 'variable_primary';
+  const hydronic_fluid = document.getElementById('p115-hp-fluid')?.value || 'chilled_water';
+  if (!name) {
+    if (nameEl) {
+      nameEl.setAttribute('aria-invalid', 'true');
+      nameEl.setAttribute('aria-describedby', 'p115-form-err');
+      nameEl.focus();
+    }
+    if (err) err.textContent = 'Hydronic loop name is required.';
+    return;
+  }
+  if (nameEl) {
+    nameEl.setAttribute('aria-invalid', 'false');
+    nameEl.removeAttribute('aria-describedby');
+  }
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/chiller-plant/hydronic-distribution', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        pumping_topology,
+        hydronic_fluid,
+        flow_rate_l_s: 130.0,
+        pipe_id_mm: 300.0,
+        pipe_length_m: 240.0,
+        minor_loss_k: 14.0,
+        roughness_mm: 0.045,
+        pump_efficiency: 0.82,
+        motor_efficiency: 0.95,
+        system_volume_m3: 45.0,
+        static_npsh_available_m: 6.5,
+        pump_npsh_required_m: 2.8,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added hydronic distribution loop ${name}.`;
+    await refreshChillerPlantToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = isViewer();
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -16169,6 +16476,25 @@ function bindEvents() {
       inp.removeAttribute('aria-describedby');
     });
   }
+  const p115OpenBtn = document.getElementById('btn-p115-open');
+  if (p115OpenBtn) p115OpenBtn.addEventListener('click', openChillerPlantToolsModal);
+  const p115ModalEl = document.getElementById('modal-p115');
+  if (p115ModalEl) p115ModalEl.addEventListener('click', e => { if (e.target === p115ModalEl) closeChillerPlantToolsModal(); });
+  const p115CloseBtn = document.getElementById('btn-p115-close');
+  if (p115CloseBtn) p115CloseBtn.addEventListener('click', closeChillerPlantToolsModal);
+  const p115CwBtn = document.getElementById('p115-cw-create');
+  if (p115CwBtn) p115CwBtn.addEventListener('click', submitP115AddCw);
+  const p115CtBtn = document.getElementById('p115-ct-create');
+  if (p115CtBtn) p115CtBtn.addEventListener('click', submitP115AddCt);
+  const p115HpBtn = document.getElementById('p115-hp-create');
+  if (p115HpBtn) p115HpBtn.addEventListener('click', submitP115AddHp);
+  for (const id of ['p115-cw-name', 'p115-ct-name', 'p115-hp-name']) {
+    const inp = document.getElementById(id);
+    if (inp) inp.addEventListener('input', () => {
+      inp.setAttribute('aria-invalid', 'false');
+      inp.removeAttribute('aria-describedby');
+    });
+  }
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -16771,13 +17097,18 @@ function bindEvents() {
       closeSteamPlantToolsModal();
       return;
     }
+    const p115Modal = document.getElementById('modal-p115');
+    if (e.key === 'Escape' && p115Modal && p115Modal.classList.contains('open')) {
+      closeChillerPlantToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108', 'modal-p109', 'modal-p110', 'modal-p111', 'modal-p112', 'modal-p113', 'modal-p114'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108', 'modal-p109', 'modal-p110', 'modal-p111', 'modal-p112', 'modal-p113', 'modal-p114', 'modal-p115'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
