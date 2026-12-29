@@ -8361,6 +8361,103 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_gravity_dam",
+            description: "Manage USACE EM 1110-2-2200 concrete gravity dam stability, bilinear drainage gallery uplift, sliding & overturning safety factors, kern eccentricity, and toe bearing stress. Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "dam_category": { "type": "string", "enum": ["high_hazard_concrete", "rcc_gravity", "overflow_spillway", "flood_pmf_extreme"] },
+                    "dam_height_m": { "type": "number", "minimum": 3.0, "maximum": 300.0 },
+                    "crest_width_m": { "type": "number", "minimum": 1.0, "maximum": 50.0 },
+                    "base_width_m": { "type": "number", "minimum": 2.0, "maximum": 300.0 },
+                    "headwater_depth_m": { "type": "number", "minimum": 0.0, "maximum": 300.0 },
+                    "tailwater_depth_m": { "type": "number", "minimum": 0.0, "maximum": 200.0 },
+                    "concrete_unit_weight_kn_m3": { "type": "number", "minimum": 20.0, "maximum": 28.0 },
+                    "base_friction_angle_deg": { "type": "number", "minimum": 15.0, "maximum": 55.0 },
+                    "base_cohesion_kpa": { "type": "number", "minimum": 0.0, "maximum": 2000.0 },
+                    "drainage_gallery_efficiency": { "type": "number", "minimum": 0.0, "maximum": 0.85 },
+                    "foundation_bearing_capacity_kpa": { "type": "number", "minimum": 200.0, "maximum": 20000.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_tunnel_boring_lining",
+            description: "Manage ITA/AITES & ACI 318 precast segmental TBM tunnel lining (IFC 4.3 IfcTunnel): hoop thrust, Muir Wood/Einstein-Schwartz ovalization moment, ACI axial capacity, eccentricity, and radial convergence. Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "tunnel_category": { "type": "string", "enum": ["metro_transit_tbm", "highway_road_tbm", "water_conveyance_tbm", "utility_microtunnel"] },
+                    "internal_diameter_m": { "type": "number", "minimum": 1.5, "maximum": 20.0 },
+                    "segment_thickness_m": { "type": "number", "minimum": 0.15, "maximum": 1.20 },
+                    "overburden_depth_m": { "type": "number", "minimum": 3.0, "maximum": 250.0 },
+                    "groundwater_head_m": { "type": "number", "minimum": 0.0, "maximum": 250.0 },
+                    "soil_unit_weight_kn_m3": { "type": "number", "minimum": 14.0, "maximum": 28.0 },
+                    "earth_pressure_k0": { "type": "number", "minimum": 0.30, "maximum": 1.50 },
+                    "ground_modulus_mpa": { "type": "number", "minimum": 5.0, "maximum": 20000.0 },
+                    "concrete_fc_mpa": { "type": "number", "minimum": 25.0, "maximum": 90.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_hydro_penstock_turbine",
+            description: "Manage ASCE Manual 79 & IEC 60041 hydroelectric penstock & turbine surge: 3-regime Darcy-Weisbach head loss, electrical power output, Joukowsky water-hammer surge, and steel hoop stress D/C. Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "turbine_type": { "type": "string", "enum": ["francis_reaction", "pelton_impulse", "kaplan_propeller", "pumped_storage_reversible"] },
+                    "gross_head_m": { "type": "number", "minimum": 5.0, "maximum": 1500.0 },
+                    "design_flow_m3s": { "type": "number", "minimum": 0.1, "maximum": 1000.0 },
+                    "penstock_diameter_m": { "type": "number", "minimum": 0.25, "maximum": 12.0 },
+                    "penstock_length_m": { "type": "number", "minimum": 10.0, "maximum": 15000.0 },
+                    "wall_thickness_mm": { "type": "number", "minimum": 4.0, "maximum": 150.0 },
+                    "steel_yield_mpa": { "type": "number", "minimum": 235.0, "maximum": 700.0 },
+                    "roughness_mm": { "type": "number", "minimum": 0.005, "maximum": 5.0 },
+                    "valve_closure_time_s": { "type": "number", "minimum": 0.5, "maximum": 300.0 },
+                    "turbine_efficiency": { "type": "number", "minimum": 0.50, "maximum": 0.96 },
+                    "generator_efficiency": { "type": "number", "minimum": 0.80, "maximum": 0.99 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -10135,7 +10232,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_drydock_graving_pump" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_highway_alignment" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_bridge_girder_deck" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_pavement_subgrade" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_pavement_subgrade" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_gravity_dam" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_tunnel_boring_lining" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_hydro_penstock_turbine" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -18633,6 +18733,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase94::mcp_manage_pavement_subgrade(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "AASHTO 1993 flexible pavement structural number & subgrade updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_gravity_dam" => (async {
+            let structured = crate::phase95::mcp_manage_gravity_dam(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "USACE EM 1110-2-2200 gravity dam stability & uplift updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_tunnel_boring_lining" => (async {
+            let structured = crate::phase95::mcp_manage_tunnel_boring_lining(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "ITA/AITES & ACI 318 segmental TBM tunnel lining updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_hydro_penstock_turbine" => (async {
+            let structured = crate::phase95::mcp_manage_hydro_penstock_turbine(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "ASCE Manual 79 & IEC 60041 hydro penstock & surge updated".to_string(), None))
         })
         .await,
 

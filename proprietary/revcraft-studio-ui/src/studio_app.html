@@ -183,6 +183,7 @@
       <button type="button" id="btn-renewable-energy-tools" title="Utility-Scale Solar PV Array (PV), Grid-Scale BESS Storage (BS), and Substation Step-Up Transformer (ST)">Renewable Energy (PV/BS/ST)</button>
       <button type="button" id="btn-maritime-coastal-tools" title="Breakwater &amp; Revetment Armor (BW), Quay Wall &amp; Fender Berth (QW), and Graving Drydock &amp; Dewatering (DD)">Maritime/Coastal (BW/QW/DD)</button>
       <button type="button" id="btn-highway-infra-tools" title="Highway Alignment &amp; IFC 4.3 Clothoid (HA), Bridge Girder HL-93 (BG), and Flexible Pavement SN (PVM)">Highway/Bridge (HA/BG/PVM)</button>
+      <button type="button" id="btn-hydro-geo-tools" title="Concrete Gravity Dam (GD), TBM Segmental Tunnel Lining (TB), and Hydroelectric Penstock Surge (HP)">Dams/TBM/Hydro (GD/TB/HP)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -2608,6 +2609,65 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-highway-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="hydro-geo-tools-modal" role="dialog" aria-modal="true" aria-labelledby="hydro-geo-tools-modal-title">
+  <div class="modal">
+    <h3 id="hydro-geo-tools-modal-title">Dams, TBM Tunnels &amp; Hydroelectric Penstocks (GD / TB / HP)</h3>
+    <div class="form-grid">
+      <label class="full">Gravity Dam Name (USACE EM 1110-2-2200)
+        <input id="hg-gd-name" type="text" value="Hoover-Monolith-Block-1" maxlength="120">
+      </label>
+      <label class="full">Dam Category
+        <select id="hg-gd-cat">
+          <option value="high_hazard_concrete" selected>High Hazard Concrete</option>
+          <option value="rcc_gravity">RCC Gravity</option>
+          <option value="overflow_spillway">Overflow Spillway</option>
+          <option value="flood_pmf_extreme">Flood PMF Extreme</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="gd-create-btn">Add Gravity Dam</button>
+      </div>
+      <div class="full" id="hg-gd-list"></div>
+
+      <label class="full">TBM Segmental Tunnel Lining Name (ITA/AITES &amp; ACI 318)
+        <input id="hg-tb-name" type="text" value="Metro-Line2-TBM-Ring-01" maxlength="120">
+      </label>
+      <label class="full">Tunnel Category
+        <select id="hg-tb-cat">
+          <option value="metro_transit_tbm" selected>Metro Transit TBM</option>
+          <option value="highway_road_tbm">Highway Road TBM</option>
+          <option value="water_conveyance_tbm">Water Conveyance TBM</option>
+          <option value="utility_microtunnel">Utility Microtunnel</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="tb-create-btn">Add TBM Tunnel Lining</button>
+      </div>
+      <div class="full" id="hg-tb-list"></div>
+
+      <label class="full">Hydroelectric Penstock Name (ASCE Manual 79 / IEC 60041)
+        <input id="hg-hp-name" type="text" value="Francis-Unit1-Penstock" maxlength="120">
+      </label>
+      <label class="full">Turbine Type
+        <select id="hg-hp-type">
+          <option value="francis_reaction" selected>Francis Reaction</option>
+          <option value="pelton_impulse">Pelton Impulse</option>
+          <option value="kaplan_propeller">Kaplan Propeller</option>
+          <option value="pumped_storage_reversible">Pumped Storage Reversible</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="hp-create-btn">Add Hydro Penstock</button>
+      </div>
+      <div class="full" id="hg-hp-list"></div>
+      <div class="form-err full" id="hydro-geo-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-hydro-geo-close">Close</button>
     </div>
   </div>
 </div>

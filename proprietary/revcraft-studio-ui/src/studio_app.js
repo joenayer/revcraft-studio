@@ -7306,6 +7306,181 @@ async function submitHwAddPvm() {
   }
 }
 
+async function openHydroGeoToolsModal() {
+  const m = document.getElementById('hydro-geo-tools-modal');
+  if (!m) return;
+  const err = document.getElementById('hydro-geo-form-err');
+  if (err) err.textContent = '';
+  m.classList.add('open');
+  await refreshHydroGeoToolsLists();
+}
+
+function closeHydroGeoToolsModal() {
+  const m = document.getElementById('hydro-geo-tools-modal');
+  if (m) m.classList.remove('open');
+}
+
+function renderHydroGeoList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const label = document.createElement('span');
+    label.textContent = formatter(item);
+    row.appendChild(label);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      const err = document.getElementById('hydro-geo-form-err');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${item.id}`, { method: 'DELETE' });
+        await refreshHydroGeoToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshHydroGeoToolsLists() {
+  try {
+    const [gd, tb, hp] = await Promise.all([
+      apiJson('/api/studio/hydro-geo/gravity-dams'),
+      apiJson('/api/studio/hydro-geo/tunnel-linings'),
+      apiJson('/api/studio/hydro-geo/hydro-penstocks'),
+    ]);
+    renderHydroGeoList(
+      'hg-gd-list',
+      gd.items || [],
+      x => `#${x.id} ${x.name} (${x.dam_category}) FS_s=${x.sliding_fs} FS_ot=${x.overturning_fs} e/B=${x.eccentricity_ratio} ${x.usace_compliant ? 'OK' : 'FAIL'}`,
+      '/api/studio/hydro-geo/gravity-dams',
+    );
+    renderHydroGeoList(
+      'hg-tb-list',
+      tb.items || [],
+      x => `#${x.id} ${x.name} (${x.tunnel_category}) N=${x.hoop_thrust_kn_per_m}kN/m M=${x.ovalization_moment_knm_per_m}kNm/m e/t=${x.eccentricity_ratio} ${x.ita_aci_compliant ? 'OK' : 'FAIL'}`,
+      '/api/studio/hydro-geo/tunnel-linings',
+    );
+    renderHydroGeoList(
+      'hg-hp-list',
+      hp.items || [],
+      x => `#${x.id} ${x.name} (${x.turbine_type}) P=${x.electrical_power_mw}MW dH=${x.joukowsky_surge_head_m}m DC=${x.hoop_stress_dc_ratio} ${x.asce79_compliant ? 'OK' : 'FAIL'}`,
+      '/api/studio/hydro-geo/hydro-penstocks',
+    );
+  } catch (e) {
+    const err = document.getElementById('hydro-geo-form-err');
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitHgAddGd() {
+  const err = document.getElementById('hydro-geo-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('hg-gd-name')?.value || '').trim();
+  const dam_category = document.getElementById('hg-gd-cat')?.value || 'high_hazard_concrete';
+  try {
+    await apiJson('/api/studio/hydro-geo/gravity-dams', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        dam_category,
+        dam_height_m: 40.0,
+        crest_width_m: 6.0,
+        base_width_m: 32.0,
+        headwater_depth_m: 36.0,
+        tailwater_depth_m: 4.0,
+        concrete_unit_weight_kn_m3: 24.0,
+        base_friction_angle_deg: 38.0,
+        base_cohesion_kpa: 150.0,
+        drainage_gallery_efficiency: 0.50,
+        foundation_bearing_capacity_kpa: 3500.0,
+        locked: false,
+      }),
+    });
+    await refreshHydroGeoToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitHgAddTb() {
+  const err = document.getElementById('hydro-geo-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('hg-tb-name')?.value || '').trim();
+  const tunnel_category = document.getElementById('hg-tb-cat')?.value || 'metro_transit_tbm';
+  try {
+    await apiJson('/api/studio/hydro-geo/tunnel-linings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        tunnel_category,
+        internal_diameter_m: 6.0,
+        segment_thickness_m: 0.35,
+        overburden_depth_m: 25.0,
+        groundwater_head_m: 15.0,
+        soil_unit_weight_kn_m3: 20.0,
+        earth_pressure_k0: 0.65,
+        ground_modulus_mpa: 120.0,
+        concrete_fc_mpa: 50.0,
+        locked: false,
+      }),
+    });
+    await refreshHydroGeoToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitHgAddHp() {
+  const err = document.getElementById('hydro-geo-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('hg-hp-name')?.value || '').trim();
+  const turbine_type = document.getElementById('hg-hp-type')?.value || 'francis_reaction';
+  try {
+    await apiJson('/api/studio/hydro-geo/hydro-penstocks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        turbine_type,
+        gross_head_m: 180.0,
+        design_flow_m3s: 35.0,
+        penstock_diameter_m: 3.2,
+        penstock_length_m: 600.0,
+        wall_thickness_mm: 24.0,
+        steel_yield_mpa: 355.0,
+        roughness_mm: 0.045,
+        valve_closure_time_s: 12.0,
+        turbine_efficiency: 0.92,
+        generator_efficiency: 0.97,
+        locked: false,
+      }),
+    });
+    await refreshHydroGeoToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -11160,6 +11335,18 @@ function bindEvents() {
   if (hwAddBgBtn) hwAddBgBtn.addEventListener('click', submitHwAddBg);
   const hwAddPvmBtn = document.getElementById('pvm-create-btn');
   if (hwAddPvmBtn) hwAddPvmBtn.addEventListener('click', submitHwAddPvm);
+  const hydroGeoBtn = document.getElementById('btn-hydro-geo-tools');
+  if (hydroGeoBtn) hydroGeoBtn.addEventListener('click', openHydroGeoToolsModal);
+  const hydroGeoModalEl = document.getElementById('hydro-geo-tools-modal');
+  if (hydroGeoModalEl) hydroGeoModalEl.addEventListener('click', e => { if (e.target === hydroGeoModalEl) closeHydroGeoToolsModal(); });
+  const hydroGeoCloseBtn = document.getElementById('btn-hydro-geo-close');
+  if (hydroGeoCloseBtn) hydroGeoCloseBtn.addEventListener('click', closeHydroGeoToolsModal);
+  const hgAddGdBtn = document.getElementById('gd-create-btn');
+  if (hgAddGdBtn) hgAddGdBtn.addEventListener('click', submitHgAddGd);
+  const hgAddTbBtn = document.getElementById('tb-create-btn');
+  if (hgAddTbBtn) hgAddTbBtn.addEventListener('click', submitHgAddTb);
+  const hgAddHpBtn = document.getElementById('hp-create-btn');
+  if (hgAddHpBtn) hgAddHpBtn.addEventListener('click', submitHgAddHp);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -11662,13 +11849,18 @@ function bindEvents() {
       closeHighwayInfraToolsModal();
       return;
     }
+    const hydroGeoModal = document.getElementById('hydro-geo-tools-modal');
+    if (e.key === 'Escape' && hydroGeoModal && hydroGeoModal.classList.contains('open')) {
+      closeHydroGeoToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
