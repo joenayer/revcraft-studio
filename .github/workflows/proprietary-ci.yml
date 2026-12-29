@@ -18,7 +18,15 @@ jobs:
     name: Proprietary Guardrails (6/6) & RVT/IFC Oracle Pre-Flight
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android || true
+          df -h /
+
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
@@ -35,7 +43,7 @@ jobs:
       - uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.5
         with:
           workspaces: proprietary
-          key: proprietary-guardrails-1.99.1
+          key: proprietary-guardrails-1.99.1-nodebug
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run 6/6 proprietary guardrails & workspace tests

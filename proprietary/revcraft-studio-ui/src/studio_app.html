@@ -193,6 +193,7 @@
       <button type="button" id="btn-p102-open" title="cGMP Bioreactor ASME BPE (BG), WFI Still Loop USP 1231 (WF), and Grade A Sterile Isolator EU Annex 1 (SI)">Biopharma cGMP (BG/WF/SI)</button>
       <button type="button" id="btn-p103-open" title="Ammonia/CO2 Refrigeration IIAR 2 (AM), Blast Freezer Envelope ASHRAE 24 (BF), and Sanitary CIP Skid 3-A/EHEDG (CP)">Cold-Chain &amp; Food (AM/BF/CP)</button>
       <button type="button" id="btn-p104-open" title="Battery Gigafactory Dry Room (DR), Slot-Die Electrode Coater NFPA 86 (SC), and Cell Formation Aging Rack NFPA 855 (FC)">Battery Gigafactory (DR/SC/FC)</button>
+      <button type="button" id="btn-p105-open" title="Green Hydrogen Electrolyzer Bay ISO 22734 (EL), Multi-Stage Compression &amp; Cascade Storage NFPA 2 (HC), and SAE J2601 / ASME B31.12 Dispenser Pipeline (HD)">Green Hydrogen (EL/HC/HD)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -3239,6 +3240,75 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-p104-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-p105" role="dialog" aria-modal="true" aria-labelledby="modal-p105-title">
+  <div class="modal">
+    <h3 id="modal-p105-title">Green Hydrogen Electrolysis, Compression Storage &amp; Pipeline Suite (EL / HC / HD)</h3>
+    <div class="form-grid">
+      <fieldset class="full">
+        <legend>Green Hydrogen Electrolyzer Bay (EL #316 — ISO 22734 / NFPA 2)</legend>
+        <label class="full">Electrolyzer Bay Name
+          <input id="p105-el-name" type="text" value="PEM-Electrolyzer-Bay-01" maxlength="128" required aria-required="true">
+        </label>
+        <label class="full">Electrolyzer Technology
+          <select id="p105-el-type">
+            <option value="pem" selected>PEM (Proton Exchange Membrane)</option>
+            <option value="alkaline">Alkaline Water Electrolysis</option>
+            <option value="soec">SOEC (Solid Oxide High-Temp)</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p105-el-create">Add Electrolyzer Bay</button>
+        </div>
+        <div class="full" id="p105-el-list" role="region" aria-label="Hydrogen Electrolyzer Bays"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>H2 Compression &amp; Cascade Storage (HC #317 — ASME VIII Div. 3 / NFPA 2)</legend>
+        <label class="full">Compression Train Name
+          <input id="p105-hc-name" type="text" value="H2-Cascade-Compressor-01" maxlength="128" required aria-required="true">
+        </label>
+        <label class="full">Compressor Type
+          <select id="p105-hc-type">
+            <option value="diaphragm_oil_free" selected>Diaphragm (Oil-Free)</option>
+            <option value="ionic_liquid_piston">Ionic Liquid Piston</option>
+            <option value="reciprocating_labyrinth">Reciprocating Labyrinth</option>
+            <option value="electrochemical">Electrochemical Compressor</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p105-hc-create">Add Compression Storage</button>
+        </div>
+        <div class="full" id="p105-hc-list" role="region" aria-label="Hydrogen Compression and Storage"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>SAE J2601 Dispenser &amp; ASME B31.12 Pipeline (HD #318)</legend>
+        <label class="full">Dispenser / Pipeline Name
+          <input id="p105-hd-name" type="text" value="H70-T40-Dispenser-01" maxlength="128" required aria-required="true">
+        </label>
+        <label class="full">Fueling / Pipeline Protocol
+          <select id="p105-hd-protocol">
+            <option value="sae_j2601_h70_t40" selected>SAE J2601 H70-T40 (-40 C)</option>
+            <option value="sae_j2601_h70_t20">SAE J2601 H70-T20 (-20 C)</option>
+            <option value="sae_j2601_h35_t40">SAE J2601 H35-T40 (-40 C)</option>
+            <option value="asme_b31_12_transmission">ASME B31.12 Transmission Pipeline</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p105-hd-create">Add Dispenser / Pipeline</button>
+        </div>
+        <div class="full" id="p105-hd-list" role="region" aria-label="Hydrogen Dispensers and Pipelines"></div>
+      </fieldset>
+
+      <div class="muted full" id="p105-form-status" role="status" aria-live="polite"></div>
+      <div class="form-err full" id="p105-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-p105-close">Close</button>
     </div>
   </div>
 </div>

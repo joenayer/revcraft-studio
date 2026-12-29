@@ -9279,6 +9279,272 @@ async function submitP104AddFc() {
   }
 }
 
+function handleP105FocusTrap(e) {
+  if (e.key !== 'Tab') return;
+  const m = document.getElementById('modal-p105');
+  if (!m || !m.classList.contains('open')) return;
+  const focusables = Array.from(m.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'));
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (!focusables.includes(document.activeElement)) {
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
+    return;
+  }
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+function fmtP105Num(val, digits) {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return '—';
+  const n = Number(val);
+  return Number.isFinite(n) ? n.toFixed(digits) : '—';
+}
+
+function openGreenHydrogenToolsModal() {
+  const m = document.getElementById('modal-p105');
+  if (!m) return;
+  const err = document.getElementById('p105-form-err');
+  if (err) err.textContent = '';
+  const statusEl = document.getElementById('p105-form-status');
+  if (statusEl) statusEl.textContent = '';
+  for (const id of ['p105-el-name', 'p105-hc-name', 'p105-hd-name']) {
+    const inp = document.getElementById(id);
+    if (inp) inp.setAttribute('aria-invalid', 'false');
+  }
+  m.classList.add('open');
+  m.addEventListener('keydown', handleP105FocusTrap);
+  const firstInput = document.getElementById('p105-el-name');
+  if (firstInput) firstInput.focus();
+  refreshGreenHydrogenToolsLists();
+}
+
+function closeGreenHydrogenToolsModal() {
+  const m = document.getElementById('modal-p105');
+  if (!m || !m.classList.contains('open')) return;
+  m.removeEventListener('keydown', handleP105FocusTrap);
+  m.classList.remove('open');
+  const openBtn = document.getElementById('btn-p105-open');
+  if (openBtn) openBtn.focus();
+}
+
+function renderGreenHydrogenList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const label = document.createElement('span');
+    label.textContent = formatter(item);
+    row.appendChild(label);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.setAttribute('aria-label', `Delete ${item.name || 'item'} (#${item.id})`);
+    delBtn.addEventListener('click', async () => {
+      if (delBtn.disabled) return;
+      delBtn.disabled = true;
+      const err = document.getElementById('p105-form-err');
+      const statusEl = document.getElementById('p105-form-status');
+      if (err) err.textContent = '';
+      if (statusEl) statusEl.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+        if (statusEl) statusEl.textContent = `Deleted ${item.name || 'item'} (#${item.id}).`;
+        await refreshGreenHydrogenToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e?.message || String(e);
+        if (delBtn.isConnected) delBtn.disabled = false;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshGreenHydrogenToolsLists() {
+  const err = document.getElementById('p105-form-err');
+  const [elOut, hcOut, hdOut] = await Promise.allSettled([
+    apiJson('/api/studio/green-hydrogen/electrolyzer-bays'),
+    apiJson('/api/studio/green-hydrogen/compression-storage'),
+    apiJson('/api/studio/green-hydrogen/dispenser-pipelines'),
+  ]);
+  const errs = [];
+  if (elOut.status === 'fulfilled') {
+    const elRes = elOut.value;
+    renderGreenHydrogenList(
+      'p105-el-list',
+      Array.isArray(elRes) ? elRes : (elRes?.electrolyzer_bays || []),
+      x => `#${x.id} ${x.name} (${x.electrolyzer_type}, H2=${fmtP105Num(x.h2_production_kg_h, 1)} kg/h, LFL=${fmtP105Num(x.leak_lfl_pct, 1)}%, ${x.iso22734_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/green-hydrogen/electrolyzer-bays'
+    );
+  } else {
+    errs.push(elOut.reason?.message || String(elOut.reason));
+  }
+  if (hcOut.status === 'fulfilled') {
+    const hcRes = hcOut.value;
+    renderGreenHydrogenList(
+      'p105-hc-list',
+      Array.isArray(hcRes) ? hcRes : (hcRes?.compression_storage || []),
+      x => `#${x.id} ${x.name} (${x.compressor_type}, P=${fmtP105Num(x.compression_power_kw, 1)} kW, M=${fmtP105Num(x.stored_h2_mass_kg, 0)} kg, ${x.nfpa2_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/green-hydrogen/compression-storage'
+    );
+  } else {
+    errs.push(hcOut.reason?.message || String(hcOut.reason));
+  }
+  if (hdOut.status === 'fulfilled') {
+    const hdRes = hdOut.value;
+    renderGreenHydrogenList(
+      'p105-hd-list',
+      Array.isArray(hdRes) ? hdRes : (hdRes?.dispenser_pipelines || []),
+      x => `#${x.id} ${x.name} (${x.fueling_protocol}, Util=${fmtP105Num(x.stress_utilization_ratio, 3)}, Q=${fmtP105Num(x.precooling_duty_kw, 1)} kW, ${x.asme_b31_12_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/green-hydrogen/dispenser-pipelines'
+    );
+  } else {
+    errs.push(hdOut.reason?.message || String(hdOut.reason));
+  }
+  if (err) {
+    err.textContent = errs.length > 0 ? errs.join('; ') : '';
+  }
+}
+
+async function submitP105AddEl() {
+  const err = document.getElementById('p105-form-err');
+  const statusEl = document.getElementById('p105-form-status');
+  const btn = document.getElementById('p105-el-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p105-el-name');
+  const name = (nameEl?.value || '').trim();
+  const electrolyzer_type = document.getElementById('p105-el-type')?.value || 'pem';
+  if (!name) {
+    if (nameEl) nameEl.setAttribute('aria-invalid', 'true');
+    if (err) err.textContent = 'Electrolyzer bay name is required.';
+    if (nameEl) nameEl.focus();
+    return;
+  }
+  if (nameEl) nameEl.setAttribute('aria-invalid', 'false');
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByType = {
+      pem: { stack_power_mw: 20.0, specific_energy_kwh_kg: 52.0, operating_pressure_bar: 30.0, bay_volume_m3: 2400.0, ventilation_ach: 18.0, credible_leak_nm3_h: 120.0 },
+      alkaline: { stack_power_mw: 40.0, specific_energy_kwh_kg: 54.0, operating_pressure_bar: 15.0, bay_volume_m3: 4000.0, ventilation_ach: 16.0, credible_leak_nm3_h: 150.0 },
+      soec: { stack_power_mw: 10.0, specific_energy_kwh_kg: 41.0, operating_pressure_bar: 10.0, bay_volume_m3: 1800.0, ventilation_ach: 20.0, credible_leak_nm3_h: 90.0 },
+    };
+    const d = Object.hasOwn(defaultsByType, electrolyzer_type) ? defaultsByType[electrolyzer_type] : defaultsByType.pem;
+    await apiJson('/api/studio/green-hydrogen/electrolyzer-bays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, electrolyzer_type, ...d, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added electrolyzer bay ${name}.`;
+    await refreshGreenHydrogenToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP105AddHc() {
+  const err = document.getElementById('p105-form-err');
+  const statusEl = document.getElementById('p105-form-status');
+  const btn = document.getElementById('p105-hc-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p105-hc-name');
+  const name = (nameEl?.value || '').trim();
+  const compressor_type = document.getElementById('p105-hc-type')?.value || 'diaphragm_oil_free';
+  if (!name) {
+    if (nameEl) nameEl.setAttribute('aria-invalid', 'true');
+    if (err) err.textContent = 'Compression train name is required.';
+    if (nameEl) nameEl.focus();
+    return;
+  }
+  if (nameEl) nameEl.setAttribute('aria-invalid', 'false');
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByType = {
+      diaphragm_oil_free: { mass_flow_kg_h: 120.0, suction_pressure_bar: 30.0, discharge_pressure_bar: 900.0, stages: 4, suction_temp_c: 20.0, isentropic_efficiency_pct: 78.0, storage_volume_m3: 45.0, setback_distance_m: 20.0 },
+      ionic_liquid_piston: { mass_flow_kg_h: 150.0, suction_pressure_bar: 30.0, discharge_pressure_bar: 900.0, stages: 5, suction_temp_c: 20.0, isentropic_efficiency_pct: 82.0, storage_volume_m3: 60.0, setback_distance_m: 22.0 },
+      reciprocating_labyrinth: { mass_flow_kg_h: 300.0, suction_pressure_bar: 25.0, discharge_pressure_bar: 500.0, stages: 4, suction_temp_c: 22.0, isentropic_efficiency_pct: 76.0, storage_volume_m3: 100.0, setback_distance_m: 25.0 },
+      electrochemical: { mass_flow_kg_h: 50.0, suction_pressure_bar: 20.0, discharge_pressure_bar: 875.0, stages: 4, suction_temp_c: 20.0, isentropic_efficiency_pct: 80.0, storage_volume_m3: 25.0, setback_distance_m: 18.0 },
+    };
+    const d = Object.hasOwn(defaultsByType, compressor_type) ? defaultsByType[compressor_type] : defaultsByType.diaphragm_oil_free;
+    await apiJson('/api/studio/green-hydrogen/compression-storage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, compressor_type, ...d, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added compression storage ${name}.`;
+    await refreshGreenHydrogenToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP105AddHd() {
+  const err = document.getElementById('p105-form-err');
+  const statusEl = document.getElementById('p105-form-status');
+  const btn = document.getElementById('p105-hd-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p105-hd-name');
+  const name = (nameEl?.value || '').trim();
+  const fueling_protocol = document.getElementById('p105-hd-protocol')?.value || 'sae_j2601_h70_t40';
+  if (!name) {
+    if (nameEl) nameEl.setAttribute('aria-invalid', 'true');
+    if (err) err.textContent = 'Dispenser / pipeline name is required.';
+    if (nameEl) nameEl.focus();
+    return;
+  }
+  if (nameEl) nameEl.setAttribute('aria-invalid', 'false');
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByProtocol = {
+      sae_j2601_h70_t40: { dispense_rate_kg_min: 3.6, precooling_temp_c: -40.0, pipe_od_mm: 60.3, pipe_wall_mm: 11.09, design_pressure_bar: 950.0, smys_mpa: 450.0, material_performance_factor: 0.92, gas_velocity_m_s: 14.0 },
+      sae_j2601_h70_t20: { dispense_rate_kg_min: 2.4, precooling_temp_c: -20.0, pipe_od_mm: 60.3, pipe_wall_mm: 11.09, design_pressure_bar: 950.0, smys_mpa: 450.0, material_performance_factor: 0.92, gas_velocity_m_s: 14.0 },
+      sae_j2601_h35_t40: { dispense_rate_kg_min: 7.2, precooling_temp_c: -38.0, pipe_od_mm: 60.3, pipe_wall_mm: 5.54, design_pressure_bar: 450.0, smys_mpa: 415.0, material_performance_factor: 0.95, gas_velocity_m_s: 18.0 },
+      asme_b31_12_transmission: { dispense_rate_kg_min: 12.0, precooling_temp_c: 20.0, pipe_od_mm: 406.4, pipe_wall_mm: 12.7, design_pressure_bar: 100.0, smys_mpa: 358.0, material_performance_factor: 0.95, gas_velocity_m_s: 22.0 },
+    };
+    const d = Object.hasOwn(defaultsByProtocol, fueling_protocol) ? defaultsByProtocol[fueling_protocol] : defaultsByProtocol.sae_j2601_h70_t40;
+    await apiJson('/api/studio/green-hydrogen/dispenser-pipelines', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, fueling_protocol, ...d, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added dispenser / pipeline ${name}.`;
+    await refreshGreenHydrogenToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -13253,6 +13519,22 @@ function bindEvents() {
   if (p104ScBtn) p104ScBtn.addEventListener('click', submitP104AddSc);
   const p104FcBtn = document.getElementById('p104-fc-create');
   if (p104FcBtn) p104FcBtn.addEventListener('click', submitP104AddFc);
+  const p105OpenBtn = document.getElementById('btn-p105-open');
+  if (p105OpenBtn) p105OpenBtn.addEventListener('click', openGreenHydrogenToolsModal);
+  const p105ModalEl = document.getElementById('modal-p105');
+  if (p105ModalEl) p105ModalEl.addEventListener('click', e => { if (e.target === p105ModalEl) closeGreenHydrogenToolsModal(); });
+  const p105CloseBtn = document.getElementById('btn-p105-close');
+  if (p105CloseBtn) p105CloseBtn.addEventListener('click', closeGreenHydrogenToolsModal);
+  const p105ElBtn = document.getElementById('p105-el-create');
+  if (p105ElBtn) p105ElBtn.addEventListener('click', submitP105AddEl);
+  const p105HcBtn = document.getElementById('p105-hc-create');
+  if (p105HcBtn) p105HcBtn.addEventListener('click', submitP105AddHc);
+  const p105HdBtn = document.getElementById('p105-hd-create');
+  if (p105HdBtn) p105HdBtn.addEventListener('click', submitP105AddHd);
+  for (const id of ['p105-el-name', 'p105-hc-name', 'p105-hd-name']) {
+    const inp = document.getElementById(id);
+    if (inp) inp.addEventListener('input', () => inp.setAttribute('aria-invalid', 'false'));
+  }
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -13805,13 +14087,18 @@ function bindEvents() {
       closeBatteryGigafactoryToolsModal();
       return;
     }
+    const p105Modal = document.getElementById('modal-p105');
+    if (e.key === 'Escape' && p105Modal && p105Modal.classList.contains('open')) {
+      closeGreenHydrogenToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

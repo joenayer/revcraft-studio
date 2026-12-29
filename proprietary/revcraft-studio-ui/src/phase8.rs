@@ -9301,6 +9301,97 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_hydrogen_electrolyzer_bay",
+            description: "Manage Green Hydrogen electrolyzer bays (ISO 22734 / NFPA 2 PEM/Alkaline/SOEC H2 production, DI water feed, cooling rejection, and ventilation LFL dilution).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "electrolyzer_type": { "type": "string", "enum": ["pem", "alkaline", "soec"] },
+                    "stack_power_mw": { "type": "number", "minimum": 0.5, "maximum": 500.0 },
+                    "specific_energy_kwh_kg": { "type": "number", "minimum": 33.33, "maximum": 80.0 },
+                    "operating_pressure_bar": { "type": "number", "minimum": 1.0, "maximum": 100.0 },
+                    "bay_volume_m3": { "type": "number", "minimum": 50.0, "maximum": 100000.0 },
+                    "ventilation_ach": { "type": "number", "minimum": 1.0, "maximum": 120.0 },
+                    "credible_leak_nm3_h": { "type": "number", "minimum": 0.1, "maximum": 50000.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_hydrogen_compression_storage",
+            description: "Manage Green Hydrogen multi-stage isentropic compression trains and high-pressure cascade storage banks (ASME VIII Div. 3 / NFPA 2 real-gas Z(P) mass & setback).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "compressor_type": { "type": "string", "enum": ["diaphragm_oil_free", "ionic_liquid_piston", "reciprocating_labyrinth", "electrochemical"] },
+                    "mass_flow_kg_h": { "type": "number", "minimum": 1.0, "maximum": 10000.0 },
+                    "suction_pressure_bar": { "type": "number", "minimum": 1.0, "maximum": 500.0 },
+                    "discharge_pressure_bar": { "type": "number", "minimum": 10.0, "maximum": 1000.0 },
+                    "stages": { "type": "integer", "minimum": 1, "maximum": 6 },
+                    "suction_temp_c": { "type": "number", "minimum": -20.0, "maximum": 60.0 },
+                    "isentropic_efficiency_pct": { "type": "number", "minimum": 40.0, "maximum": 95.0 },
+                    "storage_volume_m3": { "type": "number", "minimum": 1.0, "maximum": 5000.0 },
+                    "setback_distance_m": { "type": "number", "minimum": 0.0, "maximum": 200.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_hydrogen_dispenser_pipeline",
+            description: "Manage SAE J2601 hydrogen refueling dispensers and ASME B31.12 Option B hydrogen pipelines (pre-cooling duty, embrittlement factor Mf, and hoop stress utilization).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "fueling_protocol": { "type": "string", "enum": ["sae_j2601_h70_t40", "sae_j2601_h70_t20", "sae_j2601_h35_t40", "asme_b31_12_transmission"] },
+                    "dispense_rate_kg_min": { "type": "number", "minimum": 0.1, "maximum": 20.0 },
+                    "precooling_temp_c": { "type": "number", "minimum": -45.0, "maximum": 30.0 },
+                    "pipe_od_mm": { "type": "number", "minimum": 10.0, "maximum": 1200.0 },
+                    "pipe_wall_mm": { "type": "number", "minimum": 1.0, "maximum": 120.0 },
+                    "design_pressure_bar": { "type": "number", "minimum": 10.0, "maximum": 1050.0 },
+                    "smys_mpa": { "type": "number", "minimum": 170.0, "maximum": 700.0 },
+                    "material_performance_factor": { "type": "number", "minimum": 0.5, "maximum": 1.0 },
+                    "gas_velocity_m_s": { "type": "number", "minimum": 0.5, "maximum": 60.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -11105,7 +11196,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_cip_sanitary_skid" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_gigafactory_dry_room" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_electrode_coating_line" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_formation_aging_rack" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_formation_aging_rack" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_hydrogen_electrolyzer_bay" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_hydrogen_compression_storage" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_hydrogen_dispenser_pipeline" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -19783,6 +19877,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase104::mcp_manage_formation_aging_rack(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Cell formation aging rack updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_hydrogen_electrolyzer_bay" => (async {
+            let structured = crate::phase105::mcp_manage_hydrogen_electrolyzer_bay(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Hydrogen electrolyzer bay updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_hydrogen_compression_storage" => (async {
+            let structured = crate::phase105::mcp_manage_hydrogen_compression_storage(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Hydrogen compression storage updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_hydrogen_dispenser_pipeline" => (async {
+            let structured = crate::phase105::mcp_manage_hydrogen_dispenser_pipeline(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Hydrogen dispenser pipeline updated".to_string(), None))
         })
         .await,
 

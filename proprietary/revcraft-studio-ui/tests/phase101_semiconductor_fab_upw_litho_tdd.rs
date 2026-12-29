@@ -505,7 +505,7 @@ async fn phase101_mcp_tools_list_306_and_crud_roundtrip() {
     let (s, resp) = mcp_call(&base, &viewer, "tools/list", json!({})).await;
     assert_eq!(s, 200);
     let tools = resp["result"]["tools"].as_array().expect("tools");
-    assert_eq!(tools.len(), 315, "expected 306 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 318, "expected 306 MCP tools, got {}", tools.len());
     for name in ["revcraft_manage_upw_loop", "revcraft_manage_lithography_pedestal", "revcraft_manage_fab_exhaust_scrubber"] {
         assert!(tools.iter().any(|t| t["name"] == name), "missing tool {name}");
     }
