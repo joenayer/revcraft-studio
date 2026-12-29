@@ -190,6 +190,7 @@
       <button type="button" id="btn-nuclear-shielding-tools" title="Nuclear Containment ASME III (NC), Spent Fuel Pool NRC SRP 9.1.3 (SF), and Radiation Shield ANSI/ANS-6.4 (RS)">Nuclear/Shielding (NC/SF/RS)</button>
       <button type="button" id="btn-aerospace-launch-tools" title="Launch Pad NASA-STD-5005 (LP), Wind Tunnel AIAA S-071A (WT), and Spacecraft TVAC Chamber NASA-STD-7002 (TV)">Aerospace/Launch/TVAC (LP/WT/TV)</button>
       <button type="button" id="btn-p101-open" title="UPW Loop SEMI F63 (UL), Lithography Pedestal IEST-RP-CC012 (VF), and Fab Exhaust Scrubber NFPA 318 (EX)">Semiconductor Fab (UL/VF/EX)</button>
+      <button type="button" id="btn-p102-open" title="cGMP Bioreactor ASME BPE (BG), WFI Still Loop USP 1231 (WF), and Grade A Sterile Isolator EU Annex 1 (SI)">Biopharma cGMP (BG/WF/SI)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -3035,6 +3036,71 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-p101-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-p102" role="dialog" aria-modal="true" aria-labelledby="modal-p102-title">
+  <div class="modal">
+    <h3 id="modal-p102-title">Biopharmaceutical cGMP Sterile Manufacturing Suite (BG / WF / SI)</h3>
+    <div class="form-grid">
+      <fieldset class="full">
+        <legend>Bioreactor Vessel (BG #307 — ASME BPE-2022 / ISPE Vol. 6)</legend>
+        <label class="full">Bioreactor Name
+          <input id="p102-bg-name" type="text" value="mAb-Suite-2000L-CHO-BR01" maxlength="120">
+        </label>
+        <label class="full">Culture Type
+          <select id="p102-bg-culture">
+            <option value="mammalian_cho" selected>Mammalian CHO (Low-Shear)</option>
+            <option value="microbial_ecoli">Microbial E. coli (High-OTR)</option>
+            <option value="yeast_pichia">Yeast Pichia pastoris</option>
+            <option value="single_use_perfusion">Single-Use Perfusion</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p102-bg-create">Add Bioreactor Vessel</button>
+        </div>
+        <div class="full" id="p102-bg-list" role="region" aria-label="Bioreactor Vessels"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>WFI Still &amp; Loop (WF #308 — USP &lt;1231&gt; / EU Annex 1)</legend>
+        <label class="full">WFI Loop Name
+          <input id="p102-wf-name" type="text" value="WFI-Hot-Loop-82C-A" maxlength="120">
+        </label>
+        <label class="full">Sanitization Mode
+          <select id="p102-wf-mode">
+            <option value="hot_self_sanitizing" selected>Hot Self-Sanitizing (&gt;= 80 C)</option>
+            <option value="ambient_ozonated">Ambient Ozonated (&lt;= 25 C)</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p102-wf-create">Add WFI Still Loop</button>
+        </div>
+        <div class="full" id="p102-wf-list" role="region" aria-label="WFI Still Loops"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Sterile Isolator (SI #309 — EU Annex 1 / ISO 14644-7)</legend>
+        <label class="full">Sterile Isolator Name
+          <input id="p102-si-name" type="text" value="Vial-Fill-GradeA-Isolator-01" maxlength="120">
+        </label>
+        <label class="full">Isolator Mode
+          <select id="p102-si-mode">
+            <option value="positive_aseptic" selected>Positive Aseptic (&gt;= +15 Pa)</option>
+            <option value="negative_containment">Negative Containment OEB-5 (&lt;= -15 Pa)</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p102-si-create">Add Sterile Isolator</button>
+        </div>
+        <div class="full" id="p102-si-list" role="region" aria-label="Sterile Isolators"></div>
+      </fieldset>
+
+      <div class="form-err full" id="p102-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-p102-close">Close</button>
     </div>
   </div>
 </div>

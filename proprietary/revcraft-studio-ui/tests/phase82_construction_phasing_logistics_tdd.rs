@@ -378,7 +378,7 @@ async fn phase82_mcp_249_tools_rbac_and_strict_contracts() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let tools = list_resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 306, "expected 303 MCP tools");
+    assert_eq!(tools.len(), 309, "expected 303 MCP tools");
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(names.contains(&"revcraft_manage_tower_cranes"));
     assert!(names.contains(&"revcraft_manage_shoring_formwork"));

@@ -539,19 +539,31 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":110,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_fab_exhaust_scrubber\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":111,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_upw_loop\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-UL\",\"piping_material\":\"pvdf_hp\",\"loop_flow_m3_h\":40,\"pipe_inner_diameter_mm\":80,\"loop_length_m\":300,\"water_temp_c\":22,\"max_dead_leg_mm\":12,\"branch_diameter_mm\":20,\"resistivity_mohm_cm\":18.24,\"toc_ppb\":0.45}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":112,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_lithography_pedestal\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-VF\",\"vc_class\":\"vc_g\",\"tool_mass_kg\":18000,\"isolator_stiffness_kn_m\":1200,\"damping_ratio\":0.08,\"floor_vibration_um_s\":12,\"disturbance_freq_hz\":12,\"waffle_slab_depth_m\":1.2,\"column_span_m\":7.2}}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":113,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_fab_exhaust_scrubber\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-EX\",\"exhaust_stream\":\"solvent_voc\",\"gas_flow_m3_h\":36000,\"column_diameter_m\":2.6,\"packing_height_m\":4,\"htu_m\":0.65,\"liquid_recirc_l_min\":1200,\"inlet_conc_ppm\":1500,\"lfl_ppm\":20000}}}\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":113,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_fab_exhaust_scrubber\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-EX\",\"exhaust_stream\":\"solvent_voc\",\"gas_flow_m3_h\":36000,\"column_diameter_m\":2.6,\"packing_height_m\":4,\"htu_m\":0.65,\"liquid_recirc_l_min\":1200,\"inlet_conc_ppm\":1500,\"lfl_ppm\":20000}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":114,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_bioreactor_vessel\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":115,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_bioreactor_vessel\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":116,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_wfi_still_loop\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":117,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_wfi_still_loop\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":118,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_sterile_isolator\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":119,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_sterile_isolator\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":120,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_bioreactor_vessel\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-BG\",\"culture_type\":\"mammalian_cho\",\"working_volume_m3\":2.0,\"vessel_diameter_m\":1.25,\"impeller_diameter_m\":0.45,\"agitation_rpm\":110,\"power_number_np\":1.8,\"sparge_rate_vvm\":0.05,\"cooling_capacity_kw\":15}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":121,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_wfi_still_loop\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-WF\",\"sanitization_mode\":\"hot_self_sanitizing\",\"still_capacity_l_h\":1500,\"med_effects\":6,\"loop_flow_m3_h\":12,\"pipe_inner_diameter_mm\":50,\"loop_length_m\":250,\"loop_temp_c\":82,\"max_dead_leg_mm\":35,\"branch_diameter_mm\":25,\"conductivity_us_cm\":0.95,\"toc_ppb\":180,\"endotoxin_eu_ml\":0.05}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":122,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_sterile_isolator\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-SI\",\"isolator_mode\":\"positive_aseptic\",\"chamber_volume_m3\":8,\"hepa_face_area_m2\":4.5,\"supply_airflow_m3_h\":7290,\"diff_pressure_pa\":25,\"hourly_leak_rate_pct\":0.15,\"vhp_conc_ppm\":350,\"vhp_dwell_min\":35,\"chamber_temp_c\":22}}}\n"
         );
         let mut reader = BufReader::new(input.as_bytes());
         let mut out = Vec::new();
         run_stdio_loop(&state, "mcp-test", true, &mut reader, &mut out).await.unwrap();
 
         let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        // Notification produces no output line, so 114 responses (105 prior + 3 Phase 101 read-only OK + 6 Phase 101 read-only blocked).
-        assert_eq!(lines.len(), 114);
+        // Notification produces no output line, so 123 responses (114 prior + 3 Phase 102 read-only OK + 6 Phase 102 read-only blocked).
+        assert_eq!(lines.len(), 123);
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 306);
+        assert_eq!(tools.len(), 309);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_bioreactor_vessel"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_wfi_still_loop"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_sterile_isolator"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_upw_loop"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_lithography_pedestal"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_fab_exhaust_scrubber"));
@@ -743,13 +755,14 @@ mod tests {
         // Phase 29, 30, 31, 91, 92, 93, 94, 95, 96, 97, 98 & 99 read-only subactions (list/evaluate/audit/check) allowed; mutating subactions blocked with READ_ONLY_BLOCKED
         for ro_ok_idx in [
             8, 10, 12, 14, 16, 18, 20, 22, 23, 25, 27, 29, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64, 69, 71,
-            73, 78, 80, 82, 87, 89, 91, 96, 98, 100, 105, 107, 109,
+            73, 78, 80, 82, 87, 89, 91, 96, 98, 100, 105, 107, 109, 114, 116, 118,
         ] {
             assert_eq!(lines[ro_ok_idx]["result"]["isError"], false, "expected read-only OK at line {ro_ok_idx}");
         }
         for ro_blk_idx in [
             9, 11, 13, 15, 17, 19, 21, 24, 26, 28, 31, 33, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53, 55, 57, 59, 61, 63, 65, 66, 67, 68, 70,
             72, 74, 75, 76, 77, 79, 81, 83, 84, 85, 86, 88, 90, 92, 93, 94, 95, 97, 99, 101, 102, 103, 104, 106, 108, 110, 111, 112, 113,
+            115, 117, 119, 120, 121, 122,
         ] {
             assert_eq!(lines[ro_blk_idx]["result"]["isError"], true, "expected read-only blocked at line {ro_blk_idx}");
             assert_eq!(lines[ro_blk_idx]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");

@@ -9018,6 +9018,101 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_bioreactor_vessel",
+            description: "Manage biopharma cGMP stirred-tank bioreactor vessels (ASME BPE-2022 / ISPE Baseline Guide Vol. 6): liquid aspect ratio (H/D in 1.2..=4.0), impeller tip speed shear screening, Van't Riet kLa & OTR, and metabolic + agitation heat load vs. cooling jacket capacity. Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "culture_type": { "type": "string", "enum": ["mammalian_cho", "microbial_ecoli", "yeast_pichia", "single_use_perfusion"] },
+                    "working_volume_m3": { "type": "number", "minimum": 0.05, "maximum": 200.0 },
+                    "vessel_diameter_m": { "type": "number", "minimum": 0.3, "maximum": 6.0 },
+                    "impeller_diameter_m": { "type": "number", "minimum": 0.06, "maximum": 3.9 },
+                    "agitation_rpm": { "type": "number", "minimum": 10.0, "maximum": 1500.0 },
+                    "power_number_np": { "type": "number", "minimum": 0.5, "maximum": 10.0 },
+                    "sparge_rate_vvm": { "type": "number", "minimum": 0.01, "maximum": 3.0 },
+                    "cooling_capacity_kw": { "type": "number", "minimum": 0.5, "maximum": 20000.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_wfi_still_loop",
+            description: "Manage Water for Injection (WFI) multi-effect distillation stills & recirculation loops (USP <1231> / EU GMP Annex 1 / ASME BPE): MED plant steam economy, insulated loop heat loss, turbulent velocity & Re, hot/ozonated temperature compliance, dead-leg ratio (<= 2.0), conductivity, TOC, and endotoxin compliance. Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "sanitization_mode": { "type": "string", "enum": ["hot_self_sanitizing", "ambient_ozonated"] },
+                    "still_capacity_l_h": { "type": "number", "minimum": 50.0, "maximum": 50000.0 },
+                    "med_effects": { "type": "integer", "minimum": 3, "maximum": 10 },
+                    "loop_flow_m3_h": { "type": "number", "minimum": 0.5, "maximum": 500.0 },
+                    "pipe_inner_diameter_mm": { "type": "number", "minimum": 12.0, "maximum": 200.0 },
+                    "loop_length_m": { "type": "number", "minimum": 10.0, "maximum": 3000.0 },
+                    "loop_temp_c": { "type": "number", "minimum": 15.0, "maximum": 95.0 },
+                    "max_dead_leg_mm": { "type": "number", "minimum": 0.0, "maximum": 1000.0 },
+                    "branch_diameter_mm": { "type": "number", "minimum": 6.0, "maximum": 150.0 },
+                    "conductivity_us_cm": { "type": "number", "minimum": 0.05, "maximum": 20.0 },
+                    "toc_ppb": { "type": "number", "minimum": 0.0, "maximum": 2000.0 },
+                    "endotoxin_eu_ml": { "type": "number", "minimum": 0.0, "maximum": 5.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_sterile_isolator",
+            description: "Manage EU GMP Annex 1 Grade A sterile isolators & VHP bio-decontamination suites (ISO 14644-7 / PDA TR 34): UDAF velocity (0.36..=0.54 m/s), ACH, positive/negative pressure cascade (+/- 15 Pa), ISO 14644-7 Class 2 leak rate (<= 0.5%/h), and 6-log VHP spore kill with condensation margin. Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "isolator_mode": { "type": "string", "enum": ["positive_aseptic", "negative_containment"] },
+                    "chamber_volume_m3": { "type": "number", "minimum": 0.5, "maximum": 100.0 },
+                    "hepa_face_area_m2": { "type": "number", "minimum": 0.2, "maximum": 40.0 },
+                    "supply_airflow_m3_h": { "type": "number", "minimum": 100.0, "maximum": 100000.0 },
+                    "diff_pressure_pa": { "type": "number", "minimum": -100.0, "maximum": 100.0 },
+                    "hourly_leak_rate_pct": { "type": "number", "minimum": 0.0, "maximum": 5.0 },
+                    "vhp_conc_ppm": { "type": "number", "minimum": 50.0, "maximum": 2000.0 },
+                    "vhp_dwell_min": { "type": "number", "minimum": 5.0, "maximum": 240.0 },
+                    "chamber_temp_c": { "type": "number", "minimum": 18.0, "maximum": 45.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -10813,7 +10908,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_thermal_vacuum_chamber" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_upw_loop" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_lithography_pedestal" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_fab_exhaust_scrubber" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_fab_exhaust_scrubber" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_bioreactor_vessel" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_wfi_still_loop" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_sterile_isolator" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -19437,6 +19535,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase101::mcp_manage_fab_exhaust_scrubber(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "NFPA 318 fab exhaust scrubber updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_bioreactor_vessel" => (async {
+            let structured = crate::phase102::mcp_manage_bioreactor_vessel(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "ASME BPE cGMP bioreactor vessel updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_wfi_still_loop" => (async {
+            let structured = crate::phase102::mcp_manage_wfi_still_loop(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "USP <1231> WFI still loop updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_sterile_isolator" => (async {
+            let structured = crate::phase102::mcp_manage_sterile_isolator(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "EU GMP Annex 1 sterile isolator updated".to_string(), None))
         })
         .await,
 

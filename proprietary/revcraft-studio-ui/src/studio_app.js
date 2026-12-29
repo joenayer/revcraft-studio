@@ -8581,6 +8581,219 @@ async function submitP101AddEx() {
   }
 }
 
+function handleP102FocusTrap(e) {
+  if (e.key !== 'Tab') return;
+  const m = document.getElementById('modal-p102');
+  if (!m || !m.classList.contains('open')) return;
+  const focusables = Array.from(m.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'));
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+function openBiopharmaGmpToolsModal() {
+  const m = document.getElementById('modal-p102');
+  if (!m) return;
+  const err = document.getElementById('p102-form-err');
+  if (err) err.textContent = '';
+  m.classList.add('open');
+  m.addEventListener('keydown', handleP102FocusTrap);
+  const firstInput = document.getElementById('p102-bg-name');
+  if (firstInput) firstInput.focus();
+  refreshBiopharmaGmpToolsLists();
+}
+
+function closeBiopharmaGmpToolsModal() {
+  const m = document.getElementById('modal-p102');
+  if (!m || !m.classList.contains('open')) return;
+  m.removeEventListener('keydown', handleP102FocusTrap);
+  m.classList.remove('open');
+  const openBtn = document.getElementById('btn-p102-open');
+  if (openBtn) openBtn.focus();
+}
+
+function renderBiopharmaGmpList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const label = document.createElement('span');
+    label.textContent = formatter(item);
+    row.appendChild(label);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.setAttribute('aria-label', `Delete ${item.name || item.id}`);
+    delBtn.addEventListener('click', async () => {
+      if (delBtn.disabled) return;
+      delBtn.disabled = true;
+      const err = document.getElementById('p102-form-err');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${item.id}`, { method: 'DELETE' });
+        await refreshBiopharmaGmpToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e?.message || String(e);
+        delBtn.disabled = false;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshBiopharmaGmpToolsLists() {
+  try {
+    const [bgRes, wfRes, siRes] = await Promise.all([
+      apiJson('/api/studio/biopharma-gmp/bioreactor-vessels'),
+      apiJson('/api/studio/biopharma-gmp/wfi-still-loops'),
+      apiJson('/api/studio/biopharma-gmp/sterile-isolators'),
+    ]);
+    renderBiopharmaGmpList(
+      'p102-bg-list',
+      Array.isArray(bgRes) ? bgRes : (bgRes?.bioreactor_vessels || []),
+      x => `#${x.id} ${x.name} (${x.culture_type}, kLa=${Number(x.kla_h_inv).toFixed(1)}/h, vtip=${Number(x.impeller_tip_speed_m_s).toFixed(2)} m/s, ${x.gmp_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/biopharma-gmp/bioreactor-vessels'
+    );
+    renderBiopharmaGmpList(
+      'p102-wf-list',
+      Array.isArray(wfRes) ? wfRes : (wfRes?.wfi_still_loops || []),
+      x => `#${x.id} ${x.name} (${x.sanitization_mode}, v=${Number(x.velocity_m_s).toFixed(2)} m/s, L/D=${Number(x.dead_leg_ratio).toFixed(2)}, ${x.wfi_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/biopharma-gmp/wfi-still-loops'
+    );
+    renderBiopharmaGmpList(
+      'p102-si-list',
+      Array.isArray(siRes) ? siRes : (siRes?.sterile_isolators || []),
+      x => `#${x.id} ${x.name} (${x.isolator_mode}, v=${Number(x.udaf_velocity_m_s).toFixed(2)} m/s, CT=${Math.round(x.vhp_ct_ppm_min)}, ${x.isolator_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/biopharma-gmp/sterile-isolators'
+    );
+  } catch (e) {
+    const err = document.getElementById('p102-form-err');
+    if (err) err.textContent = e?.message || String(e);
+  }
+}
+
+async function submitP102AddBg() {
+  const err = document.getElementById('p102-form-err');
+  const btn = document.getElementById('p102-bg-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  const nameEl = document.getElementById('p102-bg-name');
+  const name = (nameEl?.value || '').trim();
+  const culture_type = document.getElementById('p102-bg-culture')?.value || 'mammalian_cho';
+  if (!name) {
+    if (err) err.textContent = 'Bioreactor name is required.';
+    if (nameEl) nameEl.focus();
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByCulture = {
+      mammalian_cho: { working_volume_m3: 2.0, vessel_diameter_m: 1.25, impeller_diameter_m: 0.45, agitation_rpm: 110.0, power_number_np: 1.8, sparge_rate_vvm: 0.05, cooling_capacity_kw: 15.0 },
+      microbial_ecoli: { working_volume_m3: 1.0, vessel_diameter_m: 0.95, impeller_diameter_m: 0.35, agitation_rpm: 300.0, power_number_np: 5.0, sparge_rate_vvm: 1.0, cooling_capacity_kw: 60.0 },
+      yeast_pichia: { working_volume_m3: 1.5, vessel_diameter_m: 1.1, impeller_diameter_m: 0.40, agitation_rpm: 240.0, power_number_np: 4.5, sparge_rate_vvm: 0.8, cooling_capacity_kw: 55.0 },
+      single_use_perfusion: { working_volume_m3: 0.5, vessel_diameter_m: 0.8, impeller_diameter_m: 0.30, agitation_rpm: 120.0, power_number_np: 1.5, sparge_rate_vvm: 0.08, cooling_capacity_kw: 10.0 },
+    };
+    const d = Object.hasOwn(defaultsByCulture, culture_type) ? defaultsByCulture[culture_type] : defaultsByCulture.mammalian_cho;
+    await apiJson('/api/studio/biopharma-gmp/bioreactor-vessels', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, culture_type, ...d, locked: false }),
+    });
+    await refreshBiopharmaGmpToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP102AddWf() {
+  const err = document.getElementById('p102-form-err');
+  const btn = document.getElementById('p102-wf-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  const nameEl = document.getElementById('p102-wf-name');
+  const name = (nameEl?.value || '').trim();
+  const sanitization_mode = document.getElementById('p102-wf-mode')?.value || 'hot_self_sanitizing';
+  if (!name) {
+    if (err) err.textContent = 'WFI loop name is required.';
+    if (nameEl) nameEl.focus();
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByMode = {
+      hot_self_sanitizing: { still_capacity_l_h: 1500.0, med_effects: 6, loop_flow_m3_h: 12.0, pipe_inner_diameter_mm: 50.0, loop_length_m: 250.0, loop_temp_c: 82.0, max_dead_leg_mm: 35.0, branch_diameter_mm: 25.0, conductivity_us_cm: 0.95, toc_ppb: 180.0, endotoxin_eu_ml: 0.05 },
+      ambient_ozonated: { still_capacity_l_h: 1500.0, med_effects: 6, loop_flow_m3_h: 12.0, pipe_inner_diameter_mm: 50.0, loop_length_m: 250.0, loop_temp_c: 22.0, max_dead_leg_mm: 35.0, branch_diameter_mm: 25.0, conductivity_us_cm: 0.85, toc_ppb: 150.0, endotoxin_eu_ml: 0.05 },
+    };
+    const d = Object.hasOwn(defaultsByMode, sanitization_mode) ? defaultsByMode[sanitization_mode] : defaultsByMode.hot_self_sanitizing;
+    await apiJson('/api/studio/biopharma-gmp/wfi-still-loops', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, sanitization_mode, ...d, locked: false }),
+    });
+    await refreshBiopharmaGmpToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP102AddSi() {
+  const err = document.getElementById('p102-form-err');
+  const btn = document.getElementById('p102-si-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  const nameEl = document.getElementById('p102-si-name');
+  const name = (nameEl?.value || '').trim();
+  const isolator_mode = document.getElementById('p102-si-mode')?.value || 'positive_aseptic';
+  if (!name) {
+    if (err) err.textContent = 'Sterile isolator name is required.';
+    if (nameEl) nameEl.focus();
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByMode = {
+      positive_aseptic: { chamber_volume_m3: 8.0, hepa_face_area_m2: 4.5, supply_airflow_m3_h: 7290.0, diff_pressure_pa: 25.0, hourly_leak_rate_pct: 0.15, vhp_conc_ppm: 350.0, vhp_dwell_min: 35.0, chamber_temp_c: 22.0 },
+      negative_containment: { chamber_volume_m3: 6.0, hepa_face_area_m2: 3.5, supply_airflow_m3_h: 5670.0, diff_pressure_pa: -30.0, hourly_leak_rate_pct: 0.12, vhp_conc_ppm: 350.0, vhp_dwell_min: 35.0, chamber_temp_c: 22.0 },
+    };
+    const d = Object.hasOwn(defaultsByMode, isolator_mode) ? defaultsByMode[isolator_mode] : defaultsByMode.positive_aseptic;
+    await apiJson('/api/studio/biopharma-gmp/sterile-isolators', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, isolator_mode, ...d, locked: false }),
+    });
+    await refreshBiopharmaGmpToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -12519,6 +12732,18 @@ function bindEvents() {
   if (p101VfBtn) p101VfBtn.addEventListener('click', submitP101AddVf);
   const p101ExBtn = document.getElementById('p101-ex-create');
   if (p101ExBtn) p101ExBtn.addEventListener('click', submitP101AddEx);
+  const p102OpenBtn = document.getElementById('btn-p102-open');
+  if (p102OpenBtn) p102OpenBtn.addEventListener('click', openBiopharmaGmpToolsModal);
+  const p102ModalEl = document.getElementById('modal-p102');
+  if (p102ModalEl) p102ModalEl.addEventListener('click', e => { if (e.target === p102ModalEl) closeBiopharmaGmpToolsModal(); });
+  const p102CloseBtn = document.getElementById('btn-p102-close');
+  if (p102CloseBtn) p102CloseBtn.addEventListener('click', closeBiopharmaGmpToolsModal);
+  const p102BgBtn = document.getElementById('p102-bg-create');
+  if (p102BgBtn) p102BgBtn.addEventListener('click', submitP102AddBg);
+  const p102WfBtn = document.getElementById('p102-wf-create');
+  if (p102WfBtn) p102WfBtn.addEventListener('click', submitP102AddWf);
+  const p102SiBtn = document.getElementById('p102-si-create');
+  if (p102SiBtn) p102SiBtn.addEventListener('click', submitP102AddSi);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -13056,13 +13281,18 @@ function bindEvents() {
       closeSemiconductorFabToolsModal();
       return;
     }
+    const p102Modal = document.getElementById('modal-p102');
+    if (e.key === 'Escape' && p102Modal && p102Modal.classList.contains('open')) {
+      closeBiopharmaGmpToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
