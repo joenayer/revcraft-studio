@@ -93,6 +93,9 @@
   .p112-list-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border, #2b3545); font-size: 12px; }
   .modal-p113 { width: min(760px, 96vw); max-height: 90vh; overflow: auto; }
   .p113-list-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border, #2b3545); font-size: 12px; }
+  .modal-p114 { width: min(760px, 96vw); max-height: 90vh; overflow: auto; }
+  .p114-list-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border, #2b3545); font-size: 12px; }
+  .p114-list-row > span { overflow-wrap: anywhere; }
   .modal h3 { margin: 0 0 8px 0; }
   .modal-desc { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
   .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
@@ -208,6 +211,7 @@
       <button type="button" id="btn-p111-open" title="Commercial Kitchen Exhaust Hood ASHRAE 154/NFPA 96 (KH), Grease Interceptor PDI-G101/IPC (GI), and UL 300 Wet-Chemical Fire Suppression (KF)">Commercial Kitchen (KH/GI/KF)</button>
       <button type="button" id="btn-p112-open" title="Elevator Traffic &amp; Traction Bank CIBSE D / ISO 8100-32 (EL), Escalator &amp; Moving Walkway EN 115-1 (ES), and Fire-Service Hoistway Pressurization IBC §3007-3008 / NFPA 92 (FS)">Vertical Transport (EL/ES/FS)</button>
       <button type="button" id="btn-p113-open" title="Enclosed Parking Garage Ventilation IMC §404 / ASHRAE 62.1 (PG), EV Charging Load Management NEC Art. 625 (EV), and EV Fire Protection NFPA 88A / NFPA 13 (EF)">Parking &amp; EV MEP (PG/EV/EF)</button>
+      <button type="button" id="btn-p114-open" title="Steam Boiler Plant ASME BPVC (SB), Condensate Return & Deaerator (CR), and Steam Piping & Traps ASME B31.1 (ST)">Steam Boiler MEP (SB/CR/ST)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -4013,6 +4017,106 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-p113-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-p114" role="dialog" aria-modal="true" aria-labelledby="modal-p114-title">
+  <div class="modal modal-p114">
+    <h3 id="modal-p114-title">Steam Boiler Plant, Condensate Return &amp; Steam Piping / Traps Suite (SB / CR / ST)</h3>
+    <div class="form-grid">
+      <fieldset class="full">
+        <legend>Steam Boiler Plant Sizing &amp; Blowdown (SB #343 — ASME BPVC / ASHRAE Ch. 32 / IMC &sect;701.4.2)</legend>
+        <div class="field">
+          <label for="p114-sb-name">Boiler Plant Name</label>
+          <input id="p114-sb-name" type="text" value="SB-CentralPlant-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p114-sb-type">Boiler Type</label>
+          <select id="p114-sb-type">
+            <option value="firetube_scotch_marine" selected>Firetube Scotch Marine (&ge;80%)</option>
+            <option value="watertube_packaged">Watertube Packaged (&ge;82%)</option>
+            <option value="condensing_modular_cast">Condensing Modular Cast (&ge;90%)</option>
+            <option value="electrode_zero_carbon">Electrode Zero-Carbon (&ge;98%)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p114-sb-press">Steam Pressure Class</label>
+          <select id="p114-sb-press">
+            <option value="low_pressure_15psig">Low Pressure (15 psig)</option>
+            <option value="medium_pressure_100psig" selected>Medium Pressure (100 psig)</option>
+            <option value="high_pressure_150psig">High Pressure (150 psig)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p114-sb-create">Add Boiler Plant</button>
+        </div>
+        <div class="full" id="p114-sb-list" role="region" aria-label="Steam Boiler Plants"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Condensate Return &amp; Deaerator System (CR #344 — ASHRAE / Hydraulic Institute NPSH)</legend>
+        <div class="field">
+          <label for="p114-cr-name">Condensate System Name</label>
+          <input id="p114-cr-name" type="text" value="CR-MainDeaerator-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p114-cr-type">System Type</label>
+          <select id="p114-cr-type">
+            <option value="gravity_vented_receiver">Gravity Vented Receiver (5 min)</option>
+            <option value="duplex_electric_pump">Duplex Electric Pump (5 min)</option>
+            <option value="steam_powered_motive_pump">Steam-Powered Motive Pump (5 min)</option>
+            <option value="pressurized_deaerator" selected>Pressurized Deaerator (10 min)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p114-cr-mat">Return Pipe Material</label>
+          <select id="p114-cr-mat">
+            <option value="schedule80_carbon_steel">Schedule 80 Carbon Steel (&le;1.5 m/s)</option>
+            <option value="stainless_316l" selected>Stainless Steel 316L (&le;2.0 m/s)</option>
+            <option value="copper_type_k">Copper Type K (&le;1.5 m/s)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p114-cr-create">Add Condensate System</button>
+        </div>
+        <div class="full" id="p114-cr-list" role="region" aria-label="Condensate Return Systems"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Steam Distribution Piping &amp; Trap Sizing (ST #345 — ASME B31.1 / Spirax Sarco)</legend>
+        <div class="field">
+          <label for="p114-st-name">Steam Header / Trap Name</label>
+          <input id="p114-st-name" type="text" value="ST-MainHeader-FT-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p114-st-trap">Steam Trap Type</label>
+          <select id="p114-st-trap">
+            <option value="float_and_thermostatic" selected>Float &amp; Thermostatic (2.0x SF)</option>
+            <option value="inverted_bucket">Inverted Bucket (3.0x SF)</option>
+            <option value="thermodynamic_disc">Thermodynamic Disc (2.0x SF, &le;80% BP)</option>
+            <option value="thermostatic_bellows">Thermostatic Bellows (2.5x SF)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p114-st-svc">Header Service</label>
+          <select id="p114-st-svc">
+            <option value="saturated_main_header" selected>Saturated Main Header (&le;35 m/s)</option>
+            <option value="branch_equipment_runout">Branch Equipment Runout (&le;25 m/s)</option>
+            <option value="superheated_process">Superheated Process (&le;50 m/s)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p114-st-create">Add Steam Header</button>
+        </div>
+        <div class="full" id="p114-st-list" role="region" aria-label="Steam Piping and Traps"></div>
+      </fieldset>
+
+      <div class="muted full" id="p114-form-status" role="status" aria-live="polite"></div>
+      <div class="form-err full" id="p114-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-p114-close">Close</button>
     </div>
   </div>
 </div>

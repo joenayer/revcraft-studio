@@ -11703,6 +11703,326 @@ async function submitP113AddEf() {
   }
 }
 
+function handleP114FocusTrap(e) {
+  if (e.key !== 'Tab') return;
+  const m = document.getElementById('modal-p114');
+  if (!m || !m.classList.contains('open')) return;
+  const focusables = Array.from(m.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"]):not([disabled])'));
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (!focusables.includes(document.activeElement)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); return; }
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+}
+
+function openSteamPlantToolsModal() {
+  const m = document.getElementById('modal-p114');
+  if (!m) return;
+  const err = document.getElementById('p114-form-err');
+  if (err) err.textContent = '';
+  const statusEl = document.getElementById('p114-form-status');
+  if (statusEl) statusEl.textContent = '';
+  for (const id of ['p114-sb-name', 'p114-cr-name', 'p114-st-name']) {
+    const inp = document.getElementById(id);
+    if (inp) {
+      inp.setAttribute('aria-invalid', 'false');
+      inp.removeAttribute('aria-describedby');
+    }
+  }
+  const isViewer = state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  for (const btnId of ['p114-sb-create', 'p114-cr-create', 'p114-st-create']) {
+    const b = document.getElementById(btnId);
+    if (b) b.disabled = isViewer;
+  }
+  m.classList.add('open');
+  document.addEventListener('keydown', handleP114FocusTrap);
+  const focusTarget = document.getElementById(isViewer ? 'btn-p114-close' : 'p114-sb-name');
+  if (focusTarget) focusTarget.focus();
+  refreshSteamPlantToolsLists();
+}
+
+function closeSteamPlantToolsModal() {
+  const m = document.getElementById('modal-p114');
+  if (m) m.classList.remove('open');
+  document.removeEventListener('keydown', handleP114FocusTrap);
+  const openBtn = document.getElementById('btn-p114-open');
+  if (openBtn) openBtn.focus();
+}
+
+function renderSteamPlantList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  const isP114ReadOnly = () => state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'p114-list-row';
+    const txt = document.createElement('span');
+    txt.textContent = formatter(item);
+    row.appendChild(txt);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = 'Delete';
+    del.disabled = isP114ReadOnly();
+    del.setAttribute('aria-label', `Delete ${item.name || 'item'} #${item.id}`);
+    del.addEventListener('click', async () => {
+      if (isP114ReadOnly()) return;
+      const err = document.getElementById('p114-form-err');
+      const statusEl = document.getElementById('p114-form-status');
+      if (err) err.textContent = '';
+      if (statusEl) statusEl.textContent = '';
+      del.disabled = true;
+      try {
+        await apiJson(`${deleteBase}/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+        if (statusEl) statusEl.textContent = `Deleted ${item.name || 'item'} (#${item.id}).`;
+        await refreshSteamPlantToolsLists();
+        await refreshAll();
+        const modal = document.getElementById('modal-p114');
+        if (modal && modal.classList.contains('open')) {
+          const nextBtn = document.getElementById(containerId)?.querySelector('button:not([disabled])');
+          const fallbackId = containerId === 'p114-sb-list' ? 'p114-sb-name' : containerId === 'p114-cr-list' ? 'p114-cr-name' : 'p114-st-name';
+          const fallbackEl = document.getElementById(fallbackId);
+          if (nextBtn) nextBtn.focus();
+          else if (fallbackEl) fallbackEl.focus();
+        }
+      } catch (e) {
+        if (err) err.textContent = e?.message || String(e);
+      } finally {
+        if (del.isConnected) del.disabled = isP114ReadOnly();
+      }
+    });
+    row.appendChild(del);
+    box.appendChild(row);
+  }
+}
+
+async function refreshSteamPlantToolsLists() {
+  const err = document.getElementById('p114-form-err');
+  try {
+    const [sbs, crs, sts] = await Promise.all([
+      apiJson('/api/studio/steam-plant/boilers'),
+      apiJson('/api/studio/steam-plant/condensate-return'),
+      apiJson('/api/studio/steam-plant/piping-traps'),
+    ]);
+    renderSteamPlantList(
+      'p114-sb-list',
+      sbs,
+      x => `#${x.id} ${x.name} (${x.boiler_type}/${x.pressure_class}) | Out=${x.thermal_output_kw} kW (${x.boiler_horsepower} BHP) | BD=${x.blowdown_pct}% | ${x.asme_bpvc_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/steam-plant/boilers'
+    );
+    renderSteamPlantList(
+      'p114-cr-list',
+      crs,
+      x => `#${x.id} ${x.name} (${x.system_type}/${x.pipe_material}) | Flash=${x.flash_steam_pct}% | v=${x.condensate_velocity_m_s} m/s | NPSH+=${x.npsh_margin_m} m | ${x.condensate_system_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/steam-plant/condensate-return'
+    );
+    renderSteamPlantList(
+      'p114-st-list',
+      sts,
+      x => `#${x.id} ${x.name} (${x.trap_type}/${x.header_service}) | v=${x.steam_velocity_m_s}/${x.max_velocity_m_s} m/s | dL=${x.thermal_expansion_mm} mm | ${x.asme_b31_1_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/steam-plant/piping-traps'
+    );
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  }
+}
+
+async function submitP114AddSb() {
+  const isViewer = state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  if (isViewer) return;
+  const err = document.getElementById('p114-form-err');
+  const statusEl = document.getElementById('p114-form-status');
+  const btn = document.getElementById('p114-sb-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p114-sb-name');
+  const name = (nameEl?.value || '').trim();
+  const boiler_type = document.getElementById('p114-sb-type')?.value || 'firetube_scotch_marine';
+  const pressure_class = document.getElementById('p114-sb-press')?.value || 'medium_pressure_100psig';
+  if (!name) {
+    if (nameEl) {
+      nameEl.setAttribute('aria-invalid', 'true');
+      nameEl.setAttribute('aria-describedby', 'p114-form-err');
+      nameEl.focus();
+    }
+    if (err) err.textContent = 'Boiler plant name is required.';
+    return;
+  }
+  if (nameEl) {
+    nameEl.setAttribute('aria-invalid', 'false');
+    nameEl.removeAttribute('aria-describedby');
+  }
+  const effByType = {
+    firetube_scotch_marine: 0.85,
+    watertube_packaged: 0.86,
+    condensing_modular_cast: 0.94,
+    electrode_zero_carbon: 0.99,
+  };
+  const pressPresets = {
+    low_pressure_15psig: { unit_cap: 2500.0, load: 4500.0, fw_tds: 120.0, max_tds: 3500.0, relief: 2800.0, air_cm2: 20000.0 },
+    medium_pressure_100psig: { unit_cap: 3000.0, load: 5500.0, fw_tds: 100.0, max_tds: 3000.0, relief: 3300.0, air_cm2: 25000.0 },
+    high_pressure_150psig: { unit_cap: 4000.0, load: 7200.0, fw_tds: 80.0, max_tds: 2500.0, relief: 4400.0, air_cm2: 32000.0 },
+  };
+  const pp = pressPresets[pressure_class] || pressPresets.medium_pressure_100psig;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/steam-plant/boilers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        boiler_type,
+        pressure_class,
+        boiler_count: 3,
+        unit_capacity_kg_h: pp.unit_cap,
+        design_load_kg_h: pp.load,
+        thermal_efficiency: effByType[boiler_type] || 0.85,
+        feedwater_tds_ppm: pp.fw_tds,
+        max_boiler_tds_ppm: pp.max_tds,
+        relief_valve_capacity_kg_h: pp.relief,
+        combustion_air_area_cm2: boiler_type === 'electrode_zero_carbon' ? 0.0 : pp.air_cm2,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added steam boiler plant ${name}.`;
+    await refreshSteamPlantToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = isViewer;
+  }
+}
+
+async function submitP114AddCr() {
+  const isViewer = state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  if (isViewer) return;
+  const err = document.getElementById('p114-form-err');
+  const statusEl = document.getElementById('p114-form-status');
+  const btn = document.getElementById('p114-cr-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p114-cr-name');
+  const name = (nameEl?.value || '').trim();
+  const system_type = document.getElementById('p114-cr-type')?.value || 'pressurized_deaerator';
+  const pipe_material = document.getElementById('p114-cr-mat')?.value || 'stainless_316l';
+  if (!name) {
+    if (nameEl) {
+      nameEl.setAttribute('aria-invalid', 'true');
+      nameEl.setAttribute('aria-describedby', 'p114-form-err');
+      nameEl.focus();
+    }
+    if (err) err.textContent = 'Condensate return system name is required.';
+    return;
+  }
+  if (nameEl) {
+    nameEl.setAttribute('aria-invalid', 'false');
+    nameEl.removeAttribute('aria-describedby');
+  }
+  const isDeaerator = system_type === 'pressurized_deaerator';
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/steam-plant/condensate-return', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        system_type,
+        pipe_material,
+        condensate_load_kg_h: 6000.0,
+        supply_condensate_temp_c: 165.0,
+        receiver_temp_c: isDeaerator ? 108.0 : 95.0,
+        pipe_id_mm: 52.5,
+        static_head_m: 4.0,
+        friction_loss_m: 0.4,
+        pump_npsh_required_m: 2.2,
+        receiver_volume_l: isDeaerator ? 1500.0 : 800.0,
+        pump_capacity_lpm: 240.0,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added condensate return system ${name}.`;
+    await refreshSteamPlantToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = isViewer;
+  }
+}
+
+async function submitP114AddSt() {
+  const isViewer = state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  if (isViewer) return;
+  const err = document.getElementById('p114-form-err');
+  const statusEl = document.getElementById('p114-form-status');
+  const btn = document.getElementById('p114-st-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p114-st-name');
+  const name = (nameEl?.value || '').trim();
+  const trap_type = document.getElementById('p114-st-trap')?.value || 'float_and_thermostatic';
+  const header_service = document.getElementById('p114-st-svc')?.value || 'saturated_main_header';
+  if (!name) {
+    if (nameEl) {
+      nameEl.setAttribute('aria-invalid', 'true');
+      nameEl.setAttribute('aria-describedby', 'p114-form-err');
+      nameEl.focus();
+    }
+    if (err) err.textContent = 'Steam header / trap name is required.';
+    return;
+  }
+  if (nameEl) {
+    nameEl.setAttribute('aria-invalid', 'false');
+    nameEl.removeAttribute('aria-describedby');
+  }
+  const svcPresets = {
+    saturated_main_header: { flow: 5000.0, density: 4.1, pipe_id: 154.0, temp: 170.0 },
+    branch_equipment_runout: { flow: 1800.0, density: 4.1, pipe_id: 102.0, temp: 170.0 },
+    superheated_process: { flow: 8500.0, density: 4.8, pipe_id: 154.0, temp: 260.0 },
+  };
+  const sp = svcPresets[header_service] || svcPresets.saturated_main_header;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/steam-plant/piping-traps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        trap_type,
+        header_service,
+        steam_mass_flow_kg_h: sp.flow,
+        steam_density_kg_m3: sp.density,
+        pipe_id_mm: sp.pipe_id,
+        condensate_design_kg_h: 450.0,
+        installed_trap_capacity_kg_h: 1500.0,
+        upstream_pressure_bar: 7.0,
+        back_pressure_bar: 1.5,
+        drip_leg_spacing_m: 35.0,
+        pipe_length_m: 80.0,
+        steam_temp_c: sp.temp,
+        ambient_temp_c: 20.0,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added steam header & trap ${name}.`;
+    await refreshSteamPlantToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = isViewer;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -15830,6 +16150,25 @@ function bindEvents() {
       inp.removeAttribute('aria-describedby');
     });
   }
+  const p114OpenBtn = document.getElementById('btn-p114-open');
+  if (p114OpenBtn) p114OpenBtn.addEventListener('click', openSteamPlantToolsModal);
+  const p114ModalEl = document.getElementById('modal-p114');
+  if (p114ModalEl) p114ModalEl.addEventListener('click', e => { if (e.target === p114ModalEl) closeSteamPlantToolsModal(); });
+  const p114CloseBtn = document.getElementById('btn-p114-close');
+  if (p114CloseBtn) p114CloseBtn.addEventListener('click', closeSteamPlantToolsModal);
+  const p114SbBtn = document.getElementById('p114-sb-create');
+  if (p114SbBtn) p114SbBtn.addEventListener('click', submitP114AddSb);
+  const p114CrBtn = document.getElementById('p114-cr-create');
+  if (p114CrBtn) p114CrBtn.addEventListener('click', submitP114AddCr);
+  const p114StBtn = document.getElementById('p114-st-create');
+  if (p114StBtn) p114StBtn.addEventListener('click', submitP114AddSt);
+  for (const id of ['p114-sb-name', 'p114-cr-name', 'p114-st-name']) {
+    const inp = document.getElementById(id);
+    if (inp) inp.addEventListener('input', () => {
+      inp.setAttribute('aria-invalid', 'false');
+      inp.removeAttribute('aria-describedby');
+    });
+  }
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -16427,13 +16766,18 @@ function bindEvents() {
       closeParkingEvToolsModal();
       return;
     }
+    const p114Modal = document.getElementById('modal-p114');
+    if (e.key === 'Escape' && p114Modal && p114Modal.classList.contains('open')) {
+      closeSteamPlantToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108', 'modal-p109', 'modal-p110', 'modal-p111', 'modal-p112', 'modal-p113'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108', 'modal-p109', 'modal-p110', 'modal-p111', 'modal-p112', 'modal-p113', 'modal-p114'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

@@ -1198,7 +1198,7 @@ async fn phase98_mcp_dispatch_297_tools_full_crud_rbac_and_scene_reset() {
     let (st, list_resp) = mcp_call(&base, &viewer, "tools/list", json!({})).await;
     assert_eq!(st, 200);
     let tools = list_resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 342, "expected 303 MCP tools");
+    assert_eq!(tools.len(), 345, "expected 303 MCP tools");
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(names.contains(&"revcraft_manage_cryogenic_tank"));
     assert!(names.contains(&"revcraft_manage_pressure_vessel"));

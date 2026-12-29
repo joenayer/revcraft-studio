@@ -10187,6 +10187,106 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_steam_boiler_plant",
+            description: "List, create, or delete steam boiler plant systems with ASME BPVC Section I & IV / ASHRAE Ch. 32 thermal output & BHP, N+1 firm capacity, surface blowdown & TDS cycles, safety relief valve capacity, ASHRAE 90.1 minimum efficiency, and IMC §701.4.2 combustion air (5.50 cm²/kW).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "boiler_type": { "type": "string", "enum": ["firetube_scotch_marine", "watertube_packaged", "condensing_modular_cast", "electrode_zero_carbon"] },
+                    "pressure_class": { "type": "string", "enum": ["low_pressure_15psig", "medium_pressure_100psig", "high_pressure_150psig"] },
+                    "boiler_count": { "type": "integer", "minimum": 1, "maximum": 24 },
+                    "unit_capacity_kg_h": { "type": "number", "minimum": 50.0, "maximum": 200000.0 },
+                    "design_load_kg_h": { "type": "number", "minimum": 10.0, "maximum": 1000000.0 },
+                    "thermal_efficiency": { "type": "number", "minimum": 0.50, "maximum": 0.995 },
+                    "feedwater_tds_ppm": { "type": "number", "minimum": 1.0, "maximum": 2000.0 },
+                    "max_boiler_tds_ppm": { "type": "number", "minimum": 100.0, "maximum": 10000.0 },
+                    "relief_valve_capacity_kg_h": { "type": "number", "minimum": 10.0, "maximum": 400000.0 },
+                    "combustion_air_area_cm2": { "type": "number", "minimum": 0.0, "maximum": 500000.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_condensate_return",
+            description: "List, create, or delete steam condensate return & deaerator systems with flash steam percentage & mass rate, hot condensate return pipe velocity, Hydraulic Institute saturated receiver NPSH margin (>= 0.6 m), retention time (5/10 min), and 2x pump sizing factor.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "system_type": { "type": "string", "enum": ["gravity_vented_receiver", "duplex_electric_pump", "steam_powered_motive_pump", "pressurized_deaerator"] },
+                    "pipe_material": { "type": "string", "enum": ["schedule80_carbon_steel", "stainless_316l", "copper_type_k"] },
+                    "condensate_load_kg_h": { "type": "number", "minimum": 10.0, "maximum": 500000.0 },
+                    "supply_condensate_temp_c": { "type": "number", "minimum": 60.0, "maximum": 220.0 },
+                    "receiver_temp_c": { "type": "number", "minimum": 50.0, "maximum": 150.0 },
+                    "pipe_id_mm": { "type": "number", "minimum": 12.0, "maximum": 600.0 },
+                    "static_head_m": { "type": "number", "minimum": 0.2, "maximum": 30.0 },
+                    "friction_loss_m": { "type": "number", "minimum": 0.0, "maximum": 15.0 },
+                    "pump_npsh_required_m": { "type": "number", "minimum": 0.2, "maximum": 12.0 },
+                    "receiver_volume_l": { "type": "number", "minimum": 20.0, "maximum": 100000.0 },
+                    "pump_capacity_lpm": { "type": "number", "minimum": 5.0, "maximum": 50000.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_steam_piping_traps",
+            description: "List, create, or delete steam distribution piping and steam trap systems with ASME B31.1 / Spirax Sarco steam velocity limits, safety-factored steam trap sizing (2x-3x), differential & back-pressure checks, drip-leg spacing (<= 45 m), and carbon-steel thermal expansion.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "trap_type": { "type": "string", "enum": ["float_and_thermostatic", "inverted_bucket", "thermodynamic_disc", "thermostatic_bellows"] },
+                    "header_service": { "type": "string", "enum": ["saturated_main_header", "branch_equipment_runout", "superheated_process"] },
+                    "steam_mass_flow_kg_h": { "type": "number", "minimum": 10.0, "maximum": 500000.0 },
+                    "steam_density_kg_m3": { "type": "number", "minimum": 0.5, "maximum": 60.0 },
+                    "pipe_id_mm": { "type": "number", "minimum": 15.0, "maximum": 1200.0 },
+                    "condensate_design_kg_h": { "type": "number", "minimum": 1.0, "maximum": 100000.0 },
+                    "installed_trap_capacity_kg_h": { "type": "number", "minimum": 1.0, "maximum": 400000.0 },
+                    "upstream_pressure_bar": { "type": "number", "minimum": 0.5, "maximum": 100.0 },
+                    "back_pressure_bar": { "type": "number", "minimum": 0.0, "maximum": 80.0 },
+                    "drip_leg_spacing_m": { "type": "number", "minimum": 5.0, "maximum": 200.0 },
+                    "pipe_length_m": { "type": "number", "minimum": 1.0, "maximum": 2000.0 },
+                    "steam_temp_c": { "type": "number", "minimum": 100.0, "maximum": 540.0 },
+                    "ambient_temp_c": { "type": "number", "minimum": -40.0, "maximum": 60.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -12018,7 +12118,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_fire_service_hoistway" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_parking_ventilation" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_ev_charging_system" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_ev_fire_protection" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_ev_fire_protection" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_steam_boiler_plant" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_condensate_return" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_steam_piping_traps" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -20858,6 +20961,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase113::mcp_manage_ev_fire_protection(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "EV fire protection updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_steam_boiler_plant" => (async {
+            let structured = crate::phase114::mcp_manage_steam_boiler_plant(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Steam boiler plant updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_condensate_return" => (async {
+            let structured = crate::phase114::mcp_manage_condensate_return(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Condensate return updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_steam_piping_traps" => (async {
+            let structured = crate::phase114::mcp_manage_steam_piping_traps(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Steam piping and traps updated".to_string(), None))
         })
         .await,
 

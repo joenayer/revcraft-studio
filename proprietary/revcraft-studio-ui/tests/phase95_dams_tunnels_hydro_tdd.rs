@@ -489,7 +489,7 @@ async fn phase95_mcp_dispatch_288_tools_full_crud_rbac_and_scene_reset() {
     let (st_list, list_resp) = mcp_call(&base, &viewer, 1, "tools/list", json!({})).await;
     assert_eq!(st_list, 200);
     let tools = list_resp["result"]["tools"].as_array().expect("tools");
-    assert_eq!(tools.len(), 342, "expected 303 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 345, "expected 303 MCP tools, got {}", tools.len());
     for tool_name in ["revcraft_manage_gravity_dam", "revcraft_manage_tunnel_boring_lining", "revcraft_manage_hydro_penstock_turbine"] {
         assert!(tools.iter().any(|t| t["name"] == tool_name), "missing MCP tool {tool_name}");
     }
