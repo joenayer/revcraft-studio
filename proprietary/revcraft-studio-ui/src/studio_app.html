@@ -188,6 +188,7 @@
       <button type="button" id="btn-mining-processing-tools" title="Tailings Embankment GISTM (TS), Mine Ventilation Atkinson (MV), and Ore Comminution Mill (MC)">Mining/Tailings/Mill (TS/MV/MC)</button>
       <button type="button" id="btn-cryo-vessel-flare-tools" title="Cryogenic Storage Tank API 620 (CT), Pressure Vessel ASME VIII-1 (PV), and Industrial Flare Stack API 521 (FS)">Cryo/Vessel/Flare (CT/PV/FS)</button>
       <button type="button" id="btn-nuclear-shielding-tools" title="Nuclear Containment ASME III (NC), Spent Fuel Pool NRC SRP 9.1.3 (SF), and Radiation Shield ANSI/ANS-6.4 (RS)">Nuclear/Shielding (NC/SF/RS)</button>
+      <button type="button" id="btn-aerospace-launch-tools" title="Launch Pad NASA-STD-5005 (LP), Wind Tunnel AIAA S-071A (WT), and Spacecraft TVAC Chamber NASA-STD-7002 (TV)">Aerospace/Launch/TVAC (LP/WT/TV)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -2907,6 +2908,64 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-nuclear-shielding-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="aerospace-launch-tools-modal" role="dialog" aria-modal="true" aria-labelledby="aerospace-launch-tools-modal-title">
+  <div class="modal">
+    <h3 id="aerospace-launch-tools-modal-title">Aerospace Launch, Wind Tunnel &amp; TVAC Suite (LP / WT / TV)</h3>
+    <div class="form-grid">
+      <label class="full">Launch Pad Name (NASA-STD-5005 / NFPA 460)
+        <input id="al-lp-name" type="text" value="LC-39A-Heavy-Mount" maxlength="120">
+      </label>
+      <label class="full">Launch Pad Type
+        <select id="al-lp-type">
+          <option value="orbital_heavy_lift" selected>Orbital Heavy-Lift</option>
+          <option value="medium_lift_pad">Medium-Lift Pad</option>
+          <option value="small_sat_pad">Small-Sat Pad</option>
+          <option value="vertical_landing_pad">Vertical Landing Pad</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="al-lp-create-btn">Add Launch Pad</button>
+      </div>
+      <div class="full" id="al-lp-list"></div>
+
+      <label class="full">Wind Tunnel Name (AIAA S-071A)
+        <input id="al-wt-name" type="text" value="Ames-Subsonic-Tunnel-1" maxlength="120">
+      </label>
+      <label class="full">Wind Tunnel Type
+        <select id="al-wt-type">
+          <option value="subsonic_closed_return" selected>Subsonic Closed-Return</option>
+          <option value="transonic_slotted_wall">Transonic Slotted-Wall</option>
+          <option value="supersonic_blowdown">Supersonic Blowdown</option>
+          <option value="hypersonic_arc_jet">Hypersonic Arc-Jet</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="al-wt-create-btn">Add Wind Tunnel</button>
+      </div>
+      <div class="full" id="al-wt-list"></div>
+
+      <label class="full">TVAC Chamber Name (NASA-STD-7002 / ASME UG-28)
+        <input id="al-tv-name" type="text" value="JSC-Chamber-A-TVAC" maxlength="120">
+      </label>
+      <label class="full">TVAC Chamber Type
+        <select id="al-tv-type">
+          <option value="large_spacecraft_tvac" selected>Large Spacecraft TVAC</option>
+          <option value="small_sat_tvac">Small-Sat TVAC</option>
+          <option value="solar_simulator_tvac">Solar Simulator TVAC</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="al-tv-create-btn">Add TVAC Chamber</button>
+      </div>
+      <div class="full" id="al-tv-list"></div>
+      <div class="form-err full" id="aerospace-launch-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-aerospace-launch-close">Close</button>
     </div>
   </div>
 </div>

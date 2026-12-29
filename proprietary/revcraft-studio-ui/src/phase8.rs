@@ -8832,6 +8832,99 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_launch_pad",
+            description: "Manage aerospace rocket launch pads and flame trenches (NASA-STD-5005 / NASA SP-8072 / NFPA 460 screening): exhaust mass flow, flame trench-to-nozzle area ratio, water deluge mass ratio and saturating acoustic attenuation (0..8 dB), hemispherical free-field OASPL (dB), and Hopkinson-Cranz IBD scaled blast distance (>= 15.87 m/kg^(1/3)). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "pad_type": { "type": "string", "enum": ["orbital_heavy_lift", "medium_lift_pad", "small_sat_pad", "vertical_landing_pad"] },
+                    "engine_thrust_mn": { "type": "number", "minimum": 0.5, "maximum": 100.0 },
+                    "exhaust_velocity_m_s": { "type": "number", "minimum": 2000.0, "maximum": 4600.0 },
+                    "nozzle_exit_area_m2": { "type": "number", "minimum": 0.2, "maximum": 120.0 },
+                    "trench_area_m2": { "type": "number", "minimum": 1.0, "maximum": 2000.0 },
+                    "deluge_flow_m3_s": { "type": "number", "minimum": 0.0, "maximum": 60.0 },
+                    "standoff_distance_m": { "type": "number", "minimum": 50.0, "maximum": 10000.0 },
+                    "tnt_equiv_tonnes": { "type": "number", "minimum": 0.5, "maximum": 2500.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_wind_tunnel",
+            description: "Manage aerospace wind tunnel facilities (AIAA S-071A compressible aerodynamics screening): calorically perfect ideal-gas (gamma=1.4) isentropic static temp/pressure, dynamic pressure, Keyes/Sutherland viscosity unit Reynolds number, solid blockage ratio, regime-split drive power (incompressible M<=1; normal-shock-bounded compressor + thermal heater M>1), and Clausius-Clapeyron air liquefaction margin. Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "tunnel_type": { "type": "string", "enum": ["subsonic_closed_return", "transonic_slotted_wall", "supersonic_blowdown", "hypersonic_arc_jet"] },
+                    "test_width_m": { "type": "number", "minimum": 0.3, "maximum": 25.0 },
+                    "test_height_m": { "type": "number", "minimum": 0.3, "maximum": 15.0 },
+                    "mach_number": { "type": "number", "minimum": 0.05, "maximum": 12.0 },
+                    "stagnation_pressure_kpa": { "type": "number", "minimum": 50.0, "maximum": 5000.0 },
+                    "stagnation_temp_k": { "type": "number", "minimum": 250.0, "maximum": 2500.0 },
+                    "contraction_ratio": { "type": "number", "minimum": 2.0, "maximum": 25.0 },
+                    "diffuser_recovery": { "type": "number", "minimum": 0.30, "maximum": 0.95 },
+                    "model_frontal_area_m2": { "type": "number", "minimum": 0.001, "maximum": 50.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_thermal_vacuum_chamber",
+            description: "Manage spacecraft thermal-vacuum (TVAC) chambers (NASA-STD-7002 / ECSS-E-ST-10-03C / ASME VIII-1 UG-28 screening): outgassing equilibrium vacuum pressure, signed two-surface grey-body radiative heat load (positive cooling, negative hot-soak), and 304L stainless steel external atmospheric buckling safety factor (>= 4.0, Windenburg-Trilling with long-cylinder P_inf and hoop-yield P_y caps). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "chamber_type": { "type": "string", "enum": ["small_sat_tvac", "large_spacecraft_tvac", "solar_simulator_tvac"] },
+                    "inside_diameter_m": { "type": "number", "minimum": 1.0, "maximum": 20.0 },
+                    "cylinder_length_m": { "type": "number", "minimum": 1.0, "maximum": 30.0 },
+                    "target_pressure_pa": { "type": "number", "minimum": 1e-6, "maximum": 1.0 },
+                    "shroud_temp_k": { "type": "number", "minimum": 77.0, "maximum": 400.0 },
+                    "wall_emissivity": { "type": "number", "minimum": 0.05, "maximum": 0.98 },
+                    "pumping_speed_l_s": { "type": "number", "minimum": 500.0, "maximum": 500000.0 },
+                    "outgassing_flux_pa_m3_s_m2": { "type": "number", "minimum": 1e-9, "maximum": 1e-3 },
+                    "shell_thickness_mm": { "type": "number", "minimum": 4.0, "maximum": 80.0 },
+                    "stiffener_spacing_m": { "type": "number", "minimum": 0.3, "maximum": 10.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -10621,7 +10714,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_flare_stack" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_nuclear_containment" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_spent_fuel_pool" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_radiation_shield" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_radiation_shield" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_launch_pad" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_wind_tunnel" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_thermal_vacuum_chamber" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -19209,6 +19305,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase99::mcp_manage_radiation_shield(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "ANSI/ANS-6.4 radiation shield updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_launch_pad" => (async {
+            let structured = crate::phase100::mcp_manage_launch_pad(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "NASA-STD-5005 launch pad updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_wind_tunnel" => (async {
+            let structured = crate::phase100::mcp_manage_wind_tunnel(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "AIAA S-071A wind tunnel updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_thermal_vacuum_chamber" => (async {
+            let structured = crate::phase100::mcp_manage_thermal_vacuum_chamber(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "NASA-STD-7002 TVAC chamber updated".to_string(), None))
         })
         .await,
 

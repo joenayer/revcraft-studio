@@ -8200,6 +8200,196 @@ async function submitNsAddRs() {
   }
 }
 
+function openAerospaceLaunchToolsModal() {
+  const m = document.getElementById('aerospace-launch-tools-modal');
+  if (!m) return;
+  const err = document.getElementById('aerospace-launch-form-err');
+  if (err) err.textContent = '';
+  m.classList.add('open');
+  refreshAerospaceLaunchToolsLists().catch(e => {
+    if (err) err.textContent = e.message;
+  });
+}
+
+function closeAerospaceLaunchToolsModal() {
+  const m = document.getElementById('aerospace-launch-tools-modal');
+  if (m) m.classList.remove('open');
+}
+
+function renderAlList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const span = document.createElement('span');
+    span.textContent = formatter(item);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = 'Del';
+    del.setAttribute('aria-label', `Delete #${item.id} ${item.name}`);
+    del.addEventListener('click', async () => {
+      const err = document.getElementById('aerospace-launch-form-err');
+      if (err) err.textContent = '';
+      if (!Number.isSafeInteger(item.id) || item.id <= 0) return;
+      if (del.disabled) return;
+      del.disabled = true;
+      try {
+        await apiJson(`${deleteBase}/${encodeURIComponent(String(item.id))}`, { method: 'DELETE' });
+        await refreshAerospaceLaunchToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e.message;
+      } finally {
+        del.disabled = false;
+      }
+    });
+    row.appendChild(span);
+    row.appendChild(del);
+    box.appendChild(row);
+  }
+}
+
+async function refreshAerospaceLaunchToolsLists() {
+  try {
+    const [lps, wts, tvs] = await Promise.all([
+      apiJson('/api/studio/aerospace-launch/launch-pads'),
+      apiJson('/api/studio/aerospace-launch/wind-tunnels'),
+      apiJson('/api/studio/aerospace-launch/tvac-chambers'),
+    ]);
+    renderAlList(
+      'al-lp-list',
+      lps,
+      x => `#${x.id} ${x.name} (${x.pad_type}, OASPL=${x.oaspl_db}dB, Z=${x.scaled_distance_m_kg13}, ${x.compliant ? 'OK' : 'CHECK'})`,
+      '/api/studio/aerospace-launch/launch-pads'
+    );
+    renderAlList(
+      'al-wt-list',
+      wts,
+      x => `#${x.id} ${x.name} (${x.tunnel_type}, M=${x.mach_number}, q=${x.dynamic_pressure_kpa}kPa, ${x.compliant ? 'OK' : 'CHECK'})`,
+      '/api/studio/aerospace-launch/wind-tunnels'
+    );
+    renderAlList(
+      'al-tv-list',
+      tvs,
+      x => `#${x.id} ${x.name} (${x.chamber_type}, SF=${x.buckling_sf}, Qrad=${x.radiative_load_kw}kW, ${x.compliant ? 'OK' : 'CHECK'})`,
+      '/api/studio/aerospace-launch/tvac-chambers'
+    );
+  } catch (e) {
+    const err = document.getElementById('aerospace-launch-form-err');
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitAlAddLp() {
+  const err = document.getElementById('aerospace-launch-form-err');
+  const btn = document.getElementById('al-lp-create-btn');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  const name = (document.getElementById('al-lp-name')?.value || '').trim();
+  const pad_type = document.getElementById('al-lp-type')?.value || 'orbital_heavy_lift';
+  if (!name) {
+    if (err) err.textContent = 'Name is required.';
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByType = {
+      orbital_heavy_lift: { engine_thrust_mn: 35.0, exhaust_velocity_m_s: 3100.0, nozzle_exit_area_m2: 22.0, trench_area_m2: 260.0, deluge_flow_m3_s: 22.0, standoff_distance_m: 1500.0, tnt_equiv_tonnes: 200.0 },
+      medium_lift_pad: { engine_thrust_mn: 8.0, exhaust_velocity_m_s: 3000.0, nozzle_exit_area_m2: 6.0, trench_area_m2: 60.0, deluge_flow_m3_s: 5.0, standoff_distance_m: 1000.0, tnt_equiv_tonnes: 80.0 },
+      small_sat_pad: { engine_thrust_mn: 1.2, exhaust_velocity_m_s: 2950.0, nozzle_exit_area_m2: 1.0, trench_area_m2: 8.0, deluge_flow_m3_s: 0.5, standoff_distance_m: 600.0, tnt_equiv_tonnes: 15.0 },
+      vertical_landing_pad: { engine_thrust_mn: 2.5, exhaust_velocity_m_s: 2800.0, nozzle_exit_area_m2: 1.5, trench_area_m2: 10.0, deluge_flow_m3_s: 0.0, standoff_distance_m: 600.0, tnt_equiv_tonnes: 15.0 },
+    };
+    const d = Object.hasOwn(defaultsByType, pad_type) ? defaultsByType[pad_type] : defaultsByType.orbital_heavy_lift;
+    await apiJson('/api/studio/aerospace-launch/launch-pads', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, pad_type, ...d, locked: false }),
+    });
+    await refreshAerospaceLaunchToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitAlAddWt() {
+  const err = document.getElementById('aerospace-launch-form-err');
+  const btn = document.getElementById('al-wt-create-btn');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  const name = (document.getElementById('al-wt-name')?.value || '').trim();
+  const tunnel_type = document.getElementById('al-wt-type')?.value || 'subsonic_closed_return';
+  if (!name) {
+    if (err) err.textContent = 'Name is required.';
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByType = {
+      subsonic_closed_return: { test_width_m: 3.0, test_height_m: 2.5, mach_number: 0.30, stagnation_pressure_kpa: 101.325, stagnation_temp_k: 300.0, contraction_ratio: 9.0, diffuser_recovery: 0.80, model_frontal_area_m2: 0.25 },
+      transonic_slotted_wall: { test_width_m: 2.5, test_height_m: 2.5, mach_number: 0.95, stagnation_pressure_kpa: 150.0, stagnation_temp_k: 310.0, contraction_ratio: 8.0, diffuser_recovery: 0.75, model_frontal_area_m2: 0.20 },
+      supersonic_blowdown: { test_width_m: 1.2, test_height_m: 1.2, mach_number: 2.5, stagnation_pressure_kpa: 800.0, stagnation_temp_k: 350.0, contraction_ratio: 6.0, diffuser_recovery: 0.45, model_frontal_area_m2: 0.06 },
+      hypersonic_arc_jet: { test_width_m: 1.0, test_height_m: 1.0, mach_number: 6.0, stagnation_pressure_kpa: 2500.0, stagnation_temp_k: 1200.0, contraction_ratio: 8.0, diffuser_recovery: 0.30, model_frontal_area_m2: 0.05 },
+    };
+    const d = Object.hasOwn(defaultsByType, tunnel_type) ? defaultsByType[tunnel_type] : defaultsByType.subsonic_closed_return;
+    await apiJson('/api/studio/aerospace-launch/wind-tunnels', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, tunnel_type, ...d, locked: false }),
+    });
+    await refreshAerospaceLaunchToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitAlAddTv() {
+  const err = document.getElementById('aerospace-launch-form-err');
+  const btn = document.getElementById('al-tv-create-btn');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  const name = (document.getElementById('al-tv-name')?.value || '').trim();
+  const chamber_type = document.getElementById('al-tv-type')?.value || 'large_spacecraft_tvac';
+  if (!name) {
+    if (err) err.textContent = 'Name is required.';
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByType = {
+      large_spacecraft_tvac: { inside_diameter_m: 4.0, cylinder_length_m: 6.0, target_pressure_pa: 1.0e-4, shroud_temp_k: 80.0, wall_emissivity: 0.85, pumping_speed_l_s: 100000.0, outgassing_flux_pa_m3_s_m2: 1.0e-6, shell_thickness_mm: 16.0, stiffener_spacing_m: 1.5 },
+      small_sat_tvac: { inside_diameter_m: 2.0, cylinder_length_m: 3.0, target_pressure_pa: 1.0e-4, shroud_temp_k: 80.0, wall_emissivity: 0.85, pumping_speed_l_s: 50000.0, outgassing_flux_pa_m3_s_m2: 1.0e-6, shell_thickness_mm: 10.0, stiffener_spacing_m: 1.0 },
+      solar_simulator_tvac: { inside_diameter_m: 3.0, cylinder_length_m: 4.5, target_pressure_pa: 1.0e-4, shroud_temp_k: 77.0, wall_emissivity: 0.90, pumping_speed_l_s: 120000.0, outgassing_flux_pa_m3_s_m2: 5.0e-7, shell_thickness_mm: 14.0, stiffener_spacing_m: 1.2 },
+    };
+    const d = Object.hasOwn(defaultsByType, chamber_type) ? defaultsByType[chamber_type] : defaultsByType.large_spacecraft_tvac;
+    await apiJson('/api/studio/aerospace-launch/tvac-chambers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, chamber_type, ...d, locked: false }),
+    });
+    await refreshAerospaceLaunchToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -12114,6 +12304,18 @@ function bindEvents() {
   if (nsAddSfBtn) nsAddSfBtn.addEventListener('click', submitNsAddSf);
   const nsAddRsBtn = document.getElementById('ns-rs-create-btn');
   if (nsAddRsBtn) nsAddRsBtn.addEventListener('click', submitNsAddRs);
+  const alBtn = document.getElementById('btn-aerospace-launch-tools');
+  if (alBtn) alBtn.addEventListener('click', openAerospaceLaunchToolsModal);
+  const alModalEl = document.getElementById('aerospace-launch-tools-modal');
+  if (alModalEl) alModalEl.addEventListener('click', e => { if (e.target === alModalEl) closeAerospaceLaunchToolsModal(); });
+  const alCloseBtn = document.getElementById('btn-aerospace-launch-close');
+  if (alCloseBtn) alCloseBtn.addEventListener('click', closeAerospaceLaunchToolsModal);
+  const alAddLpBtn = document.getElementById('al-lp-create-btn');
+  if (alAddLpBtn) alAddLpBtn.addEventListener('click', submitAlAddLp);
+  const alAddWtBtn = document.getElementById('al-wt-create-btn');
+  if (alAddWtBtn) alAddWtBtn.addEventListener('click', submitAlAddWt);
+  const alAddTvBtn = document.getElementById('al-tv-create-btn');
+  if (alAddTvBtn) alAddTvBtn.addEventListener('click', submitAlAddTv);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -12641,13 +12843,18 @@ function bindEvents() {
       closeNuclearShieldingToolsModal();
       return;
     }
+    const alModal = document.getElementById('aerospace-launch-tools-modal');
+    if (e.key === 'Escape' && alModal && alModal.classList.contains('open')) {
+      closeAerospaceLaunchToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

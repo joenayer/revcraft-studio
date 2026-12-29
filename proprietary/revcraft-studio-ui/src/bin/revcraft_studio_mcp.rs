@@ -5,7 +5,7 @@
 //! - `revcraft-studio-mcp serve-stdio [--data-dir <dir>] [--open-file <path.ifc|.rvt>] [--actor <name>] [--read-only]`
 //!   Runs an MCP `2025-03-26` JSON-RPC 2.0 server over stdin/stdout (logs strictly to stderr).
 //! - `revcraft-studio-mcp cli tools`
-//!   Lists all 300 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
+//!   Lists all 303 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
 //! - `revcraft-studio-mcp cli call <tool_name> [--json <args>] [--data-dir <dir>] [--open-file <path>] [--actor <name>] [--read-only]`
 //!   Executes a single BIM MCP tool directly from the shell and prints structured JSON to stdout.
 
@@ -521,19 +521,31 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":92,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_radiation_shield\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":93,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_nuclear_containment\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-NC\",\"containment_type\":\"prestressed_concrete_dry\",\"inside_diameter_m\":42,\"cylinder_height_m\":45,\"wall_thickness_m\":1.2,\"design_pressure_kpa\":415,\"prestress_compression_mpa\":9,\"liner_leak_rate_pct_day\":0.08,\"seismic_pga_g\":0.30}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":94,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_spent_fuel_pool\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-SF\",\"pool_type\":\"pwr_borated_pool\",\"pool_length_m\":14,\"pool_width_m\":10,\"water_depth_m\":12.5,\"decay_heat_mw\":6.5,\"cooling_capacity_mw\":10,\"bulk_water_temp_c\":38,\"submergence_above_fuel_m\":7.2}}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":95,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_radiation_shield\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-RS\",\"shield_material\":\"ordinary_concrete\",\"source_activity_tbq\":50,\"gamma_energy_mev\":1.25,\"shield_thickness_cm\":135,\"standoff_distance_m\":4,\"occupancy_factor\":1,\"dose_limit_usv_hr\":2.5}}}\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":95,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_radiation_shield\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-RS\",\"shield_material\":\"ordinary_concrete\",\"source_activity_tbq\":50,\"gamma_energy_mev\":1.25,\"shield_thickness_cm\":135,\"standoff_distance_m\":4,\"occupancy_factor\":1,\"dose_limit_usv_hr\":2.5}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":96,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_launch_pad\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":97,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_launch_pad\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":98,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_wind_tunnel\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_wind_tunnel\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":100,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_thermal_vacuum_chamber\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":101,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_thermal_vacuum_chamber\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":102,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_launch_pad\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-LP\",\"pad_type\":\"orbital_heavy_lift\",\"engine_thrust_mn\":35,\"exhaust_velocity_m_s\":3100,\"nozzle_exit_area_m2\":22,\"trench_area_m2\":260,\"deluge_flow_m3_s\":22,\"standoff_distance_m\":1500,\"tnt_equiv_tonnes\":200}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":103,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_wind_tunnel\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-WT\",\"tunnel_type\":\"subsonic_closed_return\",\"test_width_m\":3,\"test_height_m\":2.5,\"mach_number\":0.3,\"stagnation_pressure_kpa\":101.325,\"stagnation_temp_k\":300,\"contraction_ratio\":9,\"diffuser_recovery\":0.8,\"model_frontal_area_m2\":0.25}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":104,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_thermal_vacuum_chamber\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-TV\",\"chamber_type\":\"large_spacecraft_tvac\",\"inside_diameter_m\":4,\"cylinder_length_m\":6,\"target_pressure_pa\":0.0001,\"shroud_temp_k\":80,\"wall_emissivity\":0.85,\"pumping_speed_l_s\":100000,\"outgassing_flux_pa_m3_s_m2\":0.000001,\"shell_thickness_mm\":16,\"stiffener_spacing_m\":1.5}}}\n"
         );
         let mut reader = BufReader::new(input.as_bytes());
         let mut out = Vec::new();
         run_stdio_loop(&state, "mcp-test", true, &mut reader, &mut out).await.unwrap();
 
         let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        // Notification produces no output line, so 96 responses (87 prior + 3 Phase 99 read-only OK + 6 Phase 99 read-only blocked).
-        assert_eq!(lines.len(), 96);
+        // Notification produces no output line, so 105 responses (96 prior + 3 Phase 100 read-only OK + 6 Phase 100 read-only blocked).
+        assert_eq!(lines.len(), 105);
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 300);
+        assert_eq!(tools.len(), 303);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_launch_pad"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_wind_tunnel"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_thermal_vacuum_chamber"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_nuclear_containment"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_spent_fuel_pool"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_radiation_shield"));
@@ -719,13 +731,13 @@ mod tests {
         // Phase 29, 30, 31, 91, 92, 93, 94, 95, 96, 97, 98 & 99 read-only subactions (list/evaluate/audit/check) allowed; mutating subactions blocked with READ_ONLY_BLOCKED
         for ro_ok_idx in [
             8, 10, 12, 14, 16, 18, 20, 22, 23, 25, 27, 29, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64, 69, 71,
-            73, 78, 80, 82, 87, 89, 91,
+            73, 78, 80, 82, 87, 89, 91, 96, 98, 100,
         ] {
             assert_eq!(lines[ro_ok_idx]["result"]["isError"], false, "expected read-only OK at line {ro_ok_idx}");
         }
         for ro_blk_idx in [
             9, 11, 13, 15, 17, 19, 21, 24, 26, 28, 31, 33, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53, 55, 57, 59, 61, 63, 65, 66, 67, 68, 70,
-            72, 74, 75, 76, 77, 79, 81, 83, 84, 85, 86, 88, 90, 92, 93, 94, 95,
+            72, 74, 75, 76, 77, 79, 81, 83, 84, 85, 86, 88, 90, 92, 93, 94, 95, 97, 99, 101, 102, 103, 104,
         ] {
             assert_eq!(lines[ro_blk_idx]["result"]["isError"], true, "expected read-only blocked at line {ro_blk_idx}");
             assert_eq!(lines[ro_blk_idx]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
