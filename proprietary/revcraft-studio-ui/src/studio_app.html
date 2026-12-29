@@ -192,6 +192,7 @@
       <button type="button" id="btn-p101-open" title="UPW Loop SEMI F63 (UL), Lithography Pedestal IEST-RP-CC012 (VF), and Fab Exhaust Scrubber NFPA 318 (EX)">Semiconductor Fab (UL/VF/EX)</button>
       <button type="button" id="btn-p102-open" title="cGMP Bioreactor ASME BPE (BG), WFI Still Loop USP 1231 (WF), and Grade A Sterile Isolator EU Annex 1 (SI)">Biopharma cGMP (BG/WF/SI)</button>
       <button type="button" id="btn-p103-open" title="Ammonia/CO2 Refrigeration IIAR 2 (AM), Blast Freezer Envelope ASHRAE 24 (BF), and Sanitary CIP Skid 3-A/EHEDG (CP)">Cold-Chain &amp; Food (AM/BF/CP)</button>
+      <button type="button" id="btn-p104-open" title="Battery Gigafactory Dry Room (DR), Slot-Die Electrode Coater NFPA 86 (SC), and Cell Formation Aging Rack NFPA 855 (FC)">Battery Gigafactory (DR/SC/FC)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -3168,6 +3169,76 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-p103-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-p104" role="dialog" aria-modal="true" aria-labelledby="modal-p104-title">
+  <div class="modal">
+    <h3 id="modal-p104-title">Battery Gigafactory Dry Room, Slurry Coating &amp; Formation Suite (DR / SC / FC)</h3>
+    <div class="form-grid">
+      <fieldset class="full">
+        <legend>Gigafactory Ultra-Low Dew-Point Dry Room (DR #313 — ASHRAE / ISO 14644-1)</legend>
+        <label class="full">Dry Room Name
+          <input id="p104-dr-name" type="text" value="DryRoom-Electrolyte-Fill-01" maxlength="128" required aria-required="true">
+        </label>
+        <label class="full">Room Class
+          <select id="p104-dr-class">
+            <option value="electrolyte_filling" selected>Electrolyte Filling (-40 C DP)</option>
+            <option value="cell_assembly_stacking">Cell Assembly &amp; Stacking (-40 C DP)</option>
+            <option value="electrode_mixing">Electrode Mixing (-30 C DP)</option>
+            <option value="pouch_sealing">Pouch Sealing (-30 C DP)</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p104-dr-create">Add Dry Room</button>
+        </div>
+        <div class="full" id="p104-dr-list" role="region" aria-label="Gigafactory Dry Rooms"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Slot-Die Electrode Coating Line (SC #314 — NFPA 86 Class A)</legend>
+        <label class="full">Coating Line Name
+          <input id="p104-sc-name" type="text" value="Cathode-Coater-Line-01" maxlength="128" required aria-required="true">
+        </label>
+        <label class="full">Electrode Type
+          <select id="p104-sc-type">
+            <option value="nmc_cathode_nmp" selected>NMC Cathode (NMP Solvent)</option>
+            <option value="lfp_cathode_nmp">LFP Cathode (NMP Solvent)</option>
+            <option value="graphite_anode_water">Graphite Anode (Aqueous)</option>
+            <option value="silicon_anode_water">Silicon-Composite Anode (Aqueous)</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p104-sc-create">Add Coating Line</button>
+        </div>
+        <div class="full" id="p104-sc-list" role="region" aria-label="Electrode Coating Lines"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Cell Formation Aging Rack (FC #315 — UL 9540A / NFPA 855)</legend>
+        <label class="full">Formation Rack Name
+          <input id="p104-fc-name" type="text" value="Formation-Rack-A01" maxlength="128" required aria-required="true">
+        </label>
+        <label class="full">Cell Format
+          <select id="p104-fc-format">
+            <option value="prismatic_nmc" selected>Prismatic NMC</option>
+            <option value="prismatic_lfp">Prismatic LFP</option>
+            <option value="cylindrical_4680">Cylindrical 4680</option>
+            <option value="pouch_high_ni">Pouch High-Ni</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p104-fc-create">Add Formation Rack</button>
+        </div>
+        <div class="full" id="p104-fc-list" role="region" aria-label="Formation Aging Racks"></div>
+      </fieldset>
+
+      <div class="muted full" id="p104-form-status" role="status" aria-live="polite"></div>
+      <div class="form-err full" id="p104-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-p104-close">Close</button>
     </div>
   </div>
 </div>

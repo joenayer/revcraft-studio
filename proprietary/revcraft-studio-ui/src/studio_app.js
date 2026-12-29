@@ -9013,6 +9013,272 @@ async function submitP103AddCp() {
   }
 }
 
+function handleP104FocusTrap(e) {
+  if (e.key !== 'Tab') return;
+  const m = document.getElementById('modal-p104');
+  if (!m || !m.classList.contains('open')) return;
+  const focusables = Array.from(m.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'));
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (!focusables.includes(document.activeElement)) {
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
+    return;
+  }
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+function fmtP104Num(val, digits) {
+  const n = Number(val);
+  return Number.isFinite(n) ? n.toFixed(digits) : '—';
+}
+
+function openBatteryGigafactoryToolsModal() {
+  const m = document.getElementById('modal-p104');
+  if (!m) return;
+  const err = document.getElementById('p104-form-err');
+  if (err) err.textContent = '';
+  const statusEl = document.getElementById('p104-form-status');
+  if (statusEl) statusEl.textContent = '';
+  for (const id of ['p104-dr-name', 'p104-sc-name', 'p104-fc-name']) {
+    const inp = document.getElementById(id);
+    if (inp) inp.setAttribute('aria-invalid', 'false');
+  }
+  m.classList.add('open');
+  m.addEventListener('keydown', handleP104FocusTrap);
+  const firstInput = document.getElementById('p104-dr-name');
+  if (firstInput) firstInput.focus();
+  refreshBatteryGigafactoryToolsLists();
+}
+
+function closeBatteryGigafactoryToolsModal() {
+  const m = document.getElementById('modal-p104');
+  if (!m || !m.classList.contains('open')) return;
+  m.removeEventListener('keydown', handleP104FocusTrap);
+  m.classList.remove('open');
+  const openBtn = document.getElementById('btn-p104-open');
+  if (openBtn) openBtn.focus();
+}
+
+function renderBatteryGigafactoryList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const label = document.createElement('span');
+    label.textContent = formatter(item);
+    row.appendChild(label);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.setAttribute('aria-label', `Delete ${item.name || 'item'} (#${item.id})`);
+    delBtn.addEventListener('click', async () => {
+      if (delBtn.disabled) return;
+      delBtn.disabled = true;
+      const err = document.getElementById('p104-form-err');
+      const statusEl = document.getElementById('p104-form-status');
+      if (err) err.textContent = '';
+      if (statusEl) statusEl.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+        if (statusEl) statusEl.textContent = `Deleted ${item.name || 'item'} (#${item.id}).`;
+        await refreshBatteryGigafactoryToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e?.message || String(e);
+        if (delBtn.isConnected) delBtn.disabled = false;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshBatteryGigafactoryToolsLists() {
+  const err = document.getElementById('p104-form-err');
+  const [drOut, scOut, fcOut] = await Promise.allSettled([
+    apiJson('/api/studio/battery-gigafactory/dry-rooms'),
+    apiJson('/api/studio/battery-gigafactory/coating-lines'),
+    apiJson('/api/studio/battery-gigafactory/formation-racks'),
+  ]);
+  const errs = [];
+  if (drOut.status === 'fulfilled') {
+    const drRes = drOut.value;
+    renderBatteryGigafactoryList(
+      'p104-dr-list',
+      Array.isArray(drRes) ? drRes : (drRes?.dry_rooms || []),
+      x => `#${x.id} ${x.name} (${x.room_class}, DP=${fmtP104Num(x.supply_dew_point_c, 1)} C, Regen=${fmtP104Num(x.regen_power_kw, 1)} kW, ${x.dry_room_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/battery-gigafactory/dry-rooms'
+    );
+  } else {
+    errs.push(drOut.reason?.message || String(drOut.reason));
+  }
+  if (scOut.status === 'fulfilled') {
+    const scRes = scOut.value;
+    renderBatteryGigafactoryList(
+      'p104-sc-list',
+      Array.isArray(scRes) ? scRes : (scRes?.coating_lines || []),
+      x => `#${x.id} ${x.name} (${x.electrode_type}, LEL=${fmtP104Num(x.lel_pct, 1)}%, Q=${fmtP104Num(x.dryer_thermal_kw, 1)} kW, ${x.nfpa86_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/battery-gigafactory/coating-lines'
+    );
+  } else {
+    errs.push(scOut.reason?.message || String(scOut.reason));
+  }
+  if (fcOut.status === 'fulfilled') {
+    const fcRes = fcOut.value;
+    renderBatteryGigafactoryList(
+      'p104-fc-list',
+      Array.isArray(fcRes) ? fcRes : (fcRes?.formation_racks || []),
+      x => `#${x.id} ${x.name} (${x.cell_format}, E=${fmtP104Num(x.rack_energy_kwh, 1)} kWh, AC=${fmtP104Num(x.ac_grid_draw_kw, 1)} kW, ${x.nfpa855_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/battery-gigafactory/formation-racks'
+    );
+  } else {
+    errs.push(fcOut.reason?.message || String(fcOut.reason));
+  }
+  if (errs.length > 0 && err) {
+    err.textContent = errs.join('; ');
+  }
+}
+
+async function submitP104AddDr() {
+  const err = document.getElementById('p104-form-err');
+  const statusEl = document.getElementById('p104-form-status');
+  const btn = document.getElementById('p104-dr-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p104-dr-name');
+  const name = (nameEl?.value || '').trim();
+  const room_class = document.getElementById('p104-dr-class')?.value || 'electrolyte_filling';
+  if (!name) {
+    if (nameEl) nameEl.setAttribute('aria-invalid', 'true');
+    if (err) err.textContent = 'Dry room name is required.';
+    if (nameEl) nameEl.focus();
+    return;
+  }
+  if (nameEl) nameEl.setAttribute('aria-invalid', 'false');
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByClass = {
+      electrolyte_filling: { floor_area_m2: 1200.0, clear_height_m: 4.5, supply_dew_point_c: -45.0, room_temp_c: 21.0, occupant_count: 12, air_changes_per_hour: 35.0, ambient_humidity_ratio_g_kg: 14.0, desiccant_regeneration_temp_c: 135.0, positive_pressure_pa: 22.0 },
+      cell_assembly_stacking: { floor_area_m2: 1500.0, clear_height_m: 4.5, supply_dew_point_c: -42.0, room_temp_c: 21.0, occupant_count: 16, air_changes_per_hour: 32.0, ambient_humidity_ratio_g_kg: 14.0, desiccant_regeneration_temp_c: 130.0, positive_pressure_pa: 20.0 },
+      electrode_mixing: { floor_area_m2: 900.0, clear_height_m: 5.0, supply_dew_point_c: -32.0, room_temp_c: 22.0, occupant_count: 10, air_changes_per_hour: 28.0, ambient_humidity_ratio_g_kg: 14.0, desiccant_regeneration_temp_c: 125.0, positive_pressure_pa: 18.0 },
+      pouch_sealing: { floor_area_m2: 800.0, clear_height_m: 4.0, supply_dew_point_c: -35.0, room_temp_c: 21.0, occupant_count: 8, air_changes_per_hour: 30.0, ambient_humidity_ratio_g_kg: 14.0, desiccant_regeneration_temp_c: 125.0, positive_pressure_pa: 18.0 },
+    };
+    const d = Object.hasOwn(defaultsByClass, room_class) ? defaultsByClass[room_class] : defaultsByClass.electrolyte_filling;
+    await apiJson('/api/studio/battery-gigafactory/dry-rooms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, room_class, ...d, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added dry room ${name}.`;
+    await refreshBatteryGigafactoryToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP104AddSc() {
+  const err = document.getElementById('p104-form-err');
+  const statusEl = document.getElementById('p104-form-status');
+  const btn = document.getElementById('p104-sc-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p104-sc-name');
+  const name = (nameEl?.value || '').trim();
+  const electrode_type = document.getElementById('p104-sc-type')?.value || 'nmc_cathode_nmp';
+  if (!name) {
+    if (nameEl) nameEl.setAttribute('aria-invalid', 'true');
+    if (err) err.textContent = 'Coating line name is required.';
+    if (nameEl) nameEl.focus();
+    return;
+  }
+  if (nameEl) nameEl.setAttribute('aria-invalid', 'false');
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByType = {
+      nmc_cathode_nmp: { web_width_m: 1.2, line_speed_m_min: 60.0, wet_coating_thickness_um: 140.0, solvent_mass_fraction: 0.42, oven_exhaust_flow_nm3_h: 65000.0, oven_temp_c: 140.0, nmp_recovery_efficiency_pct: 99.2 },
+      lfp_cathode_nmp: { web_width_m: 1.2, line_speed_m_min: 55.0, wet_coating_thickness_um: 160.0, solvent_mass_fraction: 0.45, oven_exhaust_flow_nm3_h: 70000.0, oven_temp_c: 145.0, nmp_recovery_efficiency_pct: 99.0 },
+      graphite_anode_water: { web_width_m: 1.2, line_speed_m_min: 70.0, wet_coating_thickness_um: 150.0, solvent_mass_fraction: 0.48, oven_exhaust_flow_nm3_h: 35000.0, oven_temp_c: 130.0, nmp_recovery_efficiency_pct: 0.0 },
+      silicon_anode_water: { web_width_m: 1.0, line_speed_m_min: 50.0, wet_coating_thickness_um: 110.0, solvent_mass_fraction: 0.50, oven_exhaust_flow_nm3_h: 30000.0, oven_temp_c: 125.0, nmp_recovery_efficiency_pct: 0.0 },
+    };
+    const d = Object.hasOwn(defaultsByType, electrode_type) ? defaultsByType[electrode_type] : defaultsByType.nmc_cathode_nmp;
+    await apiJson('/api/studio/battery-gigafactory/coating-lines', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, electrode_type, ...d, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added coating line ${name}.`;
+    await refreshBatteryGigafactoryToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP104AddFc() {
+  const err = document.getElementById('p104-form-err');
+  const statusEl = document.getElementById('p104-form-status');
+  const btn = document.getElementById('p104-fc-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p104-fc-name');
+  const name = (nameEl?.value || '').trim();
+  const cell_format = document.getElementById('p104-fc-format')?.value || 'prismatic_nmc';
+  if (!name) {
+    if (nameEl) nameEl.setAttribute('aria-invalid', 'true');
+    if (err) err.textContent = 'Formation rack name is required.';
+    if (nameEl) nameEl.focus();
+    return;
+  }
+  if (nameEl) nameEl.setAttribute('aria-invalid', 'false');
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByFormat = {
+      prismatic_nmc: { cells_per_rack: 256, cell_capacity_ah: 100.0, nominal_voltage_v: 3.65, charge_c_rate: 0.5, cycler_efficiency_pct: 92.0, regen_bus_enabled: true, rack_exhaust_m3_h: 1500.0, fire_suppression_type: 'water_mist_deluge' },
+      prismatic_lfp: { cells_per_rack: 256, cell_capacity_ah: 120.0, nominal_voltage_v: 3.2, charge_c_rate: 0.5, cycler_efficiency_pct: 93.0, regen_bus_enabled: true, rack_exhaust_m3_h: 1500.0, fire_suppression_type: 'water_mist_deluge' },
+      cylindrical_4680: { cells_per_rack: 512, cell_capacity_ah: 26.0, nominal_voltage_v: 3.7, charge_c_rate: 0.7, cycler_efficiency_pct: 91.5, regen_bus_enabled: true, rack_exhaust_m3_h: 900.0, fire_suppression_type: 'novec_1230_clean_agent' },
+      pouch_high_ni: { cells_per_rack: 192, cell_capacity_ah: 85.0, nominal_voltage_v: 3.7, charge_c_rate: 0.5, cycler_efficiency_pct: 92.0, regen_bus_enabled: true, rack_exhaust_m3_h: 1200.0, fire_suppression_type: 'water_mist_deluge' },
+    };
+    const d = Object.hasOwn(defaultsByFormat, cell_format) ? defaultsByFormat[cell_format] : defaultsByFormat.prismatic_nmc;
+    await apiJson('/api/studio/battery-gigafactory/formation-racks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, cell_format, ...d, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added formation rack ${name}.`;
+    await refreshBatteryGigafactoryToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -12975,6 +13241,18 @@ function bindEvents() {
   if (p103BfBtn) p103BfBtn.addEventListener('click', submitP103AddBf);
   const p103CpBtn = document.getElementById('p103-cp-create');
   if (p103CpBtn) p103CpBtn.addEventListener('click', submitP103AddCp);
+  const p104OpenBtn = document.getElementById('btn-p104-open');
+  if (p104OpenBtn) p104OpenBtn.addEventListener('click', openBatteryGigafactoryToolsModal);
+  const p104ModalEl = document.getElementById('modal-p104');
+  if (p104ModalEl) p104ModalEl.addEventListener('click', e => { if (e.target === p104ModalEl) closeBatteryGigafactoryToolsModal(); });
+  const p104CloseBtn = document.getElementById('btn-p104-close');
+  if (p104CloseBtn) p104CloseBtn.addEventListener('click', closeBatteryGigafactoryToolsModal);
+  const p104DrBtn = document.getElementById('p104-dr-create');
+  if (p104DrBtn) p104DrBtn.addEventListener('click', submitP104AddDr);
+  const p104ScBtn = document.getElementById('p104-sc-create');
+  if (p104ScBtn) p104ScBtn.addEventListener('click', submitP104AddSc);
+  const p104FcBtn = document.getElementById('p104-fc-create');
+  if (p104FcBtn) p104FcBtn.addEventListener('click', submitP104AddFc);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -13522,13 +13800,18 @@ function bindEvents() {
       closeColdChainFoodToolsModal();
       return;
     }
+    const p104Modal = document.getElementById('modal-p104');
+    if (e.key === 'Escape' && p104Modal && p104Modal.classList.contains('open')) {
+      closeBatteryGigafactoryToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

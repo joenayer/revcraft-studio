@@ -9208,6 +9208,99 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_gigafactory_dry_room",
+            description: "Manage Battery Gigafactory ultra-low dew-point dry rooms (ASHRAE / ISO 14644-1 desiccant rotor dehumidification, moisture load, and regeneration power).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "room_class": { "type": "string", "enum": ["electrode_mixing", "cell_assembly_stacking", "electrolyte_filling", "pouch_sealing"] },
+                    "floor_area_m2": { "type": "number", "minimum": 10.0, "maximum": 50000.0 },
+                    "clear_height_m": { "type": "number", "minimum": 2.5, "maximum": 20.0 },
+                    "supply_dew_point_c": { "type": "number", "minimum": -80.0, "maximum": -10.0 },
+                    "room_temp_c": { "type": "number", "minimum": 15.0, "maximum": 30.0 },
+                    "occupant_count": { "type": "integer", "minimum": 0, "maximum": 500 },
+                    "air_changes_per_hour": { "type": "number", "minimum": 10.0, "maximum": 120.0 },
+                    "ambient_humidity_ratio_g_kg": { "type": "number", "minimum": 2.0, "maximum": 35.0 },
+                    "desiccant_regeneration_temp_c": { "type": "number", "minimum": 80.0, "maximum": 200.0 },
+                    "positive_pressure_pa": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_electrode_coating_line",
+            description: "Manage Battery Gigafactory slot-die electrode slurry coating lines, flotation drying ovens, and NMP solvent recovery (NFPA 86 Class A <= 25% LEL & VOC abatement).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "electrode_type": { "type": "string", "enum": ["nmc_cathode_nmp", "lfp_cathode_nmp", "graphite_anode_water", "silicon_anode_water"] },
+                    "web_width_m": { "type": "number", "minimum": 0.2, "maximum": 2.5 },
+                    "line_speed_m_min": { "type": "number", "minimum": 5.0, "maximum": 150.0 },
+                    "wet_coating_thickness_um": { "type": "number", "minimum": 20.0, "maximum": 500.0 },
+                    "solvent_mass_fraction": { "type": "number", "minimum": 0.15, "maximum": 0.75 },
+                    "oven_exhaust_flow_nm3_h": { "type": "number", "minimum": 500.0, "maximum": 500000.0 },
+                    "oven_temp_c": { "type": "number", "minimum": 60.0, "maximum": 220.0 },
+                    "nmp_recovery_efficiency_pct": { "type": "number", "minimum": 0.0, "maximum": 99.9 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_formation_aging_rack",
+            description: "Manage Battery Gigafactory cell formation cycler racks, regenerative DC power bus, and UL 9540A / NFPA 855 thermal-runaway exhaust & fire suppression.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "cell_format": { "type": "string", "enum": ["prismatic_lfp", "prismatic_nmc", "cylindrical_4680", "pouch_high_ni"] },
+                    "cells_per_rack": { "type": "integer", "minimum": 16, "maximum": 4096 },
+                    "cell_capacity_ah": { "type": "number", "minimum": 2.0, "maximum": 500.0 },
+                    "nominal_voltage_v": { "type": "number", "minimum": 2.5, "maximum": 4.5 },
+                    "charge_c_rate": { "type": "number", "minimum": 0.05, "maximum": 5.0 },
+                    "cycler_efficiency_pct": { "type": "number", "minimum": 60.0, "maximum": 99.5 },
+                    "regen_bus_enabled": { "type": "boolean" },
+                    "rack_exhaust_m3_h": { "type": "number", "minimum": 50.0, "maximum": 50000.0 },
+                    "fire_suppression_type": { "type": "string", "enum": ["water_mist_deluge", "novec_1230_clean_agent", "co2_flood", "none"] },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -11009,7 +11102,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_sterile_isolator" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_ammonia_refrigeration_plant" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_blast_freezer_envelope" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_cip_sanitary_skid" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_cip_sanitary_skid" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_gigafactory_dry_room" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_electrode_coating_line" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_formation_aging_rack" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -19669,6 +19765,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase103::mcp_manage_cip_sanitary_skid(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "3-A/EHEDG sanitary CIP skid updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_gigafactory_dry_room" => (async {
+            let structured = crate::phase104::mcp_manage_gigafactory_dry_room(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Battery gigafactory dry room updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_electrode_coating_line" => (async {
+            let structured = crate::phase104::mcp_manage_electrode_coating_line(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Electrode slurry coating line updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_formation_aging_rack" => (async {
+            let structured = crate::phase104::mcp_manage_formation_aging_rack(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Cell formation aging rack updated".to_string(), None))
         })
         .await,
 
