@@ -548,19 +548,31 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":119,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_sterile_isolator\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":120,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_bioreactor_vessel\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-BG\",\"culture_type\":\"mammalian_cho\",\"working_volume_m3\":2.0,\"vessel_diameter_m\":1.25,\"impeller_diameter_m\":0.45,\"agitation_rpm\":110,\"power_number_np\":1.8,\"sparge_rate_vvm\":0.05,\"cooling_capacity_kw\":15}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":121,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_wfi_still_loop\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-WF\",\"sanitization_mode\":\"hot_self_sanitizing\",\"still_capacity_l_h\":1500,\"med_effects\":6,\"loop_flow_m3_h\":12,\"pipe_inner_diameter_mm\":50,\"loop_length_m\":250,\"loop_temp_c\":82,\"max_dead_leg_mm\":35,\"branch_diameter_mm\":25,\"conductivity_us_cm\":0.95,\"toc_ppb\":180,\"endotoxin_eu_ml\":0.05}}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":122,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_sterile_isolator\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-SI\",\"isolator_mode\":\"positive_aseptic\",\"chamber_volume_m3\":8,\"hepa_face_area_m2\":4.5,\"supply_airflow_m3_h\":7290,\"diff_pressure_pa\":25,\"hourly_leak_rate_pct\":0.15,\"vhp_conc_ppm\":350,\"vhp_dwell_min\":35,\"chamber_temp_c\":22}}}\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":122,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_sterile_isolator\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-SI\",\"isolator_mode\":\"positive_aseptic\",\"chamber_volume_m3\":8,\"hepa_face_area_m2\":4.5,\"supply_airflow_m3_h\":7290,\"diff_pressure_pa\":25,\"hourly_leak_rate_pct\":0.15,\"vhp_conc_ppm\":350,\"vhp_dwell_min\":35,\"chamber_temp_c\":22}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":123,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_ammonia_refrigeration_plant\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":124,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_ammonia_refrigeration_plant\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":125,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_blast_freezer_envelope\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":126,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_blast_freezer_envelope\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":127,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_cip_sanitary_skid\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":128,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_cip_sanitary_skid\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":129,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_ammonia_refrigeration_plant\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-AM\",\"refrigerant_type\":\"ammonia_r717\",\"cooling_capacity_kw\":1200,\"evaporating_temp_c\":-25,\"condensing_temp_c\":35,\"charge_kg\":1800,\"machine_room_volume_m3\":600,\"emergency_ventilation_ach\":35,\"nh3_detector_setpoint_ppm\":25,\"relief_discharge_height_m\":5}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":130,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_blast_freezer_envelope\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-BF\",\"insulation_type\":\"pir_panel\",\"floor_area_m2\":400,\"clear_height_m\":8,\"interior_temp_c\":-28,\"ambient_temp_c\":30,\"panel_thickness_mm\":180,\"product_throughput_kg_h\":2500,\"product_inlet_temp_c\":8,\"product_freezing_point_c\":-1.5,\"infiltration_ach\":0.6,\"underfloor_heating_w_m2\":20}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":131,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_cip_sanitary_skid\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-CP\",\"circuit_type\":\"dairy_pasteurizer\",\"largest_pipe_id_mm\":60,\"supply_flow_m3_h\":22,\"caustic_temp_c\":75,\"caustic_conc_pct\":2,\"acid_conc_pct\":1,\"spray_ball_pressure_bar\":2.4,\"surface_roughness_ra_um\":0.5,\"return_pump_head_m\":32}}}\n"
         );
         let mut reader = BufReader::new(input.as_bytes());
         let mut out = Vec::new();
         run_stdio_loop(&state, "mcp-test", true, &mut reader, &mut out).await.unwrap();
 
         let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        // Notification produces no output line, so 123 responses (114 prior + 3 Phase 102 read-only OK + 6 Phase 102 read-only blocked).
-        assert_eq!(lines.len(), 123);
+        // Notification produces no output line, so 132 responses (123 prior + 3 Phase 103 read-only OK + 6 Phase 103 read-only blocked).
+        assert_eq!(lines.len(), 132);
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 309);
+        assert_eq!(tools.len(), 312);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_ammonia_refrigeration_plant"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_blast_freezer_envelope"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_cip_sanitary_skid"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_bioreactor_vessel"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_wfi_still_loop"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_sterile_isolator"));
@@ -755,14 +767,14 @@ mod tests {
         // Phase 29, 30, 31, 91, 92, 93, 94, 95, 96, 97, 98 & 99 read-only subactions (list/evaluate/audit/check) allowed; mutating subactions blocked with READ_ONLY_BLOCKED
         for ro_ok_idx in [
             8, 10, 12, 14, 16, 18, 20, 22, 23, 25, 27, 29, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64, 69, 71,
-            73, 78, 80, 82, 87, 89, 91, 96, 98, 100, 105, 107, 109, 114, 116, 118,
+            73, 78, 80, 82, 87, 89, 91, 96, 98, 100, 105, 107, 109, 114, 116, 118, 123, 125, 127,
         ] {
             assert_eq!(lines[ro_ok_idx]["result"]["isError"], false, "expected read-only OK at line {ro_ok_idx}");
         }
         for ro_blk_idx in [
             9, 11, 13, 15, 17, 19, 21, 24, 26, 28, 31, 33, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53, 55, 57, 59, 61, 63, 65, 66, 67, 68, 70,
             72, 74, 75, 76, 77, 79, 81, 83, 84, 85, 86, 88, 90, 92, 93, 94, 95, 97, 99, 101, 102, 103, 104, 106, 108, 110, 111, 112, 113,
-            115, 117, 119, 120, 121, 122,
+            115, 117, 119, 120, 121, 122, 124, 126, 128, 129, 130, 131,
         ] {
             assert_eq!(lines[ro_blk_idx]["result"]["isError"], true, "expected read-only blocked at line {ro_blk_idx}");
             assert_eq!(lines[ro_blk_idx]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");

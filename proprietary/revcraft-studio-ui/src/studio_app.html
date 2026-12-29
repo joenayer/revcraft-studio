@@ -191,6 +191,7 @@
       <button type="button" id="btn-aerospace-launch-tools" title="Launch Pad NASA-STD-5005 (LP), Wind Tunnel AIAA S-071A (WT), and Spacecraft TVAC Chamber NASA-STD-7002 (TV)">Aerospace/Launch/TVAC (LP/WT/TV)</button>
       <button type="button" id="btn-p101-open" title="UPW Loop SEMI F63 (UL), Lithography Pedestal IEST-RP-CC012 (VF), and Fab Exhaust Scrubber NFPA 318 (EX)">Semiconductor Fab (UL/VF/EX)</button>
       <button type="button" id="btn-p102-open" title="cGMP Bioreactor ASME BPE (BG), WFI Still Loop USP 1231 (WF), and Grade A Sterile Isolator EU Annex 1 (SI)">Biopharma cGMP (BG/WF/SI)</button>
+      <button type="button" id="btn-p103-open" title="Ammonia/CO2 Refrigeration IIAR 2 (AM), Blast Freezer Envelope ASHRAE 24 (BF), and Sanitary CIP Skid 3-A/EHEDG (CP)">Cold-Chain &amp; Food (AM/BF/CP)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -3101,6 +3102,72 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-p102-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-p103" role="dialog" aria-modal="true" aria-labelledby="modal-p103-title">
+  <div class="modal">
+    <h3 id="modal-p103-title">Cold-Chain, Industrial Refrigeration &amp; Sanitary Process Suite (AM / BF / CP)</h3>
+    <div class="form-grid">
+      <fieldset class="full">
+        <legend>Ammonia / CO2 Refrigeration Plant (AM #310 — IIAR 2 / ASHRAE 15)</legend>
+        <label class="full">Plant Name
+          <input id="p103-am-name" type="text" value="NH3-Engine-Room-01" maxlength="120">
+        </label>
+        <label class="full">Refrigerant Type
+          <select id="p103-am-refrig">
+            <option value="ammonia_r717" selected>Ammonia (R-717)</option>
+            <option value="co2_r744_transcritical">CO2 Transcritical (R-744)</option>
+            <option value="ammonia_co2_cascade">Ammonia / CO2 Cascade</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p103-am-create">Add Refrigeration Plant</button>
+        </div>
+        <div class="full" id="p103-am-list" role="region" aria-label="Refrigeration Plants"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Blast Freezer Envelope (BF #311 — ASHRAE Refrigeration Ch. 24)</legend>
+        <label class="full">Freezer Name
+          <input id="p103-bf-name" type="text" value="Blast-Freezer-Line-A" maxlength="120">
+        </label>
+        <label class="full">Insulation Type
+          <select id="p103-bf-insul">
+            <option value="pir_panel" selected>PIR Insulated Panel (0.022 W/mK)</option>
+            <option value="pur_panel">PUR Insulated Panel (0.024 W/mK)</option>
+            <option value="xps_foam">XPS Rigid Foam (0.032 W/mK)</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p103-bf-create">Add Blast Freezer</button>
+        </div>
+        <div class="full" id="p103-bf-list" role="region" aria-label="Blast Freezer Envelopes"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Sanitary CIP Skid (CP #312 — 3-A Sanitary / EHEDG)</legend>
+        <label class="full">CIP Skid Name
+          <input id="p103-cp-name" type="text" value="Dairy-CIP-Skid-01" maxlength="120">
+        </label>
+        <label class="full">Circuit Type
+          <select id="p103-cp-circuit">
+            <option value="dairy_pasteurizer" selected>Dairy Pasteurizer</option>
+            <option value="brewery_fermenter">Brewery Fermenter</option>
+            <option value="beverage_filler">Beverage Filler</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p103-cp-create">Add CIP Skid</button>
+        </div>
+        <div class="full" id="p103-cp-list" role="region" aria-label="Sanitary CIP Skids"></div>
+      </fieldset>
+
+      <div class="form-err full" id="p103-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-p103-close">Close</button>
     </div>
   </div>
 </div>

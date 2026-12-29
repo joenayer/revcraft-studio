@@ -9113,6 +9113,101 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_ammonia_refrigeration_plant",
+            description: "Manage industrial ammonia (R-717) & CO2 (R-744) refrigeration plants (IIAR 2 / ASHRAE 15): Carnot & actual COP, compressor shaft power, condenser heat rejection, specific charge ratio, emergency mechanical exhaust (>= 30 ACH), detector setpoint (<= 25 ppm NH3 or <= 5000 ppm CO2), and relief discharge height (>= 4.57 m). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "refrigerant_type": { "type": "string", "enum": ["ammonia_r717", "co2_r744_transcritical", "ammonia_co2_cascade"] },
+                    "cooling_capacity_kw": { "type": "number", "minimum": 10.0, "maximum": 50000.0 },
+                    "evaporating_temp_c": { "type": "number", "minimum": -55.0, "maximum": 15.0 },
+                    "condensing_temp_c": { "type": "number", "minimum": 15.0, "maximum": 60.0 },
+                    "charge_kg": { "type": "number", "minimum": 5.0, "maximum": 100000.0 },
+                    "machine_room_volume_m3": { "type": "number", "minimum": 20.0, "maximum": 50000.0 },
+                    "emergency_ventilation_ach": { "type": "number", "minimum": 1.0, "maximum": 120.0 },
+                    "nh3_detector_setpoint_ppm": { "type": "number", "minimum": 1.0, "maximum": 20000.0 },
+                    "relief_discharge_height_m": { "type": "number", "minimum": 0.5, "maximum": 50.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_blast_freezer_envelope",
+            description: "Manage cold-storage & blast-freezer insulated envelopes (ASHRAE Refrigeration Ch. 24): PIR/PUR/XPS panel U-value, transmission/product-freezing/infiltration refrigeration loads, deep-freeze vs. chilled panel thickness & U-value compliance, sub-slab frost-heave heating (>= 15 W/m2), and infiltration control (<= 1.5 ACH). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "insulation_type": { "type": "string", "enum": ["pir_panel", "pur_panel", "xps_foam"] },
+                    "floor_area_m2": { "type": "number", "minimum": 10.0, "maximum": 50000.0 },
+                    "clear_height_m": { "type": "number", "minimum": 2.5, "maximum": 30.0 },
+                    "interior_temp_c": { "type": "number", "minimum": -45.0, "maximum": 15.0 },
+                    "ambient_temp_c": { "type": "number", "minimum": 5.0, "maximum": 55.0 },
+                    "panel_thickness_mm": { "type": "number", "minimum": 40.0, "maximum": 400.0 },
+                    "product_throughput_kg_h": { "type": "number", "minimum": 0.0, "maximum": 100000.0 },
+                    "product_inlet_temp_c": { "type": "number", "minimum": -10.0, "maximum": 45.0 },
+                    "product_freezing_point_c": { "type": "number", "minimum": -10.0, "maximum": 2.0 },
+                    "infiltration_ach": { "type": "number", "minimum": 0.05, "maximum": 10.0 },
+                    "underfloor_heating_w_m2": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_cip_sanitary_skid",
+            description: "Manage 3-A / EHEDG sanitary Clean-In-Place (CIP) skids for dairy, brewery, and beverage lines: pipe velocity (>= 1.5 m/s), Reynolds number (>= 10000), Blasius wall shear stress (>= 3.0 Pa), make-up heating duty, caustic wash window (65..=85 C, 1..=3% NaOH), surface finish (Ra <= 0.8 um), and spray-ball pressure (1.5..=3.5 bar). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "circuit_type": { "type": "string", "enum": ["dairy_pasteurizer", "brewery_fermenter", "beverage_filler"] },
+                    "largest_pipe_id_mm": { "type": "number", "minimum": 15.0, "maximum": 200.0 },
+                    "supply_flow_m3_h": { "type": "number", "minimum": 1.0, "maximum": 250.0 },
+                    "caustic_temp_c": { "type": "number", "minimum": 20.0, "maximum": 95.0 },
+                    "caustic_conc_pct": { "type": "number", "minimum": 0.2, "maximum": 6.0 },
+                    "acid_conc_pct": { "type": "number", "minimum": 0.0, "maximum": 4.0 },
+                    "spray_ball_pressure_bar": { "type": "number", "minimum": 0.5, "maximum": 6.0 },
+                    "surface_roughness_ra_um": { "type": "number", "minimum": 0.1, "maximum": 3.2 },
+                    "return_pump_head_m": { "type": "number", "minimum": 5.0, "maximum": 80.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -10911,7 +11006,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_fab_exhaust_scrubber" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_bioreactor_vessel" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_wfi_still_loop" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_sterile_isolator" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_sterile_isolator" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_ammonia_refrigeration_plant" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_blast_freezer_envelope" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_cip_sanitary_skid" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -19553,6 +19651,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase102::mcp_manage_sterile_isolator(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "EU GMP Annex 1 sterile isolator updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_ammonia_refrigeration_plant" => (async {
+            let structured = crate::phase103::mcp_manage_ammonia_refrigeration_plant(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "IIAR 2 ammonia/CO2 refrigeration plant updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_blast_freezer_envelope" => (async {
+            let structured = crate::phase103::mcp_manage_blast_freezer_envelope(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "ASHRAE Ch. 24 blast freezer envelope updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_cip_sanitary_skid" => (async {
+            let structured = crate::phase103::mcp_manage_cip_sanitary_skid(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "3-A/EHEDG sanitary CIP skid updated".to_string(), None))
         })
         .await,
 

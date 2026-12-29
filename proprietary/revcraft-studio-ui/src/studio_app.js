@@ -8794,6 +8794,225 @@ async function submitP102AddSi() {
   }
 }
 
+function handleP103FocusTrap(e) {
+  if (e.key !== 'Tab') return;
+  const m = document.getElementById('modal-p103');
+  if (!m || !m.classList.contains('open')) return;
+  const focusables = Array.from(m.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'));
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (!focusables.includes(document.activeElement)) {
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
+    return;
+  }
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+function openColdChainFoodToolsModal() {
+  const m = document.getElementById('modal-p103');
+  if (!m) return;
+  const err = document.getElementById('p103-form-err');
+  if (err) err.textContent = '';
+  m.classList.add('open');
+  m.addEventListener('keydown', handleP103FocusTrap);
+  const firstInput = document.getElementById('p103-am-name');
+  if (firstInput) firstInput.focus();
+  refreshColdChainFoodToolsLists();
+}
+
+function closeColdChainFoodToolsModal() {
+  const m = document.getElementById('modal-p103');
+  if (!m || !m.classList.contains('open')) return;
+  m.removeEventListener('keydown', handleP103FocusTrap);
+  m.classList.remove('open');
+  const openBtn = document.getElementById('btn-p103-open');
+  if (openBtn) openBtn.focus();
+}
+
+function renderColdChainFoodList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const label = document.createElement('span');
+    label.textContent = formatter(item);
+    row.appendChild(label);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.setAttribute('aria-label', `Delete ${item.name || 'item'} (#${item.id})`);
+    delBtn.addEventListener('click', async () => {
+      if (delBtn.disabled) return;
+      delBtn.disabled = true;
+      const err = document.getElementById('p103-form-err');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+        await refreshColdChainFoodToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e?.message || String(e);
+        delBtn.disabled = false;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshColdChainFoodToolsLists() {
+  try {
+    const [amRes, bfRes, cpRes] = await Promise.all([
+      apiJson('/api/studio/cold-chain-food/ammonia-plants'),
+      apiJson('/api/studio/cold-chain-food/blast-freezers'),
+      apiJson('/api/studio/cold-chain-food/cip-skids'),
+    ]);
+    renderColdChainFoodList(
+      'p103-am-list',
+      Array.isArray(amRes) ? amRes : (amRes?.ammonia_plants || []),
+      x => `#${x.id} ${x.name} (${x.refrigerant_type}, COP=${Number(x.actual_cop).toFixed(2)}, P=${Number(x.compressor_power_kw).toFixed(1)} kW, ${x.iiar_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/cold-chain-food/ammonia-plants'
+    );
+    renderColdChainFoodList(
+      'p103-bf-list',
+      Array.isArray(bfRes) ? bfRes : (bfRes?.blast_freezers || []),
+      x => `#${x.id} ${x.name} (${x.insulation_type}, U=${Number(x.u_value_w_m2k).toFixed(3)}, Q=${Number(x.total_refrigeration_load_kw).toFixed(1)} kW, ${x.envelope_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/cold-chain-food/blast-freezers'
+    );
+    renderColdChainFoodList(
+      'p103-cp-list',
+      Array.isArray(cpRes) ? cpRes : (cpRes?.cip_skids || []),
+      x => `#${x.id} ${x.name} (${x.circuit_type}, v=${Number(x.velocity_m_s).toFixed(2)} m/s, tau=${Number(x.wall_shear_pa).toFixed(2)} Pa, ${x.sanitary_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/cold-chain-food/cip-skids'
+    );
+  } catch (e) {
+    const err = document.getElementById('p103-form-err');
+    if (err) err.textContent = e?.message || String(e);
+  }
+}
+
+async function submitP103AddAm() {
+  const err = document.getElementById('p103-form-err');
+  const btn = document.getElementById('p103-am-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  const nameEl = document.getElementById('p103-am-name');
+  const name = (nameEl?.value || '').trim();
+  const refrigerant_type = document.getElementById('p103-am-refrig')?.value || 'ammonia_r717';
+  if (!name) {
+    if (err) err.textContent = 'Refrigeration plant name is required.';
+    if (nameEl) nameEl.focus();
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByRefrig = {
+      ammonia_r717: { cooling_capacity_kw: 1200.0, evaporating_temp_c: -25.0, condensing_temp_c: 35.0, charge_kg: 1800.0, machine_room_volume_m3: 600.0, emergency_ventilation_ach: 35.0, nh3_detector_setpoint_ppm: 25.0, relief_discharge_height_m: 5.0 },
+      co2_r744_transcritical: { cooling_capacity_kw: 800.0, evaporating_temp_c: -10.0, condensing_temp_c: 35.0, charge_kg: 1200.0, machine_room_volume_m3: 500.0, emergency_ventilation_ach: 35.0, nh3_detector_setpoint_ppm: 4500.0, relief_discharge_height_m: 5.0 },
+      ammonia_co2_cascade: { cooling_capacity_kw: 1500.0, evaporating_temp_c: -32.0, condensing_temp_c: 32.0, charge_kg: 1400.0, machine_room_volume_m3: 650.0, emergency_ventilation_ach: 35.0, nh3_detector_setpoint_ppm: 25.0, relief_discharge_height_m: 5.0 },
+    };
+    const d = Object.hasOwn(defaultsByRefrig, refrigerant_type) ? defaultsByRefrig[refrigerant_type] : defaultsByRefrig.ammonia_r717;
+    await apiJson('/api/studio/cold-chain-food/ammonia-plants', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, refrigerant_type, ...d, locked: false }),
+    });
+    await refreshColdChainFoodToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP103AddBf() {
+  const err = document.getElementById('p103-form-err');
+  const btn = document.getElementById('p103-bf-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  const nameEl = document.getElementById('p103-bf-name');
+  const name = (nameEl?.value || '').trim();
+  const insulation_type = document.getElementById('p103-bf-insul')?.value || 'pir_panel';
+  if (!name) {
+    if (err) err.textContent = 'Blast freezer name is required.';
+    if (nameEl) nameEl.focus();
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByInsul = {
+      pir_panel: { floor_area_m2: 400.0, clear_height_m: 8.0, interior_temp_c: -28.0, ambient_temp_c: 30.0, panel_thickness_mm: 180.0, product_throughput_kg_h: 2500.0, product_inlet_temp_c: 8.0, product_freezing_point_c: -1.5, infiltration_ach: 0.6, underfloor_heating_w_m2: 20.0 },
+      pur_panel: { floor_area_m2: 400.0, clear_height_m: 8.0, interior_temp_c: -28.0, ambient_temp_c: 30.0, panel_thickness_mm: 200.0, product_throughput_kg_h: 2500.0, product_inlet_temp_c: 8.0, product_freezing_point_c: -1.5, infiltration_ach: 0.6, underfloor_heating_w_m2: 20.0 },
+      xps_foam: { floor_area_m2: 400.0, clear_height_m: 8.0, interior_temp_c: -28.0, ambient_temp_c: 30.0, panel_thickness_mm: 240.0, product_throughput_kg_h: 2500.0, product_inlet_temp_c: 8.0, product_freezing_point_c: -1.5, infiltration_ach: 0.6, underfloor_heating_w_m2: 20.0 },
+    };
+    const d = Object.hasOwn(defaultsByInsul, insulation_type) ? defaultsByInsul[insulation_type] : defaultsByInsul.pir_panel;
+    await apiJson('/api/studio/cold-chain-food/blast-freezers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, insulation_type, ...d, locked: false }),
+    });
+    await refreshColdChainFoodToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP103AddCp() {
+  const err = document.getElementById('p103-form-err');
+  const btn = document.getElementById('p103-cp-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  const nameEl = document.getElementById('p103-cp-name');
+  const name = (nameEl?.value || '').trim();
+  const circuit_type = document.getElementById('p103-cp-circuit')?.value || 'dairy_pasteurizer';
+  if (!name) {
+    if (err) err.textContent = 'CIP skid name is required.';
+    if (nameEl) nameEl.focus();
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByCircuit = {
+      dairy_pasteurizer: { largest_pipe_id_mm: 60.0, supply_flow_m3_h: 22.0, caustic_temp_c: 75.0, caustic_conc_pct: 2.0, acid_conc_pct: 1.0, spray_ball_pressure_bar: 2.4, surface_roughness_ra_um: 0.5, return_pump_head_m: 32.0 },
+      brewery_fermenter: { largest_pipe_id_mm: 50.0, supply_flow_m3_h: 16.0, caustic_temp_c: 72.0, caustic_conc_pct: 1.8, acid_conc_pct: 0.8, spray_ball_pressure_bar: 2.2, surface_roughness_ra_um: 0.6, return_pump_head_m: 28.0 },
+      beverage_filler: { largest_pipe_id_mm: 40.0, supply_flow_m3_h: 12.0, caustic_temp_c: 78.0, caustic_conc_pct: 2.2, acid_conc_pct: 1.2, spray_ball_pressure_bar: 2.5, surface_roughness_ra_um: 0.4, return_pump_head_m: 30.0 },
+    };
+    const d = Object.hasOwn(defaultsByCircuit, circuit_type) ? defaultsByCircuit[circuit_type] : defaultsByCircuit.dairy_pasteurizer;
+    await apiJson('/api/studio/cold-chain-food/cip-skids', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, circuit_type, ...d, locked: false }),
+    });
+    await refreshColdChainFoodToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -12744,6 +12963,18 @@ function bindEvents() {
   if (p102WfBtn) p102WfBtn.addEventListener('click', submitP102AddWf);
   const p102SiBtn = document.getElementById('p102-si-create');
   if (p102SiBtn) p102SiBtn.addEventListener('click', submitP102AddSi);
+  const p103OpenBtn = document.getElementById('btn-p103-open');
+  if (p103OpenBtn) p103OpenBtn.addEventListener('click', openColdChainFoodToolsModal);
+  const p103ModalEl = document.getElementById('modal-p103');
+  if (p103ModalEl) p103ModalEl.addEventListener('click', e => { if (e.target === p103ModalEl) closeColdChainFoodToolsModal(); });
+  const p103CloseBtn = document.getElementById('btn-p103-close');
+  if (p103CloseBtn) p103CloseBtn.addEventListener('click', closeColdChainFoodToolsModal);
+  const p103AmBtn = document.getElementById('p103-am-create');
+  if (p103AmBtn) p103AmBtn.addEventListener('click', submitP103AddAm);
+  const p103BfBtn = document.getElementById('p103-bf-create');
+  if (p103BfBtn) p103BfBtn.addEventListener('click', submitP103AddBf);
+  const p103CpBtn = document.getElementById('p103-cp-create');
+  if (p103CpBtn) p103CpBtn.addEventListener('click', submitP103AddCp);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -13286,13 +13517,18 @@ function bindEvents() {
       closeBiopharmaGmpToolsModal();
       return;
     }
+    const p103Modal = document.getElementById('modal-p103');
+    if (e.key === 'Escape' && p103Modal && p103Modal.classList.contains('open')) {
+      closeColdChainFoodToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
