@@ -9545,6 +9545,271 @@ async function submitP105AddHd() {
   }
 }
 
+function handleP106FocusTrap(e) {
+  if (e.key !== 'Tab') return;
+  const m = document.getElementById('modal-p106');
+  if (!m || !m.classList.contains('open')) return;
+  const focusables = Array.from(m.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'));
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (!focusables.includes(document.activeElement)) {
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
+    return;
+  }
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+function fmtP106Num(val, digits) {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return '—';
+  const n = Number(val);
+  return Number.isFinite(n) ? n.toFixed(digits) : '—';
+}
+
+function openCarbonCaptureToolsModal() {
+  const m = document.getElementById('modal-p106');
+  if (!m) return;
+  const err = document.getElementById('p106-form-err');
+  if (err) err.textContent = '';
+  const statusEl = document.getElementById('p106-form-status');
+  if (statusEl) statusEl.textContent = '';
+  for (const id of ['p106-cc-name', 'p106-co-name', 'p106-cs-name']) {
+    const inp = document.getElementById(id);
+    if (inp) inp.setAttribute('aria-invalid', 'false');
+  }
+  m.classList.add('open');
+  m.addEventListener('keydown', handleP106FocusTrap);
+  const firstInput = document.getElementById('p106-cc-name');
+  if (firstInput) firstInput.focus();
+  refreshCarbonCaptureToolsLists();
+}
+
+function closeCarbonCaptureToolsModal() {
+  const m = document.getElementById('modal-p106');
+  if (!m || !m.classList.contains('open')) return;
+  m.removeEventListener('keydown', handleP106FocusTrap);
+  m.classList.remove('open');
+  const openBtn = document.getElementById('btn-p106-open');
+  if (openBtn) openBtn.focus();
+}
+
+function renderCarbonCaptureList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const label = document.createElement('span');
+    label.textContent = formatter(item);
+    row.appendChild(label);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.setAttribute('aria-label', `Delete ${item.name || 'item'} (#${item.id})`);
+    delBtn.addEventListener('click', async () => {
+      if (delBtn.disabled) return;
+      delBtn.disabled = true;
+      const err = document.getElementById('p106-form-err');
+      const statusEl = document.getElementById('p106-form-status');
+      if (err) err.textContent = '';
+      if (statusEl) statusEl.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+        if (statusEl) statusEl.textContent = `Deleted ${item.name || 'item'} (#${item.id}).`;
+        await refreshCarbonCaptureToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e?.message || String(e);
+        if (delBtn.isConnected) delBtn.disabled = false;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshCarbonCaptureToolsLists() {
+  const err = document.getElementById('p106-form-err');
+  const [ccOut, coOut, csOut] = await Promise.allSettled([
+    apiJson('/api/studio/carbon-capture/capture-units'),
+    apiJson('/api/studio/carbon-capture/co2-pipelines'),
+    apiJson('/api/studio/carbon-capture/injection-wells'),
+  ]);
+  const errs = [];
+  if (ccOut.status === 'fulfilled') {
+    const ccRes = ccOut.value;
+    renderCarbonCaptureList(
+      'p106-cc-list',
+      Array.isArray(ccRes) ? ccRes : (ccRes?.capture_units || []),
+      x => `#${x.id} ${x.name} (${x.capture_technology}, Net=${fmtP106Num(x.net_removal_efficiency_pct, 1)}%, ${fmtP106Num(x.annual_net_co2_kt_yr, 1)} kt/yr, ${x.iso27919_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/carbon-capture/capture-units'
+    );
+  } else {
+    errs.push(ccOut.reason?.message || String(ccOut.reason));
+  }
+  if (coOut.status === 'fulfilled') {
+    const coRes = coOut.value;
+    renderCarbonCaptureList(
+      'p106-co-list',
+      Array.isArray(coRes) ? coRes : (coRes?.co2_pipelines || []),
+      x => `#${x.id} ${x.name} (${x.pipeline_class}, Util=${fmtP106Num(x.stress_utilization_ratio, 3)}, CVNmin=${fmtP106Num(x.min_arrest_cvn_j, 0)} J, ${x.dnv_f104_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/carbon-capture/co2-pipelines'
+    );
+  } else {
+    errs.push(coOut.reason?.message || String(coOut.reason));
+  }
+  if (csOut.status === 'fulfilled') {
+    const csRes = csOut.value;
+    renderCarbonCaptureList(
+      'p106-cs-list',
+      Array.isArray(csRes) ? csRes : (csRes?.injection_wells || []),
+      x => `#${x.id} ${x.name} (${x.formation_type}, BHP=${fmtP106Num(x.bottomhole_pressure_bar, 1)} bar, Util=${fmtP106Num(x.bhp_fracture_utilization, 3)}, ${x.epa_class_vi_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/carbon-capture/injection-wells'
+    );
+  } else {
+    errs.push(csOut.reason?.message || String(csOut.reason));
+  }
+  if (err) {
+    err.textContent = errs.length > 0 ? errs.join('; ') : '';
+  }
+}
+
+async function submitP106AddCc() {
+  const err = document.getElementById('p106-form-err');
+  const statusEl = document.getElementById('p106-form-status');
+  const btn = document.getElementById('p106-cc-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p106-cc-name');
+  const name = (nameEl?.value || '').trim();
+  const capture_technology = document.getElementById('p106-cc-tech')?.value || 'amine_post_combustion';
+  if (!name) {
+    if (nameEl) nameEl.setAttribute('aria-invalid', 'true');
+    if (err) err.textContent = 'Capture unit name is required.';
+    if (nameEl) nameEl.focus();
+    return;
+  }
+  if (nameEl) nameEl.setAttribute('aria-invalid', 'false');
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByTech = {
+      amine_post_combustion: { co2_captured_t_day: 1200.0, capture_rate_pct: 92.0, specific_thermal_gj_t: 2.8, specific_elec_kwh_t: 220.0, grid_carbon_intensity_kg_mwh: 150.0, amine_slip_ppmv: 2.0 },
+      dac_solid_sorbent: { co2_captured_t_day: 500.0, capture_rate_pct: 80.0, specific_thermal_gj_t: 4.8, specific_elec_kwh_t: 400.0, grid_carbon_intensity_kg_mwh: 120.0, amine_slip_ppmv: 0.4 },
+      dac_liquid_solvent: { co2_captured_t_day: 1000.0, capture_rate_pct: 78.0, specific_thermal_gj_t: 5.4, specific_elec_kwh_t: 360.0, grid_carbon_intensity_kg_mwh: 120.0, amine_slip_ppmv: 0.2 },
+      cryogenic_capture: { co2_captured_t_day: 800.0, capture_rate_pct: 94.0, specific_thermal_gj_t: 1.6, specific_elec_kwh_t: 310.0, grid_carbon_intensity_kg_mwh: 140.0, amine_slip_ppmv: 0.1 },
+    };
+    const d = Object.hasOwn(defaultsByTech, capture_technology) ? defaultsByTech[capture_technology] : defaultsByTech.amine_post_combustion;
+    await apiJson('/api/studio/carbon-capture/capture-units', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, capture_technology, ...d, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added capture unit ${name}.`;
+    await refreshCarbonCaptureToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP106AddCo() {
+  const err = document.getElementById('p106-form-err');
+  const statusEl = document.getElementById('p106-form-status');
+  const btn = document.getElementById('p106-co-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p106-co-name');
+  const name = (nameEl?.value || '').trim();
+  const pipeline_class = document.getElementById('p106-co-class')?.value || 'onshore_trunk';
+  if (!name) {
+    if (nameEl) nameEl.setAttribute('aria-invalid', 'true');
+    if (err) err.textContent = 'CO2 pipeline name is required.';
+    if (nameEl) nameEl.focus();
+    return;
+  }
+  if (nameEl) nameEl.setAttribute('aria-invalid', 'false');
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByClass = {
+      onshore_trunk: { mass_flow_t_h: 600.0, operating_pressure_bar: 120.0, operating_temp_c: 28.0, co2_density_kg_m3: 820.0, pipe_od_mm: 508.0, pipe_wall_mm: 19.05, smys_mpa: 450.0, water_content_ppmv: 25.0, charpy_cvn_j: 220.0 },
+      offshore_subsea: { mass_flow_t_h: 850.0, operating_pressure_bar: 145.0, operating_temp_c: 12.0, co2_density_kg_m3: 920.0, pipe_od_mm: 609.6, pipe_wall_mm: 25.4, smys_mpa: 485.0, water_content_ppmv: 20.0, charpy_cvn_j: 260.0 },
+      gathering_lateral: { mass_flow_t_h: 180.0, operating_pressure_bar: 110.0, operating_temp_c: 25.0, co2_density_kg_m3: 800.0, pipe_od_mm: 273.1, pipe_wall_mm: 12.7, smys_mpa: 415.0, water_content_ppmv: 30.0, charpy_cvn_j: 180.0 },
+    };
+    const d = Object.hasOwn(defaultsByClass, pipeline_class) ? defaultsByClass[pipeline_class] : defaultsByClass.onshore_trunk;
+    await apiJson('/api/studio/carbon-capture/co2-pipelines', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, pipeline_class, ...d, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added CO2 pipeline ${name}.`;
+    await refreshCarbonCaptureToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP106AddCs() {
+  const err = document.getElementById('p106-form-err');
+  const statusEl = document.getElementById('p106-form-status');
+  const btn = document.getElementById('p106-cs-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p106-cs-name');
+  const name = (nameEl?.value || '').trim();
+  const formation_type = document.getElementById('p106-cs-formation')?.value || 'deep_saline_aquifer';
+  if (!name) {
+    if (nameEl) nameEl.setAttribute('aria-invalid', 'true');
+    if (err) err.textContent = 'Injection well name is required.';
+    if (nameEl) nameEl.focus();
+    return;
+  }
+  if (nameEl) nameEl.setAttribute('aria-invalid', 'false');
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByFormation = {
+      deep_saline_aquifer: { injection_rate_t_day: 2500.0, tvd_m: 1800.0, wellhead_pressure_bar: 95.0, co2_column_density_kg_m3: 780.0, tubing_friction_loss_bar: 12.0, fracture_gradient_bar_km: 170.0, caprock_thickness_m: 65.0, annulus_pressure_margin_bar: 15.0 },
+      depleted_hydrocarbon: { injection_rate_t_day: 1800.0, tvd_m: 2200.0, wellhead_pressure_bar: 80.0, co2_column_density_kg_m3: 760.0, tubing_friction_loss_bar: 10.0, fracture_gradient_bar_km: 165.0, caprock_thickness_m: 45.0, annulus_pressure_margin_bar: 14.0 },
+      basalt_mineralization: { injection_rate_t_day: 900.0, tvd_m: 950.0, wellhead_pressure_bar: 65.0, co2_column_density_kg_m3: 740.0, tubing_friction_loss_bar: 8.0, fracture_gradient_bar_km: 185.0, caprock_thickness_m: 28.0, annulus_pressure_margin_bar: 12.0 },
+    };
+    const d = Object.hasOwn(defaultsByFormation, formation_type) ? defaultsByFormation[formation_type] : defaultsByFormation.deep_saline_aquifer;
+    await apiJson('/api/studio/carbon-capture/injection-wells', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, formation_type, ...d, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added injection well ${name}.`;
+    await refreshCarbonCaptureToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -13535,6 +13800,22 @@ function bindEvents() {
     const inp = document.getElementById(id);
     if (inp) inp.addEventListener('input', () => inp.setAttribute('aria-invalid', 'false'));
   }
+  const p106OpenBtn = document.getElementById('btn-p106-open');
+  if (p106OpenBtn) p106OpenBtn.addEventListener('click', openCarbonCaptureToolsModal);
+  const p106ModalEl = document.getElementById('modal-p106');
+  if (p106ModalEl) p106ModalEl.addEventListener('click', e => { if (e.target === p106ModalEl) closeCarbonCaptureToolsModal(); });
+  const p106CloseBtn = document.getElementById('btn-p106-close');
+  if (p106CloseBtn) p106CloseBtn.addEventListener('click', closeCarbonCaptureToolsModal);
+  const p106CcBtn = document.getElementById('p106-cc-create');
+  if (p106CcBtn) p106CcBtn.addEventListener('click', submitP106AddCc);
+  const p106CoBtn = document.getElementById('p106-co-create');
+  if (p106CoBtn) p106CoBtn.addEventListener('click', submitP106AddCo);
+  const p106CsBtn = document.getElementById('p106-cs-create');
+  if (p106CsBtn) p106CsBtn.addEventListener('click', submitP106AddCs);
+  for (const id of ['p106-cc-name', 'p106-co-name', 'p106-cs-name']) {
+    const inp = document.getElementById(id);
+    if (inp) inp.addEventListener('input', () => inp.setAttribute('aria-invalid', 'false'));
+  }
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -14092,13 +14373,18 @@ function bindEvents() {
       closeGreenHydrogenToolsModal();
       return;
     }
+    const p106Modal = document.getElementById('modal-p106');
+    if (e.key === 'Escape' && p106Modal && p106Modal.classList.contains('open')) {
+      closeCarbonCaptureToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

@@ -194,6 +194,7 @@
       <button type="button" id="btn-p103-open" title="Ammonia/CO2 Refrigeration IIAR 2 (AM), Blast Freezer Envelope ASHRAE 24 (BF), and Sanitary CIP Skid 3-A/EHEDG (CP)">Cold-Chain &amp; Food (AM/BF/CP)</button>
       <button type="button" id="btn-p104-open" title="Battery Gigafactory Dry Room (DR), Slot-Die Electrode Coater NFPA 86 (SC), and Cell Formation Aging Rack NFPA 855 (FC)">Battery Gigafactory (DR/SC/FC)</button>
       <button type="button" id="btn-p105-open" title="Green Hydrogen Electrolyzer Bay ISO 22734 (EL), Multi-Stage Compression &amp; Cascade Storage NFPA 2 (HC), and SAE J2601 / ASME B31.12 Dispenser Pipeline (HD)">Green Hydrogen (EL/HC/HD)</button>
+      <button type="button" id="btn-p106-open" title="Direct Air &amp; Point-Source Carbon Capture ISO 27919 (CC), Supercritical CO2 Trunk Pipeline ASME B31.4 / DNV-RP-F104 (CO), and EPA Class VI Injection Well 40 CFR 146.88 (CS)">Carbon Capture &amp; CCS (CC/CO/CS)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -3309,6 +3310,74 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-p105-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-p106" role="dialog" aria-modal="true" aria-labelledby="modal-p106-title">
+  <div class="modal">
+    <h3 id="modal-p106-title">Carbon Capture, Supercritical CO2 Pipeline &amp; Class VI Sequestration Suite (CC / CO / CS)</h3>
+    <div class="form-grid">
+      <fieldset class="full">
+        <legend>Carbon Capture Unit (CC #319 — ISO 27919)</legend>
+        <label class="full">Capture Unit Name
+          <input id="p106-cc-name" type="text" value="Amine-Capture-Unit-01" maxlength="128" required aria-required="true">
+        </label>
+        <label class="full">Capture Technology
+          <select id="p106-cc-tech">
+            <option value="amine_post_combustion" selected>Amine Post-Combustion</option>
+            <option value="dac_solid_sorbent">DAC Solid Sorbent</option>
+            <option value="dac_liquid_solvent">DAC Liquid Solvent</option>
+            <option value="cryogenic_capture">Cryogenic CO2 Capture</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p106-cc-create">Add Capture Unit</button>
+        </div>
+        <div class="full" id="p106-cc-list" role="region" aria-label="Carbon Capture Units"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Supercritical CO2 Trunk Pipeline (CO #320 — ASME B31.4 / DNV-RP-F104)</legend>
+        <label class="full">CO2 Pipeline Name
+          <input id="p106-co-name" type="text" value="CO2-Trunk-Line-01" maxlength="128" required aria-required="true">
+        </label>
+        <label class="full">Pipeline Class
+          <select id="p106-co-class">
+            <option value="onshore_trunk" selected>Onshore Trunk (F=0.72)</option>
+            <option value="offshore_subsea">Offshore Subsea (F=0.72)</option>
+            <option value="gathering_lateral">Gathering Lateral (F=0.60)</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p106-co-create">Add CO2 Pipeline</button>
+        </div>
+        <div class="full" id="p106-co-list" role="region" aria-label="Supercritical CO2 Pipelines"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>EPA Class VI CO2 Injection Well (CS #321 — 40 CFR 146.88)</legend>
+        <label class="full">Injection Well Name
+          <input id="p106-cs-name" type="text" value="ClassVI-Well-01" maxlength="128" required aria-required="true">
+        </label>
+        <label class="full">Storage Formation Type
+          <select id="p106-cs-formation">
+            <option value="deep_saline_aquifer" selected>Deep Saline Aquifer</option>
+            <option value="depleted_hydrocarbon">Depleted Hydrocarbon Reservoir</option>
+            <option value="basalt_mineralization">Basalt Mineralization</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p106-cs-create">Add Injection Well</button>
+        </div>
+        <div class="full" id="p106-cs-list" role="region" aria-label="CO2 Injection Wells"></div>
+      </fieldset>
+
+      <div class="muted full" id="p106-form-status" role="status" aria-live="polite"></div>
+      <div class="form-err full" id="p106-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-p106-close">Close</button>
     </div>
   </div>
 </div>

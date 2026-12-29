@@ -9392,6 +9392,98 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_carbon_capture_unit",
+            description: "Manage Direct Air Capture (DAC) and point-source carbon capture units (ISO 27919 reboiler thermal duty, electrical parasitic load, grid-adjusted net removal efficiency, and amine slip).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "capture_technology": { "type": "string", "enum": ["amine_post_combustion", "dac_solid_sorbent", "dac_liquid_solvent", "cryogenic_capture"] },
+                    "co2_captured_t_day": { "type": "number", "minimum": 1.0, "maximum": 50000.0 },
+                    "capture_rate_pct": { "type": "number", "minimum": 10.0, "maximum": 99.9 },
+                    "specific_thermal_gj_t": { "type": "number", "minimum": 0.5, "maximum": 12.0 },
+                    "specific_elec_kwh_t": { "type": "number", "minimum": 50.0, "maximum": 1500.0 },
+                    "grid_carbon_intensity_kg_mwh": { "type": "number", "minimum": 0.0, "maximum": 1200.0 },
+                    "amine_slip_ppmv": { "type": "number", "minimum": 0.0, "maximum": 50.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_co2_pipeline_trunk",
+            description: "Manage supercritical/dense-phase CO2 trunk pipelines (ASME B31.4 Barlow hoop stress, DNV-RP-F104 moisture/phase envelope, fluid velocity, and Battelle fracture-arrest Charpy CVN).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "pipeline_class": { "type": "string", "enum": ["onshore_trunk", "offshore_subsea", "gathering_lateral"] },
+                    "mass_flow_t_h": { "type": "number", "minimum": 1.0, "maximum": 5000.0 },
+                    "operating_pressure_bar": { "type": "number", "minimum": 50.0, "maximum": 250.0 },
+                    "operating_temp_c": { "type": "number", "minimum": 5.0, "maximum": 60.0 },
+                    "co2_density_kg_m3": { "type": "number", "minimum": 400.0, "maximum": 1100.0 },
+                    "pipe_od_mm": { "type": "number", "minimum": 50.0, "maximum": 1400.0 },
+                    "pipe_wall_mm": { "type": "number", "minimum": 3.0, "maximum": 80.0 },
+                    "smys_mpa": { "type": "number", "minimum": 240.0, "maximum": 690.0 },
+                    "water_content_ppmv": { "type": "number", "minimum": 0.0, "maximum": 500.0 },
+                    "charpy_cvn_j": { "type": "number", "minimum": 20.0, "maximum": 350.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_co2_injection_well",
+            description: "Manage EPA Class VI geologic CO2 sequestration injection wells (40 CFR 146.88 CO2 column hydrostatic head, 90% fracture pressure BHP cap, caprock thickness, and annulus margin).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "formation_type": { "type": "string", "enum": ["deep_saline_aquifer", "depleted_hydrocarbon", "basalt_mineralization"] },
+                    "injection_rate_t_day": { "type": "number", "minimum": 10.0, "maximum": 20000.0 },
+                    "tvd_m": { "type": "number", "minimum": 300.0, "maximum": 5000.0 },
+                    "wellhead_pressure_bar": { "type": "number", "minimum": 20.0, "maximum": 250.0 },
+                    "co2_column_density_kg_m3": { "type": "number", "minimum": 500.0, "maximum": 1050.0 },
+                    "tubing_friction_loss_bar": { "type": "number", "minimum": 0.0, "maximum": 80.0 },
+                    "fracture_gradient_bar_km": { "type": "number", "minimum": 100.0, "maximum": 260.0 },
+                    "caprock_thickness_m": { "type": "number", "minimum": 1.0, "maximum": 500.0 },
+                    "annulus_pressure_margin_bar": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -11199,7 +11291,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_formation_aging_rack" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_hydrogen_electrolyzer_bay" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_hydrogen_compression_storage" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_hydrogen_dispenser_pipeline" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_hydrogen_dispenser_pipeline" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_carbon_capture_unit" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_co2_pipeline_trunk" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_co2_injection_well" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -19895,6 +19990,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase105::mcp_manage_hydrogen_dispenser_pipeline(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Hydrogen dispenser pipeline updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_carbon_capture_unit" => (async {
+            let structured = crate::phase106::mcp_manage_carbon_capture_unit(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Carbon capture unit updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_co2_pipeline_trunk" => (async {
+            let structured = crate::phase106::mcp_manage_co2_pipeline_trunk(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "CO2 pipeline trunk updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_co2_injection_well" => (async {
+            let structured = crate::phase106::mcp_manage_co2_injection_well(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "CO2 injection well updated".to_string(), None))
         })
         .await,
 

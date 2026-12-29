@@ -575,19 +575,31 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":146,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_hydrogen_dispenser_pipeline\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":147,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_hydrogen_electrolyzer_bay\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-EL\",\"electrolyzer_type\":\"pem\",\"stack_power_mw\":20,\"specific_energy_kwh_kg\":52,\"operating_pressure_bar\":30,\"bay_volume_m3\":2400,\"ventilation_ach\":18,\"credible_leak_nm3_h\":120}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":148,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_hydrogen_compression_storage\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-HC\",\"compressor_type\":\"diaphragm_oil_free\",\"mass_flow_kg_h\":120,\"suction_pressure_bar\":30,\"discharge_pressure_bar\":900,\"stages\":4,\"suction_temp_c\":20,\"isentropic_efficiency_pct\":78,\"storage_volume_m3\":45,\"setback_distance_m\":20}}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":149,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_hydrogen_dispenser_pipeline\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-HD\",\"fueling_protocol\":\"sae_j2601_h70_t40\",\"dispense_rate_kg_min\":3.6,\"precooling_temp_c\":-40,\"pipe_od_mm\":60.3,\"pipe_wall_mm\":8.74,\"design_pressure_bar\":950,\"smys_mpa\":450,\"material_performance_factor\":0.92,\"gas_velocity_m_s\":14}}}\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":149,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_hydrogen_dispenser_pipeline\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-HD\",\"fueling_protocol\":\"sae_j2601_h70_t40\",\"dispense_rate_kg_min\":3.6,\"precooling_temp_c\":-40,\"pipe_od_mm\":60.3,\"pipe_wall_mm\":8.74,\"design_pressure_bar\":950,\"smys_mpa\":450,\"material_performance_factor\":0.92,\"gas_velocity_m_s\":14}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":150,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_carbon_capture_unit\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":151,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_carbon_capture_unit\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":152,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_co2_pipeline_trunk\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":153,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_co2_pipeline_trunk\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":154,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_co2_injection_well\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":155,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_co2_injection_well\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":156,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_carbon_capture_unit\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-CC\",\"capture_technology\":\"amine_post_combustion\",\"co2_captured_t_day\":1200,\"capture_rate_pct\":92,\"specific_thermal_gj_t\":2.8,\"specific_elec_kwh_t\":220,\"grid_carbon_intensity_kg_mwh\":150,\"amine_slip_ppmv\":2}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":157,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_co2_pipeline_trunk\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-CO\",\"pipeline_class\":\"onshore_trunk\",\"mass_flow_t_h\":600,\"operating_pressure_bar\":120,\"operating_temp_c\":28,\"co2_density_kg_m3\":820,\"pipe_od_mm\":508,\"pipe_wall_mm\":19.05,\"smys_mpa\":450,\"water_content_ppmv\":25,\"charpy_cvn_j\":220}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":158,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_co2_injection_well\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-CS\",\"formation_type\":\"deep_saline_aquifer\",\"injection_rate_t_day\":2500,\"tvd_m\":1800,\"wellhead_pressure_bar\":95,\"co2_column_density_kg_m3\":780,\"tubing_friction_loss_bar\":12,\"fracture_gradient_bar_km\":170,\"caprock_thickness_m\":65,\"annulus_pressure_margin_bar\":15}}}\n"
         );
         let mut reader = BufReader::new(input.as_bytes());
         let mut out = Vec::new();
         run_stdio_loop(&state, "mcp-test", true, &mut reader, &mut out).await.unwrap();
 
         let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        // Notification produces no output line, so 150 responses (141 prior + 3 Phase 105 read-only OK + 6 Phase 105 read-only blocked).
-        assert_eq!(lines.len(), 150);
+        // Notification produces no output line, so 159 responses (150 prior + 3 Phase 106 read-only OK + 6 Phase 106 read-only blocked).
+        assert_eq!(lines.len(), 159);
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 318);
+        assert_eq!(tools.len(), 321);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_carbon_capture_unit"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_co2_pipeline_trunk"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_co2_injection_well"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_hydrogen_electrolyzer_bay"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_hydrogen_compression_storage"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_hydrogen_dispenser_pipeline"));
@@ -791,14 +803,16 @@ mod tests {
         // Phase 29, 30, 31, 91, 92, 93, 94, 95, 96, 97, 98 & 99 read-only subactions (list/evaluate/audit/check) allowed; mutating subactions blocked with READ_ONLY_BLOCKED
         for ro_ok_idx in [
             8, 10, 12, 14, 16, 18, 20, 22, 23, 25, 27, 29, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64, 69, 71,
-            73, 78, 80, 82, 87, 89, 91, 96, 98, 100, 105, 107, 109, 114, 116, 118, 123, 125, 127, 132, 134, 136, 141, 143, 145,
+            73, 78, 80, 82, 87, 89, 91, 96, 98, 100, 105, 107, 109, 114, 116, 118, 123, 125, 127, 132, 134, 136, 141, 143, 145, 150, 152,
+            154,
         ] {
             assert_eq!(lines[ro_ok_idx]["result"]["isError"], false, "expected read-only OK at line {ro_ok_idx}");
         }
         for ro_blk_idx in [
             9, 11, 13, 15, 17, 19, 21, 24, 26, 28, 31, 33, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53, 55, 57, 59, 61, 63, 65, 66, 67, 68, 70,
             72, 74, 75, 76, 77, 79, 81, 83, 84, 85, 86, 88, 90, 92, 93, 94, 95, 97, 99, 101, 102, 103, 104, 106, 108, 110, 111, 112, 113,
-            115, 117, 119, 120, 121, 122, 124, 126, 128, 129, 130, 131, 133, 135, 137, 138, 139, 140, 142, 144, 146, 147, 148, 149,
+            115, 117, 119, 120, 121, 122, 124, 126, 128, 129, 130, 131, 133, 135, 137, 138, 139, 140, 142, 144, 146, 147, 148, 149, 151,
+            153, 155, 156, 157, 158,
         ] {
             assert_eq!(lines[ro_blk_idx]["result"]["isError"], true, "expected read-only blocked at line {ro_blk_idx}");
             assert_eq!(lines[ro_blk_idx]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
