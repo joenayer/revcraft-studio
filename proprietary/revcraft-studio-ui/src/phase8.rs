@@ -8458,6 +8458,102 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_offshore_monopile",
+            description: "Manage DNV-ST-0126 & API RP 2GEO offshore wind monopile foundations: Airy wave dispersion, Morison drag/inertia wave load, mudline overturning moment & plastic capacity D/C, lateral soil resistance FS, and natural frequency. Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "foundation_class": { "type": "string", "enum": ["monopile_fixed", "jacket_suction_bucket", "gravity_base_offshore", "floating_spar_anchor"] },
+                    "water_depth_m": { "type": "number", "minimum": 10.0, "maximum": 150.0 },
+                    "hub_height_m": { "type": "number", "minimum": 60.0, "maximum": 220.0 },
+                    "pile_diameter_m": { "type": "number", "minimum": 3.0, "maximum": 12.0 },
+                    "wall_thickness_mm": { "type": "number", "minimum": 25.0, "maximum": 150.0 },
+                    "embedment_depth_m": { "type": "number", "minimum": 10.0, "maximum": 80.0 },
+                    "sig_wave_height_m": { "type": "number", "minimum": 1.0, "maximum": 20.0 },
+                    "wave_period_s": { "type": "number", "minimum": 4.0, "maximum": 20.0 },
+                    "rotor_thrust_kn": { "type": "number", "minimum": 500.0, "maximum": 6000.0 },
+                    "steel_yield_mpa": { "type": "number", "minimum": 275.0, "maximum": 550.0 },
+                    "soil_undrained_su_kpa": { "type": "number", "minimum": 15.0, "maximum": 400.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_subsea_pipeline",
+            description: "Manage DNV-ST-F101 subsea pipeline wall sizing, combined elastic-plastic hydrostatic collapse, Barlow/Lamé burst D/C, and on-bottom Morison drag/lift stability. Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "service_class": { "type": "string", "enum": ["export_gas_trunkline", "oil_flowline_infield", "water_injection_line", "co2_sequestration_subsea"] },
+                    "outer_diameter_mm": { "type": "number", "minimum": 150.0, "maximum": 1500.0 },
+                    "wall_thickness_mm": { "type": "number", "minimum": 6.0, "maximum": 60.0 },
+                    "water_depth_m": { "type": "number", "minimum": 10.0, "maximum": 3000.0 },
+                    "internal_pressure_mpa": { "type": "number", "minimum": 0.5, "maximum": 40.0 },
+                    "steel_smys_mpa": { "type": "number", "minimum": 310.0, "maximum": 555.0 },
+                    "concrete_coating_mm": { "type": "number", "minimum": 0.0, "maximum": 150.0 },
+                    "seabed_current_ms": { "type": "number", "minimum": 0.05, "maximum": 3.0 },
+                    "soil_friction_mu": { "type": "number", "minimum": 0.20, "maximum": 0.90 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_geothermal_plant",
+            description: "Manage binary ORC / flash geothermal power plants & API 5CT wellbore casing: brine thermal duty, Carnot & net thermal efficiency, net electrical power, and wellbore casing hoop D/C. Requires reinjection_temp_c < reservoir_temp_c. Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "cycle_type": { "type": "string", "enum": ["binary_orc", "single_flash_steam", "double_flash_steam", "egs_closed_loop"] },
+                    "well_depth_m": { "type": "number", "minimum": 500.0, "maximum": 6000.0 },
+                    "reservoir_temp_c": { "type": "number", "minimum": 90.0, "maximum": 350.0 },
+                    "reinjection_temp_c": { "type": "number", "minimum": 40.0, "maximum": 180.0 },
+                    "mass_flow_kg_s": { "type": "number", "minimum": 10.0, "maximum": 500.0 },
+                    "wellhead_pressure_mpa": { "type": "number", "minimum": 0.5, "maximum": 25.0 },
+                    "casing_od_mm": { "type": "number", "minimum": 139.7, "maximum": 406.4 },
+                    "casing_thickness_mm": { "type": "number", "minimum": 6.0, "maximum": 25.0 },
+                    "casing_yield_mpa": { "type": "number", "minimum": 379.0, "maximum": 758.0 },
+                    "ambient_temp_c": { "type": "number", "minimum": -10.0, "maximum": 45.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -10235,7 +10331,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_pavement_subgrade" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_gravity_dam" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_tunnel_boring_lining" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_hydro_penstock_turbine" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_hydro_penstock_turbine" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_offshore_monopile" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_subsea_pipeline" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_geothermal_plant" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -18751,6 +18850,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase95::mcp_manage_hydro_penstock_turbine(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "ASCE Manual 79 & IEC 60041 hydro penstock & surge updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_offshore_monopile" => (async {
+            let structured = crate::phase96::mcp_manage_offshore_monopile(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "DNV-ST-0126 & API RP 2GEO offshore wind monopile updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_subsea_pipeline" => (async {
+            let structured = crate::phase96::mcp_manage_subsea_pipeline(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "DNV-ST-F101 subsea pipeline collapse & stability updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_geothermal_plant" => (async {
+            let structured = crate::phase96::mcp_manage_geothermal_plant(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Geothermal power plant & API 5CT wellbore casing updated".to_string(), None))
         })
         .await,
 

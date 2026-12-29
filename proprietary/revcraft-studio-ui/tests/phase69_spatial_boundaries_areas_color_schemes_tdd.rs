@@ -330,7 +330,7 @@ async fn phase69_mcp_210_tools_call_and_error_contracts() {
     let (st, list_resp) = mcp_call(addr, &alice, "tools/list", json!({})).await;
     assert_eq!(st, StatusCode::OK);
     let tools = list_resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 288, "expected 288 MCP tools");
+    assert_eq!(tools.len(), 291, "expected 291 MCP tools");
     for name in ["revcraft_manage_room_separations", "revcraft_manage_area_boundaries", "revcraft_manage_color_schemes"] {
         assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
     }

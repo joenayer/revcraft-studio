@@ -184,6 +184,7 @@
       <button type="button" id="btn-maritime-coastal-tools" title="Breakwater &amp; Revetment Armor (BW), Quay Wall &amp; Fender Berth (QW), and Graving Drydock &amp; Dewatering (DD)">Maritime/Coastal (BW/QW/DD)</button>
       <button type="button" id="btn-highway-infra-tools" title="Highway Alignment &amp; IFC 4.3 Clothoid (HA), Bridge Girder HL-93 (BG), and Flexible Pavement SN (PVM)">Highway/Bridge (HA/BG/PVM)</button>
       <button type="button" id="btn-hydro-geo-tools" title="Concrete Gravity Dam (GD), TBM Segmental Tunnel Lining (TB), and Hydroelectric Penstock Surge (HP)">Dams/TBM/Hydro (GD/TB/HP)</button>
+      <button type="button" id="btn-offshore-geo-tools" title="Offshore Wind Monopile (OW), Subsea Pipeline DNV-ST-F101 (SP), and Geothermal Power Plant (GT)">Offshore/Subsea/Geo (OW/SP/GT)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -2668,6 +2669,65 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-hydro-geo-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="offshore-geo-tools-modal" role="dialog" aria-modal="true" aria-labelledby="offshore-geo-tools-modal-title">
+  <div class="modal">
+    <h3 id="offshore-geo-tools-modal-title">Offshore Wind, Subsea Pipelines &amp; Geothermal Energy (OW / SP / GT)</h3>
+    <div class="form-grid">
+      <label class="full">Offshore Wind Monopile Name (DNV-ST-0126 / API RP 2GEO)
+        <input id="og-ow-name" type="text" value="Dogger-Bank-WTG-01" maxlength="120">
+      </label>
+      <label class="full">Foundation Class
+        <select id="og-ow-class">
+          <option value="monopile_fixed" selected>Monopile Fixed</option>
+          <option value="jacket_suction_bucket">Jacket Suction Bucket</option>
+          <option value="gravity_base_offshore">Gravity Base Offshore</option>
+          <option value="floating_spar_anchor">Floating Spar Anchor</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="ow-create-btn">Add Offshore Monopile</button>
+      </div>
+      <div class="full" id="og-ow-list"></div>
+
+      <label class="full">Subsea Pipeline Name (DNV-ST-F101)
+        <input id="og-sp-name" type="text" value="NorthSea-Export-24in" maxlength="120">
+      </label>
+      <label class="full">Service Class
+        <select id="og-sp-class">
+          <option value="export_gas_trunkline" selected>Export Gas Trunkline</option>
+          <option value="oil_flowline_infield">Oil Flowline Infield</option>
+          <option value="water_injection_line">Water Injection Line</option>
+          <option value="co2_sequestration_subsea">CO2 Sequestration Subsea</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="sp-create-btn">Add Subsea Pipeline</button>
+      </div>
+      <div class="full" id="og-sp-list"></div>
+
+      <label class="full">Geothermal Power Plant Name (ORC / Flash &amp; API 5CT)
+        <input id="og-gt-name" type="text" value="Hellisheidi-Unit-4" maxlength="120">
+      </label>
+      <label class="full">Cycle Type
+        <select id="og-gt-cycle">
+          <option value="binary_orc">Binary ORC</option>
+          <option value="single_flash_steam">Single Flash Steam</option>
+          <option value="double_flash_steam" selected>Double Flash Steam</option>
+          <option value="egs_closed_loop">EGS Closed Loop</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="gt-create-btn">Add Geothermal Plant</button>
+      </div>
+      <div class="full" id="og-gt-list"></div>
+      <div class="form-err full" id="offshore-geo-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-offshore-geo-close">Close</button>
     </div>
   </div>
 </div>

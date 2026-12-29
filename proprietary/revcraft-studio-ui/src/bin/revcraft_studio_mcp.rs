@@ -5,7 +5,7 @@
 //! - `revcraft-studio-mcp serve-stdio [--data-dir <dir>] [--open-file <path.ifc|.rvt>] [--actor <name>] [--read-only]`
 //!   Runs an MCP `2025-03-26` JSON-RPC 2.0 server over stdin/stdout (logs strictly to stderr).
 //! - `revcraft-studio-mcp cli tools`
-//!   Lists all 288 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
+//!   Lists all 291 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
 //! - `revcraft-studio-mcp cli call <tool_name> [--json <args>] [--data-dir <dir>] [--open-file <path>] [--actor <name>] [--read-only]`
 //!   Executes a single BIM MCP tool directly from the shell and prints structured JSON to stdout.
 
@@ -485,19 +485,31 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":56,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_tunnel_boring_lining\",\"arguments\":{\"action\":\"list\"}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":57,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_tunnel_boring_lining\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":58,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_hydro_penstock_turbine\",\"arguments\":{\"action\":\"list\"}}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":59,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_hydro_penstock_turbine\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":59,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_hydro_penstock_turbine\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":60,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_offshore_monopile\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":61,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_offshore_monopile\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":62,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_subsea_pipeline\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":63,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_subsea_pipeline\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":64,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_geothermal_plant\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":65,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_geothermal_plant\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":66,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_offshore_monopile\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-OW\",\"foundation_class\":\"monopile_fixed\",\"water_depth_m\":35,\"hub_height_m\":115,\"pile_diameter_m\":9,\"wall_thickness_mm\":95,\"embedment_depth_m\":42,\"sig_wave_height_m\":8.5,\"wave_period_s\":11,\"rotor_thrust_kn\":2200,\"steel_yield_mpa\":355,\"soil_undrained_su_kpa\":110}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":67,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_subsea_pipeline\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-SP\",\"service_class\":\"export_gas_trunkline\",\"outer_diameter_mm\":610,\"wall_thickness_mm\":28,\"water_depth_m\":180,\"internal_pressure_mpa\":14.5,\"steel_smys_mpa\":450,\"concrete_coating_mm\":75,\"seabed_current_ms\":0.85,\"soil_friction_mu\":0.6}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":68,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_geothermal_plant\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-GT\",\"cycle_type\":\"binary_orc\",\"well_depth_m\":2400,\"reservoir_temp_c\":210,\"reinjection_temp_c\":85,\"mass_flow_kg_s\":140,\"wellhead_pressure_mpa\":3.5,\"casing_od_mm\":244.5,\"casing_thickness_mm\":12,\"casing_yield_mpa\":552,\"ambient_temp_c\":15}}}\n"
         );
         let mut reader = BufReader::new(input.as_bytes());
         let mut out = Vec::new();
         run_stdio_loop(&state, "mcp-test", true, &mut reader, &mut out).await.unwrap();
 
         let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        // Notification produces no output line, so 60 responses (54 prior + 3 Phase 95 read-only OK + 3 Phase 95 read-only blocked).
-        assert_eq!(lines.len(), 60);
+        // Notification produces no output line, so 69 responses (60 prior + 3 Phase 96 read-only OK + 6 Phase 96 read-only blocked).
+        assert_eq!(lines.len(), 69);
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 288);
+        assert_eq!(tools.len(), 291);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_offshore_monopile"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_subsea_pipeline"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_geothermal_plant"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_gravity_dam"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_tunnel_boring_lining"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_hydro_penstock_turbine"));
@@ -668,11 +680,15 @@ mod tests {
         assert_eq!(lines[6]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
         assert_eq!(lines[7]["result"]["isError"], true);
         assert_eq!(lines[7]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
-        // Phase 29, 30, 31, 91, 92, 93, 94 & 95 read-only subactions (list/evaluate/audit/check) allowed; mutating subactions blocked with READ_ONLY_BLOCKED
-        for ro_ok_idx in [8, 10, 12, 14, 16, 18, 20, 22, 23, 25, 27, 29, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58] {
+        // Phase 29, 30, 31, 91, 92, 93, 94, 95 & 96 read-only subactions (list/evaluate/audit/check) allowed; mutating subactions blocked with READ_ONLY_BLOCKED
+        for ro_ok_idx in
+            [8, 10, 12, 14, 16, 18, 20, 22, 23, 25, 27, 29, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64]
+        {
             assert_eq!(lines[ro_ok_idx]["result"]["isError"], false, "expected read-only OK at line {ro_ok_idx}");
         }
-        for ro_blk_idx in [9, 11, 13, 15, 17, 19, 21, 24, 26, 28, 31, 33, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53, 55, 57, 59] {
+        for ro_blk_idx in
+            [9, 11, 13, 15, 17, 19, 21, 24, 26, 28, 31, 33, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53, 55, 57, 59, 61, 63, 65, 66, 67, 68]
+        {
             assert_eq!(lines[ro_blk_idx]["result"]["isError"], true, "expected read-only blocked at line {ro_blk_idx}");
             assert_eq!(lines[ro_blk_idx]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
         }

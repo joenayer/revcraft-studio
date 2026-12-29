@@ -7481,6 +7481,180 @@ async function submitHgAddHp() {
   }
 }
 
+async function openOffshoreGeoToolsModal() {
+  const m = document.getElementById('offshore-geo-tools-modal');
+  if (!m) return;
+  const err = document.getElementById('offshore-geo-form-err');
+  if (err) err.textContent = '';
+  m.classList.add('open');
+  await refreshOffshoreGeoToolsLists();
+}
+
+function closeOffshoreGeoToolsModal() {
+  const m = document.getElementById('offshore-geo-tools-modal');
+  if (m) m.classList.remove('open');
+}
+
+function renderOffshoreGeoList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const label = document.createElement('span');
+    label.textContent = formatter(item);
+    row.appendChild(label);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      const err = document.getElementById('offshore-geo-form-err');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${item.id}`, { method: 'DELETE' });
+        await refreshOffshoreGeoToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshOffshoreGeoToolsLists() {
+  try {
+    const [ow, sp, gt] = await Promise.all([
+      apiJson('/api/studio/offshore-geo/monopiles'),
+      apiJson('/api/studio/offshore-geo/subsea-pipelines'),
+      apiJson('/api/studio/offshore-geo/geothermal-plants'),
+    ]);
+    renderOffshoreGeoList(
+      'og-ow-list',
+      ow.items || [],
+      x => `#${x.id} ${x.name} (${x.foundation_class}) M=${x.mudline_moment_knm}kNm DC=${x.mudline_dc_ratio} FS=${x.geotech_overturning_fs} f=${x.natural_freq_hz}Hz ${x.dnv_compliant ? 'OK' : 'FAIL'}`,
+      '/api/studio/offshore-geo/monopiles',
+    );
+    renderOffshoreGeoList(
+      'og-sp-list',
+      sp.items || [],
+      x => `#${x.id} ${x.name} (${x.service_class}) Pc=${x.collapse_pressure_mpa}MPa DC_b=${x.burst_dc_ratio} DC_c=${x.collapse_dc_ratio} FS=${x.on_bottom_stability_fs} ${x.dnv_f101_compliant ? 'OK' : 'FAIL'}`,
+      '/api/studio/offshore-geo/subsea-pipelines',
+    );
+    renderOffshoreGeoList(
+      'og-gt-list',
+      gt.items || [],
+      x => `#${x.id} ${x.name} (${x.cycle_type}) P=${x.net_electrical_mw}MW eta=${x.net_thermal_efficiency_pct}% DC=${x.casing_dc_ratio} ${x.geothermal_compliant ? 'OK' : 'FAIL'}`,
+      '/api/studio/offshore-geo/geothermal-plants',
+    );
+  } catch (e) {
+    const err = document.getElementById('offshore-geo-form-err');
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitOgAddOw() {
+  const err = document.getElementById('offshore-geo-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('og-ow-name')?.value || '').trim();
+  const foundation_class = document.getElementById('og-ow-class')?.value || 'monopile_fixed';
+  try {
+    await apiJson('/api/studio/offshore-geo/monopiles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        foundation_class,
+        water_depth_m: 35.0,
+        hub_height_m: 120.0,
+        pile_diameter_m: 8.5,
+        wall_thickness_mm: 90.0,
+        embedment_depth_m: 35.0,
+        sig_wave_height_m: 7.5,
+        wave_period_s: 11.0,
+        rotor_thrust_kn: 1800.0,
+        steel_yield_mpa: 355.0,
+        soil_undrained_su_kpa: 110.0,
+        locked: false,
+      }),
+    });
+    await refreshOffshoreGeoToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitOgAddSp() {
+  const err = document.getElementById('offshore-geo-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('og-sp-name')?.value || '').trim();
+  const service_class = document.getElementById('og-sp-class')?.value || 'export_gas_trunkline';
+  try {
+    await apiJson('/api/studio/offshore-geo/subsea-pipelines', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        service_class,
+        outer_diameter_mm: 610.0,
+        wall_thickness_mm: 22.0,
+        water_depth_m: 350.0,
+        internal_pressure_mpa: 16.0,
+        steel_smys_mpa: 450.0,
+        concrete_coating_mm: 60.0,
+        seabed_current_ms: 0.75,
+        soil_friction_mu: 0.60,
+        locked: false,
+      }),
+    });
+    await refreshOffshoreGeoToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitOgAddGt() {
+  const err = document.getElementById('offshore-geo-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('og-gt-name')?.value || '').trim();
+  const cycle_type = document.getElementById('og-gt-cycle')?.value || 'double_flash_steam';
+  try {
+    await apiJson('/api/studio/offshore-geo/geothermal-plants', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        cycle_type,
+        well_depth_m: 2600.0,
+        reservoir_temp_c: 260.0,
+        reinjection_temp_c: 100.0,
+        mass_flow_kg_s: 150.0,
+        wellhead_pressure_mpa: 6.5,
+        casing_od_mm: 244.5,
+        casing_thickness_mm: 11.99,
+        casing_yield_mpa: 552.0,
+        ambient_temp_c: 15.0,
+        locked: false,
+      }),
+    });
+    await refreshOffshoreGeoToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -11347,6 +11521,18 @@ function bindEvents() {
   if (hgAddTbBtn) hgAddTbBtn.addEventListener('click', submitHgAddTb);
   const hgAddHpBtn = document.getElementById('hp-create-btn');
   if (hgAddHpBtn) hgAddHpBtn.addEventListener('click', submitHgAddHp);
+  const offshoreGeoBtn = document.getElementById('btn-offshore-geo-tools');
+  if (offshoreGeoBtn) offshoreGeoBtn.addEventListener('click', openOffshoreGeoToolsModal);
+  const offshoreGeoModalEl = document.getElementById('offshore-geo-tools-modal');
+  if (offshoreGeoModalEl) offshoreGeoModalEl.addEventListener('click', e => { if (e.target === offshoreGeoModalEl) closeOffshoreGeoToolsModal(); });
+  const offshoreGeoCloseBtn = document.getElementById('btn-offshore-geo-close');
+  if (offshoreGeoCloseBtn) offshoreGeoCloseBtn.addEventListener('click', closeOffshoreGeoToolsModal);
+  const ogAddOwBtn = document.getElementById('ow-create-btn');
+  if (ogAddOwBtn) ogAddOwBtn.addEventListener('click', submitOgAddOw);
+  const ogAddSpBtn = document.getElementById('sp-create-btn');
+  if (ogAddSpBtn) ogAddSpBtn.addEventListener('click', submitOgAddSp);
+  const ogAddGtBtn = document.getElementById('gt-create-btn');
+  if (ogAddGtBtn) ogAddGtBtn.addEventListener('click', submitOgAddGt);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -11854,13 +12040,18 @@ function bindEvents() {
       closeHydroGeoToolsModal();
       return;
     }
+    const offshoreGeoModal = document.getElementById('offshore-geo-tools-modal');
+    if (e.key === 'Escape' && offshoreGeoModal && offshoreGeoModal.classList.contains('open')) {
+      closeOffshoreGeoToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
