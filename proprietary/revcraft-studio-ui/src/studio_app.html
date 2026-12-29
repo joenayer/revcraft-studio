@@ -197,6 +197,7 @@
       <button type="button" id="btn-p106-open" title="Direct Air &amp; Point-Source Carbon Capture ISO 27919 (CC), Supercritical CO2 Trunk Pipeline ASME B31.4 / DNV-RP-F104 (CO), and EPA Class VI Injection Well 40 CFR 146.88 (CS)">Carbon Capture &amp; CCS (CC/CO/CS)</button>
       <button type="button" id="btn-p107-open" title="District Energy Central Plant ASHRAE/IDEA (DE), Stratified TES Tank ASHRAE 150 (TS), and Pre-Insulated Piping EN 13941 (DP)">District Energy &amp; TES (DE/TS/DP)</button>
       <button type="button" id="btn-p108-open" title="Vertical Farm Grow Rack ASABE S640 (VF), Greenhouse Envelope &amp; Pad-and-Fan HVAC ASABE EP406.4 (GH), and Hydroponic Fertigation UV-C/DO Loop (HF)">Controlled Ag &amp; CEA (VF/GH/HF)</button>
+      <button type="button" id="btn-p109-open" title="Natatorium Dehumidification ASHRAE Ch. 6/62.1 (NH), Pool Filtration &amp; VGB Hydraulics MAHC/NSF-50 (PF), and Pool Heating &amp; LSI Water Chemistry (PH)">Aquatic &amp; Natatorium (NH/PF/PH)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -3524,6 +3525,90 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-p108-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-p109" role="dialog" aria-modal="true" aria-labelledby="modal-p109-title">
+  <div class="modal" style="width:min(760px,96vw);max-height:90vh;overflow:auto">
+    <h3 id="modal-p109-title">Commercial Natatorium, Competitive Pool &amp; Aquatic Filtration Suite (NH / PF / PH)</h3>
+    <div class="form-grid">
+      <fieldset class="full">
+        <legend>Natatorium Dehumidification &amp; Psychrometrics (NH #328 — ASHRAE Ch. 6 / 62.1)</legend>
+        <div class="field">
+          <label for="p109-nh-name">Dehumidifier Unit Name</label>
+          <input id="p109-nh-name" type="text" value="NH-Olympic-50m-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p109-nh-activity">Pool Activity</label>
+          <select id="p109-nh-activity">
+            <option value="lap_competition">Lap / Competition (Fa=0.65)</option>
+            <option value="recreation_leisure">Recreation / Leisure (Fa=1.00)</option>
+            <option value="therapy_hydrotherapy">Therapy / Hydrotherapy (Fa=0.80)</option>
+            <option value="waterpark_wave">Waterpark / Wave (Fa=1.50)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p109-nh-create">Add Dehumidifier</button>
+        </div>
+        <div class="full" id="p109-nh-list" role="region" aria-label="Natatorium Dehumidification Units"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Pool Filtration &amp; Recirculation Hydraulics (PF #329 — MAHC / NSF-50 / VGB)</legend>
+        <div class="field">
+          <label for="p109-pf-name">Filtration Loop Name</label>
+          <input id="p109-pf-name" type="text" value="PF-Comp50m-Sand-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p109-pf-category">Pool Category</label>
+          <select id="p109-pf-category">
+            <option value="competition_50m">Competition 50m (&lt;=6.0 h turnover)</option>
+            <option value="recreation_pool">Recreation Pool (&lt;=6.0 h turnover)</option>
+            <option value="therapy_spa">Therapy Spa (&lt;=0.5 h turnover)</option>
+            <option value="wading_splash">Wading / Splash (&lt;=1.0 h turnover)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p109-pf-media">Filter Media</label>
+          <select id="p109-pf-media">
+            <option value="high_rate_sand">High-Rate Sand (&lt;=36.7 m/h)</option>
+            <option value="regenerative_de">Regenerative DE (&lt;=4.9 m/h)</option>
+            <option value="cartridge_pleated">Cartridge Pleated (&lt;=0.92 m/h)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p109-pf-create">Add Filtration Loop</button>
+        </div>
+        <div class="full" id="p109-pf-list" role="region" aria-label="Pool Filtration Loops"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Pool Heating &amp; Water Chemistry Balance (PH #330 — APSP / MAHC LSI)</legend>
+        <div class="field">
+          <label for="p109-ph-name">Thermal/Chem System Name</label>
+          <input id="p109-ph-name" type="text" value="PH-Comp50m-LSI-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p109-ph-profile">Water Profile</label>
+          <select id="p109-ph-profile">
+            <option value="competition_chlorine">Competition Chlorine (1–5 ppm)</option>
+            <option value="recreation_chlorine">Recreation Chlorine (1–5 ppm)</option>
+            <option value="therapy_spa_chlorine">Therapy Spa Chlorine (3–5 ppm)</option>
+            <option value="saltwater_chlorinator">Saltwater Chlorinator (1–5 ppm)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p109-ph-create">Add Thermal/Chem System</button>
+        </div>
+        <div class="full" id="p109-ph-list" role="region" aria-label="Pool Thermal and Chemical Systems"></div>
+      </fieldset>
+
+      <div class="muted full" id="p109-form-status" role="status" aria-live="polite"></div>
+      <div class="form-err full" id="p109-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-p109-close">Close</button>
     </div>
   </div>
 </div>

@@ -9682,6 +9682,106 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_natatorium_dehumidification",
+            description: "List, create, or delete natatorium dehumidification and psychrometric ventilation systems with ASHRAE Ch. 6 pool evaporation, latent load, ASHRAE 62.1 outdoor air rate, negative pressure verification, and MRC sizing.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "pool_activity": { "type": "string", "enum": ["lap_competition", "recreation_leisure", "therapy_hydrotherapy", "waterpark_wave"] },
+                    "pool_surface_area_m2": { "type": "number", "minimum": 20.0, "maximum": 10000.0 },
+                    "deck_area_m2": { "type": "number", "minimum": 10.0, "maximum": 10000.0 },
+                    "water_temp_c": { "type": "number", "minimum": 20.0, "maximum": 40.0 },
+                    "air_temp_c": { "type": "number", "minimum": 18.0, "maximum": 42.0 },
+                    "air_rh_pct": { "type": "number", "minimum": 25.0, "maximum": 85.0 },
+                    "air_velocity_m_s": { "type": "number", "minimum": 0.02, "maximum": 1.0 },
+                    "outdoor_air_m3_s": { "type": "number", "minimum": 0.1, "maximum": 100.0 },
+                    "exhaust_air_m3_s": { "type": "number", "minimum": 0.1, "maximum": 120.0 },
+                    "dehumidifier_mrc_kg_h": { "type": "number", "minimum": 5.0, "maximum": 5000.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_pool_filtration_circulation",
+            description: "List, create, or delete aquatic filtration and recirculation loops with MAHC/NSF-50 turnover and media flux compliance, VGB suction/return velocities, 3-regime Darcy-Weisbach PVC hydraulics, and UV-C secondary disinfection.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "pool_category": { "type": "string", "enum": ["competition_50m", "recreation_pool", "therapy_spa", "wading_splash"] },
+                    "filter_media": { "type": "string", "enum": ["high_rate_sand", "regenerative_de", "cartridge_pleated"] },
+                    "pool_volume_m3": { "type": "number", "minimum": 5.0, "maximum": 20000.0 },
+                    "recirc_flow_m3_h": { "type": "number", "minimum": 2.0, "maximum": 5000.0 },
+                    "filter_area_m2": { "type": "number", "minimum": 0.5, "maximum": 1000.0 },
+                    "suction_pipe_dn_mm": { "type": "number", "minimum": 32.0, "maximum": 1000.0 },
+                    "return_pipe_dn_mm": { "type": "number", "minimum": 25.0, "maximum": 1000.0 },
+                    "loop_length_m": { "type": "number", "minimum": 10.0, "maximum": 2000.0 },
+                    "water_temp_c": { "type": "number", "minimum": 15.0, "maximum": 42.0 },
+                    "uv_dose_mj_cm2": { "type": "number", "minimum": 0.0, "maximum": 400.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_pool_thermal_chemical_balance",
+            description: "List, create, or delete pool heating and water chemistry balance systems with Tanaka density initial heat-up, steady-state surface heat loss with cover credit, Standard Methods Langelier Saturation Index (LSI), and APSP/MAHC pH/chlorine compliance.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "water_profile": { "type": "string", "enum": ["competition_chlorine", "recreation_chlorine", "therapy_spa_chlorine", "saltwater_chlorinator"] },
+                    "pool_volume_m3": { "type": "number", "minimum": 5.0, "maximum": 20000.0 },
+                    "pool_surface_area_m2": { "type": "number", "minimum": 5.0, "maximum": 10000.0 },
+                    "target_water_temp_c": { "type": "number", "minimum": 20.0, "maximum": 40.5 },
+                    "makeup_water_temp_c": { "type": "number", "minimum": 2.0, "maximum": 35.0 },
+                    "air_temp_c": { "type": "number", "minimum": 15.0, "maximum": 42.0 },
+                    "heatup_hours": { "type": "number", "minimum": 4.0, "maximum": 168.0 },
+                    "cover_credit_fraction": { "type": "number", "minimum": 0.0, "maximum": 0.75 },
+                    "installed_heater_kw": { "type": "number", "minimum": 5.0, "maximum": 10000.0 },
+                    "water_ph": { "type": "number", "minimum": 6.0, "maximum": 8.8 },
+                    "calcium_hardness_ppm": { "type": "number", "minimum": 20.0, "maximum": 1200.0 },
+                    "total_alkalinity_ppm": { "type": "number", "minimum": 20.0, "maximum": 400.0 },
+                    "tds_ppm": { "type": "number", "minimum": 100.0, "maximum": 6000.0 },
+                    "free_chlorine_ppm": { "type": "number", "minimum": 0.0, "maximum": 15.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -11498,7 +11598,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_district_piping_run" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_vertical_farm_grow_rack" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_greenhouse_envelope_hvac" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_hydroponic_fertigation_loop" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_hydroponic_fertigation_loop" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_natatorium_dehumidification" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_pool_filtration_circulation" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_pool_thermal_chemical_balance" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -20248,6 +20351,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase108::mcp_manage_hydroponic_fertigation_loop(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Hydroponic fertigation loop updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_natatorium_dehumidification" => (async {
+            let structured = crate::phase109::mcp_manage_natatorium_dehumidification(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Natatorium dehumidification unit updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_pool_filtration_circulation" => (async {
+            let structured = crate::phase109::mcp_manage_pool_filtration_circulation(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Pool filtration loop updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_pool_thermal_chemical_balance" => (async {
+            let structured = crate::phase109::mcp_manage_pool_thermal_chemical_balance(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Pool thermal and chemical system updated".to_string(), None))
         })
         .await,
 

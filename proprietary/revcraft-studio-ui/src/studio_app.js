@@ -10308,6 +10308,237 @@ async function submitP108AddHf() {
   }
 }
 
+function handleP109FocusTrap(e) {
+  if (e.key !== 'Tab') return;
+  const m = document.getElementById('modal-p109');
+  if (!m || !m.classList.contains('open')) return;
+  const focusables = Array.from(m.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"]):not([disabled])'));
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (!focusables.includes(document.activeElement)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); return; }
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+}
+
+function openAquaticNatatoriumToolsModal() {
+  const m = document.getElementById('modal-p109');
+  if (!m) return;
+  const err = document.getElementById('p109-form-err');
+  if (err) err.textContent = '';
+  const statusEl = document.getElementById('p109-form-status');
+  if (statusEl) statusEl.textContent = '';
+  for (const id of ['p109-nh-name', 'p109-pf-name', 'p109-ph-name']) {
+    const inp = document.getElementById(id);
+    if (inp) inp.setAttribute('aria-invalid', 'false');
+  }
+  m.classList.add('open');
+  document.addEventListener('keydown', handleP109FocusTrap);
+  const firstInput = document.getElementById('p109-nh-name');
+  if (firstInput) firstInput.focus();
+  refreshAquaticNatatoriumToolsLists();
+}
+
+function closeAquaticNatatoriumToolsModal() {
+  const m = document.getElementById('modal-p109');
+  if (m) m.classList.remove('open');
+  document.removeEventListener('keydown', handleP109FocusTrap);
+  const openBtn = document.getElementById('btn-p109-open');
+  if (openBtn) openBtn.focus();
+}
+
+function renderAquaticNatatoriumList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;border-bottom:1px solid var(--border,#2b3545);font-size:12px;';
+    const txt = document.createElement('span');
+    txt.textContent = formatter(item);
+    row.appendChild(txt);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = 'Delete';
+    del.setAttribute('aria-label', `Delete ${item.name || 'item'} #${item.id}`);
+    del.addEventListener('click', async () => {
+      const err = document.getElementById('p109-form-err');
+      const statusEl = document.getElementById('p109-form-status');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+        if (statusEl) statusEl.textContent = `Deleted ${item.name || 'item'} (#${item.id}).`;
+        await refreshAquaticNatatoriumToolsLists();
+        await refreshAll();
+        const nextBtn = document.getElementById(containerId)?.querySelector('button:not([disabled])');
+        const fallbackId = containerId === 'p109-nh-list' ? 'p109-nh-name' : containerId === 'p109-pf-list' ? 'p109-pf-name' : 'p109-ph-name';
+        const fallbackEl = document.getElementById(fallbackId);
+        if (nextBtn) nextBtn.focus();
+        else if (fallbackEl) fallbackEl.focus();
+      } catch (e) {
+        if (err) err.textContent = e?.message || String(e);
+      }
+    });
+    row.appendChild(del);
+    box.appendChild(row);
+  }
+}
+
+async function refreshAquaticNatatoriumToolsLists() {
+  const err = document.getElementById('p109-form-err');
+  try {
+    const [nhs, pfs, phs] = await Promise.all([
+      apiJson('/api/studio/aquatic-natatorium/dehumidification-units'),
+      apiJson('/api/studio/aquatic-natatorium/filtration-loops'),
+      apiJson('/api/studio/aquatic-natatorium/thermal-chemical-systems'),
+    ]);
+    renderAquaticNatatoriumList(
+      'p109-nh-list',
+      nhs,
+      x => `#${x.id} ${x.name} (${x.pool_activity}) | Evap=${x.evaporation_rate_kg_h} kg/h | OA=${x.oa_rate_l_s_m2} L/s·m2 | NegP=${x.negative_pressure_pct}% | ${x.ashrae_natatorium_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/aquatic-natatorium/dehumidification-units'
+    );
+    renderAquaticNatatoriumList(
+      'p109-pf-list',
+      pfs,
+      x => `#${x.id} ${x.name} (${x.pool_category}/${x.filter_media}) | T=${x.turnover_hours} h | Flux=${x.filter_flux_m_h} m/h | v_s=${x.suction_velocity_m_s} m/s | ${x.mahc_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/aquatic-natatorium/filtration-loops'
+    );
+    renderAquaticNatatoriumList(
+      'p109-ph-list',
+      phs,
+      x => `#${x.id} ${x.name} (${x.water_profile}) | Qreq=${x.required_heater_kw} kW | LSI=${x.langelier_saturation_index} | ${x.apsp_mahc_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/aquatic-natatorium/thermal-chemical-systems'
+    );
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  }
+}
+
+async function submitP109AddNh() {
+  const err = document.getElementById('p109-form-err');
+  const statusEl = document.getElementById('p109-form-status');
+  const btn = document.getElementById('p109-nh-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p109-nh-name');
+  const name = (nameEl?.value || '').trim();
+  const pool_activity = document.getElementById('p109-nh-activity')?.value || 'lap_competition';
+  if (!name) {
+    if (nameEl) { nameEl.setAttribute('aria-invalid', 'true'); nameEl.focus(); }
+    if (err) err.textContent = 'Dehumidifier unit name is required.';
+    return;
+  }
+  const defaults = {
+    lap_competition: { pool_surface_area_m2: 1250, deck_area_m2: 600, water_temp_c: 27, air_temp_c: 28.5, air_rh_pct: 55, air_velocity_m_s: 0.10, outdoor_air_m3_s: 5.0, exhaust_air_m3_s: 5.7, dehumidifier_mrc_kg_h: 220 },
+    recreation_leisure: { pool_surface_area_m2: 600, deck_area_m2: 400, water_temp_c: 28, air_temp_c: 29.5, air_rh_pct: 55, air_velocity_m_s: 0.10, outdoor_air_m3_s: 3.0, exhaust_air_m3_s: 3.5, dehumidifier_mrc_kg_h: 180 },
+    therapy_hydrotherapy: { pool_surface_area_m2: 150, deck_area_m2: 120, water_temp_c: 33, air_temp_c: 34.5, air_rh_pct: 55, air_velocity_m_s: 0.08, outdoor_air_m3_s: 1.0, exhaust_air_m3_s: 1.2, dehumidifier_mrc_kg_h: 70 },
+    waterpark_wave: { pool_surface_area_m2: 1500, deck_area_m2: 1000, water_temp_c: 28, air_temp_c: 30, air_rh_pct: 55, air_velocity_m_s: 0.12, outdoor_air_m3_s: 7.5, exhaust_air_m3_s: 8.6, dehumidifier_mrc_kg_h: 650 },
+  };
+  const d = defaults[pool_activity] || defaults.lap_competition;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/aquatic-natatorium/dehumidification-units', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, pool_activity, ...d, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added dehumidifier ${name}.`;
+    await refreshAquaticNatatoriumToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP109AddPf() {
+  const err = document.getElementById('p109-form-err');
+  const statusEl = document.getElementById('p109-form-status');
+  const btn = document.getElementById('p109-pf-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p109-pf-name');
+  const name = (nameEl?.value || '').trim();
+  const pool_category = document.getElementById('p109-pf-category')?.value || 'competition_50m';
+  const filter_media = document.getElementById('p109-pf-media')?.value || 'high_rate_sand';
+  if (!name) {
+    if (nameEl) { nameEl.setAttribute('aria-invalid', 'true'); nameEl.focus(); }
+    if (err) err.textContent = 'Filtration loop name is required.';
+    return;
+  }
+  const catDefaults = {
+    competition_50m: { pool_volume_m3: 2500, recirc_flow_m3_h: 450, suction_pipe_dn_mm: 350, return_pipe_dn_mm: 300, loop_length_m: 180, water_temp_c: 27, uv_dose_mj_cm2: 60, areas: { high_rate_sand: 15, regenerative_de: 100, cartridge_pleated: 550 } },
+    recreation_pool: { pool_volume_m3: 600, recirc_flow_m3_h: 120, suction_pipe_dn_mm: 200, return_pipe_dn_mm: 150, loop_length_m: 120, water_temp_c: 28, uv_dose_mj_cm2: 50, areas: { high_rate_sand: 4.0, regenerative_de: 30, cartridge_pleated: 150 } },
+    therapy_spa: { pool_volume_m3: 25, recirc_flow_m3_h: 60, suction_pipe_dn_mm: 150, return_pipe_dn_mm: 125, loop_length_m: 60, water_temp_c: 36, uv_dose_mj_cm2: 60, areas: { high_rate_sand: 2.0, regenerative_de: 15, cartridge_pleated: 75 } },
+    wading_splash: { pool_volume_m3: 40, recirc_flow_m3_h: 50, suction_pipe_dn_mm: 125, return_pipe_dn_mm: 100, loop_length_m: 50, water_temp_c: 29, uv_dose_mj_cm2: 60, areas: { high_rate_sand: 1.8, regenerative_de: 12, cartridge_pleated: 65 } },
+  };
+  const c = catDefaults[pool_category] || catDefaults.competition_50m;
+  const filter_area_m2 = c.areas[filter_media] || c.areas.high_rate_sand;
+  const { areas: _areas, ...rest } = c;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/aquatic-natatorium/filtration-loops', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, pool_category, filter_media, filter_area_m2, ...rest, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added filtration loop ${name}.`;
+    await refreshAquaticNatatoriumToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP109AddPh() {
+  const err = document.getElementById('p109-form-err');
+  const statusEl = document.getElementById('p109-form-status');
+  const btn = document.getElementById('p109-ph-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p109-ph-name');
+  const name = (nameEl?.value || '').trim();
+  const water_profile = document.getElementById('p109-ph-profile')?.value || 'competition_chlorine';
+  if (!name) {
+    if (nameEl) { nameEl.setAttribute('aria-invalid', 'true'); nameEl.focus(); }
+    if (err) err.textContent = 'Thermal/chemical system name is required.';
+    return;
+  }
+  const defaults = {
+    competition_chlorine: { pool_volume_m3: 2500, pool_surface_area_m2: 1250, target_water_temp_c: 27, makeup_water_temp_c: 12, air_temp_c: 28.5, heatup_hours: 48, cover_credit_fraction: 0.40, installed_heater_kw: 1100, water_ph: 7.45, calcium_hardness_ppm: 300, total_alkalinity_ppm: 100, tds_ppm: 800, free_chlorine_ppm: 2.0 },
+    recreation_chlorine: { pool_volume_m3: 600, pool_surface_area_m2: 400, target_water_temp_c: 28, makeup_water_temp_c: 12, air_temp_c: 29.5, heatup_hours: 36, cover_credit_fraction: 0.35, installed_heater_kw: 400, water_ph: 7.45, calcium_hardness_ppm: 300, total_alkalinity_ppm: 100, tds_ppm: 1000, free_chlorine_ppm: 2.5 },
+    therapy_spa_chlorine: { pool_volume_m3: 30, pool_surface_area_m2: 25, target_water_temp_c: 38, makeup_water_temp_c: 12, air_temp_c: 32, heatup_hours: 12, cover_credit_fraction: 0.50, installed_heater_kw: 100, water_ph: 7.40, calcium_hardness_ppm: 250, total_alkalinity_ppm: 100, tds_ppm: 1200, free_chlorine_ppm: 3.5 },
+    saltwater_chlorinator: { pool_volume_m3: 800, pool_surface_area_m2: 500, target_water_temp_c: 27.5, makeup_water_temp_c: 12, air_temp_c: 29, heatup_hours: 48, cover_credit_fraction: 0.40, installed_heater_kw: 400, water_ph: 7.50, calcium_hardness_ppm: 320, total_alkalinity_ppm: 110, tds_ppm: 3500, free_chlorine_ppm: 2.0 },
+  };
+  const d = defaults[water_profile] || defaults.competition_chlorine;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/aquatic-natatorium/thermal-chemical-systems', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, water_profile, ...d, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added thermal/chemical system ${name}.`;
+    await refreshAquaticNatatoriumToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -14346,6 +14577,22 @@ function bindEvents() {
     const inp = document.getElementById(id);
     if (inp) inp.addEventListener('input', () => inp.setAttribute('aria-invalid', 'false'));
   }
+  const p109OpenBtn = document.getElementById('btn-p109-open');
+  if (p109OpenBtn) p109OpenBtn.addEventListener('click', openAquaticNatatoriumToolsModal);
+  const p109ModalEl = document.getElementById('modal-p109');
+  if (p109ModalEl) p109ModalEl.addEventListener('click', e => { if (e.target === p109ModalEl) closeAquaticNatatoriumToolsModal(); });
+  const p109CloseBtn = document.getElementById('btn-p109-close');
+  if (p109CloseBtn) p109CloseBtn.addEventListener('click', closeAquaticNatatoriumToolsModal);
+  const p109NhBtn = document.getElementById('p109-nh-create');
+  if (p109NhBtn) p109NhBtn.addEventListener('click', submitP109AddNh);
+  const p109PfBtn = document.getElementById('p109-pf-create');
+  if (p109PfBtn) p109PfBtn.addEventListener('click', submitP109AddPf);
+  const p109PhBtn = document.getElementById('p109-ph-create');
+  if (p109PhBtn) p109PhBtn.addEventListener('click', submitP109AddPh);
+  for (const id of ['p109-nh-name', 'p109-pf-name', 'p109-ph-name']) {
+    const inp = document.getElementById(id);
+    if (inp) inp.addEventListener('input', () => inp.setAttribute('aria-invalid', 'false'));
+  }
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -14918,13 +15165,18 @@ function bindEvents() {
       closeControlledAgToolsModal();
       return;
     }
+    const p109Modal = document.getElementById('modal-p109');
+    if (e.key === 'Escape' && p109Modal && p109Modal.classList.contains('open')) {
+      closeAquaticNatatoriumToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108', 'modal-p109'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

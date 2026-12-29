@@ -1,8 +1,8 @@
 //! Phase 108 TDD: Vertical Farming, Controlled-Environment Agriculture (CEA) & Greenhouse Systems Suite
-//! (324 -> 327 MCP tools):
+//! (324 -> 330 MCP tools):
 //! - VF #325: `revcraft_manage_vertical_farm_grow_rack` (`/api/studio/controlled-agriculture/grow-racks`)
 //! - GH #326: `revcraft_manage_greenhouse_envelope_hvac` (`/api/studio/controlled-agriculture/greenhouse-envelopes`)
-//! - HF #327: `revcraft_manage_hydroponic_fertigation_loop` (`/api/studio/controlled-agriculture/fertigation-loops`)
+//! - HF #330: `revcraft_manage_hydroponic_fertigation_loop` (`/api/studio/controlled-agriculture/fertigation-loops`)
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -425,7 +425,7 @@ async fn phase108_mcp_tools_list_count_327_and_crud_lifecycle() {
     let (st, list_resp) = mcp_call(&base, Some(&viewer), json!({"jsonrpc":"2.0","id":3,"method":"tools/list"})).await;
     assert_eq!(st, 200);
     let tools = list_resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 327, "expected 327 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 330, "expected 330 MCP tools, got {}", tools.len());
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(names.contains(&"revcraft_manage_vertical_farm_grow_rack"));
     assert!(names.contains(&"revcraft_manage_greenhouse_envelope_hvac"));
