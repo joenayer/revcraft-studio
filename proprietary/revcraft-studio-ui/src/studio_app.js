@@ -9810,6 +9810,276 @@ async function submitP106AddCs() {
   }
 }
 
+function handleP107FocusTrap(e) {
+  if (e.key !== 'Tab') return;
+  const m = document.getElementById('modal-p107');
+  if (!m || !m.classList.contains('open')) return;
+  const focusables = Array.from(m.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"]):not([disabled])'));
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (!focusables.includes(document.activeElement)) {
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
+    return;
+  }
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+function fmtP107Num(val, digits) {
+  if (val === null || val === undefined || typeof val === 'boolean' || (typeof val === 'string' && val.trim() === '')) return '—';
+  const n = Number(val);
+  return Number.isFinite(n) ? n.toFixed(digits) : '—';
+}
+
+function openDistrictEnergyToolsModal() {
+  const m = document.getElementById('modal-p107');
+  if (!m) return;
+  const err = document.getElementById('p107-form-err');
+  if (err) err.textContent = '';
+  const statusEl = document.getElementById('p107-form-status');
+  if (statusEl) statusEl.textContent = '';
+  for (const id of ['p107-de-name', 'p107-ts-name', 'p107-dp-name']) {
+    const inp = document.getElementById(id);
+    if (inp) inp.setAttribute('aria-invalid', 'false');
+  }
+  m.classList.add('open');
+  m.addEventListener('keydown', handleP107FocusTrap);
+  const firstInput = document.getElementById('p107-de-name');
+  if (firstInput) firstInput.focus();
+  refreshDistrictEnergyToolsLists();
+}
+
+function closeDistrictEnergyToolsModal() {
+  const m = document.getElementById('modal-p107');
+  if (!m || !m.classList.contains('open')) return;
+  m.removeEventListener('keydown', handleP107FocusTrap);
+  m.classList.remove('open');
+  const openBtn = document.getElementById('btn-p107-open');
+  if (openBtn) openBtn.focus();
+}
+
+function renderDistrictEnergyList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const label = document.createElement('span');
+    label.textContent = formatter(item);
+    row.appendChild(label);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.setAttribute('aria-label', `Delete ${item.name || 'item'} (#${item.id})`);
+    delBtn.addEventListener('click', async () => {
+      if (delBtn.disabled) return;
+      delBtn.disabled = true;
+      const err = document.getElementById('p107-form-err');
+      const statusEl = document.getElementById('p107-form-status');
+      if (err) err.textContent = '';
+      if (statusEl) statusEl.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+        if (statusEl) statusEl.textContent = `Deleted ${item.name || 'item'} (#${item.id}).`;
+        await refreshDistrictEnergyToolsLists();
+        await refreshAll();
+        const nextBtn = document.getElementById(containerId)?.querySelector('button:not([disabled])');
+        const fallbackId = containerId === 'p107-de-list' ? 'p107-de-name' : containerId === 'p107-ts-list' ? 'p107-ts-name' : 'p107-dp-name';
+        const fallbackEl = document.getElementById(fallbackId);
+        if (nextBtn) nextBtn.focus();
+        else if (fallbackEl) fallbackEl.focus();
+      } catch (e) {
+        if (err) err.textContent = e?.message || String(e);
+        if (delBtn.isConnected) delBtn.disabled = false;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshDistrictEnergyToolsLists() {
+  const err = document.getElementById('p107-form-err');
+  const [deOut, tsOut, dpOut] = await Promise.allSettled([
+    apiJson('/api/studio/district-energy/central-plants'),
+    apiJson('/api/studio/district-energy/tes-tanks'),
+    apiJson('/api/studio/district-energy/piping-runs'),
+  ]);
+  const errs = [];
+  if (deOut.status === 'fulfilled') {
+    const deRes = deOut.value;
+    renderDistrictEnergyList(
+      'p107-de-list',
+      Array.isArray(deRes) ? deRes : (deRes?.central_plants || []),
+      x => `#${x.id} ${x.name} (${x.plant_type}, dT=${fmtP107Num(x.delta_t_k, 1)} K, Perf=${fmtP107Num(x.overall_efficiency_or_cop, 2)}, ${x.ashrae_idea_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/district-energy/central-plants'
+    );
+  } else {
+    errs.push(deOut.reason?.message || String(deOut.reason));
+  }
+  if (tsOut.status === 'fulfilled') {
+    const tsRes = tsOut.value;
+    renderDistrictEnergyList(
+      'p107-ts-list',
+      Array.isArray(tsRes) ? tsRes : (tsRes?.tes_tanks || []),
+      x => `#${x.id} ${x.name} (${x.tes_mode}, ${fmtP107Num(x.usable_thermal_mwh, 1)} MWh, Fr=${fmtP107Num(x.diffuser_froude_number, 2)}, ${x.ashrae150_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/district-energy/tes-tanks'
+    );
+  } else {
+    errs.push(tsOut.reason?.message || String(tsOut.reason));
+  }
+  if (dpOut.status === 'fulfilled') {
+    const dpRes = dpOut.value;
+    renderDistrictEnergyList(
+      'p107-dp-list',
+      Array.isArray(dpRes) ? dpRes : (dpRes?.piping_runs || []),
+      x => `#${x.id} ${x.name} (${x.insulation_series}, v=${fmtP107Num(x.velocity_m_s, 2)} m/s, q=${fmtP107Num(x.heat_loss_w_m, 1)} W/m, ${x.en13941_compliant ? 'OK' : 'FAIL'})`,
+      '/api/studio/district-energy/piping-runs'
+    );
+  } else {
+    errs.push(dpOut.reason?.message || String(dpOut.reason));
+  }
+  if (err) {
+    err.textContent = errs.length > 0 ? errs.join('; ') : '';
+  }
+}
+
+async function submitP107AddDe() {
+  const err = document.getElementById('p107-form-err');
+  const statusEl = document.getElementById('p107-form-status');
+  const btn = document.getElementById('p107-de-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p107-de-name');
+  const name = (nameEl?.value || '').trim();
+  const plant_type = document.getElementById('p107-de-type')?.value || 'chp_gas_turbine';
+  if (!name) {
+    if (nameEl) nameEl.setAttribute('aria-invalid', 'true');
+    if (err) err.textContent = 'Central plant name is required.';
+    if (nameEl) nameEl.focus();
+    return;
+  }
+  if (nameEl) nameEl.setAttribute('aria-invalid', 'false');
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByType = {
+      chp_gas_turbine: { thermal_capacity_mw: 30.0, electrical_output_mw: 20.0, fuel_or_elec_input_mw: 60.0, supply_temp_c: 95.0, return_temp_c: 55.0, annual_load_factor_pct: 65.0, distribution_loss_pct: 7.5 },
+      central_heat_pump: { thermal_capacity_mw: 15.0, electrical_output_mw: 0.0, fuel_or_elec_input_mw: 4.2, supply_temp_c: 75.0, return_temp_c: 50.0, annual_load_factor_pct: 60.0, distribution_loss_pct: 6.0 },
+      district_chiller_plant: { thermal_capacity_mw: 24.0, electrical_output_mw: 0.0, fuel_or_elec_input_mw: 3.8, supply_temp_c: 6.0, return_temp_c: 14.0, annual_load_factor_pct: 55.0, distribution_loss_pct: 4.5 },
+      waste_heat_recovery: { thermal_capacity_mw: 18.0, electrical_output_mw: 0.0, fuel_or_elec_input_mw: 22.0, supply_temp_c: 85.0, return_temp_c: 55.0, annual_load_factor_pct: 75.0, distribution_loss_pct: 8.0 },
+    };
+    const d = Object.hasOwn(defaultsByType, plant_type) ? defaultsByType[plant_type] : defaultsByType.chp_gas_turbine;
+    await apiJson('/api/studio/district-energy/central-plants', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, plant_type, ...d, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added central plant ${name}.`;
+    await refreshDistrictEnergyToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP107AddTs() {
+  const err = document.getElementById('p107-form-err');
+  const statusEl = document.getElementById('p107-form-status');
+  const btn = document.getElementById('p107-ts-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p107-ts-name');
+  const name = (nameEl?.value || '').trim();
+  const tes_mode = document.getElementById('p107-ts-mode')?.value || 'chilled_water_stratified';
+  if (!name) {
+    if (nameEl) nameEl.setAttribute('aria-invalid', 'true');
+    if (err) err.textContent = 'TES tank name is required.';
+    if (nameEl) nameEl.focus();
+    return;
+  }
+  if (nameEl) nameEl.setAttribute('aria-invalid', 'false');
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsByMode = {
+      chilled_water_stratified: { tank_diameter_m: 16.0, water_height_m: 18.0, hot_temp_c: 14.0, cold_temp_c: 6.0, figure_of_merit: 0.92, charge_discharge_hours: 8.0, diffuser_inlet_velocity_m_s: 0.08, diffuser_slot_height_m: 0.25, standby_loss_pct_day: 0.6 },
+      hot_water_stratified: { tank_diameter_m: 14.0, water_height_m: 20.0, hot_temp_c: 90.0, cold_temp_c: 55.0, figure_of_merit: 0.91, charge_discharge_hours: 10.0, diffuser_inlet_velocity_m_s: 0.18, diffuser_slot_height_m: 0.25, standby_loss_pct_day: 0.9 },
+      ice_slurry_latent: { tank_diameter_m: 10.0, water_height_m: 12.0, hot_temp_c: 10.0, cold_temp_c: 2.0, figure_of_merit: 0.88, charge_discharge_hours: 6.0, diffuser_inlet_velocity_m_s: 0.05, diffuser_slot_height_m: 0.25, standby_loss_pct_day: 0.8 },
+    };
+    const d = Object.hasOwn(defaultsByMode, tes_mode) ? defaultsByMode[tes_mode] : defaultsByMode.chilled_water_stratified;
+    await apiJson('/api/studio/district-energy/tes-tanks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, tes_mode, ...d, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added TES tank ${name}.`;
+    await refreshDistrictEnergyToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP107AddDp() {
+  const err = document.getElementById('p107-form-err');
+  const statusEl = document.getElementById('p107-form-status');
+  const btn = document.getElementById('p107-dp-create');
+  if (btn && btn.disabled) return;
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p107-dp-name');
+  const name = (nameEl?.value || '').trim();
+  const insulation_series = document.getElementById('p107-dp-series')?.value || 'series_2_reinforced';
+  if (!name) {
+    if (nameEl) nameEl.setAttribute('aria-invalid', 'true');
+    if (err) err.textContent = 'Piping run name is required.';
+    if (nameEl) nameEl.focus();
+    return;
+  }
+  if (nameEl) nameEl.setAttribute('aria-invalid', 'false');
+  if (btn) btn.disabled = true;
+  try {
+    const defaultsBySeries = {
+      series_1_standard: { mass_flow_kg_s: 110.0, pipe_id_mm: 300.0, pipe_length_m: 850.0, roughness_mm: 0.045, fluid_temp_c: 85.0, ground_temp_c: 10.0, insulation_thickness_mm: 75.0, pu_foam_k_w_mk: 0.026, steel_smys_mpa: 235.0, operating_pressure_bar: 16.0 },
+      series_2_reinforced: { mass_flow_kg_s: 120.0, pipe_id_mm: 300.0, pipe_length_m: 1200.0, roughness_mm: 0.045, fluid_temp_c: 90.0, ground_temp_c: 10.0, insulation_thickness_mm: 85.0, pu_foam_k_w_mk: 0.026, steel_smys_mpa: 275.0, operating_pressure_bar: 16.0 },
+      series_3_super: { mass_flow_kg_s: 125.0, pipe_id_mm: 300.0, pipe_length_m: 1500.0, roughness_mm: 0.045, fluid_temp_c: 95.0, ground_temp_c: 10.0, insulation_thickness_mm: 115.0, pu_foam_k_w_mk: 0.025, steel_smys_mpa: 355.0, operating_pressure_bar: 16.0 },
+    };
+    const d = Object.hasOwn(defaultsBySeries, insulation_series) ? defaultsBySeries[insulation_series] : defaultsBySeries.series_2_reinforced;
+    await apiJson('/api/studio/district-energy/piping-runs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, insulation_series, ...d, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added piping run ${name}.`;
+    await refreshDistrictEnergyToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -13816,6 +14086,22 @@ function bindEvents() {
     const inp = document.getElementById(id);
     if (inp) inp.addEventListener('input', () => inp.setAttribute('aria-invalid', 'false'));
   }
+  const p107OpenBtn = document.getElementById('btn-p107-open');
+  if (p107OpenBtn) p107OpenBtn.addEventListener('click', openDistrictEnergyToolsModal);
+  const p107ModalEl = document.getElementById('modal-p107');
+  if (p107ModalEl) p107ModalEl.addEventListener('click', e => { if (e.target === p107ModalEl) closeDistrictEnergyToolsModal(); });
+  const p107CloseBtn = document.getElementById('btn-p107-close');
+  if (p107CloseBtn) p107CloseBtn.addEventListener('click', closeDistrictEnergyToolsModal);
+  const p107DeBtn = document.getElementById('p107-de-create');
+  if (p107DeBtn) p107DeBtn.addEventListener('click', submitP107AddDe);
+  const p107TsBtn = document.getElementById('p107-ts-create');
+  if (p107TsBtn) p107TsBtn.addEventListener('click', submitP107AddTs);
+  const p107DpBtn = document.getElementById('p107-dp-create');
+  if (p107DpBtn) p107DpBtn.addEventListener('click', submitP107AddDp);
+  for (const id of ['p107-de-name', 'p107-ts-name', 'p107-dp-name']) {
+    const inp = document.getElementById(id);
+    if (inp) inp.addEventListener('input', () => inp.setAttribute('aria-invalid', 'false'));
+  }
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -14378,13 +14664,18 @@ function bindEvents() {
       closeCarbonCaptureToolsModal();
       return;
     }
+    const p107Modal = document.getElementById('modal-p107');
+    if (e.key === 'Escape' && p107Modal && p107Modal.classList.contains('open')) {
+      closeDistrictEnergyToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

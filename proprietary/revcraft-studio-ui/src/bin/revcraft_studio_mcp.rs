@@ -584,19 +584,31 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":155,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_co2_injection_well\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":156,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_carbon_capture_unit\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-CC\",\"capture_technology\":\"amine_post_combustion\",\"co2_captured_t_day\":1200,\"capture_rate_pct\":92,\"specific_thermal_gj_t\":2.8,\"specific_elec_kwh_t\":220,\"grid_carbon_intensity_kg_mwh\":150,\"amine_slip_ppmv\":2}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":157,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_co2_pipeline_trunk\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-CO\",\"pipeline_class\":\"onshore_trunk\",\"mass_flow_t_h\":600,\"operating_pressure_bar\":120,\"operating_temp_c\":28,\"co2_density_kg_m3\":820,\"pipe_od_mm\":508,\"pipe_wall_mm\":19.05,\"smys_mpa\":450,\"water_content_ppmv\":25,\"charpy_cvn_j\":220}}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":158,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_co2_injection_well\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-CS\",\"formation_type\":\"deep_saline_aquifer\",\"injection_rate_t_day\":2500,\"tvd_m\":1800,\"wellhead_pressure_bar\":95,\"co2_column_density_kg_m3\":780,\"tubing_friction_loss_bar\":12,\"fracture_gradient_bar_km\":170,\"caprock_thickness_m\":65,\"annulus_pressure_margin_bar\":15}}}\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":158,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_co2_injection_well\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-CS\",\"formation_type\":\"deep_saline_aquifer\",\"injection_rate_t_day\":2500,\"tvd_m\":1800,\"wellhead_pressure_bar\":95,\"co2_column_density_kg_m3\":780,\"tubing_friction_loss_bar\":12,\"fracture_gradient_bar_km\":170,\"caprock_thickness_m\":65,\"annulus_pressure_margin_bar\":15}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":159,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_district_energy_plant\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":160,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_district_energy_plant\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":161,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_thermal_energy_storage\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":162,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_thermal_energy_storage\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":163,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_district_piping_run\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":164,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_district_piping_run\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":165,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_district_energy_plant\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-DE\",\"plant_type\":\"chp_gas_turbine\",\"thermal_capacity_mw\":45,\"electrical_output_mw\":35,\"fuel_or_elec_input_mw\":96,\"supply_temp_c\":95,\"return_temp_c\":55,\"annual_load_factor_pct\":65,\"distribution_loss_pct\":7.5}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":166,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_thermal_energy_storage\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-TS\",\"tes_mode\":\"chilled_water_stratified\",\"tank_diameter_m\":20,\"water_height_m\":16,\"hot_temp_c\":14,\"cold_temp_c\":5,\"figure_of_merit\":0.92,\"charge_discharge_hours\":6,\"diffuser_inlet_velocity_m_s\":0.06,\"diffuser_slot_height_m\":0.15,\"standby_loss_pct_day\":0.5}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":167,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_district_piping_run\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-DP\",\"insulation_series\":\"series_2_reinforced\",\"mass_flow_kg_s\":120,\"pipe_id_mm\":300,\"pipe_length_m\":1500,\"roughness_mm\":0.05,\"fluid_temp_c\":90,\"ground_temp_c\":10,\"insulation_thickness_mm\":75,\"pu_foam_k_w_mk\":0.025,\"steel_smys_mpa\":265,\"operating_pressure_bar\":16}}}\n"
         );
         let mut reader = BufReader::new(input.as_bytes());
         let mut out = Vec::new();
         run_stdio_loop(&state, "mcp-test", true, &mut reader, &mut out).await.unwrap();
 
         let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        // Notification produces no output line, so 159 responses (150 prior + 3 Phase 106 read-only OK + 6 Phase 106 read-only blocked).
-        assert_eq!(lines.len(), 159);
+        // Notification produces no output line, so 168 responses (159 prior + 3 Phase 107 read-only OK + 6 Phase 107 read-only blocked).
+        assert_eq!(lines.len(), 168);
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 321);
+        assert_eq!(tools.len(), 324);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_district_energy_plant"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_thermal_energy_storage"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_district_piping_run"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_carbon_capture_unit"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_co2_pipeline_trunk"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_co2_injection_well"));
@@ -804,7 +816,7 @@ mod tests {
         for ro_ok_idx in [
             8, 10, 12, 14, 16, 18, 20, 22, 23, 25, 27, 29, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64, 69, 71,
             73, 78, 80, 82, 87, 89, 91, 96, 98, 100, 105, 107, 109, 114, 116, 118, 123, 125, 127, 132, 134, 136, 141, 143, 145, 150, 152,
-            154,
+            154, 159, 161, 163,
         ] {
             assert_eq!(lines[ro_ok_idx]["result"]["isError"], false, "expected read-only OK at line {ro_ok_idx}");
         }
@@ -812,7 +824,7 @@ mod tests {
             9, 11, 13, 15, 17, 19, 21, 24, 26, 28, 31, 33, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53, 55, 57, 59, 61, 63, 65, 66, 67, 68, 70,
             72, 74, 75, 76, 77, 79, 81, 83, 84, 85, 86, 88, 90, 92, 93, 94, 95, 97, 99, 101, 102, 103, 104, 106, 108, 110, 111, 112, 113,
             115, 117, 119, 120, 121, 122, 124, 126, 128, 129, 130, 131, 133, 135, 137, 138, 139, 140, 142, 144, 146, 147, 148, 149, 151,
-            153, 155, 156, 157, 158,
+            153, 155, 156, 157, 158, 160, 162, 164, 165, 166, 167,
         ] {
             assert_eq!(lines[ro_blk_idx]["result"]["isError"], true, "expected read-only blocked at line {ro_blk_idx}");
             assert_eq!(lines[ro_blk_idx]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");

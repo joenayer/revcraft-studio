@@ -195,6 +195,7 @@
       <button type="button" id="btn-p104-open" title="Battery Gigafactory Dry Room (DR), Slot-Die Electrode Coater NFPA 86 (SC), and Cell Formation Aging Rack NFPA 855 (FC)">Battery Gigafactory (DR/SC/FC)</button>
       <button type="button" id="btn-p105-open" title="Green Hydrogen Electrolyzer Bay ISO 22734 (EL), Multi-Stage Compression &amp; Cascade Storage NFPA 2 (HC), and SAE J2601 / ASME B31.12 Dispenser Pipeline (HD)">Green Hydrogen (EL/HC/HD)</button>
       <button type="button" id="btn-p106-open" title="Direct Air &amp; Point-Source Carbon Capture ISO 27919 (CC), Supercritical CO2 Trunk Pipeline ASME B31.4 / DNV-RP-F104 (CO), and EPA Class VI Injection Well 40 CFR 146.88 (CS)">Carbon Capture &amp; CCS (CC/CO/CS)</button>
+      <button type="button" id="btn-p107-open" title="District Energy Central Plant ASHRAE/IDEA (DE), Stratified TES Tank ASHRAE 150 (TS), and Pre-Insulated Piping EN 13941 (DP)">District Energy &amp; TES (DE/TS/DP)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -3378,6 +3379,74 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-p106-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-p107" role="dialog" aria-modal="true" aria-labelledby="modal-p107-title">
+  <div class="modal">
+    <h3 id="modal-p107-title">District Energy Plant, Stratified TES &amp; EN 13941 Piping Suite (DE / TS / DP)</h3>
+    <div class="form-grid">
+      <fieldset class="full">
+        <legend>District Energy Central Plant (DE #322 — ASHRAE / IDEA / EU EED)</legend>
+        <label class="full">Central Plant Name
+          <input id="p107-de-name" type="text" value="Campus-CHP-Plant-01" maxlength="128" required aria-required="true">
+        </label>
+        <label class="full">Plant Type
+          <select id="p107-de-type">
+            <option value="chp_gas_turbine" selected>CHP Gas Turbine</option>
+            <option value="central_heat_pump">Central Heat Pump</option>
+            <option value="district_chiller_plant">District Chiller Plant</option>
+            <option value="waste_heat_recovery">Waste Heat Recovery</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p107-de-create">Add Central Plant</button>
+        </div>
+        <div class="full" id="p107-de-list" role="region" aria-label="District Energy Central Plants"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Stratified TES Tank (TS #323 — ANSI/ASHRAE 150)</legend>
+        <label class="full">TES Tank Name
+          <input id="p107-ts-name" type="text" value="Chilled-TES-Tank-01" maxlength="128" required aria-required="true">
+        </label>
+        <label class="full">TES Mode
+          <select id="p107-ts-mode">
+            <option value="chilled_water_stratified" selected>Chilled Water Stratified</option>
+            <option value="hot_water_stratified">Hot Water Stratified</option>
+            <option value="ice_slurry_latent">Ice Slurry Latent</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p107-ts-create">Add TES Tank</button>
+        </div>
+        <div class="full" id="p107-ts-list" role="region" aria-label="Thermal Energy Storage Tanks"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Pre-Insulated District Piping Run (DP #324 — EN 13941)</legend>
+        <label class="full">Piping Run Name
+          <input id="p107-dp-name" type="text" value="North-Loop-DN300" maxlength="128" required aria-required="true">
+        </label>
+        <label class="full">Insulation Series
+          <select id="p107-dp-series">
+            <option value="series_1_standard">Series 1 Standard</option>
+            <option value="series_2_reinforced" selected>Series 2 Reinforced</option>
+            <option value="series_3_super">Series 3 Super</option>
+          </select>
+        </label>
+        <div class="full">
+          <button type="button" class="primary" id="p107-dp-create">Add Piping Run</button>
+        </div>
+        <div class="full" id="p107-dp-list" role="region" aria-label="District Piping Runs"></div>
+      </fieldset>
+
+      <div class="muted full" id="p107-form-status" role="status" aria-live="polite"></div>
+      <div class="form-err full" id="p107-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-p107-close">Close</button>
     </div>
   </div>
 </div>

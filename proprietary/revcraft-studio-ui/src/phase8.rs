@@ -9484,6 +9484,101 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_district_energy_plant",
+            description: "Manage ASHRAE / IDEA / EU EED district energy central plants (CHP gas turbine, central heat pump, district chiller plant, waste heat recovery) with delta-T, mass flow, efficiency/COP, and annual delivered GWh.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "plant_type": { "type": "string", "enum": ["chp_gas_turbine", "central_heat_pump", "district_chiller_plant", "waste_heat_recovery"] },
+                    "thermal_capacity_mw": { "type": "number", "minimum": 0.5, "maximum": 500.0 },
+                    "electrical_output_mw": { "type": "number", "minimum": 0.0, "maximum": 500.0 },
+                    "fuel_or_elec_input_mw": { "type": "number", "minimum": 0.1, "maximum": 1000.0 },
+                    "supply_temp_c": { "type": "number", "minimum": 2.0, "maximum": 140.0 },
+                    "return_temp_c": { "type": "number", "minimum": 2.0, "maximum": 120.0 },
+                    "annual_load_factor_pct": { "type": "number", "minimum": 10.0, "maximum": 98.0 },
+                    "distribution_loss_pct": { "type": "number", "minimum": 0.5, "maximum": 30.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_thermal_energy_storage",
+            description: "Manage ANSI/ASHRAE Standard 150 stratified thermal energy storage (TES) tanks (chilled water, hot water, ice slurry) with usable MWh, peak MW, aspect ratio H/D, and diffuser densimetric Froude number.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "tes_mode": { "type": "string", "enum": ["chilled_water_stratified", "hot_water_stratified", "ice_slurry_latent"] },
+                    "tank_diameter_m": { "type": "number", "minimum": 2.0, "maximum": 60.0 },
+                    "water_height_m": { "type": "number", "minimum": 4.0, "maximum": 45.0 },
+                    "hot_temp_c": { "type": "number", "minimum": 8.0, "maximum": 98.0 },
+                    "cold_temp_c": { "type": "number", "minimum": 0.0, "maximum": 75.0 },
+                    "figure_of_merit": { "type": "number", "minimum": 0.50, "maximum": 0.99 },
+                    "charge_discharge_hours": { "type": "number", "minimum": 1.0, "maximum": 24.0 },
+                    "diffuser_inlet_velocity_m_s": { "type": "number", "minimum": 0.01, "maximum": 1.5 },
+                    "diffuser_slot_height_m": { "type": "number", "minimum": 0.02, "maximum": 0.50 },
+                    "standby_loss_pct_day": { "type": "number", "minimum": 0.05, "maximum": 5.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_district_piping_run",
+            description: "Manage EN 13941 pre-insulated bonded district piping runs with 3-regime Darcy-Weisbach/Swamee-Jain pressure drop, cylindrical PUR foam heat loss, and restrained axial thermal stress utilization.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "insulation_series": { "type": "string", "enum": ["series_1_standard", "series_2_reinforced", "series_3_super"] },
+                    "mass_flow_kg_s": { "type": "number", "minimum": 1.0, "maximum": 5000.0 },
+                    "pipe_id_mm": { "type": "number", "minimum": 50.0, "maximum": 1200.0 },
+                    "pipe_length_m": { "type": "number", "minimum": 10.0, "maximum": 50000.0 },
+                    "roughness_mm": { "type": "number", "minimum": 0.001, "maximum": 2.0 },
+                    "fluid_temp_c": { "type": "number", "minimum": 4.0, "maximum": 140.0 },
+                    "ground_temp_c": { "type": "number", "minimum": -5.0, "maximum": 35.0 },
+                    "insulation_thickness_mm": { "type": "number", "minimum": 20.0, "maximum": 200.0 },
+                    "pu_foam_k_w_mk": { "type": "number", "minimum": 0.020, "maximum": 0.050 },
+                    "steel_smys_mpa": { "type": "number", "minimum": 215.0, "maximum": 485.0 },
+                    "operating_pressure_bar": { "type": "number", "minimum": 2.0, "maximum": 40.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -11294,7 +11389,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_hydrogen_dispenser_pipeline" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_carbon_capture_unit" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_co2_pipeline_trunk" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_co2_injection_well" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_co2_injection_well" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_district_energy_plant" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_thermal_energy_storage" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_district_piping_run" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -20008,6 +20106,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase106::mcp_manage_co2_injection_well(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "CO2 injection well updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_district_energy_plant" => (async {
+            let structured = crate::phase107::mcp_manage_district_energy_plant(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "District energy central plant updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_thermal_energy_storage" => (async {
+            let structured = crate::phase107::mcp_manage_thermal_energy_storage(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Thermal energy storage tank updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_district_piping_run" => (async {
+            let structured = crate::phase107::mcp_manage_district_piping_run(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "District piping run updated".to_string(), None))
         })
         .await,
 
