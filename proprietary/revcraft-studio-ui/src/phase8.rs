@@ -88,8 +88,20 @@ fn mut_annotations(destructive: bool, idempotent: bool) -> McpToolAnnotations {
     McpToolAnnotations { read_only_hint: false, destructive_hint: destructive, idempotent_hint: idempotent, open_world_hint: false }
 }
 
-/// Returns the complete catalog of 17 RevCraft Studio MCP tools with JSON Schema Draft 2020-12.
+/// Returns the complete catalog of RevCraft Studio MCP tools with JSON Schema Draft 2020-12.
 pub fn list_mcp_tools() -> Vec<McpToolSpec> {
+    let mut tools = Vec::with_capacity(300);
+    tools.extend(list_mcp_tools_part_1());
+    tools.extend(list_mcp_tools_part_2());
+    tools.extend(list_mcp_tools_part_3());
+    tools.extend(list_mcp_tools_part_4());
+    tools.extend(list_mcp_tools_part_5());
+    tools.extend(list_mcp_tools_part_6());
+    tools
+}
+
+#[inline(never)]
+fn list_mcp_tools_part_1() -> Vec<McpToolSpec> {
     vec![
         McpToolSpec {
             name: "revcraft_get_scene",
@@ -1068,6 +1080,12 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+    ]
+}
+
+#[inline(never)]
+fn list_mcp_tools_part_2() -> Vec<McpToolSpec> {
+    vec![
         McpToolSpec {
             name: "revcraft_list_fabrication_cut_lists",
             description: "Returns the project-wide Structural & MEP Fabrication Spool Cut-List schedule (spools, piece dimensions, total length, total mass, shop/field weld counts) (Viewer+).",
@@ -2370,6 +2388,12 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+    ]
+}
+
+#[inline(never)]
+fn list_mcp_tools_part_3() -> Vec<McpToolSpec> {
+    vec![
         McpToolSpec {
             name: "revcraft_generate_rebar_cage",
             description: "Generate a 3D structural reinforced-concrete column/beam rebar cage with longitudinal bars, closed stirrups, concrete cover, steel mass & volumetric ratio, and watertight mesh invariants (Viewer+, read-only).",
@@ -4501,6 +4525,12 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+    ]
+}
+
+#[inline(never)]
+fn list_mcp_tools_part_4() -> Vec<McpToolSpec> {
+    vec![
         McpToolSpec {
             name: "revcraft_audit_stair_curtainwall_detail",
             description: "Audit IBC 2024 / ADA 2010 multi-story stair & railing compliance (riser/tread uniformity, Blondel 2R+T, headroom, landings, handrail extensions, guards/balusters) and sloped glazing / curtain wall orthonormal 3D framing, grid stations, zero-overlap transom/panel counts, and IFC4X3 mappings.",
@@ -5600,6 +5630,12 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+    ]
+}
+
+#[inline(never)]
+fn list_mcp_tools_part_5() -> Vec<McpToolSpec> {
+    vec![
         McpToolSpec {
             name: "revcraft_manage_callout_views",
             description: "Revit Callout / Section / Detail Views: create, delete, or list named plan callouts, wall sections, building sections, and detail views with crop box bounds, drawing scale, live element count, and Undo/Redo.",
@@ -7119,6 +7155,12 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+    ]
+}
+
+#[inline(never)]
+fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
+    vec![
         McpToolSpec {
             name: "revcraft_manage_cobie_handover",
             description: "Phase 83: List, create, or delete COBie 2.4 asset handover & O&M schedule records (OM) with serial/barcode tagging, parts/labor warranties, spare parts, O&M manuals/training, and 10-sheet COBie completeness checks.",
@@ -8221,6 +8263,100 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                     "concrete_density_kg_m3": { "type": "number", "minimum": 2200.0, "maximum": 2600.0 },
                     "anchor_uplift_capacity_kn": { "type": "number", "minimum": 0.0, "maximum": 5000000.0 },
                     "max_dewater_time_h": { "type": "number", "minimum": 1.0, "maximum": 24.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_highway_alignment",
+            description: "Manage highway geometric alignment & IFC 4.3 IfcAlignment clothoid/vertical curve design: AASHTO Green Book (2018) minimum radius Rmin, Fresnel clothoid parameter A & minimum spiral length Ls_min, Stopping Sight Distance SSD, and crest/sag parabolic K-value. Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "facility_class": { "type": "string", "enum": ["freeway_interstate", "arterial_highway", "collector_road", "interchange_ramp"] },
+                    "design_speed_kmh": { "type": "number", "minimum": 30.0, "maximum": 140.0 },
+                    "curve_radius_m": { "type": "number", "minimum": 25.0, "maximum": 10000.0 },
+                    "superelevation_pct": { "type": "number", "minimum": 0.0, "maximum": 12.0 },
+                    "side_friction_factor": { "type": "number", "minimum": 0.06, "maximum": 0.25 },
+                    "spiral_length_m": { "type": "number", "minimum": 0.0, "maximum": 500.0 },
+                    "grade_in_pct": { "type": "number", "minimum": -12.0, "maximum": 12.0 },
+                    "grade_out_pct": { "type": "number", "minimum": -12.0, "maximum": 12.0 },
+                    "vertical_curve_length_m": { "type": "number", "minimum": 10.0, "maximum": 1200.0 },
+                    "perception_reaction_s": { "type": "number", "minimum": 1.0, "maximum": 4.0 },
+                    "deceleration_ms2": { "type": "number", "minimum": 2.0, "maximum": 5.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_bridge_girder_deck",
+            description: "Manage AASHTO LRFD (9th Ed.) composite bridge girder & deck Strength I flexure (HL-93 truck/tandem + lane + 33% IM) and service live-load deflection (L/800 vehicular, L/1000 pedestrian). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "girder_type": { "type": "string", "enum": ["prestressed_i_girder", "steel_plate_girder", "concrete_box_girder", "pedestrian_truss"] },
+                    "span_length_m": { "type": "number", "minimum": 8.0, "maximum": 120.0 },
+                    "girder_spacing_m": { "type": "number", "minimum": 1.2, "maximum": 6.0 },
+                    "dc_dead_load_kn_m": { "type": "number", "minimum": 5.0, "maximum": 200.0 },
+                    "dw_wearing_load_kn_m": { "type": "number", "minimum": 0.0, "maximum": 60.0 },
+                    "ll_distribution_factor": { "type": "number", "minimum": 0.20, "maximum": 1.50 },
+                    "nominal_moment_capacity_knm": { "type": "number", "minimum": 500.0, "maximum": 150000.0 },
+                    "composite_ei_knm2": { "type": "number", "minimum": 100000.0, "maximum": 5000000000.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_pavement_subgrade",
+            description: "Manage AASHTO (1993) flexible pavement structural design: cumulative design ESALs W18, NCHRP 1-37A subgrade resilient modulus MR, provided vs required Structural Number SN, and minimum HMA thickness check. Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "pavement_class": { "type": "string", "enum": ["interstate_heavy", "primary_arterial", "urban_collector", "local_industrial"] },
+                    "initial_daily_esals": { "type": "number", "minimum": 50.0, "maximum": 50000.0 },
+                    "annual_growth_rate_pct": { "type": "number", "minimum": 0.0, "maximum": 10.0 },
+                    "design_life_years": { "type": "integer", "minimum": 5, "maximum": 50 },
+                    "subgrade_cbr_pct": { "type": "number", "minimum": 2.0, "maximum": 40.0 },
+                    "hma_surface_in": { "type": "number", "minimum": 2.0, "maximum": 14.0 },
+                    "base_course_in": { "type": "number", "minimum": 4.0, "maximum": 24.0 },
+                    "subbase_in": { "type": "number", "minimum": 0.0, "maximum": 30.0 },
+                    "drainage_coeff": { "type": "number", "minimum": 0.60, "maximum": 1.35 },
                     "locked": { "type": "boolean" }
                 }
             }),
@@ -9996,7 +10132,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_substation_transformer" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_breakwater_revetment" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_quay_wall_berth" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_drydock_graving_pump" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_drydock_graving_pump" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_highway_alignment" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_bridge_girder_deck" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_pavement_subgrade" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -18476,6 +18615,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase93::mcp_manage_drydock_graving_pump(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Graving drydock dewatering, keel-block & hydrostatic uplift updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_highway_alignment" => (async {
+            let structured = crate::phase94::mcp_manage_highway_alignment(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Highway geometric alignment & IFC 4.3 clothoid/vertical curve updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_bridge_girder_deck" => (async {
+            let structured = crate::phase94::mcp_manage_bridge_girder_deck(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "AASHTO LRFD HL-93 composite bridge girder & deck assessment updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_pavement_subgrade" => (async {
+            let structured = crate::phase94::mcp_manage_pavement_subgrade(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "AASHTO 1993 flexible pavement structural number & subgrade updated".to_string(), None))
         })
         .await,
 

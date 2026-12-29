@@ -182,6 +182,7 @@
       <button type="button" id="btn-water-treatment-tools" title="Water Clarifier &amp; Dual-Media Filtration (WC), Wastewater Activated Sludge Bioreactor (WW), and Desalination RO Membrane Train (RO)">Water Treatment (WC/WW/RO)</button>
       <button type="button" id="btn-renewable-energy-tools" title="Utility-Scale Solar PV Array (PV), Grid-Scale BESS Storage (BS), and Substation Step-Up Transformer (ST)">Renewable Energy (PV/BS/ST)</button>
       <button type="button" id="btn-maritime-coastal-tools" title="Breakwater &amp; Revetment Armor (BW), Quay Wall &amp; Fender Berth (QW), and Graving Drydock &amp; Dewatering (DD)">Maritime/Coastal (BW/QW/DD)</button>
+      <button type="button" id="btn-highway-infra-tools" title="Highway Alignment &amp; IFC 4.3 Clothoid (HA), Bridge Girder HL-93 (BG), and Flexible Pavement SN (PVM)">Highway/Bridge (HA/BG/PVM)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -2545,6 +2546,68 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-maritime-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="highway-infra-tools-modal" role="dialog" aria-modal="true" aria-labelledby="highway-infra-tools-modal-title">
+  <div class="modal">
+    <h3 id="highway-infra-tools-modal-title">Highway, Interchange, Bridges &amp; IFC 4.3 Alignment (HA / BG / PVM)</h3>
+    <div class="modal-grid">
+      <div class="full"><strong>Highway Alignment &amp; IFC 4.3 Clothoid / Vertical Curve (HA, AASHTO Green Book 2018)</strong></div>
+      <label>Alignment Name
+        <input id="hw-ha-name" type="text" value="I-95-Interchange-Curve-1" />
+      </label>
+      <label>Facility Class
+        <select id="hw-ha-class">
+          <option value="freeway_interstate" selected>Freeway / Interstate</option>
+          <option value="arterial_highway">Arterial Highway</option>
+          <option value="collector_road">Collector Road</option>
+          <option value="interchange_ramp">Interchange Ramp</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="ha-create-btn">Add Highway Alignment</button>
+      </div>
+      <div class="full" id="hw-ha-list"></div>
+
+      <div class="full"><strong>Bridge Girder &amp; Composite Deck (BG, AASHTO LRFD HL-93)</strong></div>
+      <label>Girder Name
+        <input id="hw-bg-name" type="text" value="Span-1-AASHTO-Type-VI" />
+      </label>
+      <label>Girder Type
+        <select id="hw-bg-type">
+          <option value="prestressed_i_girder" selected>Prestressed I-Girder</option>
+          <option value="steel_plate_girder">Steel Plate Girder</option>
+          <option value="concrete_box_girder">Concrete Box Girder</option>
+          <option value="pedestrian_truss">Pedestrian Truss</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="bg-create-btn">Add Bridge Girder</button>
+      </div>
+      <div class="full" id="hw-bg-list"></div>
+
+      <div class="full"><strong>Flexible Pavement &amp; Subgrade SN (PVM, AASHTO 1993)</strong></div>
+      <label>Pavement Section Name
+        <input id="hw-pvm-name" type="text" value="Mainline-NB-Section-A" />
+      </label>
+      <label>Pavement Class
+        <select id="hw-pvm-class">
+          <option value="interstate_heavy" selected>Interstate Heavy</option>
+          <option value="primary_arterial">Primary Arterial</option>
+          <option value="urban_collector">Urban Collector</option>
+          <option value="local_industrial">Local Industrial</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="pvm-create-btn">Add Pavement Section</button>
+      </div>
+      <div class="full" id="hw-pvm-list"></div>
+      <div class="form-err full" id="highway-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-highway-close">Close</button>
     </div>
   </div>
 </div>

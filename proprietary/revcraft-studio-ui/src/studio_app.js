@@ -7134,6 +7134,178 @@ async function submitMcAddDd() {
   }
 }
 
+async function openHighwayInfraToolsModal() {
+  const m = document.getElementById('highway-infra-tools-modal');
+  if (!m) return;
+  const err = document.getElementById('highway-form-err');
+  if (err) err.textContent = '';
+  m.classList.add('open');
+  await refreshHighwayInfraToolsLists();
+}
+
+function closeHighwayInfraToolsModal() {
+  const m = document.getElementById('highway-infra-tools-modal');
+  if (m) m.classList.remove('open');
+}
+
+function renderHighwayInfraList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const label = document.createElement('span');
+    label.textContent = formatter(item);
+    row.appendChild(label);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      const err = document.getElementById('highway-form-err');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${item.id}`, { method: 'DELETE' });
+        await refreshHighwayInfraToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshHighwayInfraToolsLists() {
+  const err = document.getElementById('highway-form-err');
+  try {
+    const [haResp, bgResp, pvmResp] = await Promise.all([
+      apiJson('/api/studio/highway-infra/alignments'),
+      apiJson('/api/studio/highway-infra/bridge-girders'),
+      apiJson('/api/studio/highway-infra/pavements'),
+    ]);
+    renderHighwayInfraList(
+      'hw-ha-list',
+      haResp.items || [],
+      x => `#${x.id} ${x.name} (${x.facility_class}) Rmin=${x.min_curve_radius_m}m SSD=${x.stopping_sight_distance_m}m K=${x.k_provided}/${x.k_min_required} ${x.aashto_compliant ? 'OK' : 'FAIL'}`,
+      '/api/studio/highway-infra/alignments',
+    );
+    renderHighwayInfraList(
+      'hw-bg-list',
+      bgResp.items || [],
+      x => `#${x.id} ${x.name} (${x.girder_type}) Mu=${x.factored_moment_mu_knm}kNm DC=${x.flexural_dc_ratio} defl=${x.live_deflection_mm}/${x.allowable_deflection_mm}mm ${x.lrfd_compliant ? 'OK' : 'FAIL'}`,
+      '/api/studio/highway-infra/bridge-girders',
+    );
+    renderHighwayInfraList(
+      'hw-pvm-list',
+      pvmResp.items || [],
+      x => `#${x.id} ${x.name} (${x.pavement_class}) SN=${x.sn_provided}/${x.sn_required} MR=${x.subgrade_mr_psi}psi ${x.aashto_pavement_compliant ? 'OK' : 'FAIL'}`,
+      '/api/studio/highway-infra/pavements',
+    );
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitHwAddHa() {
+  const err = document.getElementById('highway-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('hw-ha-name')?.value || '').trim();
+  const facility_class = document.getElementById('hw-ha-class')?.value || 'freeway_interstate';
+  try {
+    await apiJson('/api/studio/highway-infra/alignments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        facility_class,
+        design_speed_kmh: 110.0,
+        curve_radius_m: 650.0,
+        superelevation_pct: 6.0,
+        side_friction_factor: 0.11,
+        spiral_length_m: 100.0,
+        grade_in_pct: 2.0,
+        grade_out_pct: -2.0,
+        vertical_curve_length_m: 400.0,
+        perception_reaction_s: 2.5,
+        deceleration_ms2: 3.4,
+        locked: false,
+      }),
+    });
+    await refreshHighwayInfraToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitHwAddBg() {
+  const err = document.getElementById('highway-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('hw-bg-name')?.value || '').trim();
+  const girder_type = document.getElementById('hw-bg-type')?.value || 'prestressed_i_girder';
+  try {
+    await apiJson('/api/studio/highway-infra/bridge-girders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        girder_type,
+        span_length_m: 30.0,
+        girder_spacing_m: 2.6,
+        dc_dead_load_kn_m: 35.0,
+        dw_wearing_load_kn_m: 6.0,
+        ll_distribution_factor: 0.72,
+        nominal_moment_capacity_knm: 11000.0,
+        composite_ei_knm2: 5500000.0,
+        locked: false,
+      }),
+    });
+    await refreshHighwayInfraToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitHwAddPvm() {
+  const err = document.getElementById('highway-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('hw-pvm-name')?.value || '').trim();
+  const pavement_class = document.getElementById('hw-pvm-class')?.value || 'interstate_heavy';
+  try {
+    await apiJson('/api/studio/highway-infra/pavements', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        pavement_class,
+        initial_daily_esals: 2000.0,
+        annual_growth_rate_pct: 3.0,
+        design_life_years: 20,
+        subgrade_cbr_pct: 8.0,
+        hma_surface_in: 6.0,
+        base_course_in: 12.0,
+        subbase_in: 12.0,
+        drainage_coeff: 1.0,
+        locked: false,
+      }),
+    });
+    await refreshHighwayInfraToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -10976,6 +11148,18 @@ function bindEvents() {
   if (maritimeAddQwBtn) maritimeAddQwBtn.addEventListener('click', submitMcAddQw);
   const maritimeAddDdBtn = document.getElementById('dd-create-btn');
   if (maritimeAddDdBtn) maritimeAddDdBtn.addEventListener('click', submitMcAddDd);
+  const highwayBtn = document.getElementById('btn-highway-infra-tools');
+  if (highwayBtn) highwayBtn.addEventListener('click', openHighwayInfraToolsModal);
+  const highwayModalEl = document.getElementById('highway-infra-tools-modal');
+  if (highwayModalEl) highwayModalEl.addEventListener('click', e => { if (e.target === highwayModalEl) closeHighwayInfraToolsModal(); });
+  const highwayCloseBtn = document.getElementById('btn-highway-close');
+  if (highwayCloseBtn) highwayCloseBtn.addEventListener('click', closeHighwayInfraToolsModal);
+  const hwAddHaBtn = document.getElementById('ha-create-btn');
+  if (hwAddHaBtn) hwAddHaBtn.addEventListener('click', submitHwAddHa);
+  const hwAddBgBtn = document.getElementById('bg-create-btn');
+  if (hwAddBgBtn) hwAddBgBtn.addEventListener('click', submitHwAddBg);
+  const hwAddPvmBtn = document.getElementById('pvm-create-btn');
+  if (hwAddPvmBtn) hwAddPvmBtn.addEventListener('click', submitHwAddPvm);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -11473,13 +11657,18 @@ function bindEvents() {
       closeMaritimeCoastalToolsModal();
       return;
     }
+    const highwayModal = document.getElementById('highway-infra-tools-modal');
+    if (e.key === 'Escape' && highwayModal && highwayModal.classList.contains('open')) {
+      closeHighwayInfraToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
