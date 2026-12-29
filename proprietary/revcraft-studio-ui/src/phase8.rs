@@ -8554,6 +8554,103 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_tailings_embankment",
+            description: "Manage GISTM / ICOLD tailings storage facility (TSF) embankments: static & Mononobe-Okabe pseudo-static seismic slope stability FS, embankment cross-sectional area, and Casagrande/Dupuit phreatic seepage rate. Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "raise_method": { "type": "string", "enum": ["downstream", "centerline", "upstream", "filtered_dry_stack"] },
+                    "embankment_height_m": { "type": "number", "minimum": 5.0, "maximum": 300.0 },
+                    "downstream_slope_h_to_v": { "type": "number", "minimum": 1.2, "maximum": 8.0 },
+                    "crest_width_m": { "type": "number", "minimum": 4.0, "maximum": 50.0 },
+                    "friction_angle_deg": { "type": "number", "minimum": 15.0, "maximum": 45.0 },
+                    "cohesion_kpa": { "type": "number", "minimum": 0.0, "maximum": 150.0 },
+                    "unit_weight_kn_m3": { "type": "number", "minimum": 14.0, "maximum": 26.0 },
+                    "pore_pressure_ratio_ru": { "type": "number", "minimum": 0.0, "maximum": 0.65 },
+                    "seismic_coeff_kh": { "type": "number", "minimum": 0.0, "maximum": 0.40 },
+                    "beach_width_m": { "type": "number", "minimum": 0.0, "maximum": 2000.0 },
+                    "hydraulic_conductivity_m_s": { "type": "number", "minimum": 1e-9, "maximum": 1e-2 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_mine_ventilation",
+            description: "Manage Atkinson underground mine ventilation airways: density-corrected Atkinson resistance, friction & shock pressure drop, fan shaft power, Murgue equivalent orifice, and 0.06 m^3/s per kW diesel-dilution screening baseline (US MSHA per-engine certification under 30 CFR Part 7). Requires perimeter_m >= sqrt(4 * pi * cross_section_area_m2). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "airway_type": { "type": "string", "enum": ["concrete_lined_shaft", "shotcrete_main_drift", "unlined_raise", "production_stope"] },
+                    "airflow_m3_s": { "type": "number", "minimum": 5.0, "maximum": 1000.0 },
+                    "airway_length_m": { "type": "number", "minimum": 10.0, "maximum": 15000.0 },
+                    "cross_section_area_m2": { "type": "number", "minimum": 2.0, "maximum": 120.0 },
+                    "perimeter_m": { "type": "number", "minimum": 5.0, "maximum": 50.0 },
+                    "atkinson_k_kg_m3": { "type": "number", "minimum": 0.0020, "maximum": 0.0300 },
+                    "air_density_kg_m3": { "type": "number", "minimum": 0.80, "maximum": 1.50 },
+                    "shock_loss_factor_x": { "type": "number", "minimum": 0.0, "maximum": 20.0 },
+                    "fan_total_efficiency": { "type": "number", "minimum": 0.45, "maximum": 0.90 },
+                    "diesel_fleet_kw": { "type": "number", "minimum": 0.0, "maximum": 5000.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_ore_comminution",
+            description: "Manage Bond's Third Theory of Comminution grinding mills & hydrocyclone circuits: specific energy (kWh/t), pinion & motor power utilization, tumbling-mill centrifuging critical speed (skipped for counter-rotating hpgr_circuit), and circulating-load mass balance. Requires product_p80_um < feed_f80_um. Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "circuit_type": { "type": "string", "enum": ["ball_mill_closed", "sag_mill_primary", "rod_mill_open", "hpgr_circuit"] },
+                    "throughput_tph": { "type": "number", "minimum": 10.0, "maximum": 10000.0 },
+                    "bond_work_index_kwh_t": { "type": "number", "minimum": 5.0, "maximum": 35.0 },
+                    "feed_f80_um": { "type": "number", "minimum": 100.0, "maximum": 250000.0 },
+                    "product_p80_um": { "type": "number", "minimum": 15.0, "maximum": 25000.0 },
+                    "mill_diameter_m": { "type": "number", "minimum": 1.5, "maximum": 14.0 },
+                    "mill_speed_rpm": { "type": "number", "minimum": 5.0, "maximum": 40.0 },
+                    "installed_motor_kw": { "type": "number", "minimum": 100.0, "maximum": 40000.0 },
+                    "drivetrain_efficiency": { "type": "number", "minimum": 0.85, "maximum": 0.98 },
+                    "circulating_load_pct": { "type": "number", "minimum": 0.0, "maximum": 500.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -10334,7 +10431,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_hydro_penstock_turbine" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_offshore_monopile" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_subsea_pipeline" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_geothermal_plant" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_geothermal_plant" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_tailings_embankment" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_mine_ventilation" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_ore_comminution" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -18868,6 +18968,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase96::mcp_manage_geothermal_plant(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Geothermal power plant & API 5CT wellbore casing updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_tailings_embankment" => (async {
+            let structured = crate::phase97::mcp_manage_tailings_embankment(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "GISTM / ICOLD tailings embankment stability & seepage updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_mine_ventilation" => (async {
+            let structured = crate::phase97::mcp_manage_mine_ventilation(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "MSHA / Atkinson underground mine ventilation airway updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_ore_comminution" => (async {
+            let structured = crate::phase97::mcp_manage_ore_comminution(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Bond comminution mill & hydrocyclone circuit updated".to_string(), None))
         })
         .await,
 

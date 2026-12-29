@@ -7655,6 +7655,181 @@ async function submitOgAddGt() {
   }
 }
 
+async function openMiningProcessingToolsModal() {
+  const m = document.getElementById('mining-processing-tools-modal');
+  if (!m) return;
+  const err = document.getElementById('mining-processing-form-err');
+  if (err) err.textContent = '';
+  m.classList.add('open');
+  await refreshMiningProcessingToolsLists();
+}
+
+function closeMiningProcessingToolsModal() {
+  const m = document.getElementById('mining-processing-tools-modal');
+  if (m) m.classList.remove('open');
+}
+
+function renderMiningProcessingList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const label = document.createElement('span');
+    label.textContent = formatter(item);
+    row.appendChild(label);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      const err = document.getElementById('mining-processing-form-err');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${item.id}`, { method: 'DELETE' });
+        await refreshMiningProcessingToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshMiningProcessingToolsLists() {
+  try {
+    const [ts, mv, mc] = await Promise.all([
+      apiJson('/api/studio/mining-processing/tailings-embankments'),
+      apiJson('/api/studio/mining-processing/mine-ventilations'),
+      apiJson('/api/studio/mining-processing/ore-comminutions'),
+    ]);
+    renderMiningProcessingList(
+      'mp-ts-list',
+      ts.items || [],
+      x => `#${x.id} ${x.name} (${x.raise_method}) FS=${x.fs_static}/${x.fs_seismic} q=${x.seepage_m3_day_m}m3/d/m ${x.compliant ? 'OK' : 'FAIL'}`,
+      '/api/studio/mining-processing/tailings-embankments',
+    );
+    renderMiningProcessingList(
+      'mp-mv-list',
+      mv.items || [],
+      x => `#${x.id} ${x.name} (${x.airway_type}) v=${x.air_velocity_m_s}m/s dP=${x.total_pressure_pa}Pa P=${x.fan_shaft_power_kw}kW ${x.compliant ? 'OK' : 'FAIL'}`,
+      '/api/studio/mining-processing/mine-ventilations',
+    );
+    renderMiningProcessingList(
+      'mp-mc-list',
+      mc.items || [],
+      x => `#${x.id} ${x.name} (${x.circuit_type}) W=${x.specific_energy_kwh_t}kWh/t U=${x.motor_utilization} Nc=${x.critical_speed_rpm}rpm ${x.compliant ? 'OK' : 'FAIL'}`,
+      '/api/studio/mining-processing/ore-comminutions',
+    );
+  } catch (e) {
+    const err = document.getElementById('mining-processing-form-err');
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitMpAddTs() {
+  const err = document.getElementById('mining-processing-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('mp-ts-name')?.value || '').trim();
+  const raise_method = document.getElementById('mp-ts-method')?.value || 'downstream';
+  try {
+    await apiJson('/api/studio/mining-processing/tailings-embankments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        raise_method,
+        embankment_height_m: 40.0,
+        downstream_slope_h_to_v: 3.0,
+        crest_width_m: 12.0,
+        friction_angle_deg: 32.0,
+        cohesion_kpa: 10.0,
+        unit_weight_kn_m3: 19.0,
+        pore_pressure_ratio_ru: 0.20,
+        seismic_coeff_kh: 0.10,
+        beach_width_m: 150.0,
+        hydraulic_conductivity_m_s: 1e-6,
+        locked: false,
+      }),
+    });
+    await refreshMiningProcessingToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitMpAddMv() {
+  const err = document.getElementById('mining-processing-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('mp-mv-name')?.value || '').trim();
+  const airway_type = document.getElementById('mp-mv-type')?.value || 'shotcrete_main_drift';
+  try {
+    await apiJson('/api/studio/mining-processing/mine-ventilations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        airway_type,
+        airflow_m3_s: 120.0,
+        airway_length_m: 800.0,
+        cross_section_area_m2: 24.0,
+        perimeter_m: 20.0,
+        atkinson_k_kg_m3: 0.008,
+        air_density_kg_m3: 1.25,
+        shock_loss_factor_x: 1.5,
+        fan_total_efficiency: 0.78,
+        diesel_fleet_kw: 1200.0,
+        locked: false,
+      }),
+    });
+    await refreshMiningProcessingToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitMpAddMc() {
+  const err = document.getElementById('mining-processing-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('mp-mc-name')?.value || '').trim();
+  const circuit_type = document.getElementById('mp-mc-type')?.value || 'ball_mill_closed';
+  try {
+    await apiJson('/api/studio/mining-processing/ore-comminutions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        circuit_type,
+        throughput_tph: 850.0,
+        bond_work_index_kwh_t: 14.5,
+        feed_f80_um: 2500.0,
+        product_p80_um: 106.0,
+        mill_diameter_m: 7.0,
+        mill_speed_rpm: 12.0,
+        installed_motor_kw: 12000.0,
+        drivetrain_efficiency: 0.94,
+        circulating_load_pct: 250.0,
+        locked: false,
+      }),
+    });
+    await refreshMiningProcessingToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -11533,6 +11708,18 @@ function bindEvents() {
   if (ogAddSpBtn) ogAddSpBtn.addEventListener('click', submitOgAddSp);
   const ogAddGtBtn = document.getElementById('gt-create-btn');
   if (ogAddGtBtn) ogAddGtBtn.addEventListener('click', submitOgAddGt);
+  const miningProcBtn = document.getElementById('btn-mining-processing-tools');
+  if (miningProcBtn) miningProcBtn.addEventListener('click', openMiningProcessingToolsModal);
+  const miningProcModalEl = document.getElementById('mining-processing-tools-modal');
+  if (miningProcModalEl) miningProcModalEl.addEventListener('click', e => { if (e.target === miningProcModalEl) closeMiningProcessingToolsModal(); });
+  const miningProcCloseBtn = document.getElementById('btn-mining-processing-close');
+  if (miningProcCloseBtn) miningProcCloseBtn.addEventListener('click', closeMiningProcessingToolsModal);
+  const mpAddTsBtn = document.getElementById('ts-create-btn');
+  if (mpAddTsBtn) mpAddTsBtn.addEventListener('click', submitMpAddTs);
+  const mpAddMvBtn = document.getElementById('mv-create-btn');
+  if (mpAddMvBtn) mpAddMvBtn.addEventListener('click', submitMpAddMv);
+  const mpAddMcBtn = document.getElementById('mc-create-btn');
+  if (mpAddMcBtn) mpAddMcBtn.addEventListener('click', submitMpAddMc);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -12045,13 +12232,18 @@ function bindEvents() {
       closeOffshoreGeoToolsModal();
       return;
     }
+    const miningProcModal = document.getElementById('mining-processing-tools-modal');
+    if (e.key === 'Escape' && miningProcModal && miningProcModal.classList.contains('open')) {
+      closeMiningProcessingToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

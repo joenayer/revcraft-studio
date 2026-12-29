@@ -482,7 +482,7 @@ async fn phase83_mcp_252_tool_parity_and_rbac_contracts() {
     .await;
     assert_eq!(list_st, StatusCode::OK);
     let tools = list_resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 291, "expected 291 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 294, "expected 294 MCP tools, got {}", tools.len());
     for name in ["revcraft_manage_commissioning_tests", "revcraft_manage_cobie_handover", "revcraft_manage_preventive_maintenance"] {
         assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
     }

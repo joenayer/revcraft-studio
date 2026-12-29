@@ -185,6 +185,7 @@
       <button type="button" id="btn-highway-infra-tools" title="Highway Alignment &amp; IFC 4.3 Clothoid (HA), Bridge Girder HL-93 (BG), and Flexible Pavement SN (PVM)">Highway/Bridge (HA/BG/PVM)</button>
       <button type="button" id="btn-hydro-geo-tools" title="Concrete Gravity Dam (GD), TBM Segmental Tunnel Lining (TB), and Hydroelectric Penstock Surge (HP)">Dams/TBM/Hydro (GD/TB/HP)</button>
       <button type="button" id="btn-offshore-geo-tools" title="Offshore Wind Monopile (OW), Subsea Pipeline DNV-ST-F101 (SP), and Geothermal Power Plant (GT)">Offshore/Subsea/Geo (OW/SP/GT)</button>
+      <button type="button" id="btn-mining-processing-tools" title="Tailings Embankment GISTM (TS), Mine Ventilation Atkinson (MV), and Ore Comminution Mill (MC)">Mining/Tailings/Mill (TS/MV/MC)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -2728,6 +2729,65 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-offshore-geo-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="mining-processing-tools-modal" role="dialog" aria-modal="true" aria-labelledby="mining-processing-tools-modal-title">
+  <div class="modal">
+    <h3 id="mining-processing-tools-modal-title">Mining, Tailings &amp; Ore Processing (TS / MV / MC)</h3>
+    <div class="form-grid">
+      <label class="full">Tailings Embankment Name (GISTM / ICOLD)
+        <input id="mp-ts-name" type="text" value="Escondida-TSF-North" maxlength="120">
+      </label>
+      <label class="full">Raise Method
+        <select id="mp-ts-method">
+          <option value="downstream" selected>Downstream</option>
+          <option value="centerline">Centerline</option>
+          <option value="upstream">Upstream</option>
+          <option value="filtered_dry_stack">Filtered Dry Stack</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="ts-create-btn">Add Tailings Embankment</button>
+      </div>
+      <div class="full" id="mp-ts-list"></div>
+
+      <label class="full">Mine Ventilation Airway Name (MSHA / Atkinson)
+        <input id="mp-mv-name" type="text" value="Level-1200-Main-Drift" maxlength="120">
+      </label>
+      <label class="full">Airway Type
+        <select id="mp-mv-type">
+          <option value="concrete_lined_shaft">Concrete Lined Shaft</option>
+          <option value="shotcrete_main_drift" selected>Shotcrete Main Drift</option>
+          <option value="unlined_raise">Unlined Raise</option>
+          <option value="production_stope">Production Stope</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="mv-create-btn">Add Mine Ventilation</button>
+      </div>
+      <div class="full" id="mp-mv-list"></div>
+
+      <label class="full">Ore Comminution Circuit Name (Bond 1952 / Hydrocyclone)
+        <input id="mp-mc-name" type="text" value="Line-1-Ball-Mill-7m" maxlength="120">
+      </label>
+      <label class="full">Circuit Type
+        <select id="mp-mc-type">
+          <option value="ball_mill_closed" selected>Ball Mill Closed</option>
+          <option value="sag_mill_primary">SAG Mill Primary</option>
+          <option value="rod_mill_open">Rod Mill Open</option>
+          <option value="hpgr_circuit">HPGR Circuit</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="mc-create-btn">Add Ore Comminution</button>
+      </div>
+      <div class="full" id="mp-mc-list"></div>
+      <div class="form-err full" id="mining-processing-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-mining-processing-close">Close</button>
     </div>
   </div>
 </div>
