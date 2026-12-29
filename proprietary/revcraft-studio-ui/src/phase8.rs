@@ -10090,6 +10090,103 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_parking_ventilation",
+            description: "List, create, or delete enclosed parking garage CO/NO2 ventilation systems with IMC §404 minimum exhaust (3.81 L/(s·m²)), steady-state CO dilution (<= 35 ppm), negative makeup-air balance (0.85..=0.95), fan electrical power & SFP, and CO sensor coverage (1 per 465 m²).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "ventilation_mode": { "type": "string", "enum": ["constant_volume_imc404", "demand_controlled_co_no2", "impulse_jet_fan_induction"] },
+                    "fuel_fleet_mix": { "type": "string", "enum": ["gasoline_dominant", "mixed_ice_ev_fleet", "diesel_commercial"] },
+                    "floor_area_m2": { "type": "number", "minimum": 100.0, "maximum": 100000.0 },
+                    "ceiling_height_m": { "type": "number", "minimum": 2.2, "maximum": 8.0 },
+                    "total_spaces": { "type": "integer", "minimum": 1, "maximum": 10000 },
+                    "peak_activity_pct": { "type": "number", "minimum": 1.0, "maximum": 40.0 },
+                    "exhaust_airflow_m3_s": { "type": "number", "minimum": 0.2, "maximum": 500.0 },
+                    "makeup_airflow_m3_s": { "type": "number", "minimum": 0.0, "maximum": 500.0 },
+                    "static_pressure_pa": { "type": "number", "minimum": 50.0, "maximum": 2500.0 },
+                    "fan_efficiency": { "type": "number", "minimum": 0.35, "maximum": 0.90 },
+                    "co_sensor_count": { "type": "integer", "minimum": 0, "maximum": 1000 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_ev_charging_system",
+            description: "List, create, or delete EV charging electrical load management systems with NEC Art. 625 / §625.41 (125% continuous) & §625.42 EMS demand sizing, 3-phase feeder ampacity, transformer utilization, <= 3.0% feeder voltage drop, DC fast >= 480 V check, and ADA EV stall compliance.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "charger_level": { "type": "string", "enum": ["level2_ac_7kw", "level2_ac_11kw", "level2_ac_19kw", "dc_fast_50kw", "dc_fast_150kw", "dc_ultra_350kw"] },
+                    "load_management": { "type": "string", "enum": ["dedicated_uncontrolled", "static_power_sharing", "dynamic_ems_nec625_42"] },
+                    "charger_count": { "type": "integer", "minimum": 1, "maximum": 1000 },
+                    "service_voltage_v": { "type": "number", "minimum": 200.0, "maximum": 1000.0 },
+                    "power_factor": { "type": "number", "minimum": 0.80, "maximum": 1.00 },
+                    "sharing_ratio": { "type": "number", "minimum": 1.0, "maximum": 4.0 },
+                    "ems_diversity_factor": { "type": "number", "minimum": 0.20, "maximum": 1.00 },
+                    "ems_setpoint_kw": { "type": "number", "minimum": 10.0, "maximum": 20000.0 },
+                    "transformer_kva": { "type": "number", "minimum": 25.0, "maximum": 25000.0 },
+                    "feeder_length_m": { "type": "number", "minimum": 1.0, "maximum": 500.0 },
+                    "conductor_r_ohm_per_km": { "type": "number", "minimum": 0.005, "maximum": 5.0 },
+                    "ada_ev_stalls": { "type": "integer", "minimum": 0, "maximum": 1000 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_ev_fire_protection",
+            description: "List, create, or delete parking structure and EV battery fire protection systems with NFPA 88A (2023) / NFPA 13 (OH2/EH1) density & remote area (including 30% dry/preaction penalty), hose stream allowance, 60/90-min firewater storage, >= 50% EV runoff containment, and deck fire rating.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "structure_type": { "type": "string", "enum": ["enclosed_multilevel", "open_deck_garage", "automated_mechanical_stacker"] },
+                    "hazard_class": { "type": "string", "enum": ["standard_ice_parking_oh2", "ev_charging_zone_oh2_enhanced", "high_density_ev_stacker_eh1"] },
+                    "dry_or_preaction": { "type": "boolean" },
+                    "installed_density_mm_min": { "type": "number", "minimum": 2.0, "maximum": 40.0 },
+                    "installed_area_m2": { "type": "number", "minimum": 50.0, "maximum": 1000.0 },
+                    "water_supply_lpm": { "type": "number", "minimum": 200.0, "maximum": 30000.0 },
+                    "containment_volume_m3": { "type": "number", "minimum": 0.0, "maximum": 5000.0 },
+                    "deck_fire_rating_hr": { "type": "number", "minimum": 0.0, "maximum": 4.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -11918,7 +12015,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_kitchen_fire_suppression" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_elevator_bank" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_escalator_walkway" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_fire_service_hoistway" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_fire_service_hoistway" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_parking_ventilation" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_ev_charging_system" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_ev_fire_protection" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -20740,6 +20840,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase112::mcp_manage_fire_service_hoistway(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Fire-service hoistway updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_parking_ventilation" => (async {
+            let structured = crate::phase113::mcp_manage_parking_ventilation(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Parking ventilation updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_ev_charging_system" => (async {
+            let structured = crate::phase113::mcp_manage_ev_charging_system(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "EV charging system updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_ev_fire_protection" => (async {
+            let structured = crate::phase113::mcp_manage_ev_fire_protection(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "EV fire protection updated".to_string(), None))
         })
         .await,
 

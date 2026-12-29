@@ -617,7 +617,7 @@ async fn phase103_mcp_tools_list_count_312_and_crud_lifecycle() {
     let (st, list) = mcp_call(&base, Some(&viewer), "tools/list", json!({})).await;
     assert_eq!(st, 200);
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 339, "expected 315 MCP tools");
+    assert_eq!(tools.len(), 342, "expected 315 MCP tools");
     for name in
         ["revcraft_manage_ammonia_refrigeration_plant", "revcraft_manage_blast_freezer_envelope", "revcraft_manage_cip_sanitary_skid"]
     {

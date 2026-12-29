@@ -11386,6 +11386,323 @@ async function submitP112AddFs() {
   }
 }
 
+function handleP113FocusTrap(e) {
+  if (e.key !== 'Tab') return;
+  const m = document.getElementById('modal-p113');
+  if (!m || !m.classList.contains('open')) return;
+  const focusables = Array.from(m.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"]):not([disabled])'));
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (!focusables.includes(document.activeElement)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); return; }
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+}
+
+function openParkingEvToolsModal() {
+  const m = document.getElementById('modal-p113');
+  if (!m) return;
+  const err = document.getElementById('p113-form-err');
+  if (err) err.textContent = '';
+  const statusEl = document.getElementById('p113-form-status');
+  if (statusEl) statusEl.textContent = '';
+  for (const id of ['p113-pg-name', 'p113-ev-name', 'p113-ef-name']) {
+    const inp = document.getElementById(id);
+    if (inp) {
+      inp.setAttribute('aria-invalid', 'false');
+      inp.removeAttribute('aria-describedby');
+    }
+  }
+  const isViewer = state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  for (const btnId of ['p113-pg-create', 'p113-ev-create', 'p113-ef-create']) {
+    const b = document.getElementById(btnId);
+    if (b) b.disabled = isViewer;
+  }
+  m.classList.add('open');
+  document.addEventListener('keydown', handleP113FocusTrap);
+  const focusTarget = document.getElementById(isViewer ? 'btn-p113-close' : 'p113-pg-name');
+  if (focusTarget) focusTarget.focus();
+  refreshParkingEvToolsLists();
+}
+
+function closeParkingEvToolsModal() {
+  const m = document.getElementById('modal-p113');
+  if (m) m.classList.remove('open');
+  document.removeEventListener('keydown', handleP113FocusTrap);
+  const openBtn = document.getElementById('btn-p113-open');
+  if (openBtn) openBtn.focus();
+}
+
+function renderParkingEvList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  const isViewer = state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'p113-list-row';
+    const txt = document.createElement('span');
+    txt.textContent = formatter(item);
+    row.appendChild(txt);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = 'Delete';
+    del.disabled = isViewer;
+    del.setAttribute('aria-label', `Delete ${item.name || 'item'} #${item.id}`);
+    del.addEventListener('click', async () => {
+      if (isViewer) return;
+      const err = document.getElementById('p113-form-err');
+      const statusEl = document.getElementById('p113-form-status');
+      if (err) err.textContent = '';
+      del.disabled = true;
+      try {
+        await apiJson(`${deleteBase}/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+        if (statusEl) statusEl.textContent = `Deleted ${item.name || 'item'} (#${item.id}).`;
+        await refreshParkingEvToolsLists();
+        await refreshAll();
+        const nextBtn = document.getElementById(containerId)?.querySelector('button:not([disabled])');
+        const fallbackId = containerId === 'p113-pg-list' ? 'p113-pg-name' : containerId === 'p113-ev-list' ? 'p113-ev-name' : 'p113-ef-name';
+        const fallbackEl = document.getElementById(fallbackId);
+        if (nextBtn) nextBtn.focus();
+        else if (fallbackEl) fallbackEl.focus();
+      } catch (e) {
+        if (err) err.textContent = e?.message || String(e);
+      } finally {
+        if (del.isConnected) del.disabled = isViewer;
+      }
+    });
+    row.appendChild(del);
+    box.appendChild(row);
+  }
+}
+
+async function refreshParkingEvToolsLists() {
+  const err = document.getElementById('p113-form-err');
+  try {
+    const [pgs, evs, efs] = await Promise.all([
+      apiJson('/api/studio/parking-ev/ventilation'),
+      apiJson('/api/studio/parking-ev/ev-charging'),
+      apiJson('/api/studio/parking-ev/fire-protection'),
+    ]);
+    renderParkingEvList(
+      'p113-pg-list',
+      pgs,
+      x => `#${x.id} ${x.name} (${x.ventilation_mode}/${x.fuel_fleet_mix}) | Q=${x.exhaust_airflow_m3_s} m3/s | CO=${x.steady_state_co_ppm} ppm | P=${x.fan_power_kw} kW | ${x.imc404_ashrae62_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/parking-ev/ventilation'
+    );
+    renderParkingEvList(
+      'p113-ev-list',
+      evs,
+      x => `#${x.id} ${x.name} (${x.charger_level}/${x.load_management}) | Dem=${x.demand_kw} kW | NEC=${x.nec_continuous_load_kva} kVA | VD=${x.feeder_voltage_drop_pct}% | ${x.nec625_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/parking-ev/ev-charging'
+    );
+    renderParkingEvList(
+      'p113-ef-list',
+      efs,
+      x => `#${x.id} ${x.name} (${x.structure_type}/${x.hazard_class}) | Flow=${x.total_flow_lpm} L/min | Stor=${x.required_storage_m3} m3 | ${x.nfpa88a_nfpa13_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/parking-ev/fire-protection'
+    );
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  }
+}
+
+async function submitP113AddPg() {
+  const isViewer = state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  if (isViewer) return;
+  const err = document.getElementById('p113-form-err');
+  const statusEl = document.getElementById('p113-form-status');
+  const btn = document.getElementById('p113-pg-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p113-pg-name');
+  const name = (nameEl?.value || '').trim();
+  const ventilation_mode = document.getElementById('p113-pg-mode')?.value || 'demand_controlled_co_no2';
+  const fuel_fleet_mix = document.getElementById('p113-pg-fleet')?.value || 'mixed_ice_ev_fleet';
+  if (!name) {
+    if (nameEl) {
+      nameEl.setAttribute('aria-invalid', 'true');
+      nameEl.setAttribute('aria-describedby', 'p113-form-err');
+      nameEl.focus();
+    }
+    if (err) err.textContent = 'Garage ventilation zone name is required.';
+    return;
+  }
+  if (nameEl) {
+    nameEl.setAttribute('aria-invalid', 'false');
+    nameEl.removeAttribute('aria-describedby');
+  }
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/parking-ev/ventilation', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        ventilation_mode,
+        fuel_fleet_mix,
+        floor_area_m2: 4000.0,
+        ceiling_height_m: 3.2,
+        total_spaces: 120,
+        peak_activity_pct: 2.5,
+        exhaust_airflow_m3_s: 20.0,
+        makeup_airflow_m3_s: 18.0,
+        static_pressure_pa: 350.0,
+        fan_efficiency: 0.72,
+        co_sensor_count: 10,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added parking ventilation zone ${name}.`;
+    await refreshParkingEvToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = isViewer;
+  }
+}
+
+async function submitP113AddEv() {
+  const isViewer = state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  if (isViewer) return;
+  const err = document.getElementById('p113-form-err');
+  const statusEl = document.getElementById('p113-form-status');
+  const btn = document.getElementById('p113-ev-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p113-ev-name');
+  const name = (nameEl?.value || '').trim();
+  const charger_level = document.getElementById('p113-ev-level')?.value || 'level2_ac_7kw';
+  const load_management = document.getElementById('p113-ev-mgmt')?.value || 'dynamic_ems_nec625_42';
+  if (!name) {
+    if (nameEl) {
+      nameEl.setAttribute('aria-invalid', 'true');
+      nameEl.setAttribute('aria-describedby', 'p113-form-err');
+      nameEl.focus();
+    }
+    if (err) err.textContent = 'EV charging bank name is required.';
+    return;
+  }
+  if (nameEl) {
+    nameEl.setAttribute('aria-invalid', 'false');
+    nameEl.removeAttribute('aria-describedby');
+  }
+  const evPresets = {
+    level2_ac_7kw: { charger_count: 20, service_voltage_v: 208.0, transformer_kva: 250.0, ems_setpoint_kw: 100.0, feeder_length_m: 30.0, conductor_r_ohm_per_km: 0.08, ada_ev_stalls: 2 },
+    level2_ac_11kw: { charger_count: 20, service_voltage_v: 208.0, transformer_kva: 350.0, ems_setpoint_kw: 160.0, feeder_length_m: 30.0, conductor_r_ohm_per_km: 0.08, ada_ev_stalls: 2 },
+    level2_ac_19kw: { charger_count: 16, service_voltage_v: 208.0, transformer_kva: 500.0, ems_setpoint_kw: 200.0, feeder_length_m: 25.0, conductor_r_ohm_per_km: 0.06, ada_ev_stalls: 2 },
+    dc_fast_50kw: { charger_count: 8, service_voltage_v: 480.0, transformer_kva: 750.0, ems_setpoint_kw: 300.0, feeder_length_m: 40.0, conductor_r_ohm_per_km: 0.06, ada_ev_stalls: 1 },
+    dc_fast_150kw: { charger_count: 6, service_voltage_v: 480.0, transformer_kva: 1500.0, ems_setpoint_kw: 650.0, feeder_length_m: 40.0, conductor_r_ohm_per_km: 0.04, ada_ev_stalls: 1 },
+    dc_ultra_350kw: { charger_count: 4, service_voltage_v: 480.0, transformer_kva: 2000.0, ems_setpoint_kw: 1000.0, feeder_length_m: 35.0, conductor_r_ohm_per_km: 0.03, ada_ev_stalls: 1 },
+  };
+  const ep = evPresets[charger_level] || evPresets.level2_ac_7kw;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/parking-ev/ev-charging', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        charger_level,
+        load_management,
+        charger_count: ep.charger_count,
+        service_voltage_v: ep.service_voltage_v,
+        power_factor: 0.95,
+        sharing_ratio: 2.0,
+        ems_diversity_factor: 0.70,
+        ems_setpoint_kw: ep.ems_setpoint_kw,
+        transformer_kva: ep.transformer_kva,
+        feeder_length_m: ep.feeder_length_m,
+        conductor_r_ohm_per_km: ep.conductor_r_ohm_per_km,
+        ada_ev_stalls: ep.ada_ev_stalls,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added EV charging bank ${name}.`;
+    await refreshParkingEvToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = isViewer;
+  }
+}
+
+async function submitP113AddEf() {
+  const isViewer = state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  if (isViewer) return;
+  const err = document.getElementById('p113-form-err');
+  const statusEl = document.getElementById('p113-form-status');
+  const btn = document.getElementById('p113-ef-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p113-ef-name');
+  const name = (nameEl?.value || '').trim();
+  const structure_type = document.getElementById('p113-ef-struct')?.value || 'enclosed_multilevel';
+  const hazard_class = document.getElementById('p113-ef-hazard')?.value || 'ev_charging_zone_oh2_enhanced';
+  if (!name) {
+    if (nameEl) {
+      nameEl.setAttribute('aria-invalid', 'true');
+      nameEl.setAttribute('aria-describedby', 'p113-form-err');
+      nameEl.focus();
+    }
+    if (err) err.textContent = 'EV fire protection zone name is required.';
+    return;
+  }
+  if (nameEl) {
+    nameEl.setAttribute('aria-invalid', 'false');
+    nameEl.removeAttribute('aria-describedby');
+  }
+  const dry_or_preaction = structure_type === 'open_deck_garage';
+  const deck_fire_rating_hr = structure_type === 'open_deck_garage' ? 1.5 : 2.0;
+  const efPresets = {
+    standard_ice_parking_oh2: dry_or_preaction
+      ? { density: 8.2, area: 185.0, supply: 3000.0, contain: 100.0 }
+      : { density: 8.2, area: 145.0, supply: 2500.0, contain: 85.0 },
+    ev_charging_zone_oh2_enhanced: dry_or_preaction
+      ? { density: 8.5, area: 310.0, supply: 4000.0, contain: 200.0 }
+      : { density: 8.5, area: 240.0, supply: 3400.0, contain: 160.0 },
+    high_density_ev_stacker_eh1: dry_or_preaction
+      ? { density: 12.5, area: 310.0, supply: 6200.0, contain: 300.0 }
+      : { density: 12.5, area: 240.0, supply: 5400.0, contain: 260.0 },
+  };
+  const fp = efPresets[hazard_class] || efPresets.ev_charging_zone_oh2_enhanced;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/parking-ev/fire-protection', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        structure_type,
+        hazard_class,
+        dry_or_preaction,
+        installed_density_mm_min: fp.density,
+        installed_area_m2: fp.area,
+        water_supply_lpm: fp.supply,
+        containment_volume_m3: fp.contain,
+        deck_fire_rating_hr,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added EV fire protection zone ${name}.`;
+    await refreshParkingEvToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = isViewer;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -15494,6 +15811,25 @@ function bindEvents() {
       inp.removeAttribute('aria-describedby');
     });
   }
+  const p113OpenBtn = document.getElementById('btn-p113-open');
+  if (p113OpenBtn) p113OpenBtn.addEventListener('click', openParkingEvToolsModal);
+  const p113ModalEl = document.getElementById('modal-p113');
+  if (p113ModalEl) p113ModalEl.addEventListener('click', e => { if (e.target === p113ModalEl) closeParkingEvToolsModal(); });
+  const p113CloseBtn = document.getElementById('btn-p113-close');
+  if (p113CloseBtn) p113CloseBtn.addEventListener('click', closeParkingEvToolsModal);
+  const p113PgBtn = document.getElementById('p113-pg-create');
+  if (p113PgBtn) p113PgBtn.addEventListener('click', submitP113AddPg);
+  const p113EvBtn = document.getElementById('p113-ev-create');
+  if (p113EvBtn) p113EvBtn.addEventListener('click', submitP113AddEv);
+  const p113EfBtn = document.getElementById('p113-ef-create');
+  if (p113EfBtn) p113EfBtn.addEventListener('click', submitP113AddEf);
+  for (const id of ['p113-pg-name', 'p113-ev-name', 'p113-ef-name']) {
+    const inp = document.getElementById(id);
+    if (inp) inp.addEventListener('input', () => {
+      inp.setAttribute('aria-invalid', 'false');
+      inp.removeAttribute('aria-describedby');
+    });
+  }
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -16086,13 +16422,18 @@ function bindEvents() {
       closeVerticalTransportToolsModal();
       return;
     }
+    const p113Modal = document.getElementById('modal-p113');
+    if (e.key === 'Escape' && p113Modal && p113Modal.classList.contains('open')) {
+      closeParkingEvToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108', 'modal-p109', 'modal-p110', 'modal-p111', 'modal-p112'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108', 'modal-p109', 'modal-p110', 'modal-p111', 'modal-p112', 'modal-p113'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

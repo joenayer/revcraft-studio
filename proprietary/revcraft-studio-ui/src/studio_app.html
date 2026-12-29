@@ -91,6 +91,8 @@
   .p111-list-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border, #2b3545); font-size: 12px; }
   .modal-p112 { width: min(760px, 96vw); max-height: 90vh; overflow: auto; }
   .p112-list-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border, #2b3545); font-size: 12px; }
+  .modal-p113 { width: min(760px, 96vw); max-height: 90vh; overflow: auto; }
+  .p113-list-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border, #2b3545); font-size: 12px; }
   .modal h3 { margin: 0 0 8px 0; }
   .modal-desc { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
   .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
@@ -205,6 +207,7 @@
       <button type="button" id="btn-p110-open" title="Ice Rink Slab &amp; Brine Piping ASHRAE Ch. 44 (IS), Arena Desiccant Dehumidification &amp; Fog Control (ID), and Sub-Floor Frost-Heave &amp; Heat Recovery (FH)">Ice Rink &amp; Arena (IS/ID/FH)</button>
       <button type="button" id="btn-p111-open" title="Commercial Kitchen Exhaust Hood ASHRAE 154/NFPA 96 (KH), Grease Interceptor PDI-G101/IPC (GI), and UL 300 Wet-Chemical Fire Suppression (KF)">Commercial Kitchen (KH/GI/KF)</button>
       <button type="button" id="btn-p112-open" title="Elevator Traffic &amp; Traction Bank CIBSE D / ISO 8100-32 (EL), Escalator &amp; Moving Walkway EN 115-1 (ES), and Fire-Service Hoistway Pressurization IBC §3007-3008 / NFPA 92 (FS)">Vertical Transport (EL/ES/FS)</button>
+      <button type="button" id="btn-p113-open" title="Enclosed Parking Garage Ventilation IMC §404 / ASHRAE 62.1 (PG), EV Charging Load Management NEC Art. 625 (EV), and EV Fire Protection NFPA 88A / NFPA 13 (EF)">Parking &amp; EV MEP (PG/EV/EF)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -3910,6 +3913,106 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-p112-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-p113" role="dialog" aria-modal="true" aria-labelledby="modal-p113-title">
+  <div class="modal modal-p113">
+    <h3 id="modal-p113-title">Enclosed Parking Garage Ventilation, EV Charging &amp; Fire Protection Suite (PG / EV / EF)</h3>
+    <div class="form-grid">
+      <fieldset class="full">
+        <legend>Enclosed Parking Ventilation &amp; CO/NO2 Control (PG #340 — IMC &sect;404 / ASHRAE 62.1)</legend>
+        <div class="field">
+          <label for="p113-pg-name">Garage Zone Name</label>
+          <input id="p113-pg-name" type="text" value="PG-LevelB2-DCV-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p113-pg-mode">Ventilation Mode</label>
+          <select id="p113-pg-mode">
+            <option value="constant_volume_imc404">Constant Volume (IMC &sect;404)</option>
+            <option value="demand_controlled_co_no2" selected>Demand-Controlled CO/NO2 (DCV)</option>
+            <option value="impulse_jet_fan_induction">Impulse Jet-Fan Induction</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p113-pg-fleet">Fuel Fleet Mix</label>
+          <select id="p113-pg-fleet">
+            <option value="gasoline_dominant">Gasoline Dominant</option>
+            <option value="mixed_ice_ev_fleet" selected>Mixed ICE / EV Fleet</option>
+            <option value="diesel_commercial">Diesel Commercial</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p113-pg-create">Add Ventilation Zone</button>
+        </div>
+        <div class="full" id="p113-pg-list" role="region" aria-label="Parking Ventilation Zones"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>EV Charging Electrical Load Management (EV #341 — NEC Art. 625 / &sect;625.41–625.42)</legend>
+        <div class="field">
+          <label for="p113-ev-name">EV Charging Bank Name</label>
+          <input id="p113-ev-name" type="text" value="EV-LevelP1-L2-EMS-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p113-ev-level">Charger Level</label>
+          <select id="p113-ev-level">
+            <option value="level2_ac_7kw" selected>Level 2 AC (7.2 kW)</option>
+            <option value="level2_ac_11kw">Level 2 AC (11.5 kW)</option>
+            <option value="level2_ac_19kw">Level 2 AC (19.2 kW)</option>
+            <option value="dc_fast_50kw">DC Fast (50 kW, 480 V)</option>
+            <option value="dc_fast_150kw">DC Fast (150 kW, 480 V)</option>
+            <option value="dc_ultra_350kw">DC Ultra-Fast (350 kW, 480 V)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p113-ev-mgmt">Load Management</label>
+          <select id="p113-ev-mgmt">
+            <option value="dedicated_uncontrolled">Dedicated Uncontrolled (100%)</option>
+            <option value="static_power_sharing">Static Power Sharing (2:1)</option>
+            <option value="dynamic_ems_nec625_42" selected>Dynamic EMS (NEC &sect;625.42)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p113-ev-create">Add EV Charging Bank</button>
+        </div>
+        <div class="full" id="p113-ev-list" role="region" aria-label="EV Charging Systems"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Parking &amp; EV Battery Fire Protection (EF #342 — NFPA 88A / NFPA 13)</legend>
+        <div class="field">
+          <label for="p113-ef-name">Fire Zone Name</label>
+          <input id="p113-ef-name" type="text" value="EF-EVBay-OH2Enh-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p113-ef-struct">Structure Type</label>
+          <select id="p113-ef-struct">
+            <option value="enclosed_multilevel" selected>Enclosed Multilevel (2 hr deck)</option>
+            <option value="open_deck_garage">Open Deck Garage (Dry/Preaction)</option>
+            <option value="automated_mechanical_stacker">Automated Mechanical Stacker (2 hr)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p113-ef-hazard">Hazard Class</label>
+          <select id="p113-ef-hazard">
+            <option value="standard_ice_parking_oh2">Standard ICE Parking (OH2)</option>
+            <option value="ev_charging_zone_oh2_enhanced" selected>EV Charging Zone (OH2 Enhanced)</option>
+            <option value="high_density_ev_stacker_eh1">High-Density EV Stacker (EH1)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p113-ef-create">Add Fire Zone</button>
+        </div>
+        <div class="full" id="p113-ef-list" role="region" aria-label="EV Fire Protection Zones"></div>
+      </fieldset>
+
+      <div class="muted full" id="p113-form-status" role="status" aria-live="polite"></div>
+      <div class="form-err full" id="p113-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-p113-close">Close</button>
     </div>
   </div>
 </div>

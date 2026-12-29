@@ -623,19 +623,28 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":194,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_escalator_walkway\",\"arguments\":{\"action\":\"list\"}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":195,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_escalator_walkway\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":196,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_fire_service_hoistway\",\"arguments\":{\"action\":\"list\"}}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":197,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_fire_service_hoistway\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":197,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_fire_service_hoistway\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":198,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_parking_ventilation\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":199,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_parking_ventilation\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":200,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_ev_charging_system\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":201,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_ev_charging_system\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":202,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_ev_fire_protection\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":203,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_ev_fire_protection\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n"
         );
         let mut reader = BufReader::new(input.as_bytes());
         let mut out = Vec::new();
         run_stdio_loop(&state, "mcp-test", true, &mut reader, &mut out).await.unwrap();
 
         let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        // Notification produces no output line, so 198 responses (192 prior + 3 Phase 112 read-only OK + 3 Phase 112 read-only blocked).
-        assert_eq!(lines.len(), 198);
+        // Notification produces no output line, so 204 responses (198 prior + 3 Phase 113 read-only OK + 3 Phase 113 read-only blocked).
+        assert_eq!(lines.len(), 204);
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 339);
+        assert_eq!(tools.len(), 342);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_parking_ventilation"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_ev_charging_system"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_ev_fire_protection"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_elevator_bank"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_escalator_walkway"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_fire_service_hoistway"));
@@ -861,7 +870,7 @@ mod tests {
         for ro_ok_idx in [
             8, 10, 12, 14, 16, 18, 20, 22, 23, 25, 27, 29, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64, 69, 71,
             73, 78, 80, 82, 87, 89, 91, 96, 98, 100, 105, 107, 109, 114, 116, 118, 123, 125, 127, 132, 134, 136, 141, 143, 145, 150, 152,
-            154, 159, 161, 163, 168, 170, 172, 174, 176, 178, 180, 182, 184, 186, 188, 190, 192, 194, 196,
+            154, 159, 161, 163, 168, 170, 172, 174, 176, 178, 180, 182, 184, 186, 188, 190, 192, 194, 196, 198, 200, 202,
         ] {
             assert_eq!(lines[ro_ok_idx]["result"]["isError"], false, "expected read-only OK at line {ro_ok_idx}");
         }
@@ -870,7 +879,7 @@ mod tests {
             72, 74, 75, 76, 77, 79, 81, 83, 84, 85, 86, 88, 90, 92, 93, 94, 95, 97, 99, 101, 102, 103, 104, 106, 108, 110, 111, 112, 113,
             115, 117, 119, 120, 121, 122, 124, 126, 128, 129, 130, 131, 133, 135, 137, 138, 139, 140, 142, 144, 146, 147, 148, 149, 151,
             153, 155, 156, 157, 158, 160, 162, 164, 165, 166, 167, 169, 171, 173, 175, 177, 179, 181, 183, 185, 187, 189, 191, 193, 195,
-            197,
+            197, 199, 201, 203,
         ] {
             assert_eq!(lines[ro_blk_idx]["result"]["isError"], true, "expected read-only blocked at line {ro_blk_idx}");
             assert_eq!(lines[ro_blk_idx]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
