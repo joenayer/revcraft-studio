@@ -196,6 +196,7 @@
       <button type="button" id="btn-p105-open" title="Green Hydrogen Electrolyzer Bay ISO 22734 (EL), Multi-Stage Compression &amp; Cascade Storage NFPA 2 (HC), and SAE J2601 / ASME B31.12 Dispenser Pipeline (HD)">Green Hydrogen (EL/HC/HD)</button>
       <button type="button" id="btn-p106-open" title="Direct Air &amp; Point-Source Carbon Capture ISO 27919 (CC), Supercritical CO2 Trunk Pipeline ASME B31.4 / DNV-RP-F104 (CO), and EPA Class VI Injection Well 40 CFR 146.88 (CS)">Carbon Capture &amp; CCS (CC/CO/CS)</button>
       <button type="button" id="btn-p107-open" title="District Energy Central Plant ASHRAE/IDEA (DE), Stratified TES Tank ASHRAE 150 (TS), and Pre-Insulated Piping EN 13941 (DP)">District Energy &amp; TES (DE/TS/DP)</button>
+      <button type="button" id="btn-p108-open" title="Vertical Farm Grow Rack ASABE S640 (VF), Greenhouse Envelope &amp; Pad-and-Fan HVAC ASABE EP406.4 (GH), and Hydroponic Fertigation UV-C/DO Loop (HF)">Controlled Ag &amp; CEA (VF/GH/HF)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -3447,6 +3448,82 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-p107-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-p108" role="dialog" aria-modal="true" aria-labelledby="modal-p108-title">
+  <div class="modal" style="width:min(760px,96vw);max-height:90vh;overflow:auto">
+    <h3 id="modal-p108-title">Controlled-Environment Agriculture, Vertical Farm &amp; Greenhouse Suite (VF / GH / HF)</h3>
+    <div class="form-grid">
+      <fieldset class="full">
+        <legend>Vertical Farm Grow Rack (VF #325 — ASABE S640 / ASHRAE Ch. 24)</legend>
+        <div class="field">
+          <label for="p108-vf-name">Rack Name</label>
+          <input id="p108-vf-name" type="text" value="VF-Rack-Leafy-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p108-vf-profile">Crop Profile</label>
+          <select id="p108-vf-profile">
+            <option value="leafy_greens">Leafy Greens (DLI 12–20, VPD 0.6–1.2 kPa)</option>
+            <option value="fruiting_vine">Fruiting Vine (DLI 20–35, VPD 0.8–1.5 kPa)</option>
+            <option value="microgreens">Microgreens (DLI 8–16, VPD 0.5–1.0 kPa)</option>
+            <option value="propagation_nursery">Propagation Nursery (DLI 6–14, VPD 0.4–0.8 kPa)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p108-vf-create">Add Grow Rack</button>
+        </div>
+        <div class="full" id="p108-vf-list" role="region" aria-label="Vertical Farm Grow Racks"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Greenhouse Glazing Envelope &amp; Pad-and-Fan HVAC (GH #326 — ASABE EP406.4)</legend>
+        <div class="field">
+          <label for="p108-gh-name">Greenhouse Name</label>
+          <input id="p108-gh-name" type="text" value="GH-Venlo-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p108-gh-glazing">Glazing Type</label>
+          <select id="p108-gh-glazing">
+            <option value="double_venlo_glass">Double Venlo Glass (U &lt;= 3.4)</option>
+            <option value="single_glass">Single Glass (U &lt;= 6.2)</option>
+            <option value="twinwall_polycarbonate">Twinwall Polycarbonate (U &lt;= 3.8)</option>
+            <option value="etfe_cushion">ETFE Cushion (U &lt;= 3.0)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p108-gh-create">Add Greenhouse Envelope</button>
+        </div>
+        <div class="full" id="p108-gh-list" role="region" aria-label="Greenhouse Envelopes"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Hydroponic Fertigation, UV-C &amp; DO Loop (HF #327 — EPA UV / Benson-Krause)</legend>
+        <div class="field">
+          <label for="p108-hf-name">Loop Name</label>
+          <input id="p108-hf-name" type="text" value="HF-NFT-Loop-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p108-hf-system">Hydroponic System</label>
+          <select id="p108-hf-system">
+            <option value="nft_channel">NFT Channel (UV &gt;= 100 mJ/cm2)</option>
+            <option value="deep_water_culture">Deep Water Culture (UV &gt;= 250 mJ/cm2)</option>
+            <option value="ebb_and_flow_bench">Ebb-and-Flow Bench (UV &gt;= 100 mJ/cm2)</option>
+            <option value="aeroponic_mist">Aeroponic Mist (UV &gt;= 250 mJ/cm2)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p108-hf-create">Add Fertigation Loop</button>
+        </div>
+        <div class="full" id="p108-hf-list" role="region" aria-label="Hydroponic Fertigation Loops"></div>
+      </fieldset>
+
+      <div class="muted full" id="p108-form-status" role="status" aria-live="polite"></div>
+      <div class="form-err full" id="p108-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-p108-close">Close</button>
     </div>
   </div>
 </div>

@@ -10080,6 +10080,234 @@ async function submitP107AddDp() {
   }
 }
 
+function handleP108FocusTrap(e) {
+  if (e.key !== 'Tab') return;
+  const m = document.getElementById('modal-p108');
+  if (!m || !m.classList.contains('open')) return;
+  const focusables = Array.from(m.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"]):not([disabled])'));
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (!focusables.includes(document.activeElement)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); return; }
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+}
+
+function openControlledAgToolsModal() {
+  const m = document.getElementById('modal-p108');
+  if (!m) return;
+  const err = document.getElementById('p108-form-err');
+  if (err) err.textContent = '';
+  const statusEl = document.getElementById('p108-form-status');
+  if (statusEl) statusEl.textContent = '';
+  for (const id of ['p108-vf-name', 'p108-gh-name', 'p108-hf-name']) {
+    const inp = document.getElementById(id);
+    if (inp) inp.setAttribute('aria-invalid', 'false');
+  }
+  m.classList.add('open');
+  document.addEventListener('keydown', handleP108FocusTrap);
+  const firstInput = document.getElementById('p108-vf-name');
+  if (firstInput) firstInput.focus();
+  refreshControlledAgToolsLists();
+}
+
+function closeControlledAgToolsModal() {
+  const m = document.getElementById('modal-p108');
+  if (m) m.classList.remove('open');
+  document.removeEventListener('keydown', handleP108FocusTrap);
+  const openBtn = document.getElementById('btn-p108-open');
+  if (openBtn) openBtn.focus();
+}
+
+function renderControlledAgList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;border-bottom:1px solid var(--border,#2b3545);font-size:12px;';
+    const txt = document.createElement('span');
+    txt.textContent = formatter(item);
+    row.appendChild(txt);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = 'Delete';
+    del.setAttribute('aria-label', `Delete ${item.name || 'item'} #${item.id}`);
+    del.addEventListener('click', async () => {
+      const err = document.getElementById('p108-form-err');
+      const statusEl = document.getElementById('p108-form-status');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+        if (statusEl) statusEl.textContent = `Deleted ${item.name || 'item'} (#${item.id}).`;
+        await refreshControlledAgToolsLists();
+        await refreshAll();
+        const nextBtn = document.getElementById(containerId)?.querySelector('button:not([disabled])');
+        const fallbackId = containerId === 'p108-vf-list' ? 'p108-vf-name' : containerId === 'p108-gh-list' ? 'p108-gh-name' : 'p108-hf-name';
+        const fallbackEl = document.getElementById(fallbackId);
+        if (nextBtn) nextBtn.focus();
+        else if (fallbackEl) fallbackEl.focus();
+      } catch (e) {
+        if (err) err.textContent = e?.message || String(e);
+      }
+    });
+    row.appendChild(del);
+    box.appendChild(row);
+  }
+}
+
+async function refreshControlledAgToolsLists() {
+  const err = document.getElementById('p108-form-err');
+  try {
+    const [vfs, ghs, hfs] = await Promise.all([
+      apiJson('/api/studio/controlled-agriculture/grow-racks'),
+      apiJson('/api/studio/controlled-agriculture/greenhouse-envelopes'),
+      apiJson('/api/studio/controlled-agriculture/fertigation-loops'),
+    ]);
+    renderControlledAgList(
+      'p108-vf-list',
+      vfs,
+      x => `#${x.id} ${x.name} (${x.crop_profile}) | DLI=${x.dli_mol_m2_day} | VPD=${x.leaf_vpd_kpa} kPa | ${x.lighting_power_kw} kW | ${x.asabe_cea_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/controlled-agriculture/grow-racks'
+    );
+    renderControlledAgList(
+      'p108-gh-list',
+      ghs,
+      x => `#${x.id} ${x.name} (${x.glazing_type}) | Q=${x.winter_heating_load_kw} kW | dT_v=${x.ventilation_temp_rise_c} C | Texh=${x.house_exhaust_temp_c} C | ${x.asabe_ep406_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/controlled-agriculture/greenhouse-envelopes'
+    );
+    renderControlledAgList(
+      'p108-hf-list',
+      hfs,
+      x => `#${x.id} ${x.name} (${x.hydroponic_system}) | v=${x.velocity_m_s} m/s | UV=${x.uv_dose_mj_cm2} mJ/cm2 | DO=${x.do_saturation_pct}% | ${x.fertigation_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/controlled-agriculture/fertigation-loops'
+    );
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  }
+}
+
+async function submitP108AddVf() {
+  const err = document.getElementById('p108-form-err');
+  const statusEl = document.getElementById('p108-form-status');
+  const btn = document.getElementById('p108-vf-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p108-vf-name');
+  const name = (nameEl?.value || '').trim();
+  const crop_profile = document.getElementById('p108-vf-profile')?.value || 'leafy_greens';
+  if (!name) {
+    if (nameEl) { nameEl.setAttribute('aria-invalid', 'true'); nameEl.focus(); }
+    if (err) err.textContent = 'Grow rack name is required.';
+    return;
+  }
+  const defaults = {
+    leafy_greens: { rack_length_m: 12, rack_width_m: 1.2, tier_count: 6, ppfd_umol_m2_s: 280, photoperiod_h_day: 16, led_efficacy_umol_j: 3.1, air_temp_c: 22, air_rh_pct: 65, leaf_temp_offset_c: -0.5, transpiration_fraction: 0.45 },
+    fruiting_vine: { rack_length_m: 15, rack_width_m: 1.5, tier_count: 3, ppfd_umol_m2_s: 480, photoperiod_h_day: 16, led_efficacy_umol_j: 3.2, air_temp_c: 24, air_rh_pct: 60, leaf_temp_offset_c: -0.5, transpiration_fraction: 0.50 },
+    microgreens: { rack_length_m: 10, rack_width_m: 1.2, tier_count: 8, ppfd_umol_m2_s: 220, photoperiod_h_day: 16, led_efficacy_umol_j: 2.9, air_temp_c: 21, air_rh_pct: 65, leaf_temp_offset_c: -0.5, transpiration_fraction: 0.40 },
+    propagation_nursery: { rack_length_m: 8, rack_width_m: 1.2, tier_count: 6, ppfd_umol_m2_s: 160, photoperiod_h_day: 16, led_efficacy_umol_j: 2.8, air_temp_c: 23, air_rh_pct: 75, leaf_temp_offset_c: -0.5, transpiration_fraction: 0.45 },
+  };
+  const d = defaults[crop_profile] || defaults.leafy_greens;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/controlled-agriculture/grow-racks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, crop_profile, ...d, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added grow rack ${name}.`;
+    await refreshControlledAgToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP108AddGh() {
+  const err = document.getElementById('p108-form-err');
+  const statusEl = document.getElementById('p108-form-status');
+  const btn = document.getElementById('p108-gh-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p108-gh-name');
+  const name = (nameEl?.value || '').trim();
+  const glazing_type = document.getElementById('p108-gh-glazing')?.value || 'double_venlo_glass';
+  if (!name) {
+    if (nameEl) { nameEl.setAttribute('aria-invalid', 'true'); nameEl.focus(); }
+    if (err) err.textContent = 'Greenhouse name is required.';
+    return;
+  }
+  const defaults = {
+    single_glass: { floor_area_m2: 4000, glazing_surface_ratio: 1.35, mean_height_m: 5.0, u_value_w_m2_k: 5.8, solar_transmittance: 0.80, winter_indoor_temp_c: 18, winter_outdoor_temp_c: 0, infiltration_ach: 0.8, summer_outdoor_db_c: 32, summer_outdoor_wb_c: 21, peak_solar_irradiance_w_m2: 750, pad_efficiency: 0.80, ventilation_rate_m3_m2_s: 0.08, installed_heating_w_m2: 200 },
+    double_venlo_glass: { floor_area_m2: 5000, glazing_surface_ratio: 1.35, mean_height_m: 5.5, u_value_w_m2_k: 3.1, solar_transmittance: 0.72, winter_indoor_temp_c: 20, winter_outdoor_temp_c: -5, infiltration_ach: 0.6, summer_outdoor_db_c: 34, summer_outdoor_wb_c: 22, peak_solar_irradiance_w_m2: 800, pad_efficiency: 0.82, ventilation_rate_m3_m2_s: 0.08, installed_heating_w_m2: 160 },
+    twinwall_polycarbonate: { floor_area_m2: 3000, glazing_surface_ratio: 1.40, mean_height_m: 4.8, u_value_w_m2_k: 3.5, solar_transmittance: 0.68, winter_indoor_temp_c: 19, winter_outdoor_temp_c: -8, infiltration_ach: 0.7, summer_outdoor_db_c: 33, summer_outdoor_wb_c: 21, peak_solar_irradiance_w_m2: 780, pad_efficiency: 0.80, ventilation_rate_m3_m2_s: 0.08, installed_heating_w_m2: 190 },
+    etfe_cushion: { floor_area_m2: 6000, glazing_surface_ratio: 1.30, mean_height_m: 6.0, u_value_w_m2_k: 2.8, solar_transmittance: 0.78, winter_indoor_temp_c: 20, winter_outdoor_temp_c: -10, infiltration_ach: 0.5, summer_outdoor_db_c: 35, summer_outdoor_wb_c: 22, peak_solar_irradiance_w_m2: 820, pad_efficiency: 0.84, ventilation_rate_m3_m2_s: 0.09, installed_heating_w_m2: 160 },
+  };
+  const d = defaults[glazing_type] || defaults.double_venlo_glass;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/controlled-agriculture/greenhouse-envelopes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, glazing_type, ...d, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added greenhouse envelope ${name}.`;
+    await refreshControlledAgToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP108AddHf() {
+  const err = document.getElementById('p108-form-err');
+  const statusEl = document.getElementById('p108-form-status');
+  const btn = document.getElementById('p108-hf-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p108-hf-name');
+  const name = (nameEl?.value || '').trim();
+  const hydroponic_system = document.getElementById('p108-hf-system')?.value || 'nft_channel';
+  if (!name) {
+    if (nameEl) { nameEl.setAttribute('aria-invalid', 'true'); nameEl.focus(); }
+    if (err) err.textContent = 'Fertigation loop name is required.';
+    return;
+  }
+  const defaults = {
+    nft_channel: { flow_rate_m3_h: 12, sump_volume_m3: 4, pipe_dn_mm: 65, pipe_length_m: 120, water_temp_c: 19, nutrient_ec_ms_cm: 1.8, nutrient_ph: 5.9, uv_intensity_mw_cm2: 25, uv_residence_time_s: 6, delivered_do_mg_l: 8.0 },
+    deep_water_culture: { flow_rate_m3_h: 24, sump_volume_m3: 16, pipe_dn_mm: 80, pipe_length_m: 150, water_temp_c: 18, nutrient_ec_ms_cm: 1.6, nutrient_ph: 6.0, uv_intensity_mw_cm2: 45, uv_residence_time_s: 6, delivered_do_mg_l: 8.5 },
+    ebb_and_flow_bench: { flow_rate_m3_h: 15, sump_volume_m3: 5, pipe_dn_mm: 65, pipe_length_m: 100, water_temp_c: 20, nutrient_ec_ms_cm: 2.0, nutrient_ph: 5.8, uv_intensity_mw_cm2: 25, uv_residence_time_s: 5, delivered_do_mg_l: 7.8 },
+    aeroponic_mist: { flow_rate_m3_h: 10, sump_volume_m3: 2, pipe_dn_mm: 50, pipe_length_m: 80, water_temp_c: 18, nutrient_ec_ms_cm: 1.5, nutrient_ph: 5.8, uv_intensity_mw_cm2: 50, uv_residence_time_s: 6, delivered_do_mg_l: 8.8 },
+  };
+  const d = defaults[hydroponic_system] || defaults.nft_channel;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/controlled-agriculture/fertigation-loops', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, hydroponic_system, ...d, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added fertigation loop ${name}.`;
+    await refreshControlledAgToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -14102,6 +14330,22 @@ function bindEvents() {
     const inp = document.getElementById(id);
     if (inp) inp.addEventListener('input', () => inp.setAttribute('aria-invalid', 'false'));
   }
+  const p108OpenBtn = document.getElementById('btn-p108-open');
+  if (p108OpenBtn) p108OpenBtn.addEventListener('click', openControlledAgToolsModal);
+  const p108ModalEl = document.getElementById('modal-p108');
+  if (p108ModalEl) p108ModalEl.addEventListener('click', e => { if (e.target === p108ModalEl) closeControlledAgToolsModal(); });
+  const p108CloseBtn = document.getElementById('btn-p108-close');
+  if (p108CloseBtn) p108CloseBtn.addEventListener('click', closeControlledAgToolsModal);
+  const p108VfBtn = document.getElementById('p108-vf-create');
+  if (p108VfBtn) p108VfBtn.addEventListener('click', submitP108AddVf);
+  const p108GhBtn = document.getElementById('p108-gh-create');
+  if (p108GhBtn) p108GhBtn.addEventListener('click', submitP108AddGh);
+  const p108HfBtn = document.getElementById('p108-hf-create');
+  if (p108HfBtn) p108HfBtn.addEventListener('click', submitP108AddHf);
+  for (const id of ['p108-vf-name', 'p108-gh-name', 'p108-hf-name']) {
+    const inp = document.getElementById(id);
+    if (inp) inp.addEventListener('input', () => inp.setAttribute('aria-invalid', 'false'));
+  }
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -14669,13 +14913,18 @@ function bindEvents() {
       closeDistrictEnergyToolsModal();
       return;
     }
+    const p108Modal = document.getElementById('modal-p108');
+    if (e.key === 'Escape' && p108Modal && p108Modal.classList.contains('open')) {
+      closeControlledAgToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

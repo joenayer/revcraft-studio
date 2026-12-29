@@ -9579,6 +9579,109 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_vertical_farm_grow_rack",
+            description: "List, create, or delete multi-tier vertical farm grow racks with DLI, DLC V3.0 LED efficacy, Tetens leaf-to-air VPD, dew-point condensation margin, and sensible/latent canopy heat rejection.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "crop_profile": { "type": "string", "enum": ["leafy_greens", "fruiting_vine", "microgreens", "propagation_nursery"] },
+                    "rack_length_m": { "type": "number", "minimum": 1.0, "maximum": 50.0 },
+                    "rack_width_m": { "type": "number", "minimum": 0.5, "maximum": 4.0 },
+                    "tier_count": { "type": "integer", "minimum": 1, "maximum": 20 },
+                    "ppfd_umol_m2_s": { "type": "number", "minimum": 50.0, "maximum": 1500.0 },
+                    "photoperiod_h_day": { "type": "number", "minimum": 4.0, "maximum": 24.0 },
+                    "led_efficacy_umol_j": { "type": "number", "minimum": 1.5, "maximum": 4.5 },
+                    "air_temp_c": { "type": "number", "minimum": 10.0, "maximum": 35.0 },
+                    "air_rh_pct": { "type": "number", "minimum": 25.0, "maximum": 95.0 },
+                    "leaf_temp_offset_c": { "type": "number", "minimum": -4.0, "maximum": 4.0 },
+                    "transpiration_fraction": { "type": "number", "minimum": 0.10, "maximum": 0.80 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_greenhouse_envelope_hvac",
+            description: "List, create, or delete commercial greenhouse thermal envelopes with winter conduction/infiltration heating, summer solar heat gain, evaporative pad discharge temperature, and ventilation ΔT.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "glazing_type": { "type": "string", "enum": ["single_glass", "double_venlo_glass", "twinwall_polycarbonate", "etfe_cushion"] },
+                    "floor_area_m2": { "type": "number", "minimum": 100.0, "maximum": 100000.0 },
+                    "glazing_surface_ratio": { "type": "number", "minimum": 1.15, "maximum": 2.20 },
+                    "mean_height_m": { "type": "number", "minimum": 2.5, "maximum": 10.0 },
+                    "u_value_w_m2_k": { "type": "number", "minimum": 1.2, "maximum": 7.5 },
+                    "solar_transmittance": { "type": "number", "minimum": 0.40, "maximum": 0.92 },
+                    "winter_indoor_temp_c": { "type": "number", "minimum": 10.0, "maximum": 28.0 },
+                    "winter_outdoor_temp_c": { "type": "number", "minimum": -35.0, "maximum": 15.0 },
+                    "infiltration_ach": { "type": "number", "minimum": 0.2, "maximum": 3.0 },
+                    "summer_outdoor_db_c": { "type": "number", "minimum": 20.0, "maximum": 48.0 },
+                    "summer_outdoor_wb_c": { "type": "number", "minimum": 10.0, "maximum": 32.0 },
+                    "peak_solar_irradiance_w_m2": { "type": "number", "minimum": 200.0, "maximum": 1200.0 },
+                    "pad_efficiency": { "type": "number", "minimum": 0.50, "maximum": 0.92 },
+                    "ventilation_rate_m3_m2_s": { "type": "number", "minimum": 0.02, "maximum": 0.20 },
+                    "installed_heating_w_m2": { "type": "number", "minimum": 20.0, "maximum": 600.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_hydroponic_fertigation_loop",
+            description: "List, create, or delete recirculating hydroponic fertigation loops with Darcy-Weisbach hydraulics, UV-C 254 nm pathogen dosing, Benson-Krause dissolved oxygen saturation, and EC/pH screening.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "hydroponic_system": { "type": "string", "enum": ["nft_channel", "deep_water_culture", "ebb_and_flow_bench", "aeroponic_mist"] },
+                    "flow_rate_m3_h": { "type": "number", "minimum": 0.5, "maximum": 200.0 },
+                    "sump_volume_m3": { "type": "number", "minimum": 0.2, "maximum": 200.0 },
+                    "pipe_dn_mm": { "type": "number", "minimum": 20.0, "maximum": 200.0 },
+                    "pipe_length_m": { "type": "number", "minimum": 5.0, "maximum": 500.0 },
+                    "water_temp_c": { "type": "number", "minimum": 10.0, "maximum": 30.0 },
+                    "nutrient_ec_ms_cm": { "type": "number", "minimum": 0.4, "maximum": 5.0 },
+                    "nutrient_ph": { "type": "number", "minimum": 4.5, "maximum": 7.5 },
+                    "uv_intensity_mw_cm2": { "type": "number", "minimum": 5.0, "maximum": 150.0 },
+                    "uv_residence_time_s": { "type": "number", "minimum": 1.0, "maximum": 30.0 },
+                    "delivered_do_mg_l": { "type": "number", "minimum": 2.0, "maximum": 15.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -11392,7 +11495,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_co2_injection_well" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_district_energy_plant" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_thermal_energy_storage" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_district_piping_run" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_district_piping_run" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_vertical_farm_grow_rack" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_greenhouse_envelope_hvac" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_hydroponic_fertigation_loop" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -20124,6 +20230,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase107::mcp_manage_district_piping_run(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "District piping run updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_vertical_farm_grow_rack" => (async {
+            let structured = crate::phase108::mcp_manage_vertical_farm_grow_rack(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Vertical farm grow rack updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_greenhouse_envelope_hvac" => (async {
+            let structured = crate::phase108::mcp_manage_greenhouse_envelope_hvac(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Greenhouse envelope HVAC updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_hydroponic_fertigation_loop" => (async {
+            let structured = crate::phase108::mcp_manage_hydroponic_fertigation_loop(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Hydroponic fertigation loop updated".to_string(), None))
         })
         .await,
 
