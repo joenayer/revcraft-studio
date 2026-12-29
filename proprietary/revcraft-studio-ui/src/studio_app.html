@@ -198,6 +198,7 @@
       <button type="button" id="btn-p107-open" title="District Energy Central Plant ASHRAE/IDEA (DE), Stratified TES Tank ASHRAE 150 (TS), and Pre-Insulated Piping EN 13941 (DP)">District Energy &amp; TES (DE/TS/DP)</button>
       <button type="button" id="btn-p108-open" title="Vertical Farm Grow Rack ASABE S640 (VF), Greenhouse Envelope &amp; Pad-and-Fan HVAC ASABE EP406.4 (GH), and Hydroponic Fertigation UV-C/DO Loop (HF)">Controlled Ag &amp; CEA (VF/GH/HF)</button>
       <button type="button" id="btn-p109-open" title="Natatorium Dehumidification ASHRAE Ch. 6/62.1 (NH), Pool Filtration &amp; VGB Hydraulics MAHC/NSF-50 (PF), and Pool Heating &amp; LSI Water Chemistry (PH)">Aquatic &amp; Natatorium (NH/PF/PH)</button>
+      <button type="button" id="btn-p110-open" title="Ice Rink Slab &amp; Brine Piping ASHRAE Ch. 44 (IS), Arena Desiccant Dehumidification &amp; Fog Control (ID), and Sub-Floor Frost-Heave &amp; Heat Recovery (FH)">Ice Rink &amp; Arena (IS/ID/FH)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -3609,6 +3610,99 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-p109-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-p110" role="dialog" aria-modal="true" aria-labelledby="modal-p110-title">
+  <div class="modal" style="width:min(760px,96vw);max-height:90vh;overflow:auto">
+    <h3 id="modal-p110-title">Commercial Ice Rink, Refrigeration Slab &amp; Arena Dehumidification Suite (IS / ID / FH)</h3>
+    <div class="form-grid">
+      <fieldset class="full">
+        <legend>Ice Sheet Slab &amp; Brine Piping (IS #331 — ASHRAE Ch. 44 / Darcy-Weisbach)</legend>
+        <div class="field">
+          <label for="p110-is-name">Slab Piping System Name</label>
+          <input id="p110-is-name" type="text" value="IS-NHL-MainSheet-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p110-is-profile">Rink Profile</label>
+          <select id="p110-is-profile">
+            <option value="nhl_hockey">NHL Hockey (60.96×25.91 m)</option>
+            <option value="iihf_olympic">IIHF Olympic (60×30 m)</option>
+            <option value="figure_skating">Figure Skating (-5..-3 °C)</option>
+            <option value="curling_sheet">Curling Sheet (45.7×5 m)</option>
+            <option value="recreational_public">Recreational Public</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p110-is-coolant">Secondary Coolant</label>
+          <select id="p110-is-coolant">
+            <option value="calcium_chloride_brine">Calcium Chloride Brine</option>
+            <option value="propylene_glycol">Propylene Glycol</option>
+            <option value="co2_secondary">CO2 Secondary Loop</option>
+            <option value="ammonia_direct">Ammonia Direct</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p110-is-create">Add Slab Piping</button>
+        </div>
+        <div class="full" id="p110-is-list" role="region" aria-label="Ice Rink Slab Piping Systems"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Arena Desiccant Dehumidification &amp; Fog Control (ID #332 — ASHRAE 62.1)</legend>
+        <div class="field">
+          <label for="p110-id-name">Dehumidifier Unit Name</label>
+          <input id="p110-id-name" type="text" value="ID-Desiccant-Arena-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p110-id-profile">Arena Usage Profile</label>
+          <select id="p110-id-profile">
+            <option value="competition_spectator">Competition Spectator</option>
+            <option value="practice_training">Practice / Training</option>
+            <option value="curling_club">Curling Club</option>
+            <option value="multi_purpose_arena">Multi-Purpose Arena</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p110-id-fuel">Ice Resurfacer Fuel</label>
+          <select id="p110-id-fuel">
+            <option value="electric_battery">Electric Battery (Zero Exhaust)</option>
+            <option value="propane_lpg">Propane LPG (1.5 L/s·m² Exhaust)</option>
+            <option value="natural_gas_cng">Natural Gas CNG (1.5 L/s·m² Exhaust)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p110-id-create">Add Arena Dehumidifier</button>
+        </div>
+        <div class="full" id="p110-id-list" role="region" aria-label="Ice Arena Dehumidification Units"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Sub-Floor Frost-Heave &amp; Condenser Heat Recovery (FH #333 — ASHRAE Ch. 44)</legend>
+        <div class="field">
+          <label for="p110-fh-name">Sub-Floor Heat Recovery Name</label>
+          <input id="p110-fh-name" type="text" value="FH-Subfloor-HR-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p110-fh-type">Sub-Floor Type</label>
+          <select id="p110-fh-type">
+            <option value="heated_concrete_slab">Heated Concrete Slab</option>
+            <option value="sand_floor_seasonal">Sand Floor (Seasonal)</option>
+            <option value="elevated_structural_deck">Elevated Structural Deck</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p110-fh-create">Add Sub-Floor System</button>
+        </div>
+        <div class="full" id="p110-fh-list" role="region" aria-label="Rink Sub-Floor Heat Recovery Systems"></div>
+      </fieldset>
+
+      <div class="muted full" id="p110-form-status" role="status" aria-live="polite"></div>
+      <div class="form-err full" id="p110-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-p110-close">Close</button>
     </div>
   </div>
 </div>

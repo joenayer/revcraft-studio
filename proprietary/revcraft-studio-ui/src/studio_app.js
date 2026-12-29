@@ -10539,6 +10539,237 @@ async function submitP109AddPh() {
   }
 }
 
+function handleP110FocusTrap(e) {
+  if (e.key !== 'Tab') return;
+  const m = document.getElementById('modal-p110');
+  if (!m || !m.classList.contains('open')) return;
+  const focusables = Array.from(m.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"]):not([disabled])'));
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (!focusables.includes(document.activeElement)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); return; }
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+}
+
+function openIceRinkToolsModal() {
+  const m = document.getElementById('modal-p110');
+  if (!m) return;
+  const err = document.getElementById('p110-form-err');
+  if (err) err.textContent = '';
+  const statusEl = document.getElementById('p110-form-status');
+  if (statusEl) statusEl.textContent = '';
+  for (const id of ['p110-is-name', 'p110-id-name', 'p110-fh-name']) {
+    const inp = document.getElementById(id);
+    if (inp) inp.setAttribute('aria-invalid', 'false');
+  }
+  m.classList.add('open');
+  document.addEventListener('keydown', handleP110FocusTrap);
+  const firstInput = document.getElementById('p110-is-name');
+  if (firstInput) firstInput.focus();
+  refreshIceRinkToolsLists();
+}
+
+function closeIceRinkToolsModal() {
+  const m = document.getElementById('modal-p110');
+  if (m) m.classList.remove('open');
+  document.removeEventListener('keydown', handleP110FocusTrap);
+  const openBtn = document.getElementById('btn-p110-open');
+  if (openBtn) openBtn.focus();
+}
+
+function renderIceRinkList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;border-bottom:1px solid var(--border,#2b3545);font-size:12px;';
+    const txt = document.createElement('span');
+    txt.textContent = formatter(item);
+    row.appendChild(txt);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = 'Delete';
+    del.setAttribute('aria-label', `Delete ${item.name || 'item'} #${item.id}`);
+    del.addEventListener('click', async () => {
+      const err = document.getElementById('p110-form-err');
+      const statusEl = document.getElementById('p110-form-status');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+        if (statusEl) statusEl.textContent = `Deleted ${item.name || 'item'} (#${item.id}).`;
+        await refreshIceRinkToolsLists();
+        await refreshAll();
+        const nextBtn = document.getElementById(containerId)?.querySelector('button:not([disabled])');
+        const fallbackId = containerId === 'p110-is-list' ? 'p110-is-name' : containerId === 'p110-id-list' ? 'p110-id-name' : 'p110-fh-name';
+        const fallbackEl = document.getElementById(fallbackId);
+        if (nextBtn) nextBtn.focus();
+        else if (fallbackEl) fallbackEl.focus();
+      } catch (e) {
+        if (err) err.textContent = e?.message || String(e);
+      }
+    });
+    row.appendChild(del);
+    box.appendChild(row);
+  }
+}
+
+async function refreshIceRinkToolsLists() {
+  const err = document.getElementById('p110-form-err');
+  try {
+    const [iss, ids, fhs] = await Promise.all([
+      apiJson('/api/studio/ice-rink/slab-piping-systems'),
+      apiJson('/api/studio/ice-rink/dehumidification-units'),
+      apiJson('/api/studio/ice-rink/subfloor-heat-recovery'),
+    ]);
+    renderIceRinkList(
+      'p110-is-list',
+      iss,
+      x => `#${x.id} ${x.name} (${x.profile}/${x.coolant}) | Q=${x.total_peak_load_kw} kW (${x.total_peak_load_tr} TR) | v=${x.brine_velocity_m_s} m/s | ${x.ashrae_ch44_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/ice-rink/slab-piping-systems'
+    );
+    renderIceRinkList(
+      'p110-id-list',
+      ids,
+      x => `#${x.id} ${x.name} (${x.profile}/${x.resurfacer_fuel}) | DP=${x.arena_dew_point_c} C | Load=${x.total_moisture_load_kg_h} kg/h | ${x.ashrae_62_1_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/ice-rink/dehumidification-units'
+    );
+    renderIceRinkList(
+      'p110-fh-list',
+      fhs,
+      x => `#${x.id} ${x.name} (${x.subfloor_type}) | R=${x.insulation_r_value_m2k_w} | Qsub=${x.required_subfloor_kw} kW | CO2e=${x.annual_co2e_avoided_tonnes} t/yr | ${x.frost_heave_protected ? 'OK' : 'CHECK'}`,
+      '/api/studio/ice-rink/subfloor-heat-recovery'
+    );
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  }
+}
+
+async function submitP110AddIs() {
+  const err = document.getElementById('p110-form-err');
+  const statusEl = document.getElementById('p110-form-status');
+  const btn = document.getElementById('p110-is-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p110-is-name');
+  const name = (nameEl?.value || '').trim();
+  const profile = document.getElementById('p110-is-profile')?.value || 'nhl_hockey';
+  const coolant = document.getElementById('p110-is-coolant')?.value || 'calcium_chloride_brine';
+  if (!name) {
+    if (nameEl) { nameEl.setAttribute('aria-invalid', 'true'); nameEl.focus(); }
+    if (err) err.textContent = 'Slab piping system name is required.';
+    return;
+  }
+  const defaults = {
+    nhl_hockey: { ice_length_m: 60.96, ice_width_m: 25.91, ice_surface_temp_c: -5.0, arena_air_temp_c: 13.0, arena_rh_pct: 45.0, ceiling_temp_c: 16.0, ceiling_emissivity: 0.08, lighting_power_w_m2: 12.0, resurfacing_events_per_day: 10, brine_delta_t_c: 1.05, header_pipe_dn_mm: 340.0, loop_equiv_length_m: 150.0, installed_refrigeration_kw: 500.0 },
+    iihf_olympic: { ice_length_m: 60.0, ice_width_m: 30.0, ice_surface_temp_c: -5.0, arena_air_temp_c: 13.0, arena_rh_pct: 45.0, ceiling_temp_c: 16.0, ceiling_emissivity: 0.08, lighting_power_w_m2: 14.0, resurfacing_events_per_day: 12, brine_delta_t_c: 1.1, header_pipe_dn_mm: 350.0, loop_equiv_length_m: 160.0, installed_refrigeration_kw: 600.0 },
+    figure_skating: { ice_length_m: 60.0, ice_width_m: 26.0, ice_surface_temp_c: -4.0, arena_air_temp_c: 13.0, arena_rh_pct: 45.0, ceiling_temp_c: 16.0, ceiling_emissivity: 0.08, lighting_power_w_m2: 12.0, resurfacing_events_per_day: 8, brine_delta_t_c: 1.05, header_pipe_dn_mm: 330.0, loop_equiv_length_m: 150.0, installed_refrigeration_kw: 500.0 },
+    curling_sheet: { ice_length_m: 45.7, ice_width_m: 5.0, ice_surface_temp_c: -4.5, arena_air_temp_c: 8.0, arena_rh_pct: 45.0, ceiling_temp_c: 12.0, ceiling_emissivity: 0.08, lighting_power_w_m2: 10.0, resurfacing_events_per_day: 4, brine_delta_t_c: 1.0, header_pipe_dn_mm: 150.0, loop_equiv_length_m: 110.0, installed_refrigeration_kw: 120.0 },
+    recreational_public: { ice_length_m: 56.0, ice_width_m: 26.0, ice_surface_temp_c: -3.5, arena_air_temp_c: 13.0, arena_rh_pct: 48.0, ceiling_temp_c: 16.0, ceiling_emissivity: 0.09, lighting_power_w_m2: 10.0, resurfacing_events_per_day: 8, brine_delta_t_c: 1.05, header_pipe_dn_mm: 320.0, loop_equiv_length_m: 140.0, installed_refrigeration_kw: 450.0 },
+  };
+  const d = defaults[profile] || defaults.nhl_hockey;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/ice-rink/slab-piping-systems', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, profile, coolant, ...d, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added slab piping system ${name}.`;
+    await refreshIceRinkToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP110AddId() {
+  const err = document.getElementById('p110-form-err');
+  const statusEl = document.getElementById('p110-form-status');
+  const btn = document.getElementById('p110-id-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p110-id-name');
+  const name = (nameEl?.value || '').trim();
+  const profile = document.getElementById('p110-id-profile')?.value || 'competition_spectator';
+  const resurfacer_fuel = document.getElementById('p110-id-fuel')?.value || 'electric_battery';
+  if (!name) {
+    if (nameEl) { nameEl.setAttribute('aria-invalid', 'true'); nameEl.focus(); }
+    if (err) err.textContent = 'Arena dehumidifier name is required.';
+    return;
+  }
+  const exhaustForArea = (area) => (resurfacer_fuel === 'electric_battery' ? 0.0 : area * 1.6);
+  const defaults = {
+    competition_spectator: { arena_floor_area_m2: 3200, ice_surface_temp_c: -5.0, arena_air_temp_c: 13.0, arena_rh_pct: 45.0, spectator_count: 1200, outdoor_air_l_s: 4200, outdoor_humidity_ratio_g_kg: 12.0, infiltration_ach: 0.15, arena_volume_m3: 36000, resurfacer_exhaust_l_s: exhaustForArea(3200), desiccant_mrc_kg_h: 260 },
+    practice_training: { arena_floor_area_m2: 2400, ice_surface_temp_c: -5.0, arena_air_temp_c: 12.0, arena_rh_pct: 45.0, spectator_count: 250, outdoor_air_l_s: 1600, outdoor_humidity_ratio_g_kg: 11.0, infiltration_ach: 0.12, arena_volume_m3: 24000, resurfacer_exhaust_l_s: exhaustForArea(2400), desiccant_mrc_kg_h: 120 },
+    curling_club: { arena_floor_area_m2: 1200, ice_surface_temp_c: -4.5, arena_air_temp_c: 8.0, arena_rh_pct: 45.0, spectator_count: 100, outdoor_air_l_s: 700, outdoor_humidity_ratio_g_kg: 10.0, infiltration_ach: 0.10, arena_volume_m3: 8000, resurfacer_exhaust_l_s: exhaustForArea(1200), desiccant_mrc_kg_h: 60 },
+    multi_purpose_arena: { arena_floor_area_m2: 5000, ice_surface_temp_c: -5.0, arena_air_temp_c: 14.0, arena_rh_pct: 44.0, spectator_count: 3000, outdoor_air_l_s: 9500, outdoor_humidity_ratio_g_kg: 12.0, infiltration_ach: 0.15, arena_volume_m3: 65000, resurfacer_exhaust_l_s: exhaustForArea(5000), desiccant_mrc_kg_h: 600 },
+  };
+  const d = defaults[profile] || defaults.competition_spectator;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/ice-rink/dehumidification-units', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, profile, resurfacer_fuel, ...d, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added arena dehumidifier ${name}.`;
+    await refreshIceRinkToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitP110AddFh() {
+  const err = document.getElementById('p110-form-err');
+  const statusEl = document.getElementById('p110-form-status');
+  const btn = document.getElementById('p110-fh-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameEl = document.getElementById('p110-fh-name');
+  const name = (nameEl?.value || '').trim();
+  const subfloor_type = document.getElementById('p110-fh-type')?.value || 'heated_concrete_slab';
+  if (!name) {
+    if (nameEl) { nameEl.setAttribute('aria-invalid', 'true'); nameEl.focus(); }
+    if (err) err.textContent = 'Sub-floor heat recovery system name is required.';
+    return;
+  }
+  const defaults = {
+    heated_concrete_slab: { rink_area_m2: 1580, brine_temp_c: -10.0, target_subfloor_temp_c: 6.0, insulation_thickness_mm: 100, insulation_k_w_mk: 0.029, glycol_concentration_pct: 35, plant_evaporator_kw: 350, plant_cop: 3.2, installed_subfloor_heating_kw: 25, dhw_snowmelt_demand_kw: 85, operating_hours_per_year: 5000 },
+    sand_floor_seasonal: { rink_area_m2: 1580, brine_temp_c: -9.5, target_subfloor_temp_c: 5.5, insulation_thickness_mm: 100, insulation_k_w_mk: 0.029, glycol_concentration_pct: 35, plant_evaporator_kw: 320, plant_cop: 3.0, installed_subfloor_heating_kw: 25, dhw_snowmelt_demand_kw: 60, operating_hours_per_year: 3500 },
+    elevated_structural_deck: { rink_area_m2: 1800, brine_temp_c: -10.5, target_subfloor_temp_c: 6.5, insulation_thickness_mm: 120, insulation_k_w_mk: 0.028, glycol_concentration_pct: 38, plant_evaporator_kw: 420, plant_cop: 3.3, installed_subfloor_heating_kw: 30, dhw_snowmelt_demand_kw: 95, operating_hours_per_year: 6000 },
+  };
+  const d = defaults[subfloor_type] || defaults.heated_concrete_slab;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/ice-rink/subfloor-heat-recovery', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, subfloor_type, ...d, locked: false }),
+    });
+    if (statusEl) statusEl.textContent = `Added sub-floor heat recovery system ${name}.`;
+    await refreshIceRinkToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -14593,6 +14824,22 @@ function bindEvents() {
     const inp = document.getElementById(id);
     if (inp) inp.addEventListener('input', () => inp.setAttribute('aria-invalid', 'false'));
   }
+  const p110OpenBtn = document.getElementById('btn-p110-open');
+  if (p110OpenBtn) p110OpenBtn.addEventListener('click', openIceRinkToolsModal);
+  const p110ModalEl = document.getElementById('modal-p110');
+  if (p110ModalEl) p110ModalEl.addEventListener('click', e => { if (e.target === p110ModalEl) closeIceRinkToolsModal(); });
+  const p110CloseBtn = document.getElementById('btn-p110-close');
+  if (p110CloseBtn) p110CloseBtn.addEventListener('click', closeIceRinkToolsModal);
+  const p110IsBtn = document.getElementById('p110-is-create');
+  if (p110IsBtn) p110IsBtn.addEventListener('click', submitP110AddIs);
+  const p110IdBtn = document.getElementById('p110-id-create');
+  if (p110IdBtn) p110IdBtn.addEventListener('click', submitP110AddId);
+  const p110FhBtn = document.getElementById('p110-fh-create');
+  if (p110FhBtn) p110FhBtn.addEventListener('click', submitP110AddFh);
+  for (const id of ['p110-is-name', 'p110-id-name', 'p110-fh-name']) {
+    const inp = document.getElementById(id);
+    if (inp) inp.addEventListener('input', () => inp.setAttribute('aria-invalid', 'false'));
+  }
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -15170,13 +15417,18 @@ function bindEvents() {
       closeAquaticNatatoriumToolsModal();
       return;
     }
+    const p110Modal = document.getElementById('modal-p110');
+    if (e.key === 'Escape' && p110Modal && p110Modal.classList.contains('open')) {
+      closeIceRinkToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108', 'modal-p109'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108', 'modal-p109', 'modal-p110'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

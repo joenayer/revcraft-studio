@@ -9782,6 +9782,112 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_ice_rink_slab_piping",
+            description: "List, create, or delete commercial ice rink refrigeration floor slab & secondary-coolant piping systems with ASHRAE Ch. 44 convective/latent/radiation/resurfacing heat loads, 3-regime Darcy-Weisbach brine hydraulics, pump power, and sport-profile ice temperature compliance.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "profile": { "type": "string", "enum": ["nhl_hockey", "iihf_olympic", "figure_skating", "curling_sheet", "recreational_public"] },
+                    "coolant": { "type": "string", "enum": ["calcium_chloride_brine", "propylene_glycol", "co2_secondary", "ammonia_direct"] },
+                    "ice_length_m": { "type": "number", "minimum": 10.0, "maximum": 100.0 },
+                    "ice_width_m": { "type": "number", "minimum": 4.0, "maximum": 60.0 },
+                    "ice_surface_temp_c": { "type": "number", "minimum": -12.0, "maximum": -1.0 },
+                    "arena_air_temp_c": { "type": "number", "minimum": 4.0, "maximum": 26.0 },
+                    "arena_rh_pct": { "type": "number", "minimum": 20.0, "maximum": 85.0 },
+                    "ceiling_temp_c": { "type": "number", "minimum": 5.0, "maximum": 35.0 },
+                    "ceiling_emissivity": { "type": "number", "minimum": 0.03, "maximum": 0.95 },
+                    "lighting_power_w_m2": { "type": "number", "minimum": 1.0, "maximum": 60.0 },
+                    "resurfacing_events_per_day": { "type": "integer", "minimum": 1, "maximum": 30 },
+                    "brine_delta_t_c": { "type": "number", "minimum": 0.3, "maximum": 4.0 },
+                    "header_pipe_dn_mm": { "type": "number", "minimum": 25.0, "maximum": 350.0 },
+                    "loop_equiv_length_m": { "type": "number", "minimum": 20.0, "maximum": 600.0 },
+                    "installed_refrigeration_kw": { "type": "number", "minimum": 20.0, "maximum": 3000.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_ice_arena_dehumidification",
+            description: "List, create, or delete ice arena desiccant dehumidification units with Magnus-Tetens dew-point fog prevention (<= 4.5 C), spectator/ventilation/infiltration/resurfacing moisture loads, ASHRAE 62.1 outdoor air floor, and fossil-fuel vs electric ice-resurfacer exhaust compliance.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "profile": { "type": "string", "enum": ["competition_spectator", "practice_training", "curling_club", "multi_purpose_arena"] },
+                    "resurfacer_fuel": { "type": "string", "enum": ["electric_battery", "propane_lpg", "natural_gas_cng"] },
+                    "arena_floor_area_m2": { "type": "number", "minimum": 400.0, "maximum": 15000.0 },
+                    "ice_surface_temp_c": { "type": "number", "minimum": -12.0, "maximum": -1.0 },
+                    "arena_air_temp_c": { "type": "number", "minimum": 4.0, "maximum": 26.0 },
+                    "arena_rh_pct": { "type": "number", "minimum": 20.0, "maximum": 85.0 },
+                    "spectator_count": { "type": "integer", "minimum": 0, "maximum": 25000 },
+                    "outdoor_air_l_s": { "type": "number", "minimum": 200.0, "maximum": 150000.0 },
+                    "outdoor_humidity_ratio_g_kg": { "type": "number", "minimum": 1.0, "maximum": 28.0 },
+                    "infiltration_ach": { "type": "number", "minimum": 0.05, "maximum": 2.0 },
+                    "arena_volume_m3": { "type": "number", "minimum": 2000.0, "maximum": 250000.0 },
+                    "resurfacer_exhaust_l_s": { "type": "number", "minimum": 0.0, "maximum": 50000.0 },
+                    "desiccant_mrc_kg_h": { "type": "number", "minimum": 5.0, "maximum": 1500.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_rink_subfloor_heat_recovery",
+            description: "List, create, or delete ice rink sub-floor frost-heave prevention and condenser waste-heat recovery systems with XPS insulation R-value check (>= 1.76 m2*K/W), propylene-glycol freeze-point correlation, condenser heat rejection recovery, and annual avoided CO2e.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "subfloor_type": { "type": "string", "enum": ["heated_concrete_slab", "sand_floor_seasonal", "elevated_structural_deck"] },
+                    "rink_area_m2": { "type": "number", "minimum": 200.0, "maximum": 5000.0 },
+                    "brine_temp_c": { "type": "number", "minimum": -16.0, "maximum": -4.0 },
+                    "target_subfloor_temp_c": { "type": "number", "minimum": 0.0, "maximum": 15.0 },
+                    "insulation_thickness_mm": { "type": "number", "minimum": 25.0, "maximum": 300.0 },
+                    "insulation_k_w_mk": { "type": "number", "minimum": 0.018, "maximum": 0.060 },
+                    "glycol_concentration_pct": { "type": "number", "minimum": 10.0, "maximum": 60.0 },
+                    "plant_evaporator_kw": { "type": "number", "minimum": 20.0, "maximum": 3000.0 },
+                    "plant_cop": { "type": "number", "minimum": 1.5, "maximum": 6.0 },
+                    "installed_subfloor_heating_kw": { "type": "number", "minimum": 5.0, "maximum": 500.0 },
+                    "dhw_snowmelt_demand_kw": { "type": "number", "minimum": 0.0, "maximum": 500.0 },
+                    "operating_hours_per_year": { "type": "number", "minimum": 500.0, "maximum": 8760.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -11601,7 +11707,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_hydroponic_fertigation_loop" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_natatorium_dehumidification" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_pool_filtration_circulation" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_pool_thermal_chemical_balance" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_pool_thermal_chemical_balance" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_ice_rink_slab_piping" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_ice_arena_dehumidification" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_rink_subfloor_heat_recovery" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -20369,6 +20478,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase109::mcp_manage_pool_thermal_chemical_balance(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Pool thermal and chemical system updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_ice_rink_slab_piping" => (async {
+            let structured = crate::phase110::mcp_manage_ice_rink_slab_piping(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Ice rink slab piping system updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_ice_arena_dehumidification" => (async {
+            let structured = crate::phase110::mcp_manage_ice_arena_dehumidification(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Ice arena dehumidification unit updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_rink_subfloor_heat_recovery" => (async {
+            let structured = crate::phase110::mcp_manage_rink_subfloor_heat_recovery(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Rink subfloor heat recovery system updated".to_string(), None))
         })
         .await,
 

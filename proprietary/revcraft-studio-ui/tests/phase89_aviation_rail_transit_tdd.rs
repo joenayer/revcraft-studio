@@ -429,7 +429,7 @@ async fn phase89_mcp_270_tools_parity_rbac_and_error_contracts() {
     .await;
     assert_eq!(st, StatusCode::OK);
     let tools = list_res["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 330, "Expected 300 MCP tools");
+    assert_eq!(tools.len(), 333, "Expected 300 MCP tools");
     for expected in ["revcraft_manage_airport_terminal", "revcraft_manage_tunnel_ventilation", "revcraft_manage_pedestrian_bridge"] {
         assert!(tools.iter().any(|t| t["name"] == expected), "missing MCP tool {expected}");
     }

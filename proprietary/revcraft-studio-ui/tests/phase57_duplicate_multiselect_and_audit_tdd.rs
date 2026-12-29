@@ -248,7 +248,7 @@ async fn phase57_mcp_duplicate_tool_and_ui_controls_contract() {
     assert_eq!(st_l, StatusCode::OK);
     let lj: serde_json::Value = serde_json::from_slice(&bl).unwrap();
     let tools = lj["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 330, "expected 303 MCP tools including revcraft_duplicate_elements");
+    assert_eq!(tools.len(), 333, "expected 303 MCP tools including revcraft_duplicate_elements");
     assert!(tools.iter().any(|t| t["name"] == "revcraft_duplicate_elements"));
 
     // Invoke revcraft_duplicate_elements via MCP
