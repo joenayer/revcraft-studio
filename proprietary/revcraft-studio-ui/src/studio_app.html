@@ -180,6 +180,7 @@
       <button type="button" id="btn-transit-infra-tools" title="Airport Terminal Flow (AT), Tunnel Ventilation &amp; NFPA 130 Egress (TV), and Pedestrian Skybridge Vibration (PB)">Transit Infra (AT/TV/PB)</button>
       <button type="button" id="btn-assembly-venue-tools" title="Stadium Sightlines &amp; Vomitory Egress (SB), Long-Span Arena Roof &amp; Snow Drift (LR), and Broadcast Lighting &amp; STI Acoustics (BL)">Assembly Venue (SB/LR/BL)</button>
       <button type="button" id="btn-water-treatment-tools" title="Water Clarifier &amp; Dual-Media Filtration (WC), Wastewater Activated Sludge Bioreactor (WW), and Desalination RO Membrane Train (RO)">Water Treatment (WC/WW/RO)</button>
+      <button type="button" id="btn-renewable-energy-tools" title="Utility-Scale Solar PV Array (PV), Grid-Scale BESS Storage (BS), and Substation Step-Up Transformer (ST)">Renewable Energy (PV/BS/ST)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -2407,6 +2408,74 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-wt-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="renewable-energy-tools-modal" role="dialog" aria-modal="true" aria-labelledby="renewable-energy-tools-modal-title">
+  <div class="modal">
+    <h3 id="renewable-energy-tools-modal-title">Renewable Energy, Microgrid &amp; Utility-Scale Power Generation (PV / BS / ST)</h3>
+    <div class="form-grid">
+      <div class="full"><strong>Utility-Scale Solar PV Array &amp; String Sizing (PV, IEC 61215 / NEC 690.7)</strong></div>
+      <label>PV Array Name
+        <input id="re-pv-name" type="text" value="PV-Tracker-Block-1" />
+      </label>
+      <label>Array Category
+        <select id="re-pv-cat">
+          <option value="single_axis_tracker" selected>Single-Axis Tracker</option>
+          <option value="fixed_tilt_ground_mount">Fixed-Tilt Ground Mount</option>
+          <option value="rooftop_ballasted">Rooftop Ballasted</option>
+          <option value="carport_canopy">Carport Canopy</option>
+          <option value="agrivoltaics_elevated">Agrivoltaics Elevated</option>
+          <option value="floating_pv_reservoir">Floating PV Reservoir</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="pv-create-btn">Add Solar PV Array</button>
+      </div>
+      <div class="full" id="re-pv-list"></div>
+
+      <div class="full"><strong>Grid-Scale BESS Battery Storage &amp; Thermal Containment (BS, NFPA 855 / UL 9540A)</strong></div>
+      <label>BESS Yard Name
+        <input id="re-bs-name" type="text" value="BESS-LFP-Yard-1" />
+      </label>
+      <label>BESS Category
+        <select id="re-bs-cat">
+          <option value="lfp_containerized" selected>LFP Containerized</option>
+          <option value="nmc_indoor_vault">NMC Indoor Vault</option>
+          <option value="vanadium_flow_battery">Vanadium Flow Battery</option>
+          <option value="sodium_ion_modular">Sodium-Ion Modular</option>
+          <option value="hybrid_pv_coupled">Hybrid PV-Coupled</option>
+          <option value="microgrid_peak_shaving">Microgrid Peak Shaving</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="bs-create-btn">Add BESS Storage</button>
+      </div>
+      <div class="full" id="re-bs-list"></div>
+
+      <div class="full"><strong>Utility Substation Step-Up Transformer &amp; Ground Grid (ST, IEEE C57.12 / IEC 60909 / IEEE 80)</strong></div>
+      <label>Substation Transformer Name
+        <input id="re-st-name" type="text" value="GSUT-230kV-Main-1" />
+      </label>
+      <label>Substation Category
+        <select id="re-st-cat">
+          <option value="collector_substation_gsut" selected>Collector Substation GSUT</option>
+          <option value="switchyard_ais_bay">Switchyard AIS Bay</option>
+          <option value="gas_insulated_gis">Gas-Insulated GIS</option>
+          <option value="microgrid_pcc_interconnect">Microgrid PCC Interconnect</option>
+          <option value="wind_turbine_padmount">Wind Turbine Padmount</option>
+          <option value="hvdc_converter_station">HVDC Converter Station</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="st-create-btn">Add Substation Transformer</button>
+      </div>
+      <div class="full" id="re-st-list"></div>
+      <div class="form-err full" id="re-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-re-close">Close</button>
     </div>
   </div>
 </div>

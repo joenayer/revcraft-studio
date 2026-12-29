@@ -8002,6 +8002,118 @@ pub fn list_mcp_tools() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_solar_pv_array",
+            description: "Manage utility-scale Solar PV array sizing, NEC 690.7 cold Voc / Ross NOCT hot Vmp MPPT string voltage window, DC/AC ILR, GCR, and annual energy yield (IEC 61215, NEC 690.7, PVsyst). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "category": { "type": "string", "enum": ["fixed_tilt_ground_mount", "single_axis_tracker", "rooftop_ballasted", "carport_canopy", "agrivoltaics_elevated", "floating_pv_reservoir"] },
+                    "system_voltage_v": { "type": "number", "minimum": 600.0, "maximum": 1500.0 },
+                    "module_pmax_w": { "type": "number", "minimum": 200.0, "maximum": 1000.0 },
+                    "module_voc_v": { "type": "number", "minimum": 25.0, "maximum": 80.0 },
+                    "module_vmp_v": { "type": "number", "minimum": 20.0, "maximum": 70.0 },
+                    "beta_voc_pct_per_c": { "type": "number", "minimum": -0.50, "maximum": -0.15 },
+                    "beta_vmp_pct_per_c": { "type": "number", "minimum": -0.60, "maximum": -0.20 },
+                    "t_min_c": { "type": "number", "minimum": -45.0, "maximum": 25.0 },
+                    "t_amb_max_c": { "type": "number", "minimum": 15.0, "maximum": 55.0 },
+                    "noct_c": { "type": "number", "minimum": 38.0, "maximum": 52.0 },
+                    "modules_per_string": { "type": "integer", "minimum": 4, "maximum": 40 },
+                    "strings_per_inverter": { "type": "integer", "minimum": 1, "maximum": 400 },
+                    "inverter_count": { "type": "integer", "minimum": 1, "maximum": 500 },
+                    "inverter_ac_kw": { "type": "number", "minimum": 10.0, "maximum": 6000.0 },
+                    "mppt_min_v": { "type": "number", "minimum": 150.0, "maximum": 1100.0 },
+                    "mppt_max_v": { "type": "number", "minimum": 300.0, "maximum": 1450.0 },
+                    "poa_kwh_m2_yr": { "type": "number", "minimum": 800.0, "maximum": 2800.0 },
+                    "performance_ratio": { "type": "number", "minimum": 0.60, "maximum": 0.92 },
+                    "gcr": { "type": "number", "minimum": 0.20, "maximum": 0.85 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_bess_storage",
+            description: "Manage grid-scale BESS battery storage sizing, EOL usable energy, C-rate, discharge heat rejection & HVAC cooling tonnage, and NFPA 855 / UL 9540A / IFC 1207 setback & deflagration exhaust compliance. Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "category": { "type": "string", "enum": ["lfp_containerized", "nmc_indoor_vault", "vanadium_flow_battery", "sodium_ion_modular", "hybrid_pv_coupled", "microgrid_peak_shaving"] },
+                    "nameplate_mwh": { "type": "number", "minimum": 0.1, "maximum": 2000.0 },
+                    "rated_power_mw": { "type": "number", "minimum": 0.05, "maximum": 500.0 },
+                    "dod_pct": { "type": "number", "minimum": 50.0, "maximum": 100.0 },
+                    "eol_soh_pct": { "type": "number", "minimum": 60.0, "maximum": 95.0 },
+                    "round_trip_eff_pct": { "type": "number", "minimum": 60.0, "maximum": 96.0 },
+                    "enclosure_count": { "type": "integer", "minimum": 1, "maximum": 500 },
+                    "enclosure_floor_area_m2": { "type": "number", "minimum": 4.0, "maximum": 500.0 },
+                    "fire_barrier_2hr": { "type": "boolean" },
+                    "separation_setback_m": { "type": "number", "minimum": 0.5, "maximum": 30.0 },
+                    "exhaust_vent_l_s_m2": { "type": "number", "minimum": 0.0, "maximum": 30.0 },
+                    "ambient_temp_c": { "type": "number", "minimum": -20.0, "maximum": 55.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_substation_transformer",
+            description: "Manage utility substation step-up transformer sizing, IEC 60909 symmetrical & peak short-circuit fault currents, copper/core loss efficiency, and IEEE 80 Sverak ground-grid resistance (IEEE C57.12, IEC 60909, IEEE 80). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "category": { "type": "string", "enum": ["collector_substation_gsut", "switchyard_ais_bay", "gas_insulated_gis", "microgrid_pcc_interconnect", "wind_turbine_padmount", "hvdc_converter_station"] },
+                    "rated_mva": { "type": "number", "minimum": 0.5, "maximum": 1500.0 },
+                    "hv_kv": { "type": "number", "minimum": 11.0, "maximum": 765.0 },
+                    "lv_kv": { "type": "number", "minimum": 0.48, "maximum": 230.0 },
+                    "impedance_pct": { "type": "number", "minimum": 3.5, "maximum": 22.0 },
+                    "xr_ratio": { "type": "number", "minimum": 3.0, "maximum": 60.0 },
+                    "grid_sc_mva": { "type": "number", "minimum": 50.0, "maximum": 50000.0 },
+                    "no_load_loss_kw": { "type": "number", "minimum": 0.5, "maximum": 1500.0 },
+                    "load_loss_kw": { "type": "number", "minimum": 2.0, "maximum": 8000.0 },
+                    "load_factor": { "type": "number", "minimum": 0.10, "maximum": 1.20 },
+                    "power_factor": { "type": "number", "minimum": 0.80, "maximum": 1.00 },
+                    "lv_breaker_ka": { "type": "number", "minimum": 10.0, "maximum": 100.0 },
+                    "soil_resistivity_ohm_m": { "type": "number", "minimum": 5.0, "maximum": 2000.0 },
+                    "grid_area_m2": { "type": "number", "minimum": 16.0, "maximum": 100000.0 },
+                    "buried_conductor_m": { "type": "number", "minimum": 20.0, "maximum": 50000.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -9767,7 +9879,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_venue_broadcast_acoustics" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_water_clarifier_filtration" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_wastewater_aeration_bioreactor" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_desalination_ro_train" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_desalination_ro_train" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_solar_pv_array" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_bess_storage" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_substation_transformer" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -18211,6 +18326,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase91::mcp_manage_desalination_ro_train(state, actor, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Desalination RO membrane train & energy recovery assessment updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_solar_pv_array" => (async {
+            let structured = crate::phase92::mcp_manage_solar_pv_array(state, actor, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Utility-scale solar PV array & string sizing updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_bess_storage" => (async {
+            let structured = crate::phase92::mcp_manage_bess_storage(state, actor, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Grid-scale BESS storage & NFPA 855 thermal containment updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_substation_transformer" => (async {
+            let structured = crate::phase92::mcp_manage_substation_transformer(state, actor, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Utility substation transformer & IEC 60909 / IEEE 80 assessment updated".to_string(), None))
         })
         .await,
 

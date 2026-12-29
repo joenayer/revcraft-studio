@@ -6761,6 +6761,193 @@ async function submitWtAddRo() {
   }
 }
 
+function openRenewableEnergyToolsModal() {
+  const m = document.getElementById('renewable-energy-tools-modal');
+  if (m) m.classList.add('open');
+  refreshRenewableEnergyToolsLists();
+}
+
+function closeRenewableEnergyToolsModal() {
+  const m = document.getElementById('renewable-energy-tools-modal');
+  if (m) m.classList.remove('open');
+}
+
+function renderRenewableEnergyList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const span = document.createElement('span');
+    span.textContent = formatter(item);
+    row.appendChild(span);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      const err = document.getElementById('re-form-err');
+      if (err) err.textContent = '';
+      try {
+        await apiJson(`${deleteBase}/${item.id}`, { method: 'DELETE' });
+        await refreshRenewableEnergyToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e.message;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshRenewableEnergyToolsLists() {
+  const err = document.getElementById('re-form-err');
+  try {
+    const [pv, bs, st] = await Promise.all([
+      apiJson('/api/studio/renewable-energy/solar-pv-arrays'),
+      apiJson('/api/studio/renewable-energy/bess-storage'),
+      apiJson('/api/studio/renewable-energy/substation-transformers'),
+    ]);
+    renderRenewableEnergyList(
+      're-pv-list',
+      pv.items || [],
+      x => `#${x.id} ${x.name} (${x.category}, ILR=${x.dc_ac_ilr}, ${x.annual_energy_mwh} MWh/yr, ${x.compliant ? 'OK' : 'NON-COMPLIANT'})`,
+      '/api/studio/renewable-energy/solar-pv-arrays',
+    );
+    renderRenewableEnergyList(
+      're-bs-list',
+      bs.items || [],
+      x => `#${x.id} ${x.name} (${x.category}, ${x.usable_eol_mwh} MWh, ${x.cooling_tons_tr} TR, ${x.compliant ? 'OK' : 'NON-COMPLIANT'})`,
+      '/api/studio/renewable-energy/bess-storage',
+    );
+    renderRenewableEnergyList(
+      're-st-list',
+      st.items || [],
+      x => `#${x.id} ${x.name} (${x.category}, Isc=${x.i_sc_lv_ka} kA, Rgrid=${x.r_grid_ohm} ohm, ${x.compliant ? 'OK' : 'NON-COMPLIANT'})`,
+      '/api/studio/renewable-energy/substation-transformers',
+    );
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitReAddPv() {
+  const err = document.getElementById('re-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('re-pv-name')?.value || '').trim();
+  const category = document.getElementById('re-pv-cat')?.value || 'single_axis_tracker';
+  try {
+    await apiJson('/api/studio/renewable-energy/solar-pv-arrays', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        category,
+        system_voltage_v: 1500.0,
+        module_pmax_w: 550.0,
+        module_voc_v: 49.8,
+        module_vmp_v: 41.9,
+        beta_voc_pct_per_c: -0.27,
+        beta_vmp_pct_per_c: -0.34,
+        t_min_c: -10.0,
+        t_amb_max_c: 40.0,
+        noct_c: 45.0,
+        modules_per_string: 26,
+        strings_per_inverter: 250,
+        inverter_count: 10,
+        inverter_ac_kw: 3000.0,
+        mppt_min_v: 860.0,
+        mppt_max_v: 1300.0,
+        poa_kwh_m2_yr: 2050.0,
+        performance_ratio: 0.82,
+        gcr: 0.38,
+        locked: false,
+      }),
+    });
+    await refreshRenewableEnergyToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitReAddBs() {
+  const err = document.getElementById('re-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('re-bs-name')?.value || '').trim();
+  const category = document.getElementById('re-bs-cat')?.value || 'lfp_containerized';
+  try {
+    await apiJson('/api/studio/renewable-energy/bess-storage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        category,
+        nameplate_mwh: 100.0,
+        rated_power_mw: 25.0,
+        dod_pct: 90.0,
+        eol_soh_pct: 80.0,
+        round_trip_eff_pct: 86.0,
+        enclosure_count: 25,
+        enclosure_floor_area_m2: 30.0,
+        fire_barrier_2hr: false,
+        separation_setback_m: 3.5,
+        exhaust_vent_l_s_m2: 6.0,
+        ambient_temp_c: 35.0,
+        locked: false,
+      }),
+    });
+    await refreshRenewableEnergyToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitReAddSt() {
+  const err = document.getElementById('re-form-err');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('re-st-name')?.value || '').trim();
+  const category = document.getElementById('re-st-cat')?.value || 'collector_substation_gsut';
+  try {
+    await apiJson('/api/studio/renewable-energy/substation-transformers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        category,
+        rated_mva: 100.0,
+        hv_kv: 230.0,
+        lv_kv: 34.5,
+        impedance_pct: 10.0,
+        xr_ratio: 25.0,
+        grid_sc_mva: 5000.0,
+        no_load_loss_kw: 45.0,
+        load_loss_kw: 320.0,
+        load_factor: 0.85,
+        power_factor: 0.95,
+        lv_breaker_ka: 40.0,
+        soil_resistivity_ohm_m: 60.0,
+        grid_area_m2: 4900.0,
+        buried_conductor_m: 1800.0,
+        locked: false,
+      }),
+    });
+    await refreshRenewableEnergyToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -10579,6 +10766,18 @@ function bindEvents() {
   if (wtAddWwBtn) wtAddWwBtn.addEventListener('click', submitWtAddWw);
   const wtAddRoBtn = document.getElementById('btn-wt-add-ro');
   if (wtAddRoBtn) wtAddRoBtn.addEventListener('click', submitWtAddRo);
+  const reBtn = document.getElementById('btn-renewable-energy-tools');
+  if (reBtn) reBtn.addEventListener('click', openRenewableEnergyToolsModal);
+  const reModalEl = document.getElementById('renewable-energy-tools-modal');
+  if (reModalEl) reModalEl.addEventListener('click', e => { if (e.target === reModalEl) closeRenewableEnergyToolsModal(); });
+  const reCloseBtn = document.getElementById('btn-re-close');
+  if (reCloseBtn) reCloseBtn.addEventListener('click', closeRenewableEnergyToolsModal);
+  const reAddPvBtn = document.getElementById('pv-create-btn');
+  if (reAddPvBtn) reAddPvBtn.addEventListener('click', submitReAddPv);
+  const reAddBsBtn = document.getElementById('bs-create-btn');
+  if (reAddBsBtn) reAddBsBtn.addEventListener('click', submitReAddBs);
+  const reAddStBtn = document.getElementById('st-create-btn');
+  if (reAddStBtn) reAddStBtn.addEventListener('click', submitReAddSt);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -11061,13 +11260,23 @@ function bindEvents() {
       closeAssemblyVenueToolsModal();
       return;
     }
+    const wtModal = document.getElementById('water-treatment-tools-modal');
+    if (e.key === 'Escape' && wtModal && wtModal.classList.contains('open')) {
+      closeWaterTreatmentToolsModal();
+      return;
+    }
+    const reModal = document.getElementById('renewable-energy-tools-modal');
+    if (e.key === 'Escape' && reModal && reModal.classList.contains('open')) {
+      closeRenewableEnergyToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
