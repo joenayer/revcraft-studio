@@ -1,7 +1,7 @@
-//! Phase 97 TDD: Mining, Tailings & Ore Processing Infrastructure Suite (291 -> 294 MCP tools).
+//! Phase 97 TDD: Mining, Tailings & Ore Processing Infrastructure Suite (291 -> 297 MCP tools).
 //! - TS #292: `revcraft_manage_tailings_embankment` (`/api/studio/mining-processing/tailings-embankments`)
 //! - MV #293: `revcraft_manage_mine_ventilation` (`/api/studio/mining-processing/mine-ventilations`)
-//! - MC #294: `revcraft_manage_ore_comminution` (`/api/studio/mining-processing/ore-comminutions`)
+//! - MC #297: `revcraft_manage_ore_comminution` (`/api/studio/mining-processing/ore-comminutions`)
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -623,7 +623,7 @@ async fn phase97_mcp_dispatch_294_tools_full_crud_rbac_and_scene_reset() {
     let (st_l, list_resp) = mcp_call(&base, &viewer, 1, "tools/list", json!({})).await;
     assert_eq!(st_l, 200);
     let tools = list_resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 294, "expected 294 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 297, "expected 297 MCP tools, got {}", tools.len());
     for expected in ["revcraft_manage_tailings_embankment", "revcraft_manage_mine_ventilation", "revcraft_manage_ore_comminution"] {
         assert!(tools.iter().any(|t| t["name"] == expected), "missing MCP tool {expected}");
     }

@@ -8651,6 +8651,97 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_cryogenic_tank",
+            description: "Manage flat-bottom vertical cylindrical cryogenic storage tanks (API 620 Appendix Q / EN 14620 for LNG with vapor-space design pressure <= 103.4 kPa; general cryogenic screening for LH2/LN2 outside API 620 App. Q scope): 1D thermal conduction heat ingress, daily boil-off rate (BOR %/day), hydrostatic + vapor bottom pressure (<= 650 kPa), and seismic sloshing aspect-ratio (H/D <= 1.5). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "tank_type": { "type": "string", "enum": ["full_containment_lng", "membrane_lng", "double_wall_liquid_hydrogen", "liquid_nitrogen_cylindrical"] },
+                    "inner_diameter_m": { "type": "number", "minimum": 5.0, "maximum": 120.0 },
+                    "liquid_height_m": { "type": "number", "minimum": 3.0, "maximum": 60.0 },
+                    "insulation_thickness_m": { "type": "number", "minimum": 0.10, "maximum": 2.50 },
+                    "insulation_k_w_mk": { "type": "number", "minimum": 0.002, "maximum": 0.10 },
+                    "ambient_temp_c": { "type": "number", "minimum": -40.0, "maximum": 55.0 },
+                    "design_pressure_kpa": { "type": "number", "minimum": 5.0, "maximum": 500.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_pressure_vessel",
+            description: "Manage ASME BPVC Section VIII Division 1 cylindrical pressure vessels in the corroded condition (r_corr = r + ca, d_corr = d + 2*ca): UG-27(c)(1) shell thickness & thin-wall limits (P <= 0.385*S*E, t_corr <= 0.5*r_corr), UG-32(d)/(e)/(f) head thickness, UG-16(b) 1.5 mm corroded minimum, governing corroded MAWP, and UG-99(b) 1.3*MAWP ambient hydrotest pressure. Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "head_type": { "type": "string", "enum": ["ellipsoidal_2to1", "hemispherical", "torispherical_asme"] },
+                    "inside_diameter_m": { "type": "number", "minimum": 0.30, "maximum": 12.0 },
+                    "tangent_length_m": { "type": "number", "minimum": 0.50, "maximum": 40.0 },
+                    "design_pressure_mpa": { "type": "number", "minimum": 0.10, "maximum": 25.0 },
+                    "allowable_stress_mpa": { "type": "number", "minimum": 50.0, "maximum": 300.0 },
+                    "joint_efficiency": { "type": "number", "minimum": 0.70, "maximum": 1.00 },
+                    "corrosion_allowance_mm": { "type": "number", "minimum": 0.0, "maximum": 12.0 },
+                    "nominal_wall_mm": { "type": "number", "minimum": 3.0, "maximum": 250.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_flare_stack",
+            description: "Manage API STD 521 industrial flare stacks: heat release rate, Brzustowski-Sommer flame length, downwind wind-tilt geometry (wind_speed_m_s default 9.0 m/s, 0.0 for calm-air screening), conservative MW-dependent radiative fraction F, tau=1.0 point-source thermal radiation at sterile radius, and ideal-gas tip exit velocity & Mach limit (0.50 subsonic, 1.00 sonic_multi_point). Sub-actions: list, create, delete.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "tip_type": { "type": "string", "enum": ["pipe_flare", "steam_assisted", "air_assisted", "sonic_multi_point"] },
+                    "mass_flow_kg_s": { "type": "number", "minimum": 0.5, "maximum": 500.0 },
+                    "molecular_weight_kg_kmol": { "type": "number", "minimum": 2.0, "maximum": 120.0 },
+                    "lower_heating_value_mj_kg": { "type": "number", "minimum": 10.0, "maximum": 120.0 },
+                    "gas_temp_k": { "type": "number", "minimum": 200.0, "maximum": 800.0 },
+                    "tip_diameter_m": { "type": "number", "minimum": 0.10, "maximum": 3.0 },
+                    "stack_height_m": { "type": "number", "minimum": 10.0, "maximum": 180.0 },
+                    "sterile_radius_m": { "type": "number", "minimum": 15.0, "maximum": 400.0 },
+                    "max_radiation_kw_m2": { "type": "number", "minimum": 1.58, "maximum": 9.46 },
+                    "wind_speed_m_s": { "type": "number", "minimum": 0.0, "maximum": 40.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -10434,7 +10525,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_geothermal_plant" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_tailings_embankment" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_mine_ventilation" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_ore_comminution" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_ore_comminution" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_cryogenic_tank" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_pressure_vessel" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_flare_stack" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -18986,6 +19080,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase97::mcp_manage_ore_comminution(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Bond comminution mill & hydrocyclone circuit updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_cryogenic_tank" => (async {
+            let structured = crate::phase98::mcp_manage_cryogenic_tank(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "API 620 / EN 14620 cryogenic storage tank updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_pressure_vessel" => (async {
+            let structured = crate::phase98::mcp_manage_pressure_vessel(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "ASME VIII-1 cylindrical pressure vessel updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_flare_stack" => (async {
+            let structured = crate::phase98::mcp_manage_flare_stack(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "API STD 521 industrial flare stack updated".to_string(), None))
         })
         .await,
 

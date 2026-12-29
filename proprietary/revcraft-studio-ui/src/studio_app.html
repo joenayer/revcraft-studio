@@ -186,6 +186,7 @@
       <button type="button" id="btn-hydro-geo-tools" title="Concrete Gravity Dam (GD), TBM Segmental Tunnel Lining (TB), and Hydroelectric Penstock Surge (HP)">Dams/TBM/Hydro (GD/TB/HP)</button>
       <button type="button" id="btn-offshore-geo-tools" title="Offshore Wind Monopile (OW), Subsea Pipeline DNV-ST-F101 (SP), and Geothermal Power Plant (GT)">Offshore/Subsea/Geo (OW/SP/GT)</button>
       <button type="button" id="btn-mining-processing-tools" title="Tailings Embankment GISTM (TS), Mine Ventilation Atkinson (MV), and Ore Comminution Mill (MC)">Mining/Tailings/Mill (TS/MV/MC)</button>
+      <button type="button" id="btn-cryo-vessel-flare-tools" title="Cryogenic Storage Tank API 620 (CT), Pressure Vessel ASME VIII-1 (PV), and Industrial Flare Stack API 521 (FS)">Cryo/Vessel/Flare (CT/PV/FS)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -2788,6 +2789,64 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-mining-processing-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="cryo-vessel-flare-tools-modal" role="dialog" aria-modal="true" aria-labelledby="cryo-vessel-flare-tools-modal-title">
+  <div class="modal">
+    <h3 id="cryo-vessel-flare-tools-modal-title">Cryogenic Storage, Pressure Vessel &amp; Flare (CT / PV / FS)</h3>
+    <div class="form-grid">
+      <label class="full">Cryogenic Tank Name (API 620 / EN 14620)
+        <input id="cvf-ct-name" type="text" value="Sabine-LNG-Tank-T101" maxlength="120">
+      </label>
+      <label class="full">Tank Type
+        <select id="cvf-ct-type">
+          <option value="full_containment_lng" selected>Full Containment LNG</option>
+          <option value="membrane_lng">Membrane LNG</option>
+          <option value="double_wall_liquid_hydrogen">Double-Wall Liquid Hydrogen</option>
+          <option value="liquid_nitrogen_cylindrical">Liquid Nitrogen Cylindrical</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="cvf-ct-create-btn">Add Cryogenic Tank</button>
+      </div>
+      <div class="full" id="cvf-ct-list"></div>
+
+      <label class="full">Pressure Vessel Name (ASME VIII-1 UG-27/32)
+        <input id="cvf-pv-name" type="text" value="HP-Separator-V201" maxlength="120">
+      </label>
+      <label class="full">Head Type
+        <select id="cvf-pv-head">
+          <option value="ellipsoidal_2to1" selected>2:1 Ellipsoidal</option>
+          <option value="hemispherical">Hemispherical</option>
+          <option value="torispherical_asme">ASME Torispherical</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="cvf-pv-create-btn">Add Pressure Vessel</button>
+      </div>
+      <div class="full" id="cvf-pv-list"></div>
+
+      <label class="full">Industrial Flare Stack Name (API STD 521)
+        <input id="cvf-fs-name" type="text" value="HP-Refinery-Flare-FL101" maxlength="120">
+      </label>
+      <label class="full">Flare Tip Type
+        <select id="cvf-fs-tip">
+          <option value="pipe_flare" selected>Pipe Flare</option>
+          <option value="steam_assisted">Steam Assisted</option>
+          <option value="air_assisted">Air Assisted</option>
+          <option value="sonic_multi_point">Sonic Multi-Point</option>
+        </select>
+      </label>
+      <div class="full">
+        <button type="button" class="primary" id="cvf-fs-create-btn">Add Flare Stack</button>
+      </div>
+      <div class="full" id="cvf-fs-list"></div>
+      <div class="form-err full" id="cryo-vessel-flare-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-cryo-vessel-flare-close">Close</button>
     </div>
   </div>
 </div>

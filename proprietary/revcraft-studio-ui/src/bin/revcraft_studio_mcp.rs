@@ -5,7 +5,7 @@
 //! - `revcraft-studio-mcp serve-stdio [--data-dir <dir>] [--open-file <path.ifc|.rvt>] [--actor <name>] [--read-only]`
 //!   Runs an MCP `2025-03-26` JSON-RPC 2.0 server over stdin/stdout (logs strictly to stderr).
 //! - `revcraft-studio-mcp cli tools`
-//!   Lists all 294 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
+//!   Lists all 297 typed BIM & engineering MCP tools with JSON Schema Draft 2020-12 input schemas.
 //! - `revcraft-studio-mcp cli call <tool_name> [--json <args>] [--data-dir <dir>] [--open-file <path>] [--actor <name>] [--read-only]`
 //!   Executes a single BIM MCP tool directly from the shell and prints structured JSON to stdout.
 
@@ -503,19 +503,31 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":74,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_ore_comminution\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":75,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_tailings_embankment\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-TS\",\"raise_method\":\"downstream\",\"embankment_height_m\":40,\"downstream_slope_h_to_v\":3,\"crest_width_m\":12,\"friction_angle_deg\":32,\"cohesion_kpa\":10,\"unit_weight_kn_m3\":19,\"pore_pressure_ratio_ru\":0.2,\"seismic_coeff_kh\":0.1,\"beach_width_m\":120,\"hydraulic_conductivity_m_s\":1e-6}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":76,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_mine_ventilation\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-MV\",\"airway_type\":\"shotcrete_main_drift\",\"airflow_m3_s\":120,\"airway_length_m\":800,\"cross_section_area_m2\":24,\"perimeter_m\":20,\"atkinson_k_kg_m3\":0.008,\"air_density_kg_m3\":1.25,\"shock_loss_factor_x\":1.5,\"fan_total_efficiency\":0.78,\"diesel_fleet_kw\":1200}}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":77,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_ore_comminution\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-MC\",\"circuit_type\":\"ball_mill_closed\",\"throughput_tph\":850,\"bond_work_index_kwh_t\":14.5,\"feed_f80_um\":2500,\"product_p80_um\":106,\"mill_diameter_m\":7,\"mill_speed_rpm\":12,\"installed_motor_kw\":12000,\"drivetrain_efficiency\":0.94,\"circulating_load_pct\":250}}}\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":77,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_ore_comminution\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-MC\",\"circuit_type\":\"ball_mill_closed\",\"throughput_tph\":850,\"bond_work_index_kwh_t\":14.5,\"feed_f80_um\":2500,\"product_p80_um\":106,\"mill_diameter_m\":7,\"mill_speed_rpm\":12,\"installed_motor_kw\":12000,\"drivetrain_efficiency\":0.94,\"circulating_load_pct\":250}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":78,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_cryogenic_tank\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":79,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_cryogenic_tank\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":80,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_pressure_vessel\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":81,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_pressure_vessel\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":82,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_flare_stack\",\"arguments\":{\"action\":\"list\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":83,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_flare_stack\",\"arguments\":{\"action\":\"delete\",\"id\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":84,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_cryogenic_tank\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-CT\",\"tank_type\":\"full_containment_lng\",\"inner_diameter_m\":80,\"liquid_height_m\":38,\"insulation_thickness_m\":1,\"insulation_k_w_mk\":0.032,\"ambient_temp_c\":25,\"design_pressure_kpa\":25}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":85,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_pressure_vessel\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-PV\",\"head_type\":\"ellipsoidal_2to1\",\"inside_diameter_m\":2.4,\"tangent_length_m\":8,\"design_pressure_mpa\":2.5,\"allowable_stress_mpa\":138,\"joint_efficiency\":1,\"corrosion_allowance_mm\":3,\"nominal_wall_mm\":30}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":86,\"method\":\"tools/call\",\"params\":{\"name\":\"revcraft_manage_flare_stack\",\"arguments\":{\"action\":\"create\",\"name\":\"RO-FS\",\"tip_type\":\"pipe_flare\",\"mass_flow_kg_s\":25,\"molecular_weight_kg_kmol\":28,\"lower_heating_value_mj_kg\":46,\"gas_temp_k\":350,\"tip_diameter_m\":1.2,\"stack_height_m\":85,\"sterile_radius_m\":120,\"max_radiation_kw_m2\":4.73}}}\n"
         );
         let mut reader = BufReader::new(input.as_bytes());
         let mut out = Vec::new();
         run_stdio_loop(&state, "mcp-test", true, &mut reader, &mut out).await.unwrap();
 
         let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        // Notification produces no output line, so 78 responses (69 prior + 3 Phase 97 read-only OK + 6 Phase 97 read-only blocked).
-        assert_eq!(lines.len(), 78);
+        // Notification produces no output line, so 87 responses (78 prior + 3 Phase 98 read-only OK + 6 Phase 98 read-only blocked).
+        assert_eq!(lines.len(), 87);
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(lines[1]["error"]["code"], -32700);
         let tools = lines[2]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 294);
+        assert_eq!(tools.len(), 297);
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_cryogenic_tank"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_pressure_vessel"));
+        assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_flare_stack"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_tailings_embankment"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_mine_ventilation"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_ore_comminution"));
@@ -692,16 +704,16 @@ mod tests {
         assert_eq!(lines[6]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
         assert_eq!(lines[7]["result"]["isError"], true);
         assert_eq!(lines[7]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");
-        // Phase 29, 30, 31, 91, 92, 93, 94, 95, 96 & 97 read-only subactions (list/evaluate/audit/check) allowed; mutating subactions blocked with READ_ONLY_BLOCKED
+        // Phase 29, 30, 31, 91, 92, 93, 94, 95, 96, 97 & 98 read-only subactions (list/evaluate/audit/check) allowed; mutating subactions blocked with READ_ONLY_BLOCKED
         for ro_ok_idx in [
             8, 10, 12, 14, 16, 18, 20, 22, 23, 25, 27, 29, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64, 69, 71,
-            73,
+            73, 78, 80, 82,
         ] {
             assert_eq!(lines[ro_ok_idx]["result"]["isError"], false, "expected read-only OK at line {ro_ok_idx}");
         }
         for ro_blk_idx in [
             9, 11, 13, 15, 17, 19, 21, 24, 26, 28, 31, 33, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53, 55, 57, 59, 61, 63, 65, 66, 67, 68, 70,
-            72, 74, 75, 76, 77,
+            72, 74, 75, 76, 77, 79, 81, 83, 84, 85, 86,
         ] {
             assert_eq!(lines[ro_blk_idx]["result"]["isError"], true, "expected read-only blocked at line {ro_blk_idx}");
             assert_eq!(lines[ro_blk_idx]["result"]["structuredContent"]["error"]["code"], "READ_ONLY_BLOCKED");

@@ -7830,6 +7830,191 @@ async function submitMpAddMc() {
   }
 }
 
+async function openCryoVesselFlareToolsModal() {
+  const m = document.getElementById('cryo-vessel-flare-tools-modal');
+  if (!m) return;
+  const err = document.getElementById('cryo-vessel-flare-form-err');
+  if (err) err.textContent = '';
+  m.classList.add('open');
+  await refreshCryoVesselFlareToolsLists();
+}
+
+function closeCryoVesselFlareToolsModal() {
+  const m = document.getElementById('cryo-vessel-flare-tools-modal');
+  if (m) m.classList.remove('open');
+}
+
+function renderCryoVesselFlareList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const label = document.createElement('span');
+    label.textContent = formatter(item);
+    row.appendChild(label);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      if (!Number.isSafeInteger(item.id) || item.id <= 0) return;
+      const err = document.getElementById('cryo-vessel-flare-form-err');
+      if (err) err.textContent = '';
+      delBtn.disabled = true;
+      try {
+        await apiJson(`${deleteBase}/${encodeURIComponent(String(item.id))}`, { method: 'DELETE' });
+        await refreshCryoVesselFlareToolsLists();
+        await refreshAll();
+      } catch (e) {
+        if (err) err.textContent = e.message;
+      } finally {
+        delBtn.disabled = false;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshCryoVesselFlareToolsLists() {
+  try {
+    const [ct, pv, fs] = await Promise.all([
+      apiJson('/api/studio/cryo-vessel-flare/cryogenic-tanks'),
+      apiJson('/api/studio/cryo-vessel-flare/pressure-vessels'),
+      apiJson('/api/studio/cryo-vessel-flare/flare-stacks'),
+    ]);
+    renderCryoVesselFlareList(
+      'cvf-ct-list',
+      Array.isArray(ct) ? ct : (ct.items || []),
+      x => `#${x.id} ${x.name} (${x.tank_type}) BOR=${x.boil_off_rate_pct_day}%/d Q=${x.heat_ingress_kw}kW P=${x.total_bottom_pressure_kpa}kPa ${x.compliant ? 'OK' : 'FAIL'}`,
+      '/api/studio/cryo-vessel-flare/cryogenic-tanks',
+    );
+    renderCryoVesselFlareList(
+      'cvf-pv-list',
+      Array.isArray(pv) ? pv : (pv.items || []),
+      x => `#${x.id} ${x.name} (${x.head_type}) tmin=${x.min_total_wall_mm}mm MAWP=${x.mawp_mpa}MPa U=${x.wall_utilization} ${x.compliant ? 'OK' : 'FAIL'}`,
+      '/api/studio/cryo-vessel-flare/pressure-vessels',
+    );
+    renderCryoVesselFlareList(
+      'cvf-fs-list',
+      Array.isArray(fs) ? fs : (fs.items || []),
+      x => `#${x.id} ${x.name} (${x.tip_type}) K=${x.radiation_kw_m2}kW/m2 M=${x.exit_mach} Lf=${x.flame_length_m}m ${x.compliant ? 'OK' : 'FAIL'}`,
+      '/api/studio/cryo-vessel-flare/flare-stacks',
+    );
+  } catch (e) {
+    const err = document.getElementById('cryo-vessel-flare-form-err');
+    if (err) err.textContent = e.message;
+  }
+}
+
+async function submitCvfAddCt() {
+  const err = document.getElementById('cryo-vessel-flare-form-err');
+  const btn = document.getElementById('cvf-ct-create-btn');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('cvf-ct-name')?.value || '').trim();
+  const tank_type = document.getElementById('cvf-ct-type')?.value || 'full_containment_lng';
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/cryo-vessel-flare/cryogenic-tanks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        tank_type,
+        inner_diameter_m: 80.0,
+        liquid_height_m: 38.0,
+        insulation_thickness_m: 1.0,
+        insulation_k_w_mk: 0.032,
+        ambient_temp_c: 25.0,
+        design_pressure_kpa: 25.0,
+        locked: false,
+      }),
+    });
+    await refreshCryoVesselFlareToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitCvfAddPv() {
+  const err = document.getElementById('cryo-vessel-flare-form-err');
+  const btn = document.getElementById('cvf-pv-create-btn');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('cvf-pv-name')?.value || '').trim();
+  const head_type = document.getElementById('cvf-pv-head')?.value || 'ellipsoidal_2to1';
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/cryo-vessel-flare/pressure-vessels', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        head_type,
+        inside_diameter_m: 2.4,
+        tangent_length_m: 8.0,
+        design_pressure_mpa: 2.5,
+        allowable_stress_mpa: 138.0,
+        joint_efficiency: 1.0,
+        corrosion_allowance_mm: 3.0,
+        nominal_wall_mm: 30.0,
+        locked: false,
+      }),
+    });
+    await refreshCryoVesselFlareToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function submitCvfAddFs() {
+  const err = document.getElementById('cryo-vessel-flare-form-err');
+  const btn = document.getElementById('cvf-fs-create-btn');
+  if (err) err.textContent = '';
+  const name = (document.getElementById('cvf-fs-name')?.value || '').trim();
+  const tip_type = document.getElementById('cvf-fs-tip')?.value || 'pipe_flare';
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/cryo-vessel-flare/flare-stacks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        tip_type,
+        mass_flow_kg_s: 25.0,
+        molecular_weight_kg_kmol: 28.0,
+        lower_heating_value_mj_kg: 46.0,
+        gas_temp_k: 350.0,
+        tip_diameter_m: 1.2,
+        stack_height_m: 85.0,
+        sterile_radius_m: 120.0,
+        max_radiation_kw_m2: 4.73,
+        wind_speed_m_s: 9.0,
+        locked: false,
+      }),
+    });
+    await refreshCryoVesselFlareToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e.message;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -11720,6 +11905,18 @@ function bindEvents() {
   if (mpAddMvBtn) mpAddMvBtn.addEventListener('click', submitMpAddMv);
   const mpAddMcBtn = document.getElementById('mc-create-btn');
   if (mpAddMcBtn) mpAddMcBtn.addEventListener('click', submitMpAddMc);
+  const cvfBtn = document.getElementById('btn-cryo-vessel-flare-tools');
+  if (cvfBtn) cvfBtn.addEventListener('click', openCryoVesselFlareToolsModal);
+  const cvfModalEl = document.getElementById('cryo-vessel-flare-tools-modal');
+  if (cvfModalEl) cvfModalEl.addEventListener('click', e => { if (e.target === cvfModalEl) closeCryoVesselFlareToolsModal(); });
+  const cvfCloseBtn = document.getElementById('btn-cryo-vessel-flare-close');
+  if (cvfCloseBtn) cvfCloseBtn.addEventListener('click', closeCryoVesselFlareToolsModal);
+  const cvfAddCtBtn = document.getElementById('cvf-ct-create-btn');
+  if (cvfAddCtBtn) cvfAddCtBtn.addEventListener('click', submitCvfAddCt);
+  const cvfAddPvBtn = document.getElementById('cvf-pv-create-btn');
+  if (cvfAddPvBtn) cvfAddPvBtn.addEventListener('click', submitCvfAddPv);
+  const cvfAddFsBtn = document.getElementById('cvf-fs-create-btn');
+  if (cvfAddFsBtn) cvfAddFsBtn.addEventListener('click', submitCvfAddFs);
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -12237,13 +12434,18 @@ function bindEvents() {
       closeMiningProcessingToolsModal();
       return;
     }
+    const cvfModal = document.getElementById('cryo-vessel-flare-tools-modal');
+    if (e.key === 'Escape' && cvfModal && cvfModal.classList.contains('open')) {
+      closeCryoVesselFlareToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
