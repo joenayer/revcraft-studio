@@ -708,6 +708,7 @@ pub struct MaterialTakeoffResponse {
     pub title: String,
     pub group_by: String,
     pub excluded_non_physical_count: usize,
+    pub total_opening_deduction_area_m2: f64,
     pub rows: Vec<MaterialTakeoffRow>,
     pub grand_totals: MaterialTakeoffGrandTotals,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -731,11 +732,29 @@ struct ElementSnapshot {
     bbox_max_m: [f64; 3],
     meta: StudioElementMetadata,
     extra: StudioScheduleExtraMeta,
+    compound_assembly: Option<crate::phase127::CompoundAssemblyRecord>,
+    wall_opening_deduction_m2: f64,
 }
 
-fn snapshot_elements(state: &StudioState) -> Result<Vec<ElementSnapshot>, (StatusCode, String)> {
+fn bbox_is_finite(min: [f64; 3], max: [f64; 3]) -> bool {
+    min.iter().all(|v| v.is_finite()) && max.iter().all(|v| v.is_finite())
+}
+
+fn snapshot_elements(state: &StudioState, include_compound: bool) -> Result<Vec<ElementSnapshot>, (StatusCode, String)> {
     let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
     let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+    let mut wall_openings_by_host: HashMap<u32, f64> = HashMap::new();
+    for wo in cat.wall_openings.values() {
+        let area = if wo.area_m2.is_finite() && wo.area_m2 > 0.0 {
+            wo.area_m2
+        } else {
+            let calc = wo.width_m.max(0.0) * wo.height_m.max(0.0);
+            if calc.is_finite() { calc } else { 0.0 }
+        };
+        if area > 0.0 {
+            *wall_openings_by_host.entry(wo.host_element_id).or_insert(0.0) += area;
+        }
+    }
     let mut out = Vec::with_capacity(w.elements.len());
     for e in &w.elements {
         if !e.placed {
@@ -751,24 +770,127 @@ fn snapshot_elements(state: &StudioState) -> Result<Vec<ElementSnapshot>, (Statu
             .unwrap_or_else(|| format!("{} #{}", category_label(e.category), e.id));
         let bbox_min_m = [e.bbox.min[0] * FT_TO_M, e.bbox.min[1] * FT_TO_M, e.bbox.min[2] * FT_TO_M];
         let bbox_max_m = [e.bbox.max[0] * FT_TO_M, e.bbox.max[1] * FT_TO_M, e.bbox.max[2] * FT_TO_M];
-        out.push(ElementSnapshot { id: e.id, category: e.category, name, bbox_min_m, bbox_max_m, meta, extra });
+        let compound_assembly = if include_compound {
+            cat.element_compound_assignments.get(&e.id).and_then(|aid| cat.compound_assemblies.get(aid)).cloned()
+        } else {
+            None
+        };
+        let wall_opening_deduction_m2 = wall_openings_by_host.get(&e.id).copied().unwrap_or(0.0);
+        out.push(ElementSnapshot {
+            id: e.id,
+            category: e.category,
+            name,
+            bbox_min_m,
+            bbox_max_m,
+            meta,
+            extra,
+            compound_assembly,
+            wall_opening_deduction_m2,
+        });
     }
     Ok(out)
 }
 
+fn opening_area_on_wall(opening: &ElementSnapshot, wall: &ElementSnapshot) -> f64 {
+    if !bbox_is_finite(opening.bbox_min_m, opening.bbox_max_m) || !bbox_is_finite(wall.bbox_min_m, wall.bbox_max_m) {
+        return 0.0;
+    }
+    let w_dx = (wall.bbox_max_m[0] - wall.bbox_min_m[0]).abs();
+    let w_dy = (wall.bbox_max_m[1] - wall.bbox_min_m[1]).abs();
+    let span_along_wall = if w_dx >= w_dy {
+        (opening.bbox_max_m[0].min(wall.bbox_max_m[0]) - opening.bbox_min_m[0].max(wall.bbox_min_m[0])).max(0.0)
+    } else {
+        (opening.bbox_max_m[1].min(wall.bbox_max_m[1]) - opening.bbox_min_m[1].max(wall.bbox_min_m[1])).max(0.0)
+    };
+    let z_overlap = (opening.bbox_max_m[2].min(wall.bbox_max_m[2]) - opening.bbox_min_m[2].max(wall.bbox_min_m[2])).max(0.0);
+    let area = span_along_wall * z_overlap;
+    if area.is_finite() && area > 0.0 { area } else { 0.0 }
+}
+
 fn compute_hosted_opening_area_by_wall(snaps: &[ElementSnapshot]) -> HashMap<u32, f64> {
+    let mut wall_by_id: HashMap<u32, &ElementSnapshot> = HashMap::new();
+    let mut walls: Vec<&ElementSnapshot> = Vec::new();
     let mut map: HashMap<u32, f64> = HashMap::new();
+
     for s in snaps {
-        if matches!(s.category, CategoryId::Door | CategoryId::Window)
-            && let Some(host_id) = s.meta.host_wall_id
-        {
-            let dx = (s.bbox_max_m[0] - s.bbox_min_m[0]).abs();
-            let dy = (s.bbox_max_m[1] - s.bbox_min_m[1]).abs();
-            let dz = (s.bbox_max_m[2] - s.bbox_min_m[2]).abs();
-            let opening_area = dx.max(dy) * dz;
-            if opening_area.is_finite() && opening_area > 0.0 {
+        if s.category == CategoryId::Wall && bbox_is_finite(s.bbox_min_m, s.bbox_max_m) {
+            wall_by_id.insert(s.id, s);
+            walls.push(s);
+            if s.wall_opening_deduction_m2 > 0.0 {
+                *map.entry(s.id).or_insert(0.0) += s.wall_opening_deduction_m2;
+            }
+        }
+    }
+    walls.sort_by(|a, b| a.bbox_min_m[0].total_cmp(&b.bbox_min_m[0]).then_with(|| a.id.cmp(&b.id)));
+
+    const SPATIAL_TOL_M: f64 = 0.05;
+    const MIN_OVERLAP_M: f64 = 0.05;
+    const MIN_THICK_OVERLAP_M: f64 = 1e-3;
+
+    for s in snaps {
+        if !matches!(s.category, CategoryId::Door | CategoryId::Window) {
+            continue;
+        }
+        if !bbox_is_finite(s.bbox_min_m, s.bbox_max_m) {
+            continue;
+        }
+        if let Some(host_id) = s.meta.host_wall_id {
+            if let Some(&wall) = wall_by_id.get(&host_id) {
+                let opening_area = opening_area_on_wall(s, wall);
+                if opening_area > 0.0 {
+                    *map.entry(host_id).or_insert(0.0) += opening_area;
+                }
+            }
+            continue;
+        }
+        // Unlinked Door/Window: sweep-and-prune match to single best spatially intersecting wall.
+        let mut best: Option<(u32, f64, &ElementSnapshot)> = None;
+        for &w in &walls {
+            if w.bbox_min_m[0] - SPATIAL_TOL_M > s.bbox_max_m[0] {
+                break;
+            }
+            if w.bbox_max_m[0] + SPATIAL_TOL_M < s.bbox_min_m[0] {
+                continue;
+            }
+            let ox = (s.bbox_max_m[0].min(w.bbox_max_m[0] + SPATIAL_TOL_M) - s.bbox_min_m[0].max(w.bbox_min_m[0] - SPATIAL_TOL_M)).max(0.0);
+            let oy = (s.bbox_max_m[1].min(w.bbox_max_m[1] + SPATIAL_TOL_M) - s.bbox_min_m[1].max(w.bbox_min_m[1] - SPATIAL_TOL_M)).max(0.0);
+            let oz = (s.bbox_max_m[2].min(w.bbox_max_m[2]) - s.bbox_min_m[2].max(w.bbox_min_m[2])).max(0.0);
+            let w_dx = (w.bbox_max_m[0] - w.bbox_min_m[0]).abs();
+            let w_dy = (w.bbox_max_m[1] - w.bbox_min_m[1]).abs();
+            let (long_ov, thick_ov) = if w_dx >= w_dy { (ox, oy) } else { (oy, ox) };
+            if long_ov > MIN_OVERLAP_M && thick_ov > MIN_THICK_OVERLAP_M && oz > MIN_OVERLAP_M {
+                let vol = ox * oy * oz;
+                let better = match best {
+                    None => true,
+                    Some((best_id, best_vol, _)) => vol > best_vol + 1e-9 || ((vol - best_vol).abs() <= 1e-9 && w.id < best_id),
+                };
+                if better {
+                    best = Some((w.id, vol, w));
+                }
+            }
+        }
+        if let Some((host_id, _, wall)) = best {
+            let opening_area = opening_area_on_wall(s, wall);
+            if opening_area > 0.0 {
                 *map.entry(host_id).or_insert(0.0) += opening_area;
             }
+        }
+    }
+
+    // Enforce IFC4 WR22 non-negative net quantities: clamp each wall's deduction to [0.0, gross_face_area].
+    for (&wall_id, ded) in &mut map {
+        if let Some(&w) = wall_by_id.get(&wall_id) {
+            let w_dx = (w.bbox_max_m[0] - w.bbox_min_m[0]).abs();
+            let w_dy = (w.bbox_max_m[1] - w.bbox_min_m[1]).abs();
+            let w_dz = (w.bbox_max_m[2] - w.bbox_min_m[2]).abs();
+            let gross_face = w_dx.max(w_dy) * w_dz;
+            if gross_face.is_finite() && gross_face > 0.0 {
+                *ded = if ded.is_finite() { ded.clamp(0.0, gross_face) } else { gross_face };
+            } else {
+                *ded = 0.0;
+            }
+        } else {
+            *ded = 0.0;
         }
     }
     map
@@ -1305,11 +1427,85 @@ fn evaluate_schedule_sync(
 // ---------------------------------------------------------------------------
 
 struct MaterialLayerSpec {
-    material: &'static str,
+    material: String,
     volume_fraction: f64,
+    thickness_m: Option<f64>,
     density_kg_m3: f64,
     carbon_kgco2e_per_kg: f64,
     default_rate_usd_per_m3: f64,
+}
+
+fn has_token(low: &str, token: &str) -> bool {
+    low.split(|c: char| !c.is_ascii_alphanumeric()).any(|t| t == token)
+}
+
+fn material_carbon_and_rate(material_name: &str) -> (f64, f64) {
+    let low = material_name.to_ascii_lowercase();
+    // Explicit air-space phrases first (never match "Air-Entrained Concrete" or "Airtight Membrane").
+    if low.contains("air gap") || low.contains("air cavity") || low.contains("air space") || has_token(&low, "airspace") {
+        (0.0, 0.0)
+    } else if low.contains("mineral wool")
+        || low.contains("stone wool")
+        || has_token(&low, "rockwool")
+        || has_token(&low, "fiberglass")
+        || has_token(&low, "batt")
+    {
+        (1.28, 180.0)
+    } else if low.contains("insul")
+        || has_token(&low, "xps")
+        || has_token(&low, "eps")
+        || has_token(&low, "polyiso")
+        || has_token(&low, "foam")
+    {
+        (1.86, 220.0)
+    } else if has_token(&low, "membrane")
+        || has_token(&low, "vapor")
+        || has_token(&low, "barrier")
+        || has_token(&low, "waterproof")
+        || has_token(&low, "epdm")
+        || has_token(&low, "tpo")
+        || has_token(&low, "bitumen")
+    {
+        (2.50, 450.0)
+    } else if has_token(&low, "oak")
+        || has_token(&low, "hardwood")
+        || has_token(&low, "flooring")
+        || has_token(&low, "cedar")
+        || has_token(&low, "pine")
+        || has_token(&low, "timber")
+        || has_token(&low, "wood")
+        || has_token(&low, "plywood")
+        || has_token(&low, "osb")
+        || has_token(&low, "clt")
+    {
+        (0.45, 780.0)
+    } else if has_token(&low, "galvanized") {
+        (2.03, 1420.0)
+    } else if has_token(&low, "copper") {
+        (2.71, 3200.0)
+    } else if has_token(&low, "steel") || has_token(&low, "rebar") {
+        (1.55, 1650.0)
+    } else if has_token(&low, "aluminum") || has_token(&low, "aluminium") {
+        (6.67, 2900.0)
+    } else if has_token(&low, "glass") || has_token(&low, "glazing") {
+        (1.44, 1280.0)
+    } else if has_token(&low, "cmu") || low.contains("concrete masonry") || low.contains("cinder block") || low.contains("concrete block") {
+        (0.15, 260.0)
+    } else if has_token(&low, "brick") || has_token(&low, "masonry") {
+        (0.24, 420.0)
+    } else if has_token(&low, "sandstone") || has_token(&low, "limestone") || has_token(&low, "granite") || has_token(&low, "stone") {
+        (0.08, 680.0)
+    } else if has_token(&low, "gypsum") || has_token(&low, "drywall") || has_token(&low, "plaster") || has_token(&low, "stucco") {
+        (0.39, 340.0)
+    } else if has_token(&low, "tile") || has_token(&low, "ceramic") || has_token(&low, "porcelain") {
+        (0.74, 520.0)
+    } else if has_token(&low, "concrete") || has_token(&low, "mortar") || has_token(&low, "screed") {
+        (0.13, 185.0)
+    } else if has_token(&low, "air") || has_token(&low, "cavity") || has_token(&low, "gap") || has_token(&low, "void") {
+        (0.0, 0.0)
+    } else {
+        (0.20, 250.0)
+    }
 }
 
 fn material_layers_for_element(s: &ElementSnapshot) -> Vec<MaterialLayerSpec> {
@@ -1335,56 +1531,89 @@ fn material_layers_for_element(s: &ElementSnapshot) -> Vec<MaterialLayerSpec> {
             ("Concrete", 2400.0, 0.13, 185.0)
         };
         return vec![MaterialLayerSpec {
-            material: mat,
+            material: mat.to_string(),
             volume_fraction: 1.0,
+            thickness_m: None,
             density_kg_m3: dens,
             carbon_kgco2e_per_kg: carb,
             default_rate_usd_per_m3: rate,
         }];
     }
 
+    if let Some(asm) = &s.compound_assembly {
+        let mut specs = Vec::with_capacity(asm.layers.len());
+        for layer in &asm.layers {
+            if !layer.thickness_mm.is_finite() || layer.thickness_mm <= 0.0 {
+                continue;
+            }
+            let mat_name = if layer.material_name.trim().is_empty() { layer.name.trim() } else { layer.material_name.trim() };
+            if mat_name.is_empty() {
+                continue;
+            }
+            let dens = if layer.density_kg_m3.is_finite() && layer.density_kg_m3 >= 0.0 { layer.density_kg_m3 } else { 0.0 };
+            let (carb, rate) = material_carbon_and_rate(mat_name);
+            specs.push(MaterialLayerSpec {
+                material: mat_name.to_string(),
+                volume_fraction: 0.0,
+                thickness_m: Some(layer.thickness_mm / 1000.0),
+                density_kg_m3: dens,
+                carbon_kgco2e_per_kg: carb,
+                default_rate_usd_per_m3: rate,
+            });
+        }
+        if !specs.is_empty() {
+            return specs;
+        }
+    }
+
     match s.category {
         CategoryId::Wall => vec![
             MaterialLayerSpec {
-                material: "Concrete",
+                material: "Concrete".to_string(),
                 volume_fraction: 0.65,
+                thickness_m: None,
                 density_kg_m3: 2400.0,
                 carbon_kgco2e_per_kg: 0.13,
                 default_rate_usd_per_m3: 185.0,
             },
             MaterialLayerSpec {
-                material: "Gypsum Wallboard",
+                material: "Gypsum Wallboard".to_string(),
                 volume_fraction: 0.20,
+                thickness_m: None,
                 density_kg_m3: 800.0,
                 carbon_kgco2e_per_kg: 0.39,
                 default_rate_usd_per_m3: 340.0,
             },
             MaterialLayerSpec {
-                material: "Rigid Insulation",
+                material: "Rigid Insulation".to_string(),
                 volume_fraction: 0.15,
+                thickness_m: None,
                 density_kg_m3: 35.0,
                 carbon_kgco2e_per_kg: 1.86,
                 default_rate_usd_per_m3: 220.0,
             },
         ],
         CategoryId::Floor | CategoryId::StructuralFoundation => vec![MaterialLayerSpec {
-            material: "Concrete",
+            material: "Concrete".to_string(),
             volume_fraction: 1.0,
+            thickness_m: None,
             density_kg_m3: 2400.0,
             carbon_kgco2e_per_kg: 0.13,
             default_rate_usd_per_m3: 185.0,
         }],
         CategoryId::Roof => vec![
             MaterialLayerSpec {
-                material: "Concrete",
+                material: "Concrete".to_string(),
                 volume_fraction: 0.55,
+                thickness_m: None,
                 density_kg_m3: 2400.0,
                 carbon_kgco2e_per_kg: 0.13,
                 default_rate_usd_per_m3: 185.0,
             },
             MaterialLayerSpec {
-                material: "Rigid Insulation",
+                material: "Rigid Insulation".to_string(),
                 volume_fraction: 0.45,
+                thickness_m: None,
                 density_kg_m3: 35.0,
                 carbon_kgco2e_per_kg: 1.86,
                 default_rate_usd_per_m3: 220.0,
@@ -1392,60 +1621,68 @@ fn material_layers_for_element(s: &ElementSnapshot) -> Vec<MaterialLayerSpec> {
         ],
         CategoryId::Window | CategoryId::CurtainPanel => vec![
             MaterialLayerSpec {
-                material: "Architectural Glass",
+                material: "Architectural Glass".to_string(),
                 volume_fraction: 0.75,
+                thickness_m: None,
                 density_kg_m3: 2500.0,
                 carbon_kgco2e_per_kg: 1.44,
                 default_rate_usd_per_m3: 1280.0,
             },
             MaterialLayerSpec {
-                material: "Anodized Aluminum",
+                material: "Anodized Aluminum".to_string(),
                 volume_fraction: 0.25,
+                thickness_m: None,
                 density_kg_m3: 2700.0,
                 carbon_kgco2e_per_kg: 6.67,
                 default_rate_usd_per_m3: 2900.0,
             },
         ],
         CategoryId::Door => vec![MaterialLayerSpec {
-            material: "Engineered Timber",
+            material: "Engineered Timber".to_string(),
             volume_fraction: 1.0,
+            thickness_m: None,
             density_kg_m3: 550.0,
             carbon_kgco2e_per_kg: 0.45,
             default_rate_usd_per_m3: 780.0,
         }],
         CategoryId::StructuralColumn | CategoryId::Beam | CategoryId::Stair | CategoryId::Railing | CategoryId::Rebar => {
             vec![MaterialLayerSpec {
-                material: "Structural Steel",
+                material: "Structural Steel".to_string(),
                 volume_fraction: 1.0,
+                thickness_m: None,
                 density_kg_m3: 7850.0,
                 carbon_kgco2e_per_kg: 1.55,
                 default_rate_usd_per_m3: 1650.0,
             }]
         }
         CategoryId::CurtainWallMullion => vec![MaterialLayerSpec {
-            material: "Anodized Aluminum",
+            material: "Anodized Aluminum".to_string(),
             volume_fraction: 1.0,
+            thickness_m: None,
             density_kg_m3: 2700.0,
             carbon_kgco2e_per_kg: 6.67,
             default_rate_usd_per_m3: 2900.0,
         }],
         CategoryId::Duct => vec![MaterialLayerSpec {
-            material: "Galvanized Steel",
+            material: "Galvanized Steel".to_string(),
             volume_fraction: 1.0,
+            thickness_m: None,
             density_kg_m3: 7850.0,
             carbon_kgco2e_per_kg: 2.03,
             default_rate_usd_per_m3: 1420.0,
         }],
         CategoryId::Pipe => vec![MaterialLayerSpec {
-            material: "Copper",
+            material: "Copper".to_string(),
             volume_fraction: 1.0,
+            thickness_m: None,
             density_kg_m3: 8960.0,
             carbon_kgco2e_per_kg: 2.71,
             default_rate_usd_per_m3: 3200.0,
         }],
         _ => vec![MaterialLayerSpec {
-            material: "Concrete",
+            material: "Concrete".to_string(),
             volume_fraction: 1.0,
+            thickness_m: None,
             density_kg_m3: 2400.0,
             carbon_kgco2e_per_kg: 0.13,
             default_rate_usd_per_m3: 185.0,
@@ -1483,6 +1720,7 @@ fn evaluate_material_takeoff_sync(
 
     #[derive(Default)]
     struct Acc {
+        display_group_key: String,
         material: String,
         element_ids: BTreeSet<u32>,
         density_kg_m3: f64,
@@ -1498,6 +1736,7 @@ fn evaluate_material_takeoff_sync(
     let mut buckets: BTreeMap<String, Acc> = BTreeMap::new();
     let mut all_counted_ids: BTreeSet<u32> = BTreeSet::new();
     let mut unique_area_m2 = 0.0;
+    let mut total_opening_deduction_area_m2 = 0.0;
     let mut excluded_non_physical_count = 0usize;
 
     for s in &snaps {
@@ -1515,31 +1754,47 @@ fn evaluate_material_takeoff_sync(
         }
         all_counted_ids.insert(s.id);
         let opening_area = hosted_openings.get(&s.id).copied().unwrap_or(0.0);
+        if s.category == CategoryId::Wall {
+            total_opening_deduction_area_m2 += opening_area;
+        }
         let (_, _, _, _, area_m2, net_vol_m3) = element_dimensions(s, opening_area);
         unique_area_m2 += area_m2;
+        let is_layered_planar = matches!(
+            s.category,
+            CategoryId::Wall | CategoryId::Floor | CategoryId::Roof | CategoryId::Ceiling | CategoryId::StructuralFoundation
+        );
         let layers = material_layers_for_element(s);
+        let mut seen_area_keys: BTreeSet<String> = BTreeSet::new();
         for layer in layers {
-            let l_vol = net_vol_m3 * layer.volume_fraction;
+            let l_vol = match layer.thickness_m {
+                Some(t_m) if is_layered_planar => area_m2 * t_m,
+                _ => net_vol_m3 * layer.volume_fraction,
+            };
             let l_area = area_m2;
             let l_mass = l_vol * layer.density_kg_m3;
             let l_carbon = l_mass * layer.carbon_kgco2e_per_kg;
-            let rate = rate_overrides_lower.get(&layer.material.to_ascii_lowercase()).copied().unwrap_or(layer.default_rate_usd_per_m3);
+            let mat_lower = layer.material.to_ascii_lowercase();
+            let rate = rate_overrides_lower.get(&mat_lower).copied().unwrap_or(layer.default_rate_usd_per_m3);
             let l_cost = l_vol * rate;
 
-            let key = match group_by.as_str() {
-                "category" => format!("{cat_name} :: {}", layer.material),
-                "level" => format!("{level_name} :: {}", layer.material),
-                _ => layer.material.to_string(),
+            let (key, display_group_key) = match group_by.as_str() {
+                "category" => (format!("{} :: {mat_lower}", cat_name.to_ascii_lowercase()), format!("{cat_name} :: {}", layer.material)),
+                "level" => (format!("{} :: {mat_lower}", level_name.to_ascii_lowercase()), format!("{level_name} :: {}", layer.material)),
+                _ => (mat_lower, layer.material.clone()),
             };
+            let first_area_for_elem = seen_area_keys.insert(key.clone());
             let entry = buckets.entry(key).or_insert_with(|| Acc {
-                material: layer.material.to_string(),
+                display_group_key,
+                material: layer.material.clone(),
                 density_kg_m3: layer.density_kg_m3,
                 carbon_factor: layer.carbon_kgco2e_per_kg,
                 rate_usd_m3: rate,
                 ..Default::default()
             });
             entry.element_ids.insert(s.id);
-            entry.area_m2 += l_area;
+            if first_area_for_elem {
+                entry.area_m2 += l_area;
+            }
             entry.volume_m3 += l_vol;
             entry.mass_kg += l_mass;
             entry.carbon_kgco2e += l_carbon;
@@ -1553,27 +1808,30 @@ fn evaluate_material_takeoff_sync(
     let mut gt_carbon = 0.0;
     let mut gt_cost = 0.0;
 
-    for (gkey, acc) in buckets {
+    for (_gkey, acc) in buckets {
         let vol = round4(acc.volume_m3);
-        let mass = round2(vol * acc.density_kg_m3);
-        let carbon = round2(mass * acc.carbon_factor);
-        let cost = round2(vol * acc.rate_usd_m3);
+        let mass = round2(acc.mass_kg);
+        let carbon = round2(acc.carbon_kgco2e);
+        let cost = round2(acc.cost_usd);
+        let eff_density = if acc.volume_m3 > 1e-9 { round2(acc.mass_kg / acc.volume_m3) } else { acc.density_kg_m3 };
+        let eff_carbon = if acc.mass_kg > 1e-9 { (acc.carbon_kgco2e / acc.mass_kg * 1000.0).round() / 1000.0 } else { acc.carbon_factor };
+        let eff_rate = if acc.volume_m3 > 1e-9 { round2(acc.cost_usd / acc.volume_m3) } else { round2(acc.rate_usd_m3) };
         let area = round4(acc.area_m2);
         gt_vol += vol;
         gt_mass += mass;
         gt_carbon += carbon;
         gt_cost += cost;
         rows.push(MaterialTakeoffRow {
-            group_key: gkey,
+            group_key: acc.display_group_key,
             material: acc.material,
             element_count: acc.element_ids.len(),
-            density_kg_m3: acc.density_kg_m3,
-            embodied_carbon_factor_kgco2e_per_kg: acc.carbon_factor,
+            density_kg_m3: eff_density,
+            embodied_carbon_factor_kgco2e_per_kg: eff_carbon,
             area_m2: area,
             volume_m3: vol,
             mass_kg: mass,
             embodied_carbon_kgco2e: carbon,
-            unit_rate_usd_per_m3: round2(acc.rate_usd_m3),
+            unit_rate_usd_per_m3: eff_rate,
             extended_cost_usd: cost,
         });
     }
@@ -1608,6 +1866,7 @@ fn evaluate_material_takeoff_sync(
         title,
         group_by: group_by.clone(),
         excluded_non_physical_count,
+        total_opening_deduction_area_m2: round4(total_opening_deduction_area_m2),
         rows,
         grand_totals: MaterialTakeoffGrandTotals {
             // Per revit-quantity-takeoff rule #4: do NOT sum element counts or areas across shared multi-layer materials!
@@ -1632,7 +1891,7 @@ pub(crate) async fn evaluate_bidirectional_schedule_inner(
     state: &StudioState,
     req: EvaluateScheduleRequest,
 ) -> Result<EvaluateScheduleResponse, (StatusCode, String)> {
-    let snaps = snapshot_elements(state)?;
+    let snaps = snapshot_elements(state, false)?;
     tokio::task::spawn_blocking(move || evaluate_schedule_sync(snaps, req))
         .await
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "schedule evaluation worker failed".to_string()))?
@@ -1858,7 +2117,7 @@ pub(crate) async fn material_takeoff_inner(
     if req.place_on_sheet_id.is_some() && !role.can_edit() {
         return Err((StatusCode::FORBIDDEN, "Editor or Admin role required to place material takeoff on a sheet".to_string()));
     }
-    let snaps = snapshot_elements(state)?;
+    let snaps = snapshot_elements(state, true)?;
     let req_clone = req.clone();
     let mut res = tokio::task::spawn_blocking(move || evaluate_material_takeoff_sync(snaps, &req_clone))
         .await
