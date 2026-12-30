@@ -191,8 +191,9 @@ fn snap_origin_mm(val: f64, origin: f64, step: f64) -> f64 {
     if step > 0.0 && step.is_finite() { round2(origin + ((val - origin) / step).round() * step) } else { round2(val) }
 }
 
-fn round3(v: f64) -> f64 {
-    (v * 1000.0).round() / 1000.0
+pub(crate) fn round3(v: f64) -> f64 {
+    let r = (v * 1000.0).round() / 1000.0;
+    if r == 0.0 { 0.0 } else { r }
 }
 
 pub(crate) fn viewport_crop_to_view_crop_3d(vp: &StudioViewportRecord) -> Option<([f64; 3], [f64; 3])> {
@@ -669,6 +670,11 @@ pub(crate) fn sheet_viewport_layout_inner(
                 box_mm: valid_box,
                 crop_active: false,
                 crop_box_m: None,
+                cut_plane_m: None,
+                view_depth_m: crate::phase121::DEFAULT_VIEW_DEPTH_M,
+                show_hidden_lines: false,
+                poche_cut_fill: true,
+                display_style: "hidden_line".to_string(),
             };
             if let Some(rec_mut) = cat.sheets.get_mut(&sheet_id) {
                 rec_mut.viewports.push(vp_rec.clone());

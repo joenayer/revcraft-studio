@@ -203,6 +203,11 @@ pub(crate) struct StudioViewportRecord {
     pub(crate) box_mm: [f64; 4],
     pub(crate) crop_active: bool,
     pub(crate) crop_box_m: Option<[f64; 4]>,
+    pub(crate) cut_plane_m: Option<f64>,
+    pub(crate) view_depth_m: f64,
+    pub(crate) show_hidden_lines: bool,
+    pub(crate) poche_cut_fill: bool,
+    pub(crate) display_style: String,
 }
 
 #[derive(Debug, Clone)]

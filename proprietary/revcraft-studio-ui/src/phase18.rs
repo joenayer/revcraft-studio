@@ -219,6 +219,11 @@ pub struct SheetViewportDto {
     pub box_mm: [f64; 4],
     pub crop_active: bool,
     pub crop_box_m: Option<[f64; 4]>,
+    pub cut_plane_m: Option<f64>,
+    pub view_depth_m: f64,
+    pub show_hidden_lines: bool,
+    pub poche_cut_fill: bool,
+    pub display_style: String,
     pub active: bool,
 }
 
@@ -379,6 +384,11 @@ pub(crate) fn build_sheet_schedule_row(rec: &StudioSheetRecord, active_ids: &BTr
             box_mm: vp.box_mm,
             crop_active: vp.crop_active,
             crop_box_m: vp.crop_box_m,
+            cut_plane_m: vp.cut_plane_m,
+            view_depth_m: vp.view_depth_m,
+            show_hidden_lines: vp.show_hidden_lines,
+            poche_cut_fill: vp.poche_cut_fill,
+            display_style: vp.display_style.clone(),
             active: vp_active,
         });
     }
@@ -670,6 +680,11 @@ pub(crate) async fn create_studio_sheet_inner(
             box_mm: vp.box_mm,
             crop_active: false,
             crop_box_m: None,
+            cut_plane_m: None,
+            view_depth_m: crate::phase121::DEFAULT_VIEW_DEPTH_M,
+            show_hidden_lines: false,
+            poche_cut_fill: true,
+            display_style: "hidden_line".to_string(),
         });
         view_ids.push(view_id);
         viewport_ids.push(vp_id);
@@ -963,21 +978,11 @@ pub(crate) async fn get_studio_sheet_svg(
                 "    <text x=\"{cx:.1}\" y=\"{cy:.1}\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"6\" fill=\"#64748b\">2D DRAFTING CANVAS</text>"
             );
         } else {
-            let mut projected = Vec::with_capacity(model_elems.len());
-            let mut min_u = f64::INFINITY;
-            let mut max_u = f64::NEG_INFINITY;
-            let mut min_v = f64::INFINITY;
-            let mut max_v = f64::NEG_INFINITY;
-            for el in &model_elems {
-                let (u0, v0, u1, v1) = project_element_2d(el, &vp.kind);
-                if u0.is_finite() && v0.is_finite() && u1.is_finite() && v1.is_finite() {
-                    min_u = min_u.min(u0);
-                    max_u = max_u.max(u1);
-                    min_v = min_v.min(v0);
-                    max_v = max_v.max(v1);
-                    projected.push((el.category, u0, v0, u1, v1));
-                }
-            }
+            let hlr = crate::phase121::project_viewport_hlr(&model_elems, vp);
+            let min_u = hlr.min_u;
+            let max_u = hlr.max_u;
+            let min_v = hlr.min_v;
+            let max_v = hlr.max_v;
             let crop_bounds = vp.crop_box_m.filter(|_| vp.crop_active);
             let _ = writeln!(
                 svg,
@@ -988,11 +993,7 @@ pub(crate) async fn get_studio_sheet_svg(
                 inner_w,
                 inner_h
             );
-            if let Some([cu0, cv0, cu1, cv1]) = crop_bounds {
-                min_u = cu0;
-                min_v = cv0;
-                max_u = cu1;
-                max_v = cv1;
+            if crop_bounds.is_some() {
                 let _ = writeln!(
                     svg,
                     "    <rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"none\" stroke=\"#0284c7\" stroke-dasharray=\"3,2\" stroke-width=\"0.30\"/>",
@@ -1002,38 +1003,46 @@ pub(crate) async fn get_studio_sheet_svg(
                     inner_h
                 );
             }
-            if !projected.is_empty() && max_u > min_u && max_v > min_v {
+            if !hlr.items.is_empty() && max_u > min_u && max_v > min_v {
                 let span_u = (max_u - min_u).max(1e-3);
                 let span_v = (max_v - min_v).max(1e-3);
                 let scale_mm_per_m = (inner_w / span_u).min(inner_h / span_v);
                 let ox = vx + pad + 0.5 * (inner_w - span_u * scale_mm_per_m);
                 let oy = vy + pad + 0.5 * (inner_h - span_v * scale_mm_per_m);
-                if crop_bounds.is_some() {
-                    let _ = writeln!(svg, "    <g clip-path=\"url(#clip-vp-{})\">", vp.viewport_id);
-                }
-                for (cat_id, u0, v0, u1, v1) in projected {
-                    if let Some([cu0, cv0, cu1, cv1]) = crop_bounds
-                        && (u1 < cu0 || u0 > cu1 || v1 < cv0 || v0 > cv1)
-                    {
-                        continue;
+                let _ = writeln!(svg, "    <g clip-path=\"url(#clip-vp-{})\">", vp.viewport_id);
+                for item in &hlr.items {
+                    let rx = ox + (item.u0 - min_u) * scale_mm_per_m;
+                    let ry = oy + (max_v - item.v1) * scale_mm_per_m;
+                    let rw = ((item.u1 - item.u0) * scale_mm_per_m).max(0.4);
+                    let rh = ((item.v1 - item.v0) * scale_mm_per_m).max(0.4);
+                    match item.visibility {
+                        crate::phase121::HlrVisibility::Cut => {
+                            let fill = if vp.poche_cut_fill || vp.display_style == "shaded_poche" { "#cbd5e1" } else { "none" };
+                            let _ = writeln!(
+                                svg,
+                                "    <rect class=\"hlr-cut\" x=\"{rx:.2}\" y=\"{ry:.2}\" width=\"{rw:.2}\" height=\"{rh:.2}\" fill=\"{fill}\" stroke=\"#0f172a\" stroke-width=\"0.50\"/>"
+                            );
+                        }
+                        crate::phase121::HlrVisibility::Projected => {
+                            let stroke = match item.category {
+                                CategoryId::Duct | CategoryId::Pipe | CategoryId::CableTray => "#0369a1",
+                                _ => "#334155",
+                            };
+                            let fill = if vp.display_style == "shaded_poche" { "#f1f5f9" } else { "none" };
+                            let _ = writeln!(
+                                svg,
+                                "    <rect class=\"hlr-projected\" x=\"{rx:.2}\" y=\"{ry:.2}\" width=\"{rw:.2}\" height=\"{rh:.2}\" fill=\"{fill}\" stroke=\"{stroke}\" stroke-width=\"0.25\"/>"
+                            );
+                        }
+                        crate::phase121::HlrVisibility::Hidden => {
+                            let _ = writeln!(
+                                svg,
+                                "    <rect class=\"hlr-hidden\" x=\"{rx:.2}\" y=\"{ry:.2}\" width=\"{rw:.2}\" height=\"{rh:.2}\" fill=\"none\" stroke=\"#64748b\" stroke-dasharray=\"3,2\" stroke-width=\"0.18\"/>"
+                            );
+                        }
                     }
-                    let rx = ox + (u0 - min_u) * scale_mm_per_m;
-                    let ry = oy + (max_v - v1) * scale_mm_per_m;
-                    let rw = ((u1 - u0) * scale_mm_per_m).max(0.4);
-                    let rh = ((v1 - v0) * scale_mm_per_m).max(0.4);
-                    let (stroke, sw) = match cat_id {
-                        CategoryId::Wall | CategoryId::Column => ("#0f172a", "0.50"),
-                        CategoryId::Duct | CategoryId::Pipe | CategoryId::CableTray => ("#0369a1", "0.25"),
-                        _ => ("#334155", "0.25"),
-                    };
-                    let _ = writeln!(
-                        svg,
-                        "    <rect x=\"{rx:.2}\" y=\"{ry:.2}\" width=\"{rw:.2}\" height=\"{rh:.2}\" fill=\"none\" stroke=\"{stroke}\" stroke-width=\"{sw}\"/>"
-                    );
                 }
-                if crop_bounds.is_some() {
-                    let _ = writeln!(svg, "    </g>");
-                }
+                let _ = writeln!(svg, "    </g>");
 
                 // Phase 120: ISO 128 Parametric Dimension Chains — live re-projected from active element_ids and clipped to viewport
                 for dc in rec.dimension_chains.iter().filter(|d| d.viewport_id == vp.viewport_id) {

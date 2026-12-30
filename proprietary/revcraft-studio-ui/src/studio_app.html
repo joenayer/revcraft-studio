@@ -128,6 +128,14 @@
   .mat-tag { font-size: 10px; color: var(--muted); margin-left: 6px; }
 .modal-wide { max-width: 820px; width: min(92vw, 820px); }
 .p120-preview-box { background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:8px; min-height:180px; display:flex; align-items:center; justify-content:center; }
+.p121-overlay-wrap { position:relative; display:inline-block; max-width:100%; line-height:0; }
+.p121-overlay-wrap img { display:block; max-width:100%; height:auto; user-select:none; pointer-events:none; }
+#p121-sheet-overlay { position:absolute; inset:0; width:100%; height:100%; touch-action:none; cursor:crosshair; }
+.p121-vp-rect { fill:rgba(37,99,235,0.06); stroke:#2563eb; stroke-width:1.6; stroke-dasharray:4 2; cursor:move; }
+.p121-vp-rect.selected { fill:rgba(37,99,235,0.12); stroke:#1d4ed8; stroke-width:2.2; stroke-dasharray:none; }
+.p121-vp-handle { fill:#ffffff; stroke:#1d4ed8; stroke-width:1.5; cursor:nwse-resize; }
+.p121-vp-handle[data-role="resize-ne"], .p121-vp-handle[data-role="resize-sw"] { cursor:nesw-resize; }
+.p121-crop-rubber { fill:rgba(16,185,129,0.16); stroke:#059669; stroke-width:1.6; stroke-dasharray:3 2; pointer-events:none; }
 #p120-svg-preview { max-width:100%; max-height:320px; display:none; }
 </style>
 </head>
@@ -4548,11 +4556,11 @@
 
 <div class="modal-backdrop" id="modal-p120" role="dialog" aria-modal="true" aria-labelledby="modal-p120-title">
   <div class="modal modal-wide">
-    <h3 id="modal-p120-title">Interactive 2D Construction Document Sheets (Phase 120)</h3>
-    <div class="muted">Viewport placement, grid-snapped resize &amp; 2D crop regions, parametric ISO 128 dimension chains with Revit EQ solve, and detail/section/keynote/revision-cloud annotations.</div>
+    <h3 id="modal-p120-title">Interactive 2D Construction Document Sheets (Phase 120–121)</h3>
+    <div class="muted">True orthographic HLR cut/section projection, on-sheet viewport drag/resize/crop handles, parametric ISO 128 dimension chains with EQ solve, annotations, and multi-sheet Vector PDF 1.7 / DXF R12 plot export.</div>
     <div class="form-grid">
       <fieldset class="full form-grid">
-        <legend>Active Construction Sheet &amp; Live ISO 128 Preview</legend>
+        <legend>Active Construction Sheet &amp; Interactive ISO 128 Preview</legend>
         <div class="field">
           <label for="p120-sheet-select">Sheet</label>
           <select id="p120-sheet-select"></select>
@@ -4562,15 +4570,54 @@
           <select id="p120-vp-select"></select>
         </div>
         <div class="field">
+          <label for="p121-drag-mode">Pointer Mode</label>
+          <select id="p121-drag-mode">
+            <option value="drag" selected>Drag / Resize Viewport</option>
+            <option value="crop">Drag 2D Crop Region</option>
+          </select>
+        </div>
+        <div class="field">
           <button type="button" id="p120-create-default-sheet">New A1 Sheet</button>
         </div>
         <div class="field">
           <button type="button" id="p120-refresh-svg">Refresh SVG</button>
         </div>
+        <div class="field">
+          <button type="button" id="btn-p121-plot-pdf">Plot Vector PDF</button>
+        </div>
+        <div class="field">
+          <button type="button" id="btn-p121-plot-dxf">Export DXF R12</button>
+        </div>
         <div class="full p120-preview-box">
-          <img id="p120-svg-preview" alt="Live ISO 128 2D Construction Document Sheet Preview" />
+          <div class="p121-overlay-wrap">
+            <img id="p120-svg-preview" alt="Live ISO 128 2D Construction Document Sheet Preview" />
+            <svg id="p121-sheet-overlay" role="group" aria-label="Interactive 2D Sheet Viewport Drag and Crop Overlay"></svg>
+          </div>
           <span id="p120-svg-empty" class="muted">Select or create a sheet to preview live ISO 128 linework.</span>
         </div>
+      </fieldset>
+
+      <fieldset class="full form-grid">
+        <legend>True Cut/Section HLR Projection &amp; ISO 128 Poché (Phase 121)</legend>
+        <div class="field"><label for="p121-cut-plane">Cut Plane (m)</label><input id="p121-cut-plane" type="number" step="0.1" value="1.2" /></div>
+        <div class="field"><label for="p121-view-depth">View Depth (m)</label><input id="p121-view-depth" type="number" step="0.5" value="10" /></div>
+        <div class="field">
+          <label for="p121-display-style">Display Style</label>
+          <select id="p121-display-style">
+            <option value="hidden_line" selected>Hidden Line</option>
+            <option value="wireframe">Wireframe</option>
+            <option value="shaded_poche">Shaded Poché</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p121-show-hidden">Show Hidden Lines</label>
+          <input id="p121-show-hidden" type="checkbox" checked />
+        </div>
+        <div class="field">
+          <label for="p121-poche-fill">Cut Poché Fill</label>
+          <input id="p121-poche-fill" type="checkbox" checked />
+        </div>
+        <div class="field"><button type="button" id="btn-p121-apply-proj">Apply HLR Projection</button></div>
       </fieldset>
 
       <fieldset class="full form-grid">

@@ -17961,6 +17961,10 @@ function bindEvents() {
     }
     const p120Modal = document.getElementById('modal-p120');
     if (e.key === 'Escape' && p120Modal && p120Modal.classList.contains('open')) {
+      if (p121DragState) {
+        cancelP121Drag();
+        return;
+      }
       closeP120Modal();
       return;
     }
@@ -19355,7 +19359,16 @@ function openP120Modal() {
   if (focusTarget && typeof focusTarget.focus === 'function') focusTarget.focus();
 }
 
+function cancelP121Drag() {
+  if (!p121DragState) return;
+  const st = p121DragState;
+  p121DragState = null;
+  if (st.rubber && st.rubber.parentNode) st.rubber.parentNode.removeChild(st.rubber);
+  syncP120ViewportInputs();
+}
+
 function closeP120Modal() {
+  cancelP121Drag();
   const modal = document.getElementById('modal-p120');
   if (!modal) return;
   modal.classList.remove('open');
@@ -19390,11 +19403,17 @@ function syncP120ViewportInputs() {
   const sid = Number(shSel.value);
   const vid = Number(vpSel.value);
   const sh = p120SheetsCache.find(s => s.id === sid);
-  if (!sh || !Array.isArray(sh.viewports)) return;
+  if (!sh || !Array.isArray(sh.viewports)) {
+    renderP121SheetOverlay();
+    return;
+  }
   const vp = sh.viewports.find(v => v.active && v.viewport_id === vid)
     || sh.viewports.find(v => v.active)
     || sh.viewports[0];
-  if (!vp) return;
+  if (!vp) {
+    renderP121SheetOverlay();
+    return;
+  }
   const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(v); };
   if (Array.isArray(vp.box_mm) && vp.box_mm.length === 4) {
     setVal('p120-vp-x', vp.box_mm[0]);
@@ -19409,6 +19428,15 @@ function syncP120ViewportInputs() {
     setVal('p120-crop-u1', vp.crop_box_m[2]);
     setVal('p120-crop-v1', vp.crop_box_m[3]);
   }
+  if (typeof vp.cut_plane_m === 'number') setVal('p121-cut-plane', vp.cut_plane_m);
+  if (typeof vp.view_depth_m === 'number') setVal('p121-view-depth', vp.view_depth_m);
+  const styleEl = document.getElementById('p121-display-style');
+  if (styleEl && vp.display_style) styleEl.value = vp.display_style;
+  const hidEl = document.getElementById('p121-show-hidden');
+  if (hidEl && typeof vp.show_hidden_lines === 'boolean') hidEl.checked = vp.show_hidden_lines;
+  const pocheEl = document.getElementById('p121-poche-fill');
+  if (pocheEl && typeof vp.poche_cut_fill === 'boolean') pocheEl.checked = vp.poche_cut_fill;
+  renderP121SheetOverlay();
 }
 
 function populateP120ViewportSelect() {
@@ -19442,6 +19470,7 @@ async function refreshP120SvgPreview() {
   if (!Number.isFinite(sid) || sid <= 0) {
     img.style.display = 'none';
     empty.style.display = 'inline';
+    renderP121SheetOverlay();
     return;
   }
   try {
@@ -19458,6 +19487,7 @@ async function refreshP120SvgPreview() {
     img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgText);
     img.style.display = 'block';
     empty.style.display = 'none';
+    renderP121SheetOverlay();
   } catch (err) {
     setP120Status('SVG preview request failed: ' + (err && err.message ? err.message : String(err)), true);
   }
@@ -19501,6 +19531,364 @@ function nextUniqueP120SheetNumber() {
   let n = 101;
   while (used.has('A' + n) && n < 9999) n += 1;
   return 'A' + n;
+}
+
+function p121SvgEl(svg, tag) {
+  return document.createElementNS(svg.namespaceURI, tag);
+}
+let p121DragState = null;
+
+function p121ActiveSheet() {
+  const shSel = document.getElementById('p120-sheet-select');
+  if (!shSel) return null;
+  const sid = Number(shSel.value);
+  return p120SheetsCache.find(s => s.id === sid) || null;
+}
+
+function p121ClientToSheetMm(svg, sh, clientX, clientY) {
+  const rect = svg.getBoundingClientRect();
+  if (!rect || rect.width <= 0 || rect.height <= 0) return [0, 0];
+  const sw = Number(sh.width_mm) || 841;
+  const shH = Number(sh.height_mm) || 594;
+  const x = ((clientX - rect.left) / rect.width) * sw;
+  const y = ((clientY - rect.top) / rect.height) * shH;
+  return [Math.max(0, Math.min(sw, x)), Math.max(0, Math.min(shH, y))];
+}
+
+function p121SnapMm(val, step) {
+  const s = step || 5;
+  return Math.round(val / s) * s;
+}
+
+function renderP121SheetOverlay() {
+  const svg = document.getElementById('p121-sheet-overlay');
+  if (!svg) return;
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
+  const sh = p121ActiveSheet();
+  if (!sh) return;
+  const sw = Number(sh.width_mm) || 841;
+  const shH = Number(sh.height_mm) || 594;
+  svg.setAttribute('viewBox', '0 0 ' + sw + ' ' + shH);
+  const vpSel = document.getElementById('p120-vp-select');
+  const selectedVpId = vpSel ? Number(vpSel.value) : 0;
+
+  for (const vp of (sh.viewports || [])) {
+    if (!vp.active || !Array.isArray(vp.box_mm) || vp.box_mm.length !== 4) continue;
+    const [bx, by, bw, bh] = vp.box_mm;
+    const isSel = vp.viewport_id === selectedVpId;
+    const r = p121SvgEl(svg, 'rect');
+    r.setAttribute('x', String(bx));
+    r.setAttribute('y', String(by));
+    r.setAttribute('width', String(bw));
+    r.setAttribute('height', String(bh));
+    r.setAttribute('class', isSel ? 'p121-vp-rect selected' : 'p121-vp-rect');
+    r.setAttribute('data-vp-id', String(vp.viewport_id));
+    r.setAttribute('data-role', 'move');
+    svg.appendChild(r);
+
+    if (isSel) {
+      const hs = Math.max(6, Math.min(14, sw * 0.012));
+      const corners = [
+        ['nw', bx, by],
+        ['ne', bx + bw, by],
+        ['sw', bx, by + bh],
+        ['se', bx + bw, by + bh]
+      ];
+      for (const [corner, cx, cy] of corners) {
+        const h = p121SvgEl(svg, 'rect');
+        h.setAttribute('x', String(cx - hs / 2));
+        h.setAttribute('y', String(cy - hs / 2));
+        h.setAttribute('width', String(hs));
+        h.setAttribute('height', String(hs));
+        h.setAttribute('class', 'p121-vp-handle');
+        h.setAttribute('data-vp-id', String(vp.viewport_id));
+        h.setAttribute('data-role', 'resize-' + corner);
+        svg.appendChild(h);
+      }
+    }
+  }
+}
+
+async function applyP121Projection() {
+  try {
+    const sid = Number(document.getElementById('p120-sheet-select')?.value);
+    const vid = Number(document.getElementById('p120-vp-select')?.value);
+    const cutPlane = Number(document.getElementById('p121-cut-plane')?.value);
+    const viewDepth = Number(document.getElementById('p121-view-depth')?.value);
+    const displayStyle = document.getElementById('p121-display-style')?.value || 'hidden_line';
+    const showHidden = Boolean(document.getElementById('p121-show-hidden')?.checked);
+    const pocheFill = Boolean(document.getElementById('p121-poche-fill')?.checked);
+    if (![sid, vid, cutPlane, viewDepth].every(Number.isFinite) || sid <= 0 || vid <= 0) {
+      setP120Status('Select a sheet/viewport and enter finite HLR projection values.', true);
+      return;
+    }
+    const res = await fetch('/api/studio/sheets/' + sid + '/viewports/' + vid + '/projection', {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+      body: JSON.stringify({
+        cut_plane_m: cutPlane,
+        view_depth_m: viewDepth,
+        show_hidden_lines: showHidden,
+        poche_cut_fill: pocheFill,
+        display_style: displayStyle
+      })
+    });
+    if (res.status === 401) { openAuthModal(); return; }
+    if (!res.ok) { setP120Status(await res.text(), true); return; }
+    const d = await res.json();
+    const p = d.projection || {};
+    setP120Status('HLR projection updated (cut=' + (p.cut_count || 0) + ', projected=' + (p.projected_count || 0) + ', hidden=' + (p.hidden_count || 0) + ').', false);
+    await refreshP120Sheets();
+  } catch (err) {
+    setP120Status('HLR projection failed: ' + (err && err.message ? err.message : String(err)), true);
+  }
+}
+
+async function downloadP121BatchPlot(format) {
+  try {
+    const sh = p121ActiveSheet();
+    const sheetIds = sh ? [sh.id] : p120SheetsCache.map(s => s.id);
+    if (!sheetIds.length) {
+      setP120Status('Create or select a sheet before plotting.', true);
+      return;
+    }
+    const isPdf = format === 'pdf';
+    const url = isPdf ? '/api/studio/sheets/plot/pdf' : '/api/studio/sheets/plot/dxf';
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+      body: JSON.stringify({
+        sheet_ids: sheetIds,
+        include_hidden_lines: Boolean(document.getElementById('p121-show-hidden')?.checked),
+        include_dimensions: true,
+        include_annotations: true
+      })
+    });
+    if (res.status === 401) { openAuthModal(); return; }
+    if (!res.ok) { setP120Status(await res.text(), true); return; }
+    const blob = await res.blob();
+    const dlUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = dlUrl;
+    a.download = isPdf ? 'revcraft-cd-sheets.pdf' : 'revcraft-cd-sheets.dxf';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(dlUrl), 1000);
+    setP120Status('Exported ' + sheetIds.length + ' sheet(s) as ' + (isPdf ? 'Vector PDF 1.7' : 'DXF R12') + ' (' + blob.size + ' bytes).', false);
+  } catch (err) {
+    setP120Status('Plot export failed: ' + (err && err.message ? err.message : String(err)), true);
+  }
+}
+
+function bindPhase121OverlayInteractions() {
+  const svg = document.getElementById('p121-sheet-overlay');
+  if (!svg) return;
+
+  svg.addEventListener('pointerdown', e => {
+    const sh = p121ActiveSheet();
+    if (!sh) return;
+    const mode = document.getElementById('p121-drag-mode')?.value || 'drag';
+    const target = e.target;
+    const vpIdAttr = target && target.getAttribute ? Number(target.getAttribute('data-vp-id')) : 0;
+    const roleAttr = target && target.getAttribute ? target.getAttribute('data-role') : '';
+    const vpSel = document.getElementById('p120-vp-select');
+    const activeVpId = vpIdAttr || (vpSel ? Number(vpSel.value) : 0);
+    const vp = (sh.viewports || []).find(v => v.active && v.viewport_id === activeVpId);
+    if (!vp || !Array.isArray(vp.box_mm) || vp.box_mm.length !== 4) return;
+    if (vpSel && String(vp.viewport_id) !== vpSel.value) {
+      vpSel.value = String(vp.viewport_id);
+      syncP120ViewportInputs();
+    }
+    const [sx, sy] = p121ClientToSheetMm(svg, sh, e.clientX, e.clientY);
+    if (mode === 'crop') {
+      const rubber = p121SvgEl(svg, 'rect');
+      rubber.setAttribute('class', 'p121-crop-rubber');
+      rubber.setAttribute('x', String(sx));
+      rubber.setAttribute('y', String(sy));
+      rubber.setAttribute('width', '0');
+      rubber.setAttribute('height', '0');
+      svg.appendChild(rubber);
+      p121DragState = {
+        mode: 'crop',
+        pointerId: e.pointerId,
+        sheetId: sh.id,
+        vp,
+        startMm: [sx, sy],
+        curMm: [sx, sy],
+        rubber
+      };
+    } else if (roleAttr === 'move' || roleAttr.startsWith('resize-')) {
+      p121DragState = {
+        mode: roleAttr,
+        pointerId: e.pointerId,
+        sheetId: sh.id,
+        vp,
+        startMm: [sx, sy],
+        origBox: vp.box_mm.slice(),
+        curBox: vp.box_mm.slice()
+      };
+    } else {
+      return;
+    }
+    if (svg.setPointerCapture) {
+      try { svg.setPointerCapture(e.pointerId); } catch (_) {}
+    }
+    e.preventDefault();
+  });
+
+  svg.addEventListener('pointermove', e => {
+    if (!p121DragState || e.pointerId !== p121DragState.pointerId) return;
+    const sh = p121ActiveSheet();
+    if (!sh) return;
+    const [cx, cy] = p121ClientToSheetMm(svg, sh, e.clientX, e.clientY);
+    if (p121DragState.mode === 'crop') {
+      const [vbx, vby, vbw, vbh] = p121DragState.vp.box_mm;
+      const clx = Math.max(vbx, Math.min(vbx + vbw, cx));
+      const cly = Math.max(vby, Math.min(vby + vbh, cy));
+      const sxClamped = Math.max(vbx, Math.min(vbx + vbw, p121DragState.startMm[0]));
+      const syClamped = Math.max(vby, Math.min(vby + vbh, p121DragState.startMm[1]));
+      p121DragState.curMm = [clx, cly];
+      const x0 = Math.min(sxClamped, clx);
+      const y0 = Math.min(syClamped, cly);
+      const w = Math.abs(clx - sxClamped);
+      const h = Math.abs(cly - syClamped);
+      if (p121DragState.rubber) {
+        p121DragState.rubber.setAttribute('x', String(x0));
+        p121DragState.rubber.setAttribute('y', String(y0));
+        p121DragState.rubber.setAttribute('width', String(w));
+        p121DragState.rubber.setAttribute('height', String(h));
+      }
+      return;
+    }
+    const dx = cx - p121DragState.startMm[0];
+    const dy = cy - p121DragState.startMm[1];
+    let [bx, by, bw, bh] = p121DragState.origBox;
+    const sw = Number(sh.width_mm) || 841;
+    const shH = Number(sh.height_mm) || 594;
+    const maxRight = Math.max(60, sw - 120);
+    if (p121DragState.mode === 'move') {
+      bx = Math.max(10, Math.min(Math.max(10, maxRight - bw), p121SnapMm(bx + dx, 5)));
+      by = Math.max(10, Math.min(shH - bh - 10, p121SnapMm(by + dy, 5)));
+    } else if (p121DragState.mode === 'resize-se') {
+      bw = Math.max(40, Math.min(Math.max(40, maxRight - bx), p121SnapMm(bw + dx, 5)));
+      bh = Math.max(30, Math.min(shH - by - 10, p121SnapMm(bh + dy, 5)));
+    } else if (p121DragState.mode === 'resize-nw') {
+      const nx = Math.max(10, Math.min(bx + bw - 40, p121SnapMm(bx + dx, 5)));
+      const ny = Math.max(10, Math.min(by + bh - 30, p121SnapMm(by + dy, 5)));
+      bw = (bx + bw) - nx;
+      bh = (by + bh) - ny;
+      bx = nx;
+      by = ny;
+    } else if (p121DragState.mode === 'resize-ne') {
+      const ny = Math.max(10, Math.min(by + bh - 30, p121SnapMm(by + dy, 5)));
+      bw = Math.max(40, Math.min(Math.max(40, maxRight - bx), p121SnapMm(bw + dx, 5)));
+      bh = (by + bh) - ny;
+      by = ny;
+    } else if (p121DragState.mode === 'resize-sw') {
+      const nx = Math.max(10, Math.min(bx + bw - 40, p121SnapMm(bx + dx, 5)));
+      bw = (bx + bw) - nx;
+      bh = Math.max(30, Math.min(shH - by - 10, p121SnapMm(bh + dy, 5)));
+      bx = nx;
+    }
+    p121DragState.curBox = [bx, by, bw, bh];
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(v); };
+    setVal('p120-vp-x', bx);
+    setVal('p120-vp-y', by);
+    setVal('p120-vp-w', bw);
+    setVal('p120-vp-h', bh);
+    const liveRect = svg.querySelector('rect.p121-vp-rect[data-vp-id="' + p121DragState.vp.viewport_id + '"]');
+    if (liveRect) {
+      liveRect.setAttribute('x', String(bx));
+      liveRect.setAttribute('y', String(by));
+      liveRect.setAttribute('width', String(bw));
+      liveRect.setAttribute('height', String(bh));
+    }
+    const hSize = 7;
+    const hCoords = {
+      'resize-nw': [bx - hSize / 2, by - hSize / 2],
+      'resize-ne': [bx + bw - hSize / 2, by - hSize / 2],
+      'resize-sw': [bx - hSize / 2, by + bh - hSize / 2],
+      'resize-se': [bx + bw - hSize / 2, by + bh - hSize / 2]
+    };
+    for (const role of Object.keys(hCoords)) {
+      const hEl = svg.querySelector('rect.p121-vp-handle[data-vp-id="' + p121DragState.vp.viewport_id + '"][data-role="' + role + '"]');
+      if (hEl) {
+        hEl.setAttribute('x', String(hCoords[role][0]));
+        hEl.setAttribute('y', String(hCoords[role][1]));
+      }
+    }
+  });
+
+  async function finishP121Drag(e, cancelled) {
+    if (!p121DragState || (e && e.pointerId !== undefined && e.pointerId !== p121DragState.pointerId)) return;
+    const st = p121DragState;
+    p121DragState = null;
+    if (st.rubber && st.rubber.parentNode) st.rubber.parentNode.removeChild(st.rubber);
+    if (cancelled) {
+      syncP120ViewportInputs();
+      return;
+    }
+    try {
+      if (st.mode === 'crop') {
+        const [bx, by, bw, bh] = st.vp.box_mm;
+        if (!Number.isFinite(bw) || !Number.isFinite(bh) || bw <= 0 || bh <= 0) return;
+        const x0 = Math.max(bx, Math.min(st.startMm[0], st.curMm[0]));
+        const y0 = Math.max(by, Math.min(st.startMm[1], st.curMm[1]));
+        const x1 = Math.min(bx + bw, Math.max(st.startMm[0], st.curMm[0]));
+        const y1 = Math.min(by + bh, Math.max(st.startMm[1], st.curMm[1]));
+        if ((x1 - x0) < 4 || (y1 - y0) < 4) return;
+        const curCrop = Array.isArray(st.vp.crop_box_m) && st.vp.crop_box_m.length === 4
+          ? st.vp.crop_box_m
+          : [0, 0, 20, 14];
+        const uSpan = Math.max(0.5, curCrop[2] - curCrop[0]);
+        const vSpan = Math.max(0.5, curCrop[3] - curCrop[1]);
+        const nu0 = Number((curCrop[0] + ((x0 - bx) / bw) * uSpan).toFixed(3));
+        const nu1 = Number((curCrop[0] + ((x1 - bx) / bw) * uSpan).toFixed(3));
+        const nv0 = Number((curCrop[1] + ((by + bh - y1) / bh) * vSpan).toFixed(3));
+        const nv1 = Number((curCrop[1] + ((by + bh - y0) / bh) * vSpan).toFixed(3));
+        if (!(nu1 > nu0 && nv1 > nv0)) return;
+        const res = await fetch('/api/studio/sheets/' + st.sheetId + '/viewports/layout', {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+          body: JSON.stringify({
+            action: 'set_crop',
+            viewport_id: st.vp.viewport_id,
+            crop_active: true,
+            crop_min_m: [nu0, nv0],
+            crop_max_m: [nu1, nv1]
+          })
+        });
+        if (res.status === 401) { openAuthModal(); return; }
+        if (!res.ok) { setP120Status(await res.text(), true); syncP120ViewportInputs(); return; }
+        setP120Status('2D Crop dragged to [' + nu0 + ', ' + nv0 + ']..[' + nu1 + ', ' + nv1 + '] m.', false);
+        await refreshP120Sheets();
+      } else {
+        const changed = st.curBox.some((v, i) => Math.abs(v - st.origBox[i]) > 0.1);
+        if (!changed) return;
+        const res = await fetch('/api/studio/sheets/' + st.sheetId + '/viewports/layout', {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+          body: JSON.stringify({
+            action: 'move_resize',
+            viewport_id: st.vp.viewport_id,
+            box_mm: st.curBox,
+            snap_grid_mm: 5.0
+          })
+        });
+        if (res.status === 401) { openAuthModal(); return; }
+        if (!res.ok) { setP120Status(await res.text(), true); syncP120ViewportInputs(); return; }
+        setP120Status('Viewport dragged to [' + st.curBox.join(', ') + '] mm.', false);
+        await refreshP120Sheets();
+      }
+    } catch (err) {
+      setP120Status('Interactive sheet drag failed: ' + (err && err.message ? err.message : String(err)), true);
+      syncP120ViewportInputs();
+    }
+  }
+
+  svg.addEventListener('pointerup', e => finishP121Drag(e, false));
+  svg.addEventListener('pointercancel', e => finishP121Drag(e, true));
 }
 
 function bindPhase120Ui() {
@@ -19698,6 +20086,14 @@ function bindPhase120Ui() {
       }
     });
   }
+
+  const btnProj = document.getElementById('btn-p121-apply-proj');
+  if (btnProj) btnProj.addEventListener('click', applyP121Projection);
+  const btnPlotPdf = document.getElementById('btn-p121-plot-pdf');
+  if (btnPlotPdf) btnPlotPdf.addEventListener('click', () => downloadP121BatchPlot('pdf'));
+  const btnPlotDxf = document.getElementById('btn-p121-plot-dxf');
+  if (btnPlotDxf) btnPlotDxf.addEventListener('click', () => downloadP121BatchPlot('dxf'));
+  bindPhase121OverlayInteractions();
 }
 
 initWebGl2();

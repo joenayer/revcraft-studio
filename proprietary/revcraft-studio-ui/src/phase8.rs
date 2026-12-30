@@ -1,7 +1,7 @@
 //! Phase 8: AI-Agent-Native MCP Server (`2025-03-26`, Streamable HTTP + stdio)
 //! and Structured BIM Tool/Resource Surface for RevCraft Studio.
 //!
-//! Exposes 360 typed, schema-validated BIM tools and 4 live JSON resources over
+//! Exposes 366 typed, schema-validated BIM tools and 4 live JSON resources over
 //! JSON-RPC 2.0, sharing the exact same `writer -> history -> catalog` lock
 //! order, discipline workset-lease enforcement, RBAC hierarchy, and live
 //! WebSocket event broadcast as the interactive 3D Studio REST API.
@@ -10814,6 +10814,76 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                     "anchor_mm": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
                     "end_mm": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
                     "box_mm": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_sheet_viewport_projection",
+            description: "Configure true 2D orthographic cut-plane, view depth, hidden-line removal (HLR), and architectural poché cut fill on a sheet viewport with live cut/projected/hidden counts and 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["sheet_id", "viewport_id"],
+                "properties": {
+                    "sheet_id": { "type": "integer", "minimum": 1 },
+                    "viewport_id": { "type": "integer", "minimum": 1 },
+                    "cut_plane_m": { "type": "number", "minimum": -1000.0, "maximum": 1000.0 },
+                    "view_depth_m": { "type": "number", "minimum": 0.05, "maximum": 500.0 },
+                    "show_hidden_lines": { "type": "boolean" },
+                    "poche_cut_fill": { "type": "boolean" },
+                    "display_style": { "type": "string", "enum": ["hidden_line", "wireframe", "shaded_poche"] }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_sheet_batch_plot_pdf",
+            description: "Batch-plot 1..=32 active 2D construction sheets into a pure-Rust multi-page Vector PDF 1.7 set with exact physical MediaBox points, viewport clipping, ISO 128 cut/projected/hidden HLR linework, live dimension chains, and annotations (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "sheet_ids": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 32 },
+                    "include_hidden_lines": { "type": "boolean" },
+                    "include_dimensions": { "type": "boolean" },
+                    "include_annotations": { "type": "boolean" },
+                    "monochrome": { "type": "boolean" },
+                    "include_base64": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_sheet_batch_plot_dxf",
+            description: "Batch-export 1..=32 active 2D construction sheets as a strict AutoCAD DXF R12 (AC1009, metric $MEASUREMENT=1, zero $INSUNITS) multi-sheet vector drawing with AIA cut/projected/hidden/dim/annotation layers (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "sheet_ids": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 32 },
+                    "include_hidden_lines": { "type": "boolean" },
+                    "include_dimensions": { "type": "boolean" },
+                    "include_annotations": { "type": "boolean" },
+                    "include_dxf_text": { "type": "boolean" }
                 }
             }),
         },
@@ -21652,6 +21722,36 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             let vp_id = structured.get("annotation").and_then(|v| v.get("viewport_id")).and_then(Value::as_u64).map(|v| v as u32);
             Ok((structured, "2D sheet callout/annotation placed".to_string(), vp_id))
+        })
+        .await,
+        "revcraft_sheet_viewport_projection" => (async {
+            let args_val = Value::Object(args_obj.clone());
+            let structured = crate::phase121::mcp_sheet_viewport_projection(state, actor, role, args_val)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let vp_id = structured.get("viewport").and_then(|v| v.get("viewport_id")).and_then(Value::as_u64).map(|v| v as u32);
+            Ok((structured, "2D sheet viewport cut-plane/HLR projection updated".to_string(), vp_id))
+        })
+        .await,
+        "revcraft_sheet_batch_plot_pdf" => (async {
+            let args_val = Value::Object(args_obj.clone());
+            let state_cl = state.clone();
+            let actor_cl = actor.to_string();
+            let structured = tokio::task::spawn_blocking(move || crate::phase121::mcp_sheet_batch_plot_pdf(&state_cl, &actor_cl, role, args_val))
+                .await
+                .map_err(|e| map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("plot task join failed: {e}")))?
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Multi-sheet Vector PDF 1.7 set plotted".to_string(), None))
+        })
+        .await,
+        "revcraft_sheet_batch_plot_dxf" => (async {
+            let args_val = Value::Object(args_obj.clone());
+            let state_cl = state.clone();
+            let actor_cl = actor.to_string();
+            let structured = tokio::task::spawn_blocking(move || crate::phase121::mcp_sheet_batch_plot_dxf(&state_cl, &actor_cl, role, args_val))
+                .await
+                .map_err(|e| map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("dxf task join failed: {e}")))?
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Multi-sheet AutoCAD DXF R12 set exported".to_string(), None))
         })
         .await,
 

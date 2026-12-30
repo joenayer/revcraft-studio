@@ -324,7 +324,7 @@ async fn phase109_mcp_tools_list_count_330_and_crud_lifecycle() {
     let (st, list_resp) = mcp_call(&base, Some(&viewer), json!({"jsonrpc":"2.0","id":3,"method":"tools/list"})).await;
     assert_eq!(st, 200);
     let tools = list_resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 363, "expected 333 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 366, "expected 333 MCP tools, got {}", tools.len());
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(names.contains(&"revcraft_manage_natatorium_dehumidification"));
     assert!(names.contains(&"revcraft_manage_pool_filtration_circulation"));
