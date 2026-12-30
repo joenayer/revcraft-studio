@@ -29,9 +29,13 @@ pub(crate) const MAX_SYNC_TARGETS_PER_UPDATE: usize = 256;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub enum CompoundHostCategory {
+    #[serde(alias = "wall", alias = "WALL", alias = "Walls", alias = "walls", alias = "WALLS")]
     Wall,
+    #[serde(alias = "floor", alias = "FLOOR", alias = "Floors", alias = "floors", alias = "FLOORS", alias = "Slab", alias = "slab")]
     Floor,
+    #[serde(alias = "roof", alias = "ROOF", alias = "Roofs", alias = "roofs", alias = "ROOFS")]
     Roof,
+    #[serde(alias = "ceiling", alias = "CEILING", alias = "Ceilings", alias = "ceilings", alias = "CEILINGS")]
     Ceiling,
 }
 
@@ -67,11 +71,17 @@ impl CompoundHostCategory {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub enum CompoundLayerFunction {
+    #[serde(alias = "structure", alias = "STRUCTURE")]
     Structure,
+    #[serde(alias = "substrate", alias = "SUBSTRATE")]
     Substrate,
+    #[serde(alias = "thermal_air", alias = "thermalair", alias = "THERMAL_AIR")]
     ThermalAir,
+    #[serde(alias = "membrane", alias = "MEMBRANE")]
     Membrane,
+    #[serde(alias = "finish1", alias = "finish_1", alias = "FINISH1")]
     Finish1,
+    #[serde(alias = "finish2", alias = "finish_2", alias = "FINISH2")]
     Finish2,
 }
 
@@ -92,9 +102,13 @@ impl CompoundLayerFunction {
 #[serde(rename_all = "PascalCase")]
 pub enum WrappingRule {
     #[default]
+    #[serde(alias = "none", alias = "NONE")]
     None,
+    #[serde(alias = "exterior", alias = "EXTERIOR")]
     Exterior,
+    #[serde(alias = "interior", alias = "INTERIOR")]
     Interior,
+    #[serde(alias = "both", alias = "BOTH")]
     Both,
 }
 
@@ -366,7 +380,9 @@ fn compute_synced_bbox(
             let dx = (max_m[0] - min_m[0]).abs();
             let dy = (max_m[1] - min_m[1]).abs();
             let yaw_mod_pi = yaw_rad.rem_euclid(std::f64::consts::PI);
-            let is_axis_aligned = yaw_mod_pi <= 1e-6 || (std::f64::consts::PI - yaw_mod_pi) <= 1e-6;
+            let is_axis_aligned = yaw_mod_pi <= 1e-6
+                || (std::f64::consts::PI - yaw_mod_pi) <= 1e-6
+                || (yaw_mod_pi - std::f64::consts::FRAC_PI_2).abs() <= 1e-6;
             let thickness_on_x = if !is_axis_aligned {
                 // Rotated walls always carry length along local X and thickness along local Y.
                 false
@@ -889,4 +905,194 @@ pub(crate) async fn mcp_compound_assembly_list(state: &StudioState, args: Value)
     let q: CompoundAssemblyListQuery = serde_json::from_value(args)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid revcraft_compound_assembly_list args: {e}")))?;
     list_compound_assemblies_inner(state, q.host_category)
+}
+
+fn escape_step_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\r' | '\n' => out.push(' '),
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("''"),
+            c if c.is_ascii() && !c.is_ascii_control() => out.push(c),
+            c if !c.is_control() => {
+                let mut buf = [0u16; 2];
+                let units = c.encode_utf16(&mut buf);
+                out.push_str("\\X2\\");
+                for &u in units.iter() {
+                    let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{u:04X}"));
+                }
+                out.push_str("\\X0\\");
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn deterministic_compound_ifc_guid(asm_id: u32, name: &str) -> String {
+    const ALPHABET: &[u8; 64] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325 ^ u64::from(asm_id).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let mut h2: u64 = 0x8422_2325_cbf2_9ce4 ^ u64::from(asm_id).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    for (i, &b) in name.as_bytes().iter().enumerate() {
+        h1 = (h1 ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        h2 = (h2 ^ u64::from(b).wrapping_add(i as u64)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let mut raw = [0u8; 16];
+    raw[..8].copy_from_slice(&h1.to_be_bytes());
+    raw[8..].copy_from_slice(&h2.to_be_bytes());
+    // IFC GlobalId is 22 base64 chars representing 128 bits (first char encodes top 2 bits: 0..3)
+    let mut out = String::with_capacity(22);
+    out.push(ALPHABET[(raw[0] >> 6) as usize] as char);
+    let mut acc: u32 = u32::from(raw[0] & 0x3f);
+    let mut bits: u32 = 6;
+    for &byte in &raw[1..] {
+        acc = (acc << 8) | u32::from(byte);
+        bits += 8;
+        while bits >= 6 {
+            bits -= 6;
+            out.push(ALPHABET[((acc >> bits) & 0x3f) as usize] as char);
+        }
+    }
+    out
+}
+
+/// Enriches a base IFC4 STEP file with ISO 16739-1 `IFCMATERIAL`, `IFCMATERIALLAYER`,
+/// `IFCMATERIALLAYERSET`, `IFCMATERIALLAYERSETUSAGE`, and `IFCRELASSOCIATESMATERIAL`
+/// entities for all Phase 127 compound multi-layer assemblies and their assigned elements.
+pub(crate) fn enrich_ifc4_with_compound_assemblies(step_text: &str, cat: &StudioCatalog) -> String {
+    if cat.compound_assemblies.is_empty() {
+        return step_text.to_string();
+    }
+    let mut max_step_id: u64 = 0;
+    let mut elem_step_by_rvt_id: BTreeMap<u32, u64> = BTreeMap::new();
+    let mut in_data = false;
+
+    for raw_line in step_text.lines() {
+        let line = raw_line.trim();
+        if line == "DATA;" {
+            in_data = true;
+            continue;
+        }
+        if in_data && line == "ENDSEC;" {
+            in_data = false;
+            continue;
+        }
+        if !in_data || !line.starts_with('#') {
+            continue;
+        }
+        if let Some((lhs, rhs)) = line.split_once('=')
+            && let Ok(sid) = lhs[1..].trim().parse::<u64>()
+        {
+            if sid > max_step_id {
+                max_step_id = sid;
+            }
+            if let Some(pos) = rhs.rfind(",'RVT-") {
+                let after = &rhs[pos + 6..];
+                if let Some(end) = after.find('\'')
+                    && matches!(after.as_bytes().get(end + 1), Some(b',') | Some(b')'))
+                    && let Ok(eid) = after[..end].parse::<u32>()
+                {
+                    elem_step_by_rvt_id.entry(eid).or_insert(sid);
+                }
+            }
+        }
+    }
+
+    let mut next_id = max_step_id.saturating_add(1);
+    let mut alloc = || {
+        let id = next_id;
+        next_id = next_id.saturating_add(1);
+        id
+    };
+
+    let mut mat_ids: BTreeMap<String, u64> = BTreeMap::new();
+    let mut extra_lines: Vec<String> = Vec::new();
+
+    for (&asm_id, rec) in &cat.compound_assemblies {
+        let mut layer_refs: Vec<String> = Vec::with_capacity(rec.layers.len());
+        for layer in &rec.layers {
+            let mat_key = layer.material_name.to_ascii_lowercase();
+            let mat_sid = if let Some(&existing) = mat_ids.get(&mat_key) {
+                existing
+            } else {
+                let mid = alloc();
+                let safe_mat = escape_step_string(&layer.material_name);
+                extra_lines.push(format!("#{mid}=IFCMATERIAL('{safe_mat}',$,$);"));
+                mat_ids.insert(mat_key, mid);
+                mid
+            };
+            let lid = alloc();
+            let thick_m = layer.thickness_mm / 1000.0;
+            let safe_lname = escape_step_string(&layer.name);
+            let cat_str = match layer.function {
+                CompoundLayerFunction::Structure => "Structure",
+                CompoundLayerFunction::Substrate => "Substrate",
+                CompoundLayerFunction::ThermalAir => "ThermalAir",
+                CompoundLayerFunction::Membrane => "Membrane",
+                CompoundLayerFunction::Finish1 => "Finish1",
+                CompoundLayerFunction::Finish2 => "Finish2",
+            };
+            extra_lines.push(format!("#{lid}=IFCMATERIALLAYER(#{mat_sid},{thick_m:.6},.F.,'{safe_lname}',$,'{cat_str}',$);"));
+            layer_refs.push(format!("#{lid}"));
+        }
+
+        let set_sid = alloc();
+        let safe_name = escape_step_string(&rec.name);
+        extra_lines.push(format!("#{set_sid}=IFCMATERIALLAYERSET(({}),'{safe_name}',$);", layer_refs.join(",")));
+
+        let mut assigned_steps: Vec<u64> = cat
+            .element_compound_assignments
+            .iter()
+            .filter_map(|(&eid, &aid)| if aid == asm_id { elem_step_by_rvt_id.get(&eid).copied() } else { None })
+            .collect();
+        assigned_steps.sort_unstable();
+        assigned_steps.dedup();
+
+        if !assigned_steps.is_empty() {
+            let dir_enum = match rec.host_category {
+                CompoundHostCategory::Wall => ".AXIS2.",
+                CompoundHostCategory::Floor | CompoundHostCategory::Roof | CompoundHostCategory::Ceiling => ".AXIS3.",
+            };
+            let total_m = rec.total_thickness_mm / 1000.0;
+            let offset_m = match rec.host_category {
+                CompoundHostCategory::Wall => -0.5 * total_m,
+                CompoundHostCategory::Floor => -total_m,
+                CompoundHostCategory::Roof | CompoundHostCategory::Ceiling => 0.0,
+            };
+            let usage_sid = alloc();
+            extra_lines.push(format!("#{usage_sid}=IFCMATERIALLAYERSETUSAGE(#{set_sid},{dir_enum},.POSITIVE.,{offset_m:.6},$);"));
+            let rel_sid = alloc();
+            let guid = deterministic_compound_ifc_guid(asm_id, &rec.name);
+            let elem_list = assigned_steps.iter().map(|s| format!("#{s}")).collect::<Vec<_>>().join(",");
+            extra_lines.push(format!(
+                "#{rel_sid}=IFCRELASSOCIATESMATERIAL('{guid}',$,'{safe_name}','Compound multi-layer assembly',({elem_list}),#{usage_sid});"
+            ));
+        }
+    }
+
+    if extra_lines.is_empty() {
+        return step_text.to_string();
+    }
+
+    // Insert right before the ENDSEC; that closes DATA;
+    let mut out = String::with_capacity(step_text.len() + extra_lines.len() * 96);
+    let mut seen_data = false;
+    let mut inserted = false;
+    for line in step_text.lines() {
+        let trimmed = line.trim();
+        if trimmed == "DATA;" {
+            seen_data = true;
+        }
+        if seen_data && !inserted && trimmed == "ENDSEC;" {
+            for extra in &extra_lines {
+                out.push_str(extra);
+                out.push('\n');
+            }
+            inserted = true;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
 }

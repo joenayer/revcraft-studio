@@ -13490,15 +13490,20 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 reject_unknown_keys(tool_name, &args_obj, &["format", "tolerance_m"])?;
                 let fmt =
                     req_str(tool_name, &args_obj, "format", "Pass format as one of: ifc4, dxf, svg, schedule_csv, clash_csv, cobie, rvt.")?;
-                match fmt {
-                    "ifc4" => {
+                let fmt_norm = fmt.trim().to_ascii_lowercase();
+                match fmt_norm.as_str() {
+                    "ifc4" | "ifc" => {
                         let raw = {
                             let w = state.writer.read().map_err(|_| {
                                 map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string())
                             })?;
-                            w.export_ifc4().map(|ifc| ifc.step_text).map_err(|e| {
+                            let cat = state.catalog.read().map_err(|_| {
+                                map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string())
+                            })?;
+                            let base = w.export_ifc4().map(|ifc| ifc.step_text).map_err(|e| {
                                 map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("ifc4 export failed: {e}"))
-                            })?
+                            })?;
+                            crate::phase127::enrich_ifc4_with_compound_assemblies(&base, &cat)
                         };
                         let byte_len = raw.len();
                         let (content, truncated) = truncate_utf8_chars(&raw, MAX_MCP_EXPORT_TEXT_CHARS);
@@ -14910,9 +14915,9 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let depth_y_m = req_f64(tool_name, &args_obj, "depth_y_m", "Pass depth_y_m in [1.0, 200.0] m.")?;
             let kind_str = req_str(tool_name, &args_obj, "kind", "Pass kind as 'flat', 'gable', or 'hip'.")?;
             let kind = match kind_str {
-                "flat" => crate::phase16::RoofKind::Flat,
-                "gable" => crate::phase16::RoofKind::Gable,
-                "hip" => crate::phase16::RoofKind::Hip,
+                k if k.eq_ignore_ascii_case("flat") => crate::phase16::RoofKind::Flat,
+                k if k.eq_ignore_ascii_case("gable") => crate::phase16::RoofKind::Gable,
+                k if k.eq_ignore_ascii_case("hip") => crate::phase16::RoofKind::Hip,
                 other => {
                     return Err(McpToolError {
                         code: "INVALID_PARAM_VALUE",

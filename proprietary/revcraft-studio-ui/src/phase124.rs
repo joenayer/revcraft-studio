@@ -74,16 +74,7 @@ fn category_label(cat: CategoryId) -> &'static str {
 }
 
 fn is_non_physical_category(cat: CategoryId) -> bool {
-    matches!(
-        cat,
-        CategoryId::Room
-            | CategoryId::RoomTag
-            | CategoryId::Level
-            | CategoryId::Grid
-            | CategoryId::Sheet
-            | CategoryId::Viewport
-            | CategoryId::Dimension
-    )
+    cat == CategoryId::Room || !crate::is_3d_model_category(cat)
 }
 
 fn default_material_for_category(cat: CategoryId) -> &'static str {
@@ -747,6 +738,9 @@ fn snapshot_elements(state: &StudioState) -> Result<Vec<ElementSnapshot>, (Statu
     let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
     let mut out = Vec::with_capacity(w.elements.len());
     for e in &w.elements {
+        if !e.placed {
+            continue;
+        }
         let meta = cat.element_meta.get(&e.id).cloned().unwrap_or_default();
         let extra = cat.schedule_extra_meta.get(&e.id).cloned().unwrap_or_default();
         let name = extra

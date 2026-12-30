@@ -597,9 +597,10 @@ pub(crate) fn sheet_viewport_layout_inner(
             let pre_sym_len = w.symbol_names.len();
             let pre_view_len = w.views.len();
 
+            let unique_view_name = crate::phase18::deduplicate_view_name(&w, &view_name, &sheet_rec.sheet_number, &detail_number);
             let vspec = ViewSpec {
                 id: view_id,
-                name: view_name.clone(),
+                name: unique_view_name.clone(),
                 kind: kind.to_view_kind(),
                 discipline: discipline_str_to_view(&sheet_rec.discipline),
                 scale,
@@ -662,7 +663,7 @@ pub(crate) fn sheet_viewport_layout_inner(
                 viewport_id: vp_id,
                 view_id,
                 detail_number,
-                view_name,
+                view_name: unique_view_name,
                 title_on_sheet,
                 kind: kind.as_str().to_string(),
                 scale,

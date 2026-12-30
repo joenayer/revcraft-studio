@@ -3366,19 +3366,21 @@ fn validate_shape_fields(
 }
 
 pub(crate) fn parse_supported_category(raw: &str) -> Result<CategoryId, (StatusCode, String)> {
-    match raw.trim() {
-        "Wall" => Ok(CategoryId::Wall),
-        "Floor" => Ok(CategoryId::Floor),
-        "Roof" => Ok(CategoryId::Roof),
-        "Door" => Ok(CategoryId::Door),
-        "Window" => Ok(CategoryId::Window),
-        "Column" => Ok(CategoryId::Column),
-        "StructuralColumn" => Ok(CategoryId::StructuralColumn),
-        "StructuralFoundation" => Ok(CategoryId::StructuralFoundation),
-        "Beam" => Ok(CategoryId::Beam),
-        "Pipe" => Ok(CategoryId::Pipe),
-        "Duct" => Ok(CategoryId::Duct),
-        other => Err((StatusCode::BAD_REQUEST, format!("unsupported category '{other}'"))),
+    let norm: String = raw.trim().chars().filter(|c| !matches!(c, '_' | '-' | ' ')).map(|c| c.to_ascii_lowercase()).collect();
+    match norm.as_str() {
+        "wall" | "walls" => Ok(CategoryId::Wall),
+        "floor" | "floors" | "slab" | "slabs" => Ok(CategoryId::Floor),
+        "roof" | "roofs" => Ok(CategoryId::Roof),
+        "ceiling" | "ceilings" => Ok(CategoryId::Ceiling),
+        "door" | "doors" => Ok(CategoryId::Door),
+        "window" | "windows" => Ok(CategoryId::Window),
+        "column" | "columns" => Ok(CategoryId::Column),
+        "structuralcolumn" | "structuralcolumns" => Ok(CategoryId::StructuralColumn),
+        "structuralfoundation" | "structuralfoundations" | "foundation" | "foundations" => Ok(CategoryId::StructuralFoundation),
+        "beam" | "beams" | "structuralframing" => Ok(CategoryId::Beam),
+        "pipe" | "pipes" => Ok(CategoryId::Pipe),
+        "duct" | "ducts" => Ok(CategoryId::Duct),
+        _ => Err((StatusCode::BAD_REQUEST, format!("unsupported category '{}'", raw.trim()))),
     }
 }
 
@@ -11067,9 +11069,13 @@ async fn export_studio_rvt(State(state): State<StudioState>, headers: HeaderMap)
 
 async fn export_studio_ifc4(State(state): State<StudioState>, headers: HeaderMap) -> Result<Response, (StatusCode, String)> {
     let _ = require_studio_role(&state, &headers, Role::Viewer)?;
-    let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
-    let ifc = w.export_ifc4().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("ifc4 export failed: {e}")))?;
-    let mut res = (StatusCode::OK, ifc.step_text).into_response();
+    let step_text = {
+        let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+        let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+        let ifc = w.export_ifc4().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("ifc4 export failed: {e}")))?;
+        crate::phase127::enrich_ifc4_with_compound_assemblies(&ifc.step_text, &cat)
+    };
+    let mut res = (StatusCode::OK, step_text).into_response();
     res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
     res.headers_mut().insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("attachment; filename=\"revcraft-studio.ifc\""));
     res.headers_mut().insert(HeaderName::from_static("x-content-type-options"), HeaderValue::from_static("nosniff"));

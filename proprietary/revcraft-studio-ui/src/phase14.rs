@@ -45,10 +45,12 @@ enum StairLayout {
 
 impl StairLayout {
     fn parse(raw: Option<&str>) -> Result<Self, (StatusCode, String)> {
-        match raw.unwrap_or("Switchback").trim() {
-            "Straight" => Ok(Self::Straight),
-            "Switchback" => Ok(Self::Switchback),
-            other => Err((StatusCode::BAD_REQUEST, format!("invalid stair layout '{other}'; expected 'Straight' or 'Switchback'"))),
+        let trimmed = raw.unwrap_or("Switchback").trim();
+        let norm: String = trimmed.chars().filter(|c| !matches!(c, '_' | '-' | ' ')).map(|c| c.to_ascii_lowercase()).collect();
+        match norm.as_str() {
+            "straight" => Ok(Self::Straight),
+            "switchback" | "ushaped" | "dogleg" => Ok(Self::Switchback),
+            _ => Err((StatusCode::BAD_REQUEST, format!("invalid stair layout '{trimmed}'; expected 'Straight' or 'Switchback'"))),
         }
     }
 
@@ -70,14 +72,14 @@ enum StairDirection {
 
 impl StairDirection {
     fn parse(raw: Option<&str>) -> Result<Self, (StatusCode, String)> {
-        match raw.unwrap_or("PosX").trim() {
-            "PosX" => Ok(Self::PosX),
-            "NegX" => Ok(Self::NegX),
-            "PosY" => Ok(Self::PosY),
-            "NegY" => Ok(Self::NegY),
-            other => {
-                Err((StatusCode::BAD_REQUEST, format!("invalid stair direction '{other}'; expected 'PosX', 'NegX', 'PosY', or 'NegY'")))
-            }
+        let trimmed = raw.unwrap_or("PosX").trim();
+        let norm: String = trimmed.chars().filter(|c| !matches!(c, '_' | ' ')).map(|c| c.to_ascii_lowercase()).collect();
+        match norm.as_str() {
+            "posx" | "+x" | "east" => Ok(Self::PosX),
+            "negx" | "-x" | "west" => Ok(Self::NegX),
+            "posy" | "+y" | "north" => Ok(Self::PosY),
+            "negy" | "-y" | "south" => Ok(Self::NegY),
+            _ => Err((StatusCode::BAD_REQUEST, format!("invalid stair direction '{trimmed}'; expected 'PosX', 'NegX', 'PosY', or 'NegY'"))),
         }
     }
 

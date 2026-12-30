@@ -1317,11 +1317,13 @@ pub(crate) async fn get_studio_ifc4_validation(
 }
 
 pub(crate) fn get_studio_ifc4_validation_inner(state: &StudioState) -> Result<Ifc4ValidationResponse, (StatusCode, String)> {
-    let ifc = {
+    let step_text = {
         let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
-        w.export_ifc4().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("IFC4 export failed: {e}")))?
+        let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+        let ifc = w.export_ifc4().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("IFC4 export failed: {e}")))?;
+        crate::phase127::enrich_ifc4_with_compound_assemblies(&ifc.step_text, &cat)
     };
-    Ok(validate_ifc4_step_text(&ifc.step_text))
+    Ok(validate_ifc4_step_text(&step_text))
 }
 
 #[cfg(test)]

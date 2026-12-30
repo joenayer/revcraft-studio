@@ -40,11 +40,17 @@ const OVERLAP_EPS_MM: f64 = 1e-3;
 #[serde(rename_all = "snake_case")]
 pub enum SheetPaperSize {
     #[default]
+    #[serde(alias = "ISO_A1", alias = "IsoA1", alias = "A1", alias = "a1")]
     IsoA1,
+    #[serde(alias = "ISO_A3", alias = "IsoA3", alias = "A3", alias = "a3")]
     IsoA3,
+    #[serde(alias = "ARCH_D", alias = "ArchD", alias = "arch-d")]
     ArchD,
+    #[serde(alias = "ARCH_E", alias = "ArchE", alias = "arch-e")]
     ArchE,
+    #[serde(alias = "ANSI_D", alias = "AnsiD", alias = "ansi-d")]
     AnsiD,
+    #[serde(alias = "CUSTOM", alias = "Custom")]
     Custom,
 }
 
@@ -87,11 +93,17 @@ impl SheetPaperSize {
 #[serde(rename_all = "snake_case")]
 pub enum SheetDiscipline {
     #[default]
+    #[serde(alias = "Architectural", alias = "ARCHITECTURAL", alias = "arch")]
     Architectural,
+    #[serde(alias = "Structural", alias = "STRUCTURAL", alias = "struct")]
     Structural,
+    #[serde(alias = "Mechanical", alias = "MECHANICAL", alias = "mech")]
     Mechanical,
+    #[serde(alias = "Electrical", alias = "ELECTRICAL", alias = "elec")]
     Electrical,
+    #[serde(alias = "Plumbing", alias = "PLUMBING")]
     Plumbing,
+    #[serde(alias = "Coordination", alias = "COORDINATION")]
     Coordination,
 }
 
@@ -131,11 +143,17 @@ impl SheetDiscipline {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SheetViewKind {
+    #[serde(alias = "FloorPlan", alias = "FLOOR_PLAN", alias = "plan")]
     FloorPlan,
+    #[serde(alias = "ReflectedCeilingPlan", alias = "RCP", alias = "rcp")]
     ReflectedCeilingPlan,
+    #[serde(alias = "Section", alias = "SECTION")]
     Section,
+    #[serde(alias = "Elevation", alias = "ELEVATION")]
     Elevation,
+    #[serde(alias = "ThreeD", alias = "3d", alias = "3D", alias = "isometric")]
     ThreeD,
+    #[serde(alias = "Drafting", alias = "DRAFTING")]
     Drafting,
 }
 
@@ -428,6 +446,40 @@ pub(crate) async fn create_studio_sheet(
     Ok((StatusCode::CREATED, Json(resp)))
 }
 
+pub(crate) fn deduplicate_view_name(
+    w: &revcraft_rvt_writer::RvtWriter,
+    requested: &str,
+    sheet_number: &str,
+    detail_number: &str,
+) -> String {
+    let base = requested.trim();
+    let exists = |cand: &str| w.views.iter().any(|v| v.name.eq_ignore_ascii_case(cand));
+    if !exists(base) {
+        return base.to_string();
+    }
+    let suffix = format!(" ({sheet_number}/{detail_number})");
+    let max_prefix = 64usize.saturating_sub(suffix.len());
+    let prefix: String = base.chars().take(max_prefix).collect();
+    let namespaced = format!("{prefix}{suffix}");
+    if !exists(&namespaced) {
+        return namespaced;
+    }
+    for n in 2..=999usize {
+        let tag = format!(" ({sheet_number}/{detail_number} #{n})");
+        let mp = 64usize.saturating_sub(tag.len());
+        let p: String = base.chars().take(mp).collect();
+        let cand = format!("{p}{tag}");
+        if !exists(&cand) {
+            return cand;
+        }
+    }
+    let fb_tag = format!("-{sheet_number}-{detail_number}");
+    let mp = 64usize.saturating_sub(fb_tag.len());
+    let p: String = base.chars().take(mp).collect();
+    let cand = format!("{p}{fb_tag}");
+    cand.chars().take(64).collect()
+}
+
 pub(crate) async fn create_studio_sheet_inner(
     state: &StudioState,
     actor: &str,
@@ -622,6 +674,23 @@ pub(crate) async fn create_studio_sheet_inner(
     let pre_view_len = w.views.len();
     let pre_sheet_len = w.sheets.len();
 
+    if !cat.sheets.values().any(|s| s.sheet_number.eq_ignore_ascii_case(&sheet_number)) {
+        let mut used_nums: Vec<String> = w.sheets.iter().map(|s| s.sheet_number.to_ascii_uppercase()).collect();
+        used_nums.push(sheet_number.to_ascii_uppercase());
+        for s in &mut w.sheets {
+            if s.sheet_number.eq_ignore_ascii_case(&sheet_number) {
+                let mut cand = format!("DEF-{}", s.id);
+                let mut n = 1usize;
+                while used_nums.iter().any(|u| u.eq_ignore_ascii_case(&cand)) {
+                    cand = format!("DEF-{}-{n}", s.id);
+                    n += 1;
+                }
+                cand.truncate(MAX_SHEET_NUM_LEN);
+                used_nums.push(cand.to_ascii_uppercase());
+                s.sheet_number = cand;
+            }
+        }
+    }
     let sheet_el_id = alloc_id()?;
     let mut view_ids = Vec::with_capacity(validated_vps.len());
     let mut viewport_ids = Vec::with_capacity(validated_vps.len());
@@ -645,9 +714,10 @@ pub(crate) async fn create_studio_sheet_inner(
             }
         };
         let level_id = resolved_levels[idx];
+        let unique_view_name = deduplicate_view_name(&w, &vp.view_name, &sheet_number, &vp.detail_number);
         let vspec = ViewSpec {
             id: view_id,
-            name: vp.view_name.clone(),
+            name: unique_view_name.clone(),
             kind: vp.kind.to_view_kind(),
             discipline: discipline.to_view_discipline(),
             scale: vp.scale,
@@ -672,7 +742,7 @@ pub(crate) async fn create_studio_sheet_inner(
             viewport_id: vp_id,
             view_id,
             detail_number: vp.detail_number.clone(),
-            view_name: vp.view_name.clone(),
+            view_name: unique_view_name,
             title_on_sheet: vp.title_on_sheet.clone(),
             kind: vp.kind.as_str().to_string(),
             scale: vp.scale,

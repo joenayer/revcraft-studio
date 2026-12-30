@@ -226,15 +226,48 @@ fn wall_centerline(w: &RvtWriter, cat: &StudioCatalog, el: &ElementSpec) -> Opti
     if !yaw.is_finite() {
         return None;
     }
-    let (p0, p1) = if yaw.abs() > 1e-6 {
-        let (half, ang) = if wx >= wy { (0.5 * wx, yaw) } else { (0.5 * wy, yaw + std::f64::consts::FRAC_PI_2) };
+    let yaw_mod = yaw.rem_euclid(std::f64::consts::PI);
+    let is_horizontal_cardinal = yaw_mod < 1e-4 || (std::f64::consts::PI - yaw_mod) < 1e-4;
+    let is_vertical_cardinal = (yaw_mod - std::f64::consts::FRAC_PI_2).abs() < 1e-4;
+    let (p0, p1) = if is_horizontal_cardinal {
+        if wx >= wy { ([min_x, cy], [max_x, cy]) } else { ([cx, min_y], [cx, max_y]) }
+    } else if is_vertical_cardinal {
+        if wy >= wx {
+            // World-aligned vertical wall AABB (e.g. revcraft_create_wall_layout or post-thickness-sync)
+            ([cx, min_y], [cx, max_y])
+        } else {
+            // Unrotated local OBB rotated 90 deg by yaw
+            ([cx, cy - 0.5 * wx], [cx, cy + 0.5 * wx])
+        }
+    } else {
+        // Oblique wall: check if WallLayout recorded exact length L=..m in comments, else use OBB extent
+        let layout_half = cat.element_meta.get(&el.id).and_then(|m| {
+            let rest = m.comments.strip_prefix("WallLayout: L=")?;
+            let len_str = rest.split('m').next()?;
+            let l: f64 = len_str.parse().ok()?;
+            if l.is_finite() && l > 0.05 { Some(0.5 * l) } else { None }
+        });
+        let (half, ang) = if let Some(h) = layout_half {
+            (h, yaw_mod)
+        } else {
+            let c = yaw_mod.cos().abs();
+            let s = yaw_mod.sin().abs();
+            let det = (c * c - s * s).abs();
+            let len = if wy > wx || (det > 1e-4 && wy > 0.35 * wx) {
+                if det > 1e-4 {
+                    ((wx * c - wy * s).abs() / det).clamp(0.05, wx.hypot(wy))
+                } else {
+                    let t_est = 0.20_f64.min(0.25 * wx.min(wy));
+                    (wx.max(wy) * std::f64::consts::SQRT_2 - t_est).max(0.05)
+                }
+            } else {
+                wx
+            };
+            (0.5 * len, yaw_mod)
+        };
         let dx = half * ang.cos();
         let dy = half * ang.sin();
         ([cx - dx, cy - dy], [cx + dx, cy + dy])
-    } else if wx >= wy {
-        ([min_x, cy], [max_x, cy])
-    } else {
-        ([cx, min_y], [cx, max_y])
     };
     if (p1[0] - p0[0]).hypot(p1[1] - p0[1]) < 0.05 {
         return None;
