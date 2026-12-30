@@ -69,6 +69,7 @@ mod phase123;
 mod phase124;
 mod phase125;
 mod phase126;
+mod phase127;
 mod phase13;
 mod phase14;
 mod phase15;
@@ -1189,6 +1190,7 @@ pub(crate) enum StudioCommand {
         before_mesh: Option<Box<phase125::StudioCsgVoidMeshRecord>>,
         after_mesh: Option<Box<phase125::StudioCsgVoidMeshRecord>>,
     },
+    CompoundAssemblyUpdated(Box<phase127::CompoundAssemblyUndoPayload>),
     SheetElementTagsUpdated {
         sheet_id: u32,
         sheet_element_id: u32,
@@ -1725,6 +1727,11 @@ impl StudioCommand {
             }
             Self::GeometryJoinUpdated { worksets, .. } | Self::WallAttachmentUpdated { worksets, .. } => {
                 for ws in worksets {
+                    out.insert(*ws);
+                }
+            }
+            Self::CompoundAssemblyUpdated(p) => {
+                for ws in &p.worksets {
                     out.insert(*ws);
                 }
             }
@@ -3022,6 +3029,8 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/geometry/join", post(phase126::post_geometry_join))
         .route("/api/studio/geometry/wall-attach", post(phase126::post_wall_attach))
         .route("/api/studio/geometry/joins", get(phase126::get_geometry_joins))
+        .route("/api/studio/assemblies/compound", get(phase127::get_compound_assemblies_list).post(phase127::post_compound_assembly_upsert))
+        .route("/api/studio/assemblies/compound/assign", post(phase127::post_compound_assembly_assign))
         .layer(DefaultBodyLimit::max(MAX_STUDIO_BODY_BYTES))
         .route("/api/studio/import/ifc", post(import_studio_ifc).layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES)))
         .route("/api/studio/import/rvt", post(import_studio_rvt).layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES)))
@@ -4748,6 +4757,7 @@ pub(crate) fn batch_delete_studio_elements_inner(
             let (rem_joins, rem_atts, inv_partner_meshes) = phase126::prune_phase126_for_deleted_element(&mut cat, id);
             cascade.removed_geometry_joins = rem_joins;
             cascade.removed_wall_attachments = rem_atts;
+            cascade.removed_compound_assignment = cat.element_compound_assignments.remove(&id);
             cascade.invalidated_partner_csg_meshes = inv_partner_meshes;
             deleted_items.push(DeletedElementRecord { element: removed, phases, meta, cascade: Box::new(cascade) });
             deleted_ids.push(id);
@@ -6434,6 +6444,7 @@ pub(crate) fn delete_studio_element_inner(
     let (rem_joins, rem_atts, inv_partner_meshes) = phase126::prune_phase126_for_deleted_element(&mut cat, id);
     cascade.removed_geometry_joins = rem_joins;
     cascade.removed_wall_attachments = rem_atts;
+    cascade.removed_compound_assignment = cat.element_compound_assignments.remove(&id);
     cascade.invalidated_partner_csg_meshes = inv_partner_meshes;
     hist.push_undo(StudioCommand::Deleted { element: removed, phase, meta, cascade: Box::new(cascade) });
     let (undo_depth, redo_depth) = (hist.undo_stack.len(), hist.redo_stack.len());
@@ -6478,6 +6489,7 @@ pub(crate) struct DeletedElementCascade {
     pub removed_csg_void_mesh: Option<phase125::StudioCsgVoidMeshRecord>,
     pub removed_geometry_joins: Vec<((u32, u32), phase126::GeometryJoinRecord)>,
     pub removed_wall_attachments: Vec<((u32, String), phase126::WallAttachmentRecord)>,
+    pub removed_compound_assignment: Option<u32>,
     pub invalidated_partner_csg_meshes: Vec<(u32, phase125::StudioCsgVoidMeshRecord)>,
 }
 
@@ -6887,6 +6899,7 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             cat.parametric_family_instances.remove(&element.id);
             cat.csg_void_meshes.remove(&element.id);
             let _ = phase126::prune_phase126_for_deleted_element(cat, element.id);
+            cat.element_compound_assignments.remove(&element.id);
             cat.hidden_elements.remove(&element.id);
             phase63::prune_selection_sets(cat, element.id);
             phase64::prune_graphic_overrides(cat, element.id);
@@ -6978,6 +6991,9 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
                 }
                 for (k, a) in &item.cascade.removed_wall_attachments {
                     cat.wall_attachments.insert(k.clone(), a.clone());
+                }
+                if let Some(aid) = item.cascade.removed_compound_assignment {
+                    cat.element_compound_assignments.insert(item.element.id, aid);
                 }
                 for (pid, m) in &item.cascade.invalidated_partner_csg_meshes {
                     cat.csg_void_meshes.insert(*pid, m.clone());
@@ -8051,6 +8067,9 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             for (k, a) in &cascade.removed_wall_attachments {
                 cat.wall_attachments.insert(k.clone(), a.clone());
             }
+            if let Some(aid) = cascade.removed_compound_assignment {
+                cat.element_compound_assignments.insert(element.id, aid);
+            }
             for (pid, m) in &cascade.invalidated_partner_csg_meshes {
                 cat.csg_void_meshes.insert(*pid, m.clone());
             }
@@ -8397,6 +8416,51 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
                 cat.csg_void_meshes.remove(wall_id);
             }
             *wall_id
+        }
+        StudioCommand::CompoundAssemblyUpdated(p) => {
+            if let Some(aid) = p.assembly_id {
+                if let Some(rec) = &p.before_assembly {
+                    cat.compound_assemblies.insert(aid, rec.clone());
+                } else {
+                    cat.compound_assemblies.remove(&aid);
+                }
+            }
+            let mut last_id = p.assembly_id.unwrap_or(0);
+            for m in &p.element_mutations {
+                if let Some(slot) = w.elements.iter_mut().find(|e| e.id == m.element_id) {
+                    *slot = m.before_element.clone();
+                }
+                if let Some(trf) = &m.before_transform {
+                    if let Some(slot) = w.element_transforms.iter_mut().find(|t| t.element_id == m.element_id) {
+                        *slot = trf.clone();
+                    } else {
+                        w.element_transforms.push(trf.clone());
+                    }
+                } else {
+                    w.element_transforms.retain(|t| t.element_id != m.element_id);
+                }
+                if let Some(meta) = &m.before_meta {
+                    cat.element_meta.insert(m.element_id, meta.clone());
+                } else {
+                    cat.element_meta.remove(&m.element_id);
+                }
+                if let Some(aid) = m.before_assignment {
+                    cat.element_compound_assignments.insert(m.element_id, aid);
+                } else {
+                    cat.element_compound_assignments.remove(&m.element_id);
+                }
+                last_id = m.element_id;
+            }
+            for (k, v) in &p.removed_joins {
+                cat.geometry_joins.insert(*k, v.clone());
+            }
+            for (k, v) in &p.removed_attachments {
+                cat.wall_attachments.insert(k.clone(), v.clone());
+            }
+            for (k, v) in &p.removed_csg_meshes {
+                cat.csg_void_meshes.insert(*k, v.clone());
+            }
+            last_id
         }
         StudioCommand::RebarCageCreated { record, added_bar_types, added_rebars, added_phases } => {
             let bt_ids: BTreeSet<u32> = added_bar_types.iter().map(|bt| bt.id).collect();
@@ -8752,6 +8816,7 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
                 cat.parametric_family_instances.remove(&item.element.id);
                 cat.csg_void_meshes.remove(&item.element.id);
                 let _ = phase126::prune_phase126_for_deleted_element(cat, item.element.id);
+                cat.element_compound_assignments.remove(&item.element.id);
                 cat.hidden_elements.remove(&item.element.id);
                 phase63::prune_selection_sets(cat, item.element.id);
                 phase64::prune_graphic_overrides(cat, item.element.id);
@@ -9836,6 +9901,7 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             cat.parametric_family_instances.remove(&element.id);
             cat.csg_void_meshes.remove(&element.id);
             let _ = phase126::prune_phase126_for_deleted_element(cat, element.id);
+            cat.element_compound_assignments.remove(&element.id);
             cat.hidden_elements.remove(&element.id);
             phase63::prune_selection_sets(cat, element.id);
             phase64::prune_graphic_overrides(cat, element.id);
@@ -10240,6 +10306,51 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
                 cat.csg_void_meshes.remove(wall_id);
             }
             *wall_id
+        }
+        StudioCommand::CompoundAssemblyUpdated(p) => {
+            if let Some(aid) = p.assembly_id {
+                if let Some(rec) = &p.after_assembly {
+                    cat.compound_assemblies.insert(aid, rec.clone());
+                } else {
+                    cat.compound_assemblies.remove(&aid);
+                }
+            }
+            let mut last_id = p.assembly_id.unwrap_or(0);
+            for m in &p.element_mutations {
+                if let Some(slot) = w.elements.iter_mut().find(|e| e.id == m.element_id) {
+                    *slot = m.after_element.clone();
+                }
+                if let Some(trf) = &m.after_transform {
+                    if let Some(slot) = w.element_transforms.iter_mut().find(|t| t.element_id == m.element_id) {
+                        *slot = trf.clone();
+                    } else {
+                        w.element_transforms.push(trf.clone());
+                    }
+                } else {
+                    w.element_transforms.retain(|t| t.element_id != m.element_id);
+                }
+                if let Some(meta) = &m.after_meta {
+                    cat.element_meta.insert(m.element_id, meta.clone());
+                } else {
+                    cat.element_meta.remove(&m.element_id);
+                }
+                if let Some(aid) = m.after_assignment {
+                    cat.element_compound_assignments.insert(m.element_id, aid);
+                } else {
+                    cat.element_compound_assignments.remove(&m.element_id);
+                }
+                last_id = m.element_id;
+            }
+            for (k, _) in &p.removed_joins {
+                cat.geometry_joins.remove(k);
+            }
+            for (k, _) in &p.removed_attachments {
+                cat.wall_attachments.remove(k);
+            }
+            for (k, _) in &p.removed_csg_meshes {
+                cat.csg_void_meshes.remove(k);
+            }
+            last_id
         }
         StudioCommand::RebarCageCreated { record, added_bar_types, added_rebars, added_phases } => {
             let bt_ids: BTreeSet<u32> = added_bar_types.iter().map(|bt| bt.id).collect();
@@ -15148,7 +15259,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 381);
+        assert_eq!(tools.len(), 384);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -21360,7 +21471,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 381);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 384);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -22630,7 +22741,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 381, "expected 303 MCP tools");
+        assert_eq!(tools_arr.len(), 384, "expected 303 MCP tools");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -22971,7 +23082,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 381);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 384);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -23411,7 +23522,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 381);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 384);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -24698,7 +24809,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 381, "expected 303 MCP tools");
+        assert_eq!(tools_arr.len(), 384, "expected 303 MCP tools");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -24902,7 +25013,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 381, "expected 303 MCP tools");
+        assert_eq!(tools.len(), 384, "expected 303 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -25118,7 +25229,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 381, "expected 303 MCP tools");
+        assert_eq!(tools.len(), 384, "expected 303 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -25413,7 +25524,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 381);
+        assert_eq!(tools.len(), 384);
         for name in [
             "revcraft_design_rc_member",
             "revcraft_calculate_rebar_shape",
@@ -25711,7 +25822,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 381);
+        assert_eq!(tools.len(), 384);
         for name in [
             "revcraft_downsample_point_cloud",
             "revcraft_simulate_monthly_energy",
@@ -25992,7 +26103,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 381);
+        assert_eq!(tools.len(), 384);
         for name in [
             "revcraft_generate_ifc_guid",
             "revcraft_compute_grid_stations",
@@ -26312,7 +26423,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 381);
+        assert_eq!(tools.len(), 384);
         for name in [
             "revcraft_calculate_daylight_factor",
             "revcraft_solve_pdm_evm",
@@ -26591,7 +26702,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 381);
+        assert_eq!(tools.len(), 384);
         for name in [
             "revcraft_compute_w_shape_section",
             "revcraft_size_ashrae_duct_tree",
@@ -26885,7 +26996,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 381);
+        assert_eq!(tools.len(), 384);
         for name in [
             "revcraft_generate_ifc_swept_solid",
             "revcraft_build_ifc_spatial_tree",
@@ -27325,7 +27436,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 381);
+        assert_eq!(tools.len(), 384);
         for name in [
             "revcraft_generate_ifc_file_skeleton",
             "revcraft_generate_ifc_building_element",
@@ -27981,7 +28092,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 381);
+        assert_eq!(tools.len(), 384);
         for expected in [
             "revcraft_validate_ifc_file",
             "revcraft_inspect_ifc_schema",
@@ -28511,7 +28622,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 381);
+        assert_eq!(tools.len(), 384);
         for name in [
             "revcraft_run_revit_model_audit",
             "revcraft_preview_parameter_bulk_edit",
@@ -28953,7 +29064,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 381);
+        assert_eq!(tools.len(), 384);
         for name in [
             "revcraft_run_revit_quantity_takeoff",
             "revcraft_evaluate_room_rt60_sti",
@@ -29373,7 +29484,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 381);
+        assert_eq!(tools.len(), 384);
         for name in [
             "revcraft_plan_wasmi_plugin_fuel_budget",
             "revcraft_audit_crdt_hlc_sync",
@@ -29903,7 +30014,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&list_body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 381, "expected 303 MCP tools");
+        assert_eq!(tools.len(), 384, "expected 303 MCP tools");
         for name in [
             "revcraft_audit_structural_code_design_saf",
             "revcraft_audit_fea_solver_benchmark",
@@ -30442,7 +30553,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 381, "expected 303 MCP tools");
+        assert_eq!(tools.len(), 384, "expected 303 MCP tools");
         for name in [
             "revcraft_audit_mep_gga_duct",
             "revcraft_audit_parametric_constraints",
@@ -30829,7 +30940,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 381, "expected 303 MCP tools");
+        assert_eq!(tools.len(), 384, "expected 303 MCP tools");
         for name in [
             "revcraft_audit_rvt_cfb_binary",
             "revcraft_audit_rvt_native_geometry",
@@ -31382,7 +31493,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 381, "expected 303 MCP tools");
+        assert_eq!(tools.len(), 384, "expected 303 MCP tools");
         for name in [
             "revcraft_audit_structural_foundation_geotech",
             "revcraft_audit_fire_life_safety_egress",
@@ -31688,7 +31799,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 381, "expected 303 MCP tools");
+        assert_eq!(tools.len(), 384, "expected 303 MCP tools");
         for name in [
             "revcraft_audit_seismic_wind_lateral",
             "revcraft_audit_embodied_carbon_lca",
@@ -32186,7 +32297,7 @@ ENDSEC;\n";
 
         // Verify MCP tool revcraft_reset_scene is registered and executes cleanly via JSON-RPC
         let tools = list_mcp_tools();
-        assert_eq!(tools.len(), 381, "expected 303 MCP tools including revcraft_reset_scene");
+        assert_eq!(tools.len(), 384, "expected 303 MCP tools including revcraft_reset_scene");
         assert!(tools.iter().any(|t| t.name == "revcraft_reset_scene"), "missing revcraft_reset_scene MCP tool");
         let (st_mcp, _, b_mcp) = http_call(
             s.addr,

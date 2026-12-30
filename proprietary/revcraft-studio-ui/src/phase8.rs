@@ -11333,6 +11333,93 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 "properties": {}
             }),
         },
+        McpToolSpec {
+            name: "revcraft_compound_assembly_upsert",
+            description: "Create or update a Revit-style compound multi-layer assembly (Wall, Floor, Roof, or Ceiling) with core boundaries, ISO 6946 thermal R/U-value and mass calculation, wrapping rules, IFC4 IFCMATERIALLAYERSET metadata, and optional live thickness sync to elements (Editor+).",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "host_category", "layers", "core_start_idx", "core_end_idx"],
+                "properties": {
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+                    "host_category": { "type": "string", "enum": ["Wall", "Floor", "Roof", "Ceiling"] },
+                    "layers": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 24,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["name", "function", "material_name", "thickness_mm", "thermal_conductivity_w_mk", "density_kg_m3"],
+                            "properties": {
+                                "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                                "function": { "type": "string", "enum": ["Structure", "Substrate", "ThermalAir", "Membrane", "Finish1", "Finish2"] },
+                                "material_name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                                "thickness_mm": { "type": "number", "minimum": 0.0, "maximum": 2000.0 },
+                                "thermal_conductivity_w_mk": { "type": "number", "minimum": 0.01, "maximum": 500.0 },
+                                "density_kg_m3": { "type": "number", "minimum": 1.0, "maximum": 20000.0 },
+                                "structural": { "type": "boolean" },
+                                "variable": { "type": "boolean" },
+                                "wraps": { "type": "boolean" }
+                            }
+                        }
+                    },
+                    "core_start_idx": { "type": "integer", "minimum": 0 },
+                    "core_end_idx": { "type": "integer", "minimum": 0 },
+                    "wrap_at_inserts": { "type": "string", "enum": ["None", "Exterior", "Interior", "Both"] },
+                    "wrap_at_ends": { "type": "string", "enum": ["None", "Exterior", "Interior"] },
+                    "apply_to_element_ids": { "type": "array", "maxItems": 64, "items": { "type": "integer", "minimum": 1 } },
+                    "sync_thickness": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_compound_assembly_assign",
+            description: "Assign or unassign a compound multi-layer assembly on 1-64 Wall/Floor/Roof/Ceiling elements with live thickness and core material sync, stale join invalidation, and 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["assembly_id", "element_ids"],
+                "properties": {
+                    "assembly_id": { "type": ["integer", "null"], "minimum": 1 },
+                    "element_ids": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "type": "integer", "minimum": 1 } },
+                    "sync_thickness": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_compound_assembly_list",
+            description: "List all compound multi-layer assemblies with core boundaries, ISO 6946 thermal R/U-values, area mass, IFC4 IFCMATERIALLAYERSET metadata, and assigned element counts (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "host_category": { "type": "string", "enum": ["Wall", "Floor", "Roof", "Ceiling"] }
+                }
+            }),
+        },
     ]
 }
 
@@ -22302,6 +22389,27 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             crate::phase126::mcp_geometry_joins_list(state, Value::Object(args_obj.clone()))
                 .await
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))
+        })
+        .await,
+        "revcraft_compound_assembly_upsert" => (async {
+            let structured = crate::phase127::mcp_compound_assembly_upsert(state, actor, role, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "compound multi-layer assembly upserted".to_string(), None))
+        })
+        .await,
+        "revcraft_compound_assembly_assign" => (async {
+            let structured = crate::phase127::mcp_compound_assembly_assign(state, actor, role, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "compound multi-layer assembly assigned".to_string(), None))
+        })
+        .await,
+        "revcraft_compound_assembly_list" => (async {
+            let structured = crate::phase127::mcp_compound_assembly_list(state, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "compound multi-layer assemblies listed".to_string(), None))
         })
         .await,
 

@@ -298,7 +298,7 @@ async fn test_p113_mcp_342_tools_dispatch_rbac_and_readonly_guard() {
     .await;
     assert_eq!(st, 200);
     let tools = resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 381, "expected 342 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 384, "expected 342 MCP tools, got {}", tools.len());
     for name in ["revcraft_manage_parking_ventilation", "revcraft_manage_ev_charging_system", "revcraft_manage_ev_fire_protection"] {
         assert!(tools.iter().any(|t| t["name"] == name), "missing tool {name}");
     }

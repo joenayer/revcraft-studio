@@ -1,7 +1,7 @@
 //! Phase 126 TDD: True 3D CSG Join Geometry, Switch Join Order, Unjoin Geometry,
 //! Wall Attach/Detach Top/Base to Sloped Roof/Floor, Dual Top+Base & Phase 125 Multi-Cut
 //! Composition, Delete/Transform Invalidation Cascades, 1-Step Undo/Redo, RBAC,
-//! Multi-Workset 409, MCP Tools 379-381 (378 -> 381), and Strict-CSP UI.
+//! Multi-Workset 409, MCP Tools 379-384 (378 -> 384), and Strict-CSP UI.
 
 use std::net::SocketAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -675,13 +675,13 @@ async fn phase126_multi_cut_composition_and_delete_transform_invalidation() {
 }
 
 #[tokio::test]
-async fn phase126_mcp_379_381_readonly_list_and_strict_csp_ui() {
+async fn phase126_mcp_379_384_readonly_list_and_strict_csp_ui() {
     let (addr, editor, _other, viewer, _dir) = spawn_studio().await;
 
     let (st_list, list_res) = mcp_call(addr, &viewer, 1, "tools/list", json!({})).await;
     assert_eq!(st_list, StatusCode::OK);
     let tools = list_res["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 381, "expected 381 MCP tools after Phase 126 (378 -> 381)");
+    assert_eq!(tools.len(), 384, "expected 384 MCP tools after Phase 126 (378 -> 384)");
     for name in ["revcraft_geometry_join", "revcraft_wall_attach_top_base", "revcraft_geometry_joins_list"] {
         assert!(tools.iter().any(|t| t["name"].as_str() == Some(name)), "missing MCP tool {name}");
     }

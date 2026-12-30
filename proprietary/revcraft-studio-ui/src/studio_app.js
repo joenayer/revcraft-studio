@@ -13294,6 +13294,7 @@ function renderProperties() {
       appendBulkEditCard(box, liveSel);
       appendP125CsgCard(box, null, true);
       appendP126JoinCard(box, null, liveSel);
+      appendP127AssemblyCard(box, null, liveSel);
       return;
     }
     const empty = document.createElement('div');
@@ -13302,6 +13303,7 @@ function renderProperties() {
     box.appendChild(empty);
     appendP125CsgCard(box, null);
     appendP126JoinCard(box, null, []);
+    appendP127AssemblyCard(box, null, []);
     return;
   }
   const dx = el.bbox_max_m[0] - el.bbox_min_m[0];
@@ -13489,6 +13491,7 @@ function renderProperties() {
   box.appendChild(metaCard);
   appendP125CsgCard(box, el);
   appendP126JoinCard(box, el, liveSel);
+  appendP127AssemblyCard(box, el, liveSel);
   appendBulkEditCard(box, liveSel);
 }
 
@@ -13939,6 +13942,253 @@ function appendP126JoinCard(box, selectedEl, liveSel) {
     await callP126('/api/studio/geometry/joins', 'GET', undefined, async (data) => {
       setP126Status(
         'Active joins: ' + (data.join_count || 0) + ', wall attachments: ' + (data.attachment_count || 0) + '.',
+        false
+      );
+    });
+  });
+
+  grid.appendChild(statusEl);
+  card.appendChild(grid);
+  box.appendChild(card);
+}
+
+
+function appendP127AssemblyCard(box, selectedEl, liveSel) {
+  const PRESETS = {
+    ext_brick_wall: {
+      name: 'Exterior Insulated Brick Cavity Wall',
+      host_category: 'Wall',
+      core_start_idx: 2,
+      core_end_idx: 2,
+      wrap_at_inserts: 'Both',
+      wrap_at_ends: 'Exterior',
+      layers: [
+        { name: 'Face Brick', function: 'Finish1', material_name: 'Clay Brick', thickness_mm: 100, thermal_conductivity_w_mk: 0.72, density_kg_m3: 1920, structural: false, variable: false, wraps: true },
+        { name: 'Mineral Wool Cavity', function: 'ThermalAir', material_name: 'Mineral Wool', thickness_mm: 80, thermal_conductivity_w_mk: 0.038, density_kg_m3: 45, structural: false, variable: false, wraps: false },
+        { name: 'Structural Concrete Core', function: 'Structure', material_name: 'Concrete 30MPa', thickness_mm: 150, thermal_conductivity_w_mk: 1.7, density_kg_m3: 2400, structural: true, variable: false, wraps: false },
+        { name: 'Interior Gypsum', function: 'Finish2', material_name: 'Gypsum Wall Board', thickness_mm: 15, thermal_conductivity_w_mk: 0.16, density_kg_m3: 800, structural: false, variable: false, wraps: true }
+      ]
+    },
+    insulated_roof: {
+      name: 'Insulated Concrete Flat Roof',
+      host_category: 'Roof',
+      core_start_idx: 2,
+      core_end_idx: 2,
+      wrap_at_inserts: 'None',
+      wrap_at_ends: 'None',
+      layers: [
+        { name: 'TPO Membrane', function: 'Membrane', material_name: 'TPO Single-Ply', thickness_mm: 2, thermal_conductivity_w_mk: 0.17, density_kg_m3: 1200, structural: false, variable: false, wraps: false },
+        { name: 'Polyiso Rigid Insulation', function: 'ThermalAir', material_name: 'Polyiso Foam', thickness_mm: 120, thermal_conductivity_w_mk: 0.024, density_kg_m3: 32, structural: false, variable: true, wraps: false },
+        { name: 'Structural Roof Slab', function: 'Structure', material_name: 'Concrete 35MPa', thickness_mm: 180, thermal_conductivity_w_mk: 1.7, density_kg_m3: 2400, structural: true, variable: false, wraps: false }
+      ]
+    },
+    composite_floor: {
+      name: 'Composite Concrete Slab Floor',
+      host_category: 'Floor',
+      core_start_idx: 1,
+      core_end_idx: 1,
+      wrap_at_inserts: 'None',
+      wrap_at_ends: 'None',
+      layers: [
+        { name: 'Hardwood Finish', function: 'Finish1', material_name: 'White Oak', thickness_mm: 20, thermal_conductivity_w_mk: 0.16, density_kg_m3: 720, structural: false, variable: false, wraps: false },
+        { name: 'Structural Slab', function: 'Structure', material_name: 'Concrete 30MPa', thickness_mm: 200, thermal_conductivity_w_mk: 1.7, density_kg_m3: 2400, structural: true, variable: false, wraps: false }
+      ]
+    }
+  };
+
+  const defaultId = selectedEl ? String(selectedEl.id) : (Array.isArray(liveSel) && liveSel.length > 0 ? String(liveSel[0]) : '');
+  const p127Draft = state.p127Draft || (state.p127Draft = {
+    preset: 'ext_brick_wall',
+    targetIds: defaultId,
+    assemblyId: '',
+  });
+  const selSig = Array.isArray(liveSel) && liveSel.length > 0 ? liveSel.join(',') : (selectedEl ? String(selectedEl.id) : '');
+  if (state.p127LastSelSig !== selSig) {
+    state.p127LastSelSig = selSig;
+    if (selSig) p127Draft.targetIds = selSig;
+  }
+
+  const card = document.createElement('div');
+  card.className = 'card';
+  card.id = 'p127-assembly-card';
+
+  const head = document.createElement('h4');
+  head.textContent = 'Compound Multi-Layer Assemblies (Core & Thermal R/U)';
+  card.appendChild(head);
+
+  const grid = document.createElement('div');
+  grid.className = 'form-grid';
+
+  const presetSel = document.createElement('select');
+  presetSel.id = 'p127-preset';
+  [
+    ['ext_brick_wall', 'Exterior Brick Cavity Wall (345mm)'],
+    ['insulated_roof', 'Insulated Flat Roof (302mm)'],
+    ['composite_floor', 'Composite Concrete Floor (220mm)']
+  ].forEach(([v, lbl]) => {
+    const o = document.createElement('option');
+    o.value = v;
+    o.textContent = lbl;
+    presetSel.appendChild(o);
+  });
+  presetSel.value = p127Draft.preset;
+  presetSel.addEventListener('change', () => { p127Draft.preset = presetSel.value; });
+  grid.appendChild(presetSel);
+
+  const inpTargets = document.createElement('input');
+  inpTargets.id = 'p127-target-ids';
+  inpTargets.type = 'text';
+  inpTargets.placeholder = 'Target Element IDs (comma-separated)';
+  inpTargets.value = p127Draft.targetIds;
+  inpTargets.addEventListener('input', () => { p127Draft.targetIds = inpTargets.value; });
+  grid.appendChild(inpTargets);
+
+  const inpAsmId = document.createElement('input');
+  inpAsmId.id = 'p127-assembly-id';
+  inpAsmId.type = 'number';
+  inpAsmId.min = '1';
+  inpAsmId.step = '1';
+  inpAsmId.placeholder = 'Assembly ID (for assign)';
+  inpAsmId.value = p127Draft.assemblyId;
+  inpAsmId.addEventListener('input', () => { p127Draft.assemblyId = inpAsmId.value; });
+  grid.appendChild(inpAsmId);
+
+  const statusEl = document.createElement('div');
+  statusEl.id = 'p127-status';
+  statusEl.className = state.p127LastErr ? 'p126-err full' : 'muted full';
+  statusEl.textContent = state.p127LastMsg || 'Define compound layers with core boundaries & ISO 6946 thermal physics.';
+
+  const setP127Status = (msg, isErr) => {
+    state.p127LastMsg = msg;
+    state.p127LastErr = !!isErr;
+    const dst = document.getElementById('p127-status') || statusEl;
+    dst.textContent = msg;
+    dst.className = isErr ? 'p126-err full' : 'muted full';
+  };
+
+  const MAX_U32 = 4294967295;
+  const parseIds = () => {
+    const raw = (inpTargets.value || '').trim();
+    if (!raw) return [];
+    const out = [];
+    for (const part of raw.split(',')) {
+      const s = part.trim();
+      if (!s) continue;
+      if (!/^\d+$/.test(s)) return null;
+      const n = Number(s);
+      if (!Number.isSafeInteger(n) || n < 1 || n > MAX_U32) return null;
+      out.push(n);
+    }
+    return out;
+  };
+
+  const callP127 = async (path, method, payload, onOk) => {
+    try {
+      const opts = { method };
+      if (payload !== undefined) {
+        opts.headers = { 'Content-Type': 'application/json' };
+        opts.body = JSON.stringify(payload);
+      }
+      const data = await apiJson(path, opts);
+      if (onOk) await onOk(data);
+    } catch (e) {
+      setP127Status('Error: ' + (e && e.message ? e.message : String(e)), true);
+    }
+  };
+
+  const mkBtn = (id, label, cls, fn) => {
+    const b = document.createElement('button');
+    b.id = id;
+    b.type = 'button';
+    b.className = cls || '';
+    b.textContent = label;
+    b.addEventListener('click', fn);
+    grid.appendChild(b);
+  };
+
+  mkBtn('p127-upsert-btn', 'Upsert & Apply', 'primary', async () => {
+    const ids = parseIds();
+    if (ids === null) {
+      setP127Status('Enter valid positive integer Element IDs (1..4294967295).', true);
+      return;
+    }
+    const basePreset = PRESETS[presetSel.value] || PRESETS.ext_brick_wall;
+    const spec = Object.assign({}, basePreset, {
+      apply_to_element_ids: ids,
+      sync_thickness: true,
+    });
+    try {
+      const existingList = await apiJson('/api/studio/assemblies/compound?host_category=' + encodeURIComponent(basePreset.host_category));
+      const match = (existingList && Array.isArray(existingList.assemblies) ? existingList.assemblies : [])
+        .find((entry) => entry && entry.assembly && String(entry.assembly.name || '').toLowerCase() === String(basePreset.name || '').toLowerCase());
+      if (match && match.assembly && match.assembly.id) {
+        spec.id = match.assembly.id;
+      }
+    } catch (_) {
+      // Fallback to fresh create if listing fails
+    }
+    await callP127('/api/studio/assemblies/compound', 'POST', spec, async (data) => {
+      const a = data.assembly;
+      if (a && a.id) {
+        p127Draft.assemblyId = String(a.id);
+        inpAsmId.value = String(a.id);
+      }
+      const appliedCount = data.applied_count || 0;
+      const appliedNote = appliedCount > 0 ? ', applied=' + appliedCount : ' (0 elements assigned)';
+      setP127Status(
+        'Saved #' + a.id + ' ' + a.name + ': ' + a.total_thickness_mm + 'mm (core ' + a.core_thickness_mm + 'mm), R=' + a.r_value_m2k_w + ', U=' + a.u_value_w_m2k + appliedNote,
+        false
+      );
+      await refreshAll();
+    });
+  });
+
+  mkBtn('p127-assign-btn', 'Assign Selected', '', async () => {
+    const ids = parseIds();
+    if (!ids || ids.length === 0) {
+      setP127Status('Enter at least one valid target Element ID (1..4294967295).', true);
+      return;
+    }
+    const rawAid = (inpAsmId.value || '').trim();
+    if (!/^\d+$/.test(rawAid)) {
+      setP127Status('Enter a valid positive Assembly ID.', true);
+      return;
+    }
+    const aid = Number(rawAid);
+    if (!Number.isSafeInteger(aid) || aid < 1 || aid > MAX_U32) {
+      setP127Status('Assembly ID must be 1..4294967295.', true);
+      return;
+    }
+    await callP127('/api/studio/assemblies/compound/assign', 'POST', {
+      assembly_id: aid,
+      element_ids: ids,
+      sync_thickness: true,
+    }, async (data) => {
+      setP127Status('Assigned assembly #' + aid + ' to ' + (data.assigned_count || 0) + ' element(s).', false);
+      await refreshAll();
+    });
+  });
+
+  mkBtn('p127-unassign-btn', 'Unassign', '', async () => {
+    const ids = parseIds();
+    if (!ids || ids.length === 0) {
+      setP127Status('Enter at least one valid target Element ID.', true);
+      return;
+    }
+    await callP127('/api/studio/assemblies/compound/assign', 'POST', {
+      assembly_id: null,
+      element_ids: ids,
+      sync_thickness: false,
+    }, async (data) => {
+      setP127Status('Unassigned compound assembly from ' + (data.assigned_count || 0) + ' element(s).', false);
+      await refreshAll();
+    });
+  });
+
+  mkBtn('p127-list-btn', 'List Assemblies', '', async () => {
+    await callP127('/api/studio/assemblies/compound', 'GET', undefined, async (data) => {
+      setP127Status(
+        'Compound assemblies: ' + (data.total_assemblies || 0) + ', assigned elements: ' + (data.total_assigned_elements || 0) + '.',
         false
       );
     });
