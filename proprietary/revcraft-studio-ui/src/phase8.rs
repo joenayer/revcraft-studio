@@ -10486,6 +10486,102 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_vrf_heat_recovery",
+            description: "List, create, or delete VRF heat recovery and heat pump systems with AHRI 1230 diversity ratio (50-130%), ASHRAE 15/34 refrigerant concentration limit (RCL for R-32 A2L, R-410A A1, R-454B A2L), piping length derate, and simultaneous SCHP COP.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "system_type": { "type": "string", "enum": ["three_pipe_heat_recovery", "two_pipe_heat_pump", "water_source_vrf"] },
+                    "refrigerant": { "type": "string", "enum": ["r32_a2l", "r410a_a1", "r454b_a2l"] },
+                    "outdoor_capacity_kw": { "type": "number", "minimum": 5.0, "maximum": 500.0 },
+                    "connected_indoor_kw": { "type": "number", "minimum": 5.0, "maximum": 650.0 },
+                    "cooling_ieer": { "type": "number", "minimum": 10.0, "maximum": 40.0 },
+                    "heating_cop": { "type": "number", "minimum": 2.0, "maximum": 6.5 },
+                    "simultaneous_recovery_pct": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
+                    "refrigerant_charge_kg": { "type": "number", "minimum": 1.0, "maximum": 150.0 },
+                    "smallest_room_volume_m3": { "type": "number", "minimum": 15.0, "maximum": 5000.0 },
+                    "max_piping_length_m": { "type": "number", "minimum": 5.0, "maximum": 200.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_gshp_borefield",
+            description: "List, create, or delete Ground-Source Heat Pump (GSHP) borefields with IGSHPA/ASHRAE soil lithology thermal sizing, vertical single-U/double-U/energy-pile configurations, entering water temperatures (EWT), borehole spacing interference, and annual load imbalance.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "borehole_config": { "type": "string", "enum": ["vertical_single_u", "vertical_double_u", "energy_pile_helical"] },
+                    "soil_lithology": { "type": "string", "enum": ["granite_bedrock", "saturated_sand_clay", "dry_silty_loam"] },
+                    "borehole_count": { "type": "integer", "minimum": 1, "maximum": 500 },
+                    "borehole_depth_m": { "type": "number", "minimum": 30.0, "maximum": 250.0 },
+                    "borehole_spacing_m": { "type": "number", "minimum": 4.0, "maximum": 15.0 },
+                    "peak_cooling_load_kw": { "type": "number", "minimum": 5.0, "maximum": 5000.0 },
+                    "peak_heating_load_kw": { "type": "number", "minimum": 5.0, "maximum": 5000.0 },
+                    "undisturbed_ground_temp_c": { "type": "number", "minimum": 5.0, "maximum": 25.0 },
+                    "loop_flow_l_s": { "type": "number", "minimum": 0.5, "maximum": 250.0 },
+                    "borehole_resistance_m_k_w": { "type": "number", "minimum": 0.05, "maximum": 0.35 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_radiant_chilled_beam",
+            description: "List, create, or delete radiant hydronic slabs (TABS) and active/passive chilled beams with ISO 11855 / EN 14240 sizing, Magnus-Tetens dew-point condensation margin (>= 1.5 C), 3-regime Darcy-Weisbach pressure drop (<= 35 kPa), and pipe velocity cap (<= 1.2 m/s).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "terminal_type": { "type": "string", "enum": ["tabs_radiant_slab", "active_chilled_beam", "passive_chilled_beam"] },
+                    "fluid_type": { "type": "string", "enum": ["chilled_water_ht", "glycol_20pct", "heating_water_lt"] },
+                    "zone_area_m2": { "type": "number", "minimum": 10.0, "maximum": 5000.0 },
+                    "water_supply_temp_c": { "type": "number", "minimum": 12.0, "maximum": 45.0 },
+                    "water_return_temp_c": { "type": "number", "minimum": 14.0, "maximum": 48.0 },
+                    "zone_air_temp_c": { "type": "number", "minimum": 18.0, "maximum": 28.0 },
+                    "zone_rh_pct": { "type": "number", "minimum": 20.0, "maximum": 75.0 },
+                    "loop_flow_l_s": { "type": "number", "minimum": 0.05, "maximum": 50.0 },
+                    "pipe_id_mm": { "type": "number", "minimum": 10.0, "maximum": 100.0 },
+                    "circuit_length_m": { "type": "number", "minimum": 10.0, "maximum": 180.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -12326,7 +12422,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_hydronic_distribution" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_ahu_doas_erv" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_vav_duct_static" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_airside_economizer" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_airside_economizer" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_vrf_heat_recovery" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_gshp_borefield" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_radiant_chilled_beam" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -21220,6 +21319,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase116::mcp_manage_airside_economizer(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Air-side economizer updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_vrf_heat_recovery" => (async {
+            let structured = crate::phase117::mcp_manage_vrf_heat_recovery(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "VRF heat recovery system updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_gshp_borefield" => (async {
+            let structured = crate::phase117::mcp_manage_gshp_borefield(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "GSHP borefield updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_radiant_chilled_beam" => (async {
+            let structured = crate::phase117::mcp_manage_radiant_chilled_beam(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Radiant slab / chilled beam updated".to_string(), None))
         })
         .await,
 

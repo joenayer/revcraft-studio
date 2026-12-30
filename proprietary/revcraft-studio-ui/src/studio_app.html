@@ -102,6 +102,9 @@
   .modal-p116 { width: min(760px, 96vw); max-height: 90vh; overflow: auto; }
   .p116-list-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border, #2b3545); font-size: 12px; }
   .p116-list-row > span { overflow-wrap: anywhere; }
+  .modal-p117 { width: min(760px, 96vw); max-height: 90vh; overflow: auto; }
+  .p117-list-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border, #2b3545); font-size: 12px; }
+  .p117-list-row > span { overflow-wrap: anywhere; }
   .modal h3 { margin: 0 0 8px 0; }
   .modal-desc { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
   .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
@@ -220,6 +223,7 @@
       <button type="button" id="btn-p114-open" title="Steam Boiler Plant ASME BPVC (SB), Condensate Return & Deaerator (CR), and Steam Piping & Traps ASME B31.1 (ST)">Steam Boiler MEP (SB/CR/ST)</button>
       <button type="button" id="btn-p115-open" title="Chilled Water Central Plant AHRI 550/590 (CW), Cooling Towers CTI STD-201 (CT), and Hydronic Pumping & Piping Distribution (HP)">Chiller Plant MEP (CW/CT/HP)</button>
       <button type="button" id="btn-p116-open" title="Central AHU/DOAS Energy Recovery AHRI 1060 (AHU), VAV Terminal & Duct Static SMACNA (VAV), and Air-Side Economizer ASHRAE 90.1 (ECO)">Air Handling MEP (AHU/VAV/ECO)</button>
+      <button type="button" id="btn-p117-open" title="VRF Heat Recovery AHRI 1230/ASHRAE 15 (VRF), Ground-Source Heat Pump Borefield IGSHPA (GSHP), and Radiant Slab / Chilled Beam ISO 11855/EN 14240 (RAD)">Heat Pump &amp; Radiant MEP (VRF/GSHP/RAD)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -4322,6 +4326,104 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-p116-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-p117" role="dialog" aria-modal="true" aria-labelledby="modal-p117-title">
+  <div class="modal modal-p117">
+    <h3 id="modal-p117-title">Phase 117: VRF Heat Recovery, GSHP Borefield &amp; Radiant / Chilled Beam Suite</h3>
+    <p class="modal-desc">AHRI 1230 &amp; ASHRAE 15 VRF refrigerant safety (VRF #352), IGSHPA ground-source borefield sizing (GSHP #353), and ISO 11855 / EN 14240 radiant slab &amp; chilled beam condensation control (RAD #354).</p>
+    <div class="form-grid">
+      <fieldset class="full">
+        <legend>VRF Heat Recovery &amp; Refrigerant Safety (VRF #352 — AHRI 1230 / ASHRAE 15 / 34)</legend>
+        <div class="field">
+          <label for="p117-vrf-name">VRF System Name</label>
+          <input id="p117-vrf-name" type="text" value="VRF-HR-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p117-vrf-type">System Type</label>
+          <select id="p117-vrf-type">
+            <option value="three_pipe_heat_recovery" selected>3-Pipe Heat Recovery (IEER &ge;16.0)</option>
+            <option value="two_pipe_heat_pump">2-Pipe Heat Pump (IEER &ge;15.5)</option>
+            <option value="water_source_vrf">Water-Source VRF (IEER &ge;18.0)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p117-vrf-ref">Refrigerant (ASHRAE 34 RCL)</label>
+          <select id="p117-vrf-ref">
+            <option value="r410a_a1" selected>R-410A (A1, RCL 0.42 kg/m&sup3;)</option>
+            <option value="r32_a2l">R-32 (A2L, RCL 0.036 kg/m&sup3;)</option>
+            <option value="r454b_a2l">R-454B (A2L, RCL 0.046 kg/m&sup3;)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p117-vrf-create">Add VRF System</button>
+        </div>
+        <div class="full" id="p117-vrf-list" role="region" aria-label="VRF Heat Recovery Systems"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Ground-Source Heat Pump Borefield (GSHP #353 — IGSHPA / ASHRAE)</legend>
+        <div class="field">
+          <label for="p117-gshp-name">Borefield Name</label>
+          <input id="p117-gshp-name" type="text" value="GSHP-Field-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p117-gshp-cfg">Borehole Configuration</label>
+          <select id="p117-gshp-cfg">
+            <option value="vertical_double_u" selected>Vertical Double-U</option>
+            <option value="vertical_single_u">Vertical Single-U</option>
+            <option value="energy_pile_helical">Energy Pile (Helical)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p117-gshp-soil">Soil Lithology</label>
+          <select id="p117-gshp-soil">
+            <option value="granite_bedrock" selected>Granite Bedrock (k=3.0 W/m&middot;K)</option>
+            <option value="saturated_sand_clay">Saturated Sand/Clay (k=1.8 W/m&middot;K)</option>
+            <option value="dry_silty_loam">Dry Silty Loam (k=1.1 W/m&middot;K)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p117-gshp-create">Add GSHP Borefield</button>
+        </div>
+        <div class="full" id="p117-gshp-list" role="region" aria-label="GSHP Borefields"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Radiant Hydronic Slab &amp; Chilled Beam (RAD #354 — ISO 11855 / EN 14240)</legend>
+        <div class="field">
+          <label for="p117-rad-name">Radiant / Beam Zone Name</label>
+          <input id="p117-rad-name" type="text" value="TABS-Zone-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p117-rad-type">Terminal System Type</label>
+          <select id="p117-rad-type">
+            <option value="tabs_radiant_slab" selected>TABS Radiant Slab (&le;100 W/m&sup2;)</option>
+            <option value="active_chilled_beam">Active Chilled Beam (&le;250 W/m&sup2;)</option>
+            <option value="passive_chilled_beam">Passive Chilled Beam (&le;140 W/m&sup2;)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p117-rad-fluid">Hydronic Loop Fluid</label>
+          <select id="p117-rad-fluid">
+            <option value="chilled_water_ht" selected>High-Temp Chilled Water (16.5&deg;C)</option>
+            <option value="glycol_20pct">20% Propylene Glycol (16.5&deg;C)</option>
+            <option value="heating_water_lt">Low-Temp Heating Water (35&deg;C)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p117-rad-create">Add Radiant / Chilled Beam</button>
+        </div>
+        <div class="full" id="p117-rad-list" role="region" aria-label="Radiant Slabs and Chilled Beams"></div>
+      </fieldset>
+
+      <div class="muted full" id="p117-form-status" role="status" aria-live="polite"></div>
+      <div class="form-err full" id="p117-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-p117-close">Close</button>
     </div>
   </div>
 </div>

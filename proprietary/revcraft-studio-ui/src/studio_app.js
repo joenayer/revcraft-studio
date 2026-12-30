@@ -12636,6 +12636,312 @@ async function submitP116AddEco() {
   }
 }
 
+function isP117ReadOnly() {
+  return state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+}
+
+function handleP117FocusTrap(e) {
+  if (e.key !== 'Tab') return;
+  const modal = document.getElementById('modal-p117');
+  if (!modal || !modal.classList.contains('open')) return;
+  const focusable = Array.from(modal.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])')).filter(el => el.offsetParent !== null);
+  if (focusable.length === 0) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+function openHeatPumpRadiantToolsModal() {
+  const modal = document.getElementById('modal-p117');
+  if (!modal) return;
+  const err = document.getElementById('p117-form-err');
+  const statusEl = document.getElementById('p117-form-status');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const readOnly = isP117ReadOnly();
+  for (const id of ['p117-vrf-create', 'p117-gshp-create', 'p117-rad-create']) {
+    const b = document.getElementById(id);
+    if (b) b.disabled = readOnly;
+  }
+  for (const id of ['p117-vrf-name', 'p117-gshp-name', 'p117-rad-name']) {
+    const inp = document.getElementById(id);
+    if (inp) {
+      inp.setAttribute('aria-invalid', 'false');
+      inp.removeAttribute('aria-describedby');
+    }
+  }
+  modal.classList.add('open');
+  document.addEventListener('keydown', handleP117FocusTrap);
+  refreshHeatPumpRadiantToolsLists();
+  const focusTarget = document.getElementById('p117-vrf-name') || document.getElementById('btn-p117-close');
+  if (focusTarget) focusTarget.focus();
+}
+
+function closeHeatPumpRadiantToolsModal() {
+  const modal = document.getElementById('modal-p117');
+  if (!modal) return;
+  modal.classList.remove('open');
+  document.removeEventListener('keydown', handleP117FocusTrap);
+  const trigger = document.getElementById('btn-p117-open');
+  if (trigger) trigger.focus();
+}
+
+function renderHeatPumpRadiantList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'p117-list-row';
+    const label = document.createElement('span');
+    label.textContent = formatter(item);
+    row.appendChild(label);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.setAttribute('aria-label', `Delete ${item.name || item.id}`);
+    delBtn.disabled = isP117ReadOnly() || item.locked === true;
+    delBtn.addEventListener('click', async () => {
+      if (isP117ReadOnly()) return;
+      const err = document.getElementById('p117-form-err');
+      const statusEl = document.getElementById('p117-form-status');
+      if (err) err.textContent = '';
+      if (statusEl) statusEl.textContent = '';
+      delBtn.disabled = true;
+      try {
+        await apiJson(`${deleteBase}/${item.id}`, { method: 'DELETE' });
+        if (statusEl) statusEl.textContent = `Deleted #${item.id}.`;
+        await refreshHeatPumpRadiantToolsLists();
+        await refreshAll();
+        const modal = document.getElementById('modal-p117');
+        if (modal && modal.classList.contains('open')) {
+          const nextBtn = box.querySelector('button:not([disabled])');
+          const fallbackEl = document.getElementById('btn-p117-close');
+          if (nextBtn) nextBtn.focus();
+          else if (fallbackEl) fallbackEl.focus();
+        }
+      } catch (e) {
+        if (err) err.textContent = e?.message || String(e);
+      } finally {
+        delBtn.disabled = isP117ReadOnly() || item.locked === true;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshHeatPumpRadiantToolsLists() {
+  const err = document.getElementById('p117-form-err');
+  try {
+    const [vrfs, gshps, rads] = await Promise.all([
+      apiJson('/api/studio/heat-pump-radiant/vrf-systems'),
+      apiJson('/api/studio/heat-pump-radiant/gshp-borefields'),
+      apiJson('/api/studio/heat-pump-radiant/radiant-beams'),
+    ]);
+    renderHeatPumpRadiantList(
+      'p117-vrf-list',
+      vrfs,
+      x => `#${x.id} ${x.name} (${x.system_type}/${x.refrigerant}) | Div=${x.diversity_ratio_pct}% | Conc=${x.refrigerant_conc_kg_m3}/${x.rcl_limit_kg_m3} kg/m3 | SCHP=${x.effective_schp_cop} | ${x.ahri1230_ashrae15_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/heat-pump-radiant/vrf-systems'
+    );
+    renderHeatPumpRadiantList(
+      'p117-gshp-list',
+      gshps,
+      x => `#${x.id} ${x.name} (${x.borehole_config}/${x.soil_lithology}) | L=${x.total_drilled_length_m} m | q=${x.specific_heat_exchange_w_m} W/m | EWT=${x.entering_water_temp_cool_c}/${x.entering_water_temp_heat_c}C | ${x.igshpa_ashrae_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/heat-pump-radiant/gshp-borefields'
+    );
+    renderHeatPumpRadiantList(
+      'p117-rad-list',
+      rads,
+      x => `#${x.id} ${x.name} (${x.terminal_type}/${x.fluid_type}) | dTdp=${x.condensation_margin_c}C | q=${x.specific_flux_w_m2} W/m2 | v=${x.pipe_velocity_m_s} m/s | dP=${x.circuit_dp_kpa} kPa | ${x.iso11855_en14240_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/heat-pump-radiant/radiant-beams'
+    );
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  }
+}
+
+async function submitP117AddVrf() {
+  if (isP117ReadOnly()) return;
+  const err = document.getElementById('p117-form-err');
+  const statusEl = document.getElementById('p117-form-status');
+  const btn = document.getElementById('p117-vrf-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameInput = document.getElementById('p117-vrf-name');
+  const name = (nameInput?.value || '').trim();
+  if (!name) {
+    if (err) err.textContent = 'VRF system name is required.';
+    if (nameInput) {
+      nameInput.setAttribute('aria-invalid', 'true');
+      nameInput.setAttribute('aria-describedby', 'p117-form-err');
+      nameInput.focus();
+    }
+    return;
+  }
+  if (nameInput) {
+    nameInput.setAttribute('aria-invalid', 'false');
+    nameInput.removeAttribute('aria-describedby');
+  }
+  const system_type = document.getElementById('p117-vrf-type')?.value || 'three_pipe_heat_recovery';
+  const refrigerant = document.getElementById('p117-vrf-ref')?.value || 'r410a_a1';
+  const smallest_room_volume_m3 = refrigerant === 'r410a_a1' ? 85.0 : 520.0;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/heat-pump-radiant/vrf-systems', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        system_type,
+        refrigerant,
+        outdoor_capacity_kw: 70.0,
+        connected_indoor_kw: 80.0,
+        cooling_ieer: 22.5,
+        heating_cop: 3.8,
+        simultaneous_recovery_pct: 45.0,
+        refrigerant_charge_kg: 18.0,
+        smallest_room_volume_m3,
+        max_piping_length_m: 95.0,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added VRF system ${name}.`;
+    await refreshHeatPumpRadiantToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = isP117ReadOnly();
+  }
+}
+
+async function submitP117AddGshp() {
+  if (isP117ReadOnly()) return;
+  const err = document.getElementById('p117-form-err');
+  const statusEl = document.getElementById('p117-form-status');
+  const btn = document.getElementById('p117-gshp-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameInput = document.getElementById('p117-gshp-name');
+  const name = (nameInput?.value || '').trim();
+  if (!name) {
+    if (err) err.textContent = 'GSHP borefield name is required.';
+    if (nameInput) {
+      nameInput.setAttribute('aria-invalid', 'true');
+      nameInput.setAttribute('aria-describedby', 'p117-form-err');
+      nameInput.focus();
+    }
+    return;
+  }
+  if (nameInput) {
+    nameInput.setAttribute('aria-invalid', 'false');
+    nameInput.removeAttribute('aria-describedby');
+  }
+  const borehole_config = document.getElementById('p117-gshp-cfg')?.value || 'vertical_double_u';
+  const soil_lithology = document.getElementById('p117-gshp-soil')?.value || 'granite_bedrock';
+  const borehole_count = soil_lithology === 'dry_silty_loam' ? 40 : 24;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/heat-pump-radiant/gshp-borefields', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        borehole_config,
+        soil_lithology,
+        borehole_count,
+        borehole_depth_m: 120.0,
+        borehole_spacing_m: 6.5,
+        peak_cooling_load_kw: 140.0,
+        peak_heating_load_kw: 125.0,
+        undisturbed_ground_temp_c: 13.5,
+        loop_flow_l_s: 9.5,
+        borehole_resistance_m_k_w: 0.11,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added GSHP borefield ${name}.`;
+    await refreshHeatPumpRadiantToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = isP117ReadOnly();
+  }
+}
+
+async function submitP117AddRad() {
+  if (isP117ReadOnly()) return;
+  const err = document.getElementById('p117-form-err');
+  const statusEl = document.getElementById('p117-form-status');
+  const btn = document.getElementById('p117-rad-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameInput = document.getElementById('p117-rad-name');
+  const name = (nameInput?.value || '').trim();
+  if (!name) {
+    if (err) err.textContent = 'Radiant / chilled beam zone name is required.';
+    if (nameInput) {
+      nameInput.setAttribute('aria-invalid', 'true');
+      nameInput.setAttribute('aria-describedby', 'p117-form-err');
+      nameInput.focus();
+    }
+    return;
+  }
+  if (nameInput) {
+    nameInput.setAttribute('aria-invalid', 'false');
+    nameInput.removeAttribute('aria-describedby');
+  }
+  const terminal_type = document.getElementById('p117-rad-type')?.value || 'tabs_radiant_slab';
+  const fluid_type = document.getElementById('p117-rad-fluid')?.value || 'chilled_water_ht';
+  const water_supply_temp_c = fluid_type === 'heating_water_lt' ? 36.0 : 16.5;
+  const water_return_temp_c = fluid_type === 'heating_water_lt' ? 32.0 : 19.5;
+  const pipe_id_mm = fluid_type === 'glycol_20pct' ? 28.0 : 26.0;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/heat-pump-radiant/radiant-beams', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        terminal_type,
+        fluid_type,
+        zone_area_m2: 120.0,
+        water_supply_temp_c,
+        water_return_temp_c,
+        zone_air_temp_c: 24.0,
+        zone_rh_pct: 48.0,
+        loop_flow_l_s: 0.45,
+        pipe_id_mm,
+        circuit_length_m: 85.0,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added radiant / chilled beam ${name}.`;
+    await refreshHeatPumpRadiantToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = isP117ReadOnly();
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -16820,6 +17126,25 @@ function bindEvents() {
       inp.removeAttribute('aria-describedby');
     });
   }
+  const p117OpenBtn = document.getElementById('btn-p117-open');
+  if (p117OpenBtn) p117OpenBtn.addEventListener('click', openHeatPumpRadiantToolsModal);
+  const p117ModalEl = document.getElementById('modal-p117');
+  if (p117ModalEl) p117ModalEl.addEventListener('click', e => { if (e.target === p117ModalEl) closeHeatPumpRadiantToolsModal(); });
+  const p117CloseBtn = document.getElementById('btn-p117-close');
+  if (p117CloseBtn) p117CloseBtn.addEventListener('click', closeHeatPumpRadiantToolsModal);
+  const p117VrfBtn = document.getElementById('p117-vrf-create');
+  if (p117VrfBtn) p117VrfBtn.addEventListener('click', submitP117AddVrf);
+  const p117GshpBtn = document.getElementById('p117-gshp-create');
+  if (p117GshpBtn) p117GshpBtn.addEventListener('click', submitP117AddGshp);
+  const p117RadBtn = document.getElementById('p117-rad-create');
+  if (p117RadBtn) p117RadBtn.addEventListener('click', submitP117AddRad);
+  for (const id of ['p117-vrf-name', 'p117-gshp-name', 'p117-rad-name']) {
+    const inp = document.getElementById(id);
+    if (inp) inp.addEventListener('input', () => {
+      inp.setAttribute('aria-invalid', 'false');
+      inp.removeAttribute('aria-describedby');
+    });
+  }
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -17432,13 +17757,18 @@ function bindEvents() {
       closeAirHandlingToolsModal();
       return;
     }
+    const p117Modal = document.getElementById('modal-p117');
+    if (e.key === 'Escape' && p117Modal && p117Modal.classList.contains('open')) {
+      closeHeatPumpRadiantToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108', 'modal-p109', 'modal-p110', 'modal-p111', 'modal-p112', 'modal-p113', 'modal-p114', 'modal-p115', 'modal-p116'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108', 'modal-p109', 'modal-p110', 'modal-p111', 'modal-p112', 'modal-p113', 'modal-p114', 'modal-p115', 'modal-p116', 'modal-p117'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });
