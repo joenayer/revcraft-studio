@@ -48,11 +48,16 @@ const state = {
   orthoHits: { plan: [], section: [], elev: [] },
   snapEnabled: true,
   snapStep: 0.25,
+  snapMode: 'all',
   snapGuides: [],
   tempDims: [],
   renderedQuads: [],
   gizmoHandles: [],
   hoveredGizmo: null,
+  sectionBoxHandles: [],
+  hoveredSectionHandle: null,
+  marqueeMode: false,
+  marqueeRect: null,
   drag: null,
   ws: null,
   heartbeatTimer: null,
@@ -14715,6 +14720,250 @@ function closeInteropRoundtripModal() {
   if (trigger) trigger.focus();
 }
 
+// =========================================================================
+// Phase 119: Interactive 3D Viewport Direct Manipulation
+// =========================================================================
+function setP119Status(msg, isErr) {
+  const st = document.getElementById('p119-form-status');
+  const er = document.getElementById('p119-form-err');
+  if (isErr) {
+    if (er) er.textContent = msg || '';
+    if (st) st.textContent = '';
+  } else {
+    if (st) st.textContent = msg || '';
+    if (er) er.textContent = '';
+  }
+}
+
+function handleP119FocusTrap(e) {
+  const modal = document.getElementById('modal-p119');
+  if (!modal || !modal.classList.contains('open')) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeP119Modal();
+    return;
+  }
+  if (e.key !== 'Tab') return;
+  const focusables = Array.from(
+    modal.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')
+  ).filter(el => el.offsetParent !== null);
+  if (!focusables.length) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+function openP119Modal() {
+  const modal = document.getElementById('modal-p119');
+  if (!modal) return;
+  modal.classList.add('open');
+  setP119Status('Selected elements: ' + getLiveSelectedIds().length, false);
+  const first = document.getElementById('p119-dx');
+  if (first) first.focus();
+}
+
+function closeP119Modal() {
+  const modal = document.getElementById('modal-p119');
+  if (modal) modal.classList.remove('open');
+  const trigger = document.getElementById('btn-p119-open');
+  if (trigger) trigger.focus();
+}
+
+async function applyP119BatchTransform() {
+  try {
+    const ids = getLiveSelectedIds();
+    if (!ids.length) {
+      setP119Status('Select at least one 3D element first (Ctrl+Click or Marquee Select).', true);
+      return;
+    }
+    const dx = Number(document.getElementById('p119-dx')?.value || 0);
+    const dy = Number(document.getElementById('p119-dy')?.value || 0);
+    const dz = Number(document.getElementById('p119-dz')?.value || 0);
+    const dyaw = Number(document.getElementById('p119-dyaw')?.value || 0);
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz) || !Number.isFinite(dyaw)) {
+      setP119Status('Enter finite numeric values for ΔX, ΔY, ΔZ, and ΔYaw.', true);
+      return;
+    }
+    const snapMode = document.getElementById('p119-snap-mode')?.value || state.snapMode || 'all';
+    const body = {
+      element_ids: ids,
+      delta_m: [dx, dy, dz],
+      delta_yaw_deg: dyaw,
+      snap: {
+        enabled: !!state.snapEnabled,
+        mode: snapMode,
+        grid_step_m: Math.max(0.05, Number(state.snapStep) || 0.25),
+        snap_tol_m: 0.18,
+        angle_step_deg: 15.0,
+      },
+    };
+    const res = await apiJson('/api/studio/viewport/batch-transform', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    await refreshAll();
+    const snapText = res.snap_hit ? ' | Snap: ' + res.snap_hit.label : '';
+    setP119Status('Transformed ' + res.transformed_count + ' element(s), yaw=' + res.applied_delta_yaw_deg.toFixed(1) + ' deg' + snapText, false);
+  } catch (e) {
+    if (e && /401|unauthorized/i.test(e.message || '')) openAuthModal();
+    setP119Status('Batch transform failed: ' + e.message, true);
+  }
+}
+
+async function applyP119SectionBoxDrag() {
+  try {
+    const face = document.getElementById('p119-sb-face')?.value || 'max_x';
+    const delta = Number(document.getElementById('p119-sb-delta')?.value || 0);
+    if (!Number.isFinite(delta)) {
+      setP119Status('Enter a finite numeric value for section-box delta.', true);
+      return;
+    }
+    const res = await apiJson('/api/studio/viewport/section-box/drag', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        face,
+        delta_m: delta,
+        snap_step_m: state.snapEnabled ? Math.max(0.05, Number(state.snapStep) || 0.25) : null,
+        auto_enable: true,
+      }),
+    });
+    if (res && res.section_box) {
+      state.sectionBox = res.section_box;
+      syncSectionBoxInputs();
+      render3d();
+    }
+    setP119Status(
+      'Section box ' + res.face + ' = ' + res.applied_value_m.toFixed(2) + ' m (' +
+      res.clipped_element_count + '/' + res.total_element_count + ' clipped)',
+      false
+    );
+  } catch (e) {
+    if (e && /401|unauthorized/i.test(e.message || '')) openAuthModal();
+    setP119Status('Section box drag failed: ' + e.message, true);
+  }
+}
+
+async function runP119RaycastDiagnostic() {
+  try {
+    const mode = document.getElementById('p119-ray-mode')?.value || 'ray';
+    const t = state.cam.target || [5, 4, 1.5];
+    const payload = mode === 'marquee'
+      ? {
+          mode: 'marquee',
+          marquee_min_m: [t[0] - 8, t[1] - 8, -2],
+          marquee_max_m: [t[0] + 8, t[1] + 8, 8],
+          marquee_rule: 'crossing',
+          respect_section_box: true,
+          max_hits: 32,
+        }
+      : {
+          mode: 'ray',
+          origin_m: [t[0], t[1], t[2] + 30],
+          direction: [0, 0, -1],
+          max_distance_m: 100,
+          respect_section_box: true,
+          max_hits: 16,
+        };
+    const res = await apiJson('/api/studio/viewport/raycast', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const host = document.getElementById('p119-raycast-results');
+    if (host) {
+      host.textContent = '';
+      const summary = document.createElement('div');
+      summary.className = 'muted';
+      summary.textContent = 'Mode: ' + res.mode + ' | Evaluated: ' + res.evaluated_elements + ' | Hits: ' + res.hit_count;
+      host.appendChild(summary);
+      for (const h of (res.hits || []).slice(0, 8)) {
+        const row = document.createElement('div');
+        row.className = 'p117-list-row';
+        row.textContent = '#' + h.element_id + ' ' + h.category + ' (' + h.name + ') — dist ' + h.distance_m.toFixed(2) + ' m';
+        host.appendChild(row);
+      }
+    }
+    setP119Status('3D pick complete: ' + res.hit_count + ' hit(s).', false);
+  } catch (e) {
+    setP119Status('3D pick failed: ' + e.message, true);
+  }
+}
+
+function drawSectionBoxHandles(ctx, w, h) {
+  state.sectionBoxHandles = [];
+  if (!state.sectionBox || !state.sectionBox.enabled) return;
+  const mn = state.sectionBox.min_m;
+  const mx = state.sectionBox.max_m;
+  const cx = 0.5 * (mn[0] + mx[0]);
+  const cy = 0.5 * (mn[1] + mx[1]);
+  const cz = 0.5 * (mn[2] + mx[2]);
+  const faces = [
+    { face: 'min_x', pt: [mn[0], cy, cz], vec: [-1, 0, 0], label: '-X' },
+    { face: 'max_x', pt: [mx[0], cy, cz], vec: [1, 0, 0], label: '+X' },
+    { face: 'min_y', pt: [cx, mn[1], cz], vec: [0, -1, 0], label: '-Y' },
+    { face: 'max_y', pt: [cx, mx[1], cz], vec: [0, 1, 0], label: '+Y' },
+    { face: 'min_z', pt: [cx, cy, mn[2]], vec: [0, 0, -1], label: '-Z' },
+    { face: 'max_z', pt: [cx, cy, mx[2]], vec: [0, 0, 1], label: '+Z' },
+  ];
+  ctx.save();
+  ctx.font = 'bold 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  for (const f of faces) {
+    const p2 = projectPoint(f.pt, w, h);
+    const active = state.hoveredSectionHandle === f.face || (state.drag && state.drag.sectionFace === f.face);
+    ctx.fillStyle = active ? '#ffffff' : '#06b6d4';
+    ctx.strokeStyle = '#0f1318';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.rect(p2[0] - 8, p2[1] - 8, 16, 16);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = active ? '#0e7490' : '#0f1318';
+    ctx.fillText(f.label, p2[0] - 6, p2[1] + 3.5);
+    state.sectionBoxHandles.push({ face: f.face, x: p2[0], y: p2[1], radius: 12, vec: f.vec });
+  }
+  ctx.restore();
+}
+
+function hitTestSectionBoxHandle(mx, my) {
+  for (let i = state.sectionBoxHandles.length - 1; i >= 0; i--) {
+    const g = state.sectionBoxHandles[i];
+    const dx = mx - g.x;
+    const dy = my - g.y;
+    if (dx * dx + dy * dy <= g.radius * g.radius) return g;
+  }
+  return null;
+}
+
+function drawMarqueeOverlay(ctx) {
+  if (!state.marqueeRect) return;
+  const r = state.marqueeRect;
+  const isWindow = r.x2 >= r.x1;
+  const x = Math.min(r.x1, r.x2);
+  const y = Math.min(r.y1, r.y2);
+  const rw = Math.abs(r.x2 - r.x1);
+  const rh = Math.abs(r.y2 - r.y1);
+  ctx.save();
+  ctx.fillStyle = isWindow ? 'rgba(59,130,246,0.16)' : 'rgba(34,197,94,0.16)';
+  ctx.strokeStyle = isWindow ? '#3b82f6' : '#22c55e';
+  ctx.lineWidth = 1.5;
+  if (!isWindow) ctx.setLineDash([5, 4]);
+  ctx.fillRect(x, y, rw, rh);
+  ctx.strokeRect(x, y, rw, rh);
+  ctx.setLineDash([]);
+  ctx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillStyle = isWindow ? '#93c5fd' : '#86efac';
+  ctx.fillText(isWindow ? 'WINDOW SELECT' : 'CROSSING SELECT', x + 4, Math.max(14, y - 4));
+  ctx.restore();
+}
+
 async function downloadExport(kind, filename) {
   try {
     setStatus('Generating ' + filename + '...');
@@ -16250,16 +16499,25 @@ function render3d() {
 
   if (state.sectionBox && state.sectionBox.enabled) {
     drawWireBox(ctx, state.sectionBox.min_m, state.sectionBox.max_m, w, h, '#22d3ee');
+    drawSectionBoxHandles(ctx, w, h);
+  } else {
+    state.sectionBoxHandles = [];
   }
 
-  // Render interactive 3D transform gizmo handles on the selected element
+  // Render interactive 3D transform gizmo handles on the selected element(s)
   state.gizmoHandles = [];
-  if (state.selectedId != null && state.scene) {
-    const sel = state.scene.elements.find(el => el.id === state.selectedId);
-    if (sel && isVisible(sel)) {
-      drawTransformGizmo(ctx, sel, w, h);
+  if (state.scene) {
+    const liveSelIds = getLiveSelectedIds();
+    const selElems = liveSelIds
+      .map(id => state.scene.elements.find(el => el.id === id))
+      .filter(el => el && isVisible(el));
+    if (selElems.length > 0) {
+      drawTransformGizmo(ctx, selElems, w, h);
     }
   }
+
+  // Render Revit-style Window/Crossing marquee selection overlay if active
+  drawMarqueeOverlay(ctx);
 
   // Render snap alignment guides & live temporary dimension callouts
   drawTemporaryDimensions(ctx, w, h);
@@ -16327,10 +16585,18 @@ function render3d() {
   renderOrthoViews();
 }
 
-function drawTransformGizmo(ctx, el, w, h) {
-  const cx = (el.bbox_min_m[0] + el.bbox_max_m[0]) * 0.5;
-  const cy = (el.bbox_min_m[1] + el.bbox_max_m[1]) * 0.5;
-  const cz = (el.bbox_min_m[2] + el.bbox_max_m[2]) * 0.5;
+function drawTransformGizmo(ctx, selElemsInput, w, h) {
+  const selElems = Array.isArray(selElemsInput) ? selElemsInput : [selElemsInput];
+  if (!selElems.length) return;
+  let sx = 0, sy = 0, sz = 0;
+  for (const e of selElems) {
+    sx += (e.bbox_min_m[0] + e.bbox_max_m[0]) * 0.5;
+    sy += (e.bbox_min_m[1] + e.bbox_max_m[1]) * 0.5;
+    sz += (e.bbox_min_m[2] + e.bbox_max_m[2]) * 0.5;
+  }
+  const cx = sx / selElems.length;
+  const cy = sy / selElems.length;
+  const cz = sz / selElems.length;
   const origin = [cx, cy, cz];
   const o2 = projectPoint(origin, w, h);
   const armLen = Math.max(1.2, Math.min(3.5, 48 / Math.max(8, state.cam.zoom)));
@@ -16373,38 +16639,75 @@ function drawTransformGizmo(ctx, el, w, h) {
     });
   }
 
-  // Corner resize grip ("S") at rotated bbox_max_m
-  const elCx = (el.bbox_min_m[0] + el.bbox_max_m[0]) * 0.5;
-  const elCy = (el.bbox_min_m[1] + el.bbox_max_m[1]) * 0.5;
-  const cornerWorld = rotateBoxPointZ(
-    [el.bbox_max_m[0], el.bbox_max_m[1], el.bbox_max_m[2]],
-    elCx,
-    elCy,
-    Number(el.yaw_rad) || 0,
-  );
-  const c2 = projectPoint(cornerWorld, w, h);
-  const sActive = state.hoveredGizmo === 'scale' || (state.drag && state.drag.gizmo === 'scale');
-  ctx.fillStyle = sActive ? '#ffffff' : '#f59e0b';
+  // Interactive 3D Yaw Rotation Ring (XY plane around selection centroid)
+  const rotRadius = armLen * 0.85;
+  const rActive = state.hoveredGizmo === 'rot-z' || (state.drag && state.drag.gizmo === 'rot-z');
+  ctx.strokeStyle = rActive ? '#e9d5ff' : '#a855f7';
+  ctx.lineWidth = rActive ? 3.0 : 1.8;
+  ctx.beginPath();
+  for (let i = 0; i <= 36; i++) {
+    const a = (i / 36) * Math.PI * 2;
+    const rp = projectPoint([cx + Math.cos(a) * rotRadius, cy + Math.sin(a) * rotRadius, cz], w, h);
+    if (i === 0) ctx.moveTo(rp[0], rp[1]);
+    else ctx.lineTo(rp[0], rp[1]);
+  }
+  ctx.stroke();
+  const handleAngle = state.drag && state.drag.gizmo === 'rot-z' ? (state.drag.appliedYawRad || 0) + Math.PI * 0.25 : Math.PI * 0.25;
+  const rHandleWorld = [cx + Math.cos(handleAngle) * rotRadius, cy + Math.sin(handleAngle) * rotRadius, cz];
+  const r2 = projectPoint(rHandleWorld, w, h);
+  ctx.fillStyle = rActive ? '#ffffff' : '#a855f7';
   ctx.strokeStyle = '#0f1318';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(c2[0], c2[1] - 8);
-  ctx.lineTo(c2[0] + 8, c2[1]);
-  ctx.lineTo(c2[0], c2[1] + 8);
-  ctx.lineTo(c2[0] - 8, c2[1]);
-  ctx.closePath();
+  ctx.arc(r2[0], r2[1], rActive ? 8.5 : 7, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
-  ctx.fillStyle = '#0f1318';
-  ctx.fillText('S', c2[0] - 3.5, c2[1] + 3.5);
+  ctx.fillStyle = rActive ? '#7e22ce' : '#ffffff';
+  ctx.fillText('R', r2[0] - 3.5, r2[1] + 3.5);
   state.gizmoHandles.push({
-    kind: 'scale',
-    x: c2[0],
-    y: c2[1],
+    kind: 'rot-z',
+    x: r2[0],
+    y: r2[1],
     radius: 13,
-    vec: [1, 1, 0],
-    origin: cornerWorld,
+    vec: [0, 0, 1],
+    origin,
   });
+
+  // Corner resize grip ("S") when a single element is selected
+  if (selElems.length === 1) {
+    const el = selElems[0];
+    const elCx = (el.bbox_min_m[0] + el.bbox_max_m[0]) * 0.5;
+    const elCy = (el.bbox_min_m[1] + el.bbox_max_m[1]) * 0.5;
+    const cornerWorld = rotateBoxPointZ(
+      [el.bbox_max_m[0], el.bbox_max_m[1], el.bbox_max_m[2]],
+      elCx,
+      elCy,
+      Number(el.yaw_rad) || 0,
+    );
+    const c2 = projectPoint(cornerWorld, w, h);
+    const sActive = state.hoveredGizmo === 'scale' || (state.drag && state.drag.gizmo === 'scale');
+    ctx.fillStyle = sActive ? '#ffffff' : '#f59e0b';
+    ctx.strokeStyle = '#0f1318';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(c2[0], c2[1] - 8);
+    ctx.lineTo(c2[0] + 8, c2[1]);
+    ctx.lineTo(c2[0], c2[1] + 8);
+    ctx.lineTo(c2[0] - 8, c2[1]);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#0f1318';
+    ctx.fillText('S', c2[0] - 3.5, c2[1] + 3.5);
+    state.gizmoHandles.push({
+      kind: 'scale',
+      x: c2[0],
+      y: c2[1],
+      radius: 13,
+      vec: [1, 1, 0],
+      origin: cornerWorld,
+    });
+  }
   ctx.restore();
 }
 
@@ -17340,6 +17643,31 @@ function bindEvents() {
   if (p118PreflightBtn) p118PreflightBtn.addEventListener('click', runP118PreflightInspect);
   const p118StreamsBtn = document.getElementById('p118-refresh-streams');
   if (p118StreamsBtn) p118StreamsBtn.addEventListener('click', refreshP118Streams);
+  const p119OpenBtn = document.getElementById('btn-p119-open');
+  if (p119OpenBtn) p119OpenBtn.addEventListener('click', openP119Modal);
+  const p119ModalEl = document.getElementById('modal-p119');
+  if (p119ModalEl) p119ModalEl.addEventListener('click', e => { if (e.target === p119ModalEl) closeP119Modal(); });
+  document.addEventListener('keydown', handleP119FocusTrap);
+  const p119CloseBtn = document.getElementById('btn-p119-close');
+  if (p119CloseBtn) p119CloseBtn.addEventListener('click', closeP119Modal);
+  const p119ApplyTxBtn = document.getElementById('p119-apply-transform');
+  if (p119ApplyTxBtn) p119ApplyTxBtn.addEventListener('click', applyP119BatchTransform);
+  const p119ApplySbBtn = document.getElementById('p119-apply-sb');
+  if (p119ApplySbBtn) p119ApplySbBtn.addEventListener('click', applyP119SectionBoxDrag);
+  const p119RayBtn = document.getElementById('p119-run-raycast');
+  if (p119RayBtn) p119RayBtn.addEventListener('click', runP119RaycastDiagnostic);
+  const snapModeSel = document.getElementById('snap-mode-select');
+  if (snapModeSel) snapModeSel.addEventListener('change', () => {
+    state.snapMode = snapModeSel.value || 'all';
+    setStatus('Snap mode: ' + state.snapMode);
+  });
+  const marqueeBtn = document.getElementById('btn-marquee-select');
+  if (marqueeBtn) marqueeBtn.addEventListener('click', () => {
+    state.marqueeMode = !state.marqueeMode;
+    marqueeBtn.classList.toggle('active', state.marqueeMode);
+    marqueeBtn.setAttribute('aria-pressed', state.marqueeMode ? 'true' : 'false');
+    setStatus('Marquee Multi-Select ' + (state.marqueeMode ? 'ON (L-to-R: Window, R-to-L: Crossing)' : 'OFF'));
+  });
   for (const id of ['p117-vrf-name', 'p117-gshp-name', 'p117-rad-name']) {
     const inp = document.getElementById(id);
     if (inp) inp.addEventListener('input', () => {
@@ -17565,12 +17893,25 @@ function bindEvents() {
     if (e.key === 'Enter') { e.preventDefault(); saveAuthToken(); }
   });
   function cancelActiveDrag() {
-    if (state.drag && state.drag.moveElem && state.drag.origMin && state.drag.origMax) {
+    if (state.drag && state.drag.sectionFace && state.drag.origSectionBox) {
+      state.sectionBox = state.drag.origSectionBox;
+      syncSectionBoxInputs();
+      setStatus('Section box drag cancelled');
+    } else if (state.drag && state.drag.moveElems && state.drag.moveElems.length > 0) {
+      for (const item of state.drag.moveElems) {
+        item.el.bbox_min_m = item.origMin;
+        item.el.bbox_max_m = item.origMax;
+        item.el.yaw_rad = item.origYaw;
+      }
+      renderProperties();
+      setStatus('Transform cancelled');
+    } else if (state.drag && state.drag.moveElem && state.drag.origMin && state.drag.origMax) {
       state.drag.moveElem.bbox_min_m = state.drag.origMin;
       state.drag.moveElem.bbox_max_m = state.drag.origMax;
       renderProperties();
       setStatus('Transform cancelled');
     }
+    state.marqueeRect = null;
     state.snapGuides = [];
     state.tempDims = [];
     state.drag = null;
@@ -17599,6 +17940,23 @@ function bindEvents() {
     }
     if (e.key === 'Escape' && state.drag) {
       cancelActiveDrag();
+      return;
+    }
+    if (e.key === 'Escape' && state.marqueeMode) {
+      state.marqueeMode = false;
+      const mqBtn = document.getElementById('btn-marquee-select');
+      if (mqBtn) {
+        mqBtn.classList.remove('active');
+        mqBtn.setAttribute('aria-pressed', 'false');
+      }
+      const vpEl = document.getElementById('viewport');
+      if (vpEl) vpEl.style.cursor = 'grab';
+      setStatus('Marquee select mode cancelled');
+      return;
+    }
+    const p119Modal = document.getElementById('modal-p119');
+    if (e.key === 'Escape' && p119Modal && p119Modal.classList.contains('open')) {
+      closeP119Modal();
       return;
     }
     const bcfModal = document.getElementById('bcf-pin-modal');
@@ -17999,24 +18357,65 @@ function bindEvents() {
     const rect = vp.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
-    const gizmoHit = hitTestGizmoHandle(mx, my);
-    const selElem = state.selectedId != null && state.scene
-      ? state.scene.elements.find(el => el.id === state.selectedId)
-      : null;
-    if (gizmoHit && selElem && !state.bcfPinMode) {
+    const sbHit = !state.bcfPinMode ? hitTestSectionBoxHandle(mx, my) : null;
+    if (sbHit && state.sectionBox && state.sectionBox.enabled) {
       state.drag = {
         x: e.clientX,
         y: e.clientY,
         shift: false,
         moved: false,
+        sectionFace: sbHit.face,
+        sectionVec: sbHit.vec,
+        origSectionBox: {
+          enabled: state.sectionBox.enabled,
+          min_m: state.sectionBox.min_m.slice(),
+          max_m: state.sectionBox.max_m.slice(),
+        },
+        sectionDelta: 0,
+      };
+      return;
+    }
+    const gizmoHit = hitTestGizmoHandle(mx, my);
+    const liveSelIds = getLiveSelectedIds();
+    const selElems = state.scene
+      ? liveSelIds.map(id => state.scene.elements.find(el => el.id === id)).filter(Boolean)
+      : [];
+    const selElem = state.selectedId != null && state.scene
+      ? state.scene.elements.find(el => el.id === state.selectedId)
+      : (selElems[0] || null);
+    if (gizmoHit && selElems.length > 0 && !state.bcfPinMode) {
+      const origStates = selElems.map(el => ({
+        el,
+        origMin: el.bbox_min_m.slice(),
+        origMax: el.bbox_max_m.slice(),
+        origYaw: Number(el.yaw_rad) || 0,
+      }));
+      state.drag = {
+        x: e.clientX,
+        y: e.clientY,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        shift: false,
+        moved: false,
         gizmo: gizmoHit.kind,
         gizmoVec: gizmoHit.vec,
+        gizmoOrigin: gizmoHit.origin ? gizmoHit.origin.slice() : [0, 0, 0],
         moveElem: selElem,
-        origMin: selElem.bbox_min_m.slice(),
-        origMax: selElem.bbox_max_m.slice(),
-        rawMin: selElem.bbox_min_m.slice(),
-        rawMax: selElem.bbox_max_m.slice(),
+        moveElems: origStates,
+        origMin: selElem ? selElem.bbox_min_m.slice() : null,
+        origMax: selElem ? selElem.bbox_max_m.slice() : null,
+        rawMin: selElem ? selElem.bbox_min_m.slice() : null,
+        rawMax: selElem ? selElem.bbox_max_m.slice() : null,
+        batchDelta: [0, 0, 0],
+        appliedYawRad: 0,
+        appliedYawDeg: 0,
       };
+      return;
+    }
+    if ((state.marqueeMode || e.altKey) && !state.bcfPinMode) {
+      state.marqueeRect = { x1: mx, y1: my, x2: mx, y2: my };
+      state.drag = { x: e.clientX, y: e.clientY, marquee: true, moved: false };
+      render3d();
       return;
     }
     const moveElem = e.shiftKey && selElem && !state.bcfPinMode ? selElem : null;
@@ -18054,23 +18453,98 @@ function bindEvents() {
     }
     if (!state.drag) {
       const rect = vp.getBoundingClientRect();
-      const hit = state.bcfPinMode ? null : hitTestGizmoHandle(e.clientX - rect.left, e.clientY - rect.top);
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const sbHit = state.bcfPinMode ? null : hitTestSectionBoxHandle(mx, my);
+      const nextSb = sbHit ? sbHit.face : null;
+      const hit = (state.bcfPinMode || nextSb) ? null : hitTestGizmoHandle(mx, my);
       const nextHover = hit ? hit.kind : null;
-      if (nextHover !== state.hoveredGizmo) {
+      if (nextHover !== state.hoveredGizmo || nextSb !== state.hoveredSectionHandle) {
         state.hoveredGizmo = nextHover;
-        vp.style.cursor = state.bcfPinMode ? 'crosshair' : (nextHover ? 'move' : 'grab');
+        state.hoveredSectionHandle = nextSb;
+        vp.style.cursor = state.bcfPinMode
+          ? 'crosshair'
+          : (nextSb ? 'ns-resize' : (nextHover === 'rot-z' ? 'grabbing' : (nextHover ? 'move' : (state.marqueeMode ? 'crosshair' : 'grab'))));
         render3d();
       }
+      return;
+    }
+    if (state.drag.marquee && state.marqueeRect) {
+      const rect = vp.getBoundingClientRect();
+      state.marqueeRect.x2 = e.clientX - rect.left;
+      state.marqueeRect.y2 = e.clientY - rect.top;
+      if (Math.abs(state.marqueeRect.x2 - state.marqueeRect.x1) + Math.abs(state.marqueeRect.y2 - state.marqueeRect.y1) > 4) {
+        state.drag.moved = true;
+      }
+      render3d();
       return;
     }
     const dx = e.clientX - state.drag.x;
     const dy = e.clientY - state.drag.y;
     if (Math.abs(dx) + Math.abs(dy) > 3) state.drag.moved = true;
-    if (state.drag.gizmo && state.drag.moveElem) {
+    if (state.drag.sectionFace && state.sectionBox) {
+      const w = vp.clientWidth || 800;
+      const h = vp.clientHeight || 600;
+      const axis = state.drag.sectionVec;
+      const p0 = projectPoint([0, 0, 0], w, h);
+      const p1 = projectPoint(axis, w, h);
+      const sx = p1[0] - p0[0];
+      const sy = p1[1] - p0[1];
+      const denom = sx * sx + sy * sy;
+      const deltaM = denom >= 36 ? ((dx * sx + dy * sy) / denom) : 0;
+      const face = state.drag.sectionFace;
+      const isMax = face.startsWith('max_');
+      const idx = face.endsWith('x') ? 0 : (face.endsWith('y') ? 1 : 2);
+      const signedDelta = isMax ? deltaM : -deltaM;
+      state.drag.sectionDelta += signedDelta;
+      const origVal = isMax ? state.drag.origSectionBox.max_m[idx] : state.drag.origSectionBox.min_m[idx];
+      let nextVal = origVal + state.drag.sectionDelta;
+      if (state.snapEnabled) {
+        const step = Math.max(0.05, Number(state.snapStep) || 0.25);
+        nextVal = Math.round(nextVal / step) * step;
+      }
+      if (isMax) {
+        nextVal = Math.max(state.sectionBox.min_m[idx] + 0.20, nextVal);
+        state.sectionBox.max_m[idx] = nextVal;
+      } else {
+        nextVal = Math.min(state.sectionBox.max_m[idx] - 0.20, nextVal);
+        state.sectionBox.min_m[idx] = nextVal;
+      }
+      syncSectionBoxInputs();
+      setStatus('Section Box ' + face + ' = ' + nextVal.toFixed(2) + ' m');
+      state.drag.x = e.clientX;
+      state.drag.y = e.clientY;
+      render3d();
+      return;
+    }
+    if (state.drag.gizmo && state.drag.moveElems && state.drag.moveElems.length > 0) {
       const el = state.drag.moveElem;
       const w = vp.clientWidth || 800;
       const h = vp.clientHeight || 600;
-      if (state.drag.gizmo === 'scale') {
+      if (state.drag.gizmo === 'rot-z') {
+        const pivot = state.drag.gizmoOrigin;
+        const rawDeg = (e.clientX - state.drag.startClientX) * 0.75;
+        const snapDeg = state.snapEnabled && !e.altKey ? Math.round(rawDeg / 15) * 15 : Math.round(rawDeg);
+        const rotRad = (snapDeg * Math.PI) / 180;
+        const cosR = Math.cos(rotRad);
+        const sinR = Math.sin(rotRad);
+        state.drag.appliedYawDeg = snapDeg;
+        state.drag.appliedYawRad = rotRad;
+        for (const item of state.drag.moveElems) {
+          const hx = 0.5 * (item.origMax[0] - item.origMin[0]);
+          const hy = 0.5 * (item.origMax[1] - item.origMin[1]);
+          const ocx = 0.5 * (item.origMin[0] + item.origMax[0]);
+          const ocy = 0.5 * (item.origMin[1] + item.origMax[1]);
+          const rx = ocx - pivot[0];
+          const ry = ocy - pivot[1];
+          const ncx = pivot[0] + rx * cosR - ry * sinR;
+          const ncy = pivot[1] + rx * sinR + ry * cosR;
+          item.el.bbox_min_m = [ncx - hx, ncy - hy, item.origMin[2]];
+          item.el.bbox_max_m = [ncx + hx, ncy + hy, item.origMax[2]];
+          item.el.yaw_rad = item.origYaw + rotRad;
+        }
+        setStatus('Rotate ' + state.drag.moveElems.length + ' element(s): ' + snapDeg.toFixed(0) + ' deg');
+      } else if (state.drag.gizmo === 'scale' && el) {
         const zoom = Math.max(8, state.cam.zoom);
         const cy = Math.cos(state.cam.yaw);
         const sy = Math.sin(state.cam.yaw);
@@ -18105,11 +18579,28 @@ function bindEvents() {
         state.drag.rawMin[idx] += deltaM;
         state.drag.rawMax[idx] += deltaM;
         const snapped = computeSnapTransform(el, state.drag.rawMin, state.drag.rawMax, state.drag.origMin, 'move');
-        el.bbox_min_m = snapped.min;
-        el.bbox_max_m = snapped.max;
+        const bd = [
+          snapped.min[0] - state.drag.origMin[0],
+          snapped.min[1] - state.drag.origMin[1],
+          snapped.min[2] - state.drag.origMin[2],
+        ];
+        state.drag.batchDelta = bd;
+        if (state.drag.moveElems.length > 1) {
+          for (const item of state.drag.moveElems) {
+            item.el.bbox_min_m = [item.origMin[0] + bd[0], item.origMin[1] + bd[1], item.origMin[2] + bd[2]];
+            item.el.bbox_max_m = [item.origMax[0] + bd[0], item.origMax[1] + bd[1], item.origMax[2] + bd[2]];
+          }
+          setStatus(
+            'Move ' + state.drag.moveElems.length + ' elements ' + state.drag.gizmo.toUpperCase() +
+            ' (' + (bd[idx] >= 0 ? '+' : '') + bd[idx].toFixed(2) + 'm)'
+          );
+        } else {
+          el.bbox_min_m = snapped.min;
+          el.bbox_max_m = snapped.max;
+          setStatus('Move #' + el.id + ' ' + state.drag.gizmo.toUpperCase() + ' = ' + el.bbox_min_m[idx].toFixed(2) + 'm');
+        }
         state.snapGuides = snapped.guides;
         state.tempDims = snapped.tempDims;
-        setStatus('Move #' + el.id + ' ' + state.drag.gizmo.toUpperCase() + ' = ' + el.bbox_min_m[idx].toFixed(2) + 'm');
       }
       const editX = document.getElementById('edit-x');
       const editY = document.getElementById('edit-y');
@@ -18166,7 +18657,130 @@ function bindEvents() {
     }
     state.snapGuides = [];
     state.tempDims = [];
-    if (state.drag && state.drag.moveElem && state.drag.moved) {
+    if (state.drag && state.drag.marquee) {
+      const mRect = state.marqueeRect;
+      state.marqueeRect = null;
+      if (state.drag.moved && mRect && state.scene && Array.isArray(state.scene.elements)) {
+        const isCrossing = mRect.x2 < mRect.x1;
+        const minX = Math.min(mRect.x1, mRect.x2);
+        const maxX = Math.max(mRect.x1, mRect.x2);
+        const minY = Math.min(mRect.y1, mRect.y2);
+        const maxY = Math.max(mRect.y1, mRect.y2);
+        const w = vp.clientWidth || 800;
+        const h = vp.clientHeight || 600;
+        const hits = [];
+        for (const el of state.scene.elements) {
+          if (state.hiddenIds && state.hiddenIds.has(el.id)) continue;
+          const b0 = el.bbox_min_m;
+          const b1 = el.bbox_max_m;
+          const cx = 0.5 * (b0[0] + b1[0]);
+          const cy = 0.5 * (b0[1] + b1[1]);
+          const yaw = Number(el.yaw_rad) || 0;
+          const cs = Math.cos(yaw);
+          const sn = Math.sin(yaw);
+          const rawCorners = [
+            [b0[0], b0[1], b0[2]], [b1[0], b0[1], b0[2]], [b1[0], b1[1], b0[2]], [b0[0], b1[1], b0[2]],
+            [b0[0], b0[1], b1[2]], [b1[0], b0[1], b1[2]], [b1[0], b1[1], b1[2]], [b0[0], b1[1], b1[2]],
+          ];
+          const corners = Math.abs(yaw) > 1e-6
+            ? rawCorners.map(pt => {
+                const rx = pt[0] - cx;
+                const ry = pt[1] - cy;
+                return [cx + rx * cs - ry * sn, cy + rx * sn + ry * cs, pt[2]];
+              })
+            : rawCorners;
+          let pMinX = Infinity, pMaxX = -Infinity, pMinY = Infinity, pMaxY = -Infinity;
+          let allInside = true;
+          for (const c of corners) {
+            const p = projectPoint(c, w, h);
+            if (p[0] < pMinX) pMinX = p[0];
+            if (p[0] > pMaxX) pMaxX = p[0];
+            if (p[1] < pMinY) pMinY = p[1];
+            if (p[1] > pMaxY) pMaxY = p[1];
+            if (p[0] < minX || p[0] > maxX || p[1] < minY || p[1] > maxY) allInside = false;
+          }
+          const overlaps = pMaxX >= minX && pMinX <= maxX && pMaxY >= minY && pMinY <= maxY;
+          if (isCrossing ? overlaps : allInside) hits.push(el.id);
+        }
+        const additive = e.ctrlKey || e.metaKey || e.shiftKey;
+        const nextSet = additive ? new Set(getLiveSelectedIds()) : new Set();
+        for (const id of hits) nextSet.add(id);
+        state.selectedIds = nextSet;
+        const arr = Array.from(nextSet);
+        state.selectedId = arr.length > 0 ? arr[0] : null;
+        renderElementList();
+        renderProperties();
+        renderSchedules();
+        updateDeleteButton();
+        sendPresenceHeartbeat();
+        setStatus((isCrossing ? 'Crossing' : 'Window') + ' marquee selected ' + arr.length + ' element(s)');
+      }
+      state.drag = null;
+      render3d();
+      return;
+    }
+    if (state.drag && state.drag.sectionFace && state.drag.moved && state.sectionBox) {
+      const face = state.drag.sectionFace;
+      const deltaM = state.drag.sectionDelta;
+      const rollbackBox = state.drag.origSectionBox;
+      apiJson('/api/studio/viewport/section-box/drag', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          face,
+          delta_m: deltaM,
+          snap_step_m: state.snapEnabled ? Math.max(0.05, Number(state.snapStep) || 0.25) : null,
+        }),
+      }).then(res => {
+        if (res && res.section_box) {
+          state.sectionBox = res.section_box;
+          syncSectionBoxInputs();
+        }
+        refreshAll();
+      }).catch(err => {
+        if (rollbackBox) {
+          state.sectionBox = rollbackBox;
+          syncSectionBoxInputs();
+          render3d();
+        }
+        setStatus('Section box drag failed: ' + err.message);
+      });
+    } else if (
+      state.drag &&
+      state.drag.gizmo &&
+      state.drag.moved &&
+      state.drag.moveElems &&
+      (state.drag.gizmo === 'rot-z' || state.drag.moveElems.length > 1)
+    ) {
+      const moveElems = state.drag.moveElems;
+      const bd = state.drag.batchDelta || [0, 0, 0];
+      const yawDeg = state.drag.gizmo === 'rot-z' ? (state.drag.appliedYawDeg || 0) : 0;
+      // Client mousemove already snapped bd / yawDeg via computeSnapTransform; disable server re-snap to prevent double-snapping.
+      const body = {
+        element_ids: moveElems.map(item => item.el.id),
+        delta_m: state.drag.gizmo === 'rot-z' ? [0, 0, 0] : [bd[0], bd[1], bd[2]],
+        delta_yaw_deg: yawDeg,
+        snap: {
+          enabled: false,
+          mode: state.snapMode || 'all',
+          grid_step_m: Math.max(0.05, Number(state.snapStep) || 0.25),
+        },
+      };
+      apiJson('/api/studio/viewport/batch-transform', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }).then(() => refreshAll()).catch(err => {
+        for (const item of moveElems) {
+          item.el.bbox_min_m = item.origMin;
+          item.el.bbox_max_m = item.origMax;
+          item.el.yaw_rad = item.origYaw;
+        }
+        renderProperties();
+        render3d();
+        setStatus('Batch transform failed: ' + err.message);
+      });
+    } else if (state.drag && state.drag.moveElem && state.drag.moved) {
       const el = state.drag.moveElem;
       const rollbackMin = state.drag.origMin;
       const rollbackMax = state.drag.origMax;
@@ -18232,7 +18846,7 @@ function bindEvents() {
               break;
             }
           }
-          selectElement(hitId);
+          selectElement(hitId, { toggle: Boolean(hitId != null && (e.ctrlKey || e.metaKey || e.shiftKey)) });
         }
       }
     }

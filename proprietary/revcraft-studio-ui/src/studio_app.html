@@ -226,6 +226,7 @@
       <button type="button" id="btn-p116-open" title="Central AHU/DOAS Energy Recovery AHRI 1060 (AHU), VAV Terminal & Duct Static SMACNA (VAV), and Air-Side Economizer ASHRAE 90.1 (ECO)">Air Handling MEP (AHU/VAV/ECO)</button>
       <button type="button" id="btn-p117-open" title="VRF Heat Recovery AHRI 1230/ASHRAE 15 (VRF), Ground-Source Heat Pump Borefield IGSHPA (GSHP), and Radiant Slab / Chilled Beam ISO 11855/EN 14240 (RAD)">Heat Pump &amp; Radiant MEP (VRF/GSHP/RAD)</button>
       <button type="button" id="btn-p118-open" title="Bidirectional .rvt/.ifc4 Round-Trip Fidelity Audit, Pre-Flight IFC4 Inspector, and Chunked Streaming Import (up to 256 MiB)">Interop Round-Trip &amp; 256 MiB Stream</button>
+      <button type="button" id="btn-p119-open" title="Interactive 3D Direct Manipulation: Multi-Select Gizmo Translate/Rotate, 3D Raycast/Marquee Pick &amp; 6-Face Section Box">3D Direct Manip</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -336,7 +337,15 @@
                 <option value="0.5">0.50m</option>
                 <option value="1.0">1.00m</option>
               </select>
+              <select id="snap-mode-select" aria-label="Snap target mode">
+                <option value="all" selected>All Snaps</option>
+                <option value="endpoint">Endpoint</option>
+                <option value="midpoint">Midpoint</option>
+                <option value="grid_intersection">Grid Ix</option>
+                <option value="grid">Grid Only</option>
+              </select>
             </label>
+            <button type="button" id="btn-marquee-select" aria-pressed="false" title="Toggle Revit-style Window (L-to-R) / Crossing (R-to-L) Marquee Multi-Select">Marquee Select</button>
             <button type="button" id="btn-bcf-pin-mode" title="Click 3D model to place a BCF clash/coordination pin">Pin BCF</button>
             <button type="button" id="btn-draft-2d" title="Interactive 2D Drafting in Plan / Section / Elevation panes">Draft 2D</button>
             <label class="hud-pill" title="Category for Interactive 2D Drafting">
@@ -355,7 +364,7 @@
           </div>
           <canvas id="viewport-gl"></canvas>
           <canvas id="viewport"></canvas>
-          <div class="hud-bottom">Drag: Orbit &middot; Gizmo X/Y/Z/S: Move/Resize &middot; Draft 2D: Sketch in Plan/Section/Elev &middot; Pin BCF: Click Model &middot; Ctrl+Z/Y: Undo/Redo</div>
+          <div class="hud-bottom">Drag: Orbit &middot; Gizmo X/Y/Z/R/S: Move/Rotate/Resize &middot; Ctrl+Click / Marquee: Multi-Select &middot; Section Box: Drag 6 Faces &middot; Ctrl+Z/Y: Undo/Redo</div>
         </div>
         <div class="ortho-pane">
           <span class="pane-label">Plan (XY)</span>
@@ -4466,6 +4475,69 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-p118-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-p119" role="dialog" aria-modal="true" aria-labelledby="modal-p119-title">
+  <div class="modal modal-wide">
+    <h3 id="modal-p119-title">Interactive 3D Viewport Direct Manipulation (Phase 119)</h3>
+    <div class="muted">Multi-select gizmo translate &amp; yaw-ring rotate, Revit Window/Crossing marquee &amp; 3D Ray-OBB pick, and 6-face interactive section-box clipping.</div>
+    <div class="form-grid">
+      <fieldset class="full form-grid">
+        <legend>Multi-Select Gizmo Batch Translate &amp; Yaw Rotate (Atomic 1-Step Undo)</legend>
+        <div class="field"><label for="p119-dx">Delta X (m)</label><input id="p119-dx" type="number" step="0.25" value="0.50" /></div>
+        <div class="field"><label for="p119-dy">Delta Y (m)</label><input id="p119-dy" type="number" step="0.25" value="0.00" /></div>
+        <div class="field"><label for="p119-dz">Delta Z (m)</label><input id="p119-dz" type="number" step="0.25" value="0.00" /></div>
+        <div class="field"><label for="p119-dyaw">Delta Yaw (deg)</label><input id="p119-dyaw" type="number" step="15" value="15" /></div>
+        <div class="field">
+          <label for="p119-snap-mode">Snap Mode</label>
+          <select id="p119-snap-mode">
+            <option value="all" selected>All (Endpoint/Mid/Grid)</option>
+            <option value="endpoint">Endpoint</option>
+            <option value="midpoint">Midpoint</option>
+            <option value="grid_intersection">Grid Intersection</option>
+            <option value="grid">Grid Step</option>
+          </select>
+        </div>
+        <div class="field"><button type="button" class="primary" id="p119-apply-transform">Apply Batch Transform</button></div>
+      </fieldset>
+
+      <fieldset class="full form-grid">
+        <legend>6-Face Section Box Clipping Plane Drag</legend>
+        <div class="field">
+          <label for="p119-sb-face">Section Box Face</label>
+          <select id="p119-sb-face">
+            <option value="min_x">-X (West)</option>
+            <option value="max_x" selected>+X (East)</option>
+            <option value="min_y">-Y (South)</option>
+            <option value="max_y">+Y (North)</option>
+            <option value="min_z">-Z (Bottom)</option>
+            <option value="max_z">+Z (Top)</option>
+          </select>
+        </div>
+        <div class="field"><label for="p119-sb-delta">Face Delta (m)</label><input id="p119-sb-delta" type="number" step="0.5" value="-1.0" /></div>
+        <div class="field"><button type="button" id="p119-apply-sb">Drag Section Face</button></div>
+      </fieldset>
+
+      <fieldset class="full form-grid">
+        <legend>3D Ray-OBB &amp; Marquee Pick Diagnostics</legend>
+        <div class="field">
+          <label for="p119-ray-mode">Pick Mode</label>
+          <select id="p119-ray-mode">
+            <option value="ray" selected>3D Ray-OBB Center Pick</option>
+            <option value="marquee">3D Marquee Crossing Box</option>
+          </select>
+        </div>
+        <div class="field"><button type="button" id="p119-run-raycast">Run 3D Pick</button></div>
+        <div class="full" id="p119-raycast-results" role="region" aria-label="3D Raycast Pick Results"></div>
+      </fieldset>
+
+      <div class="muted full" id="p119-form-status" role="status" aria-live="polite"></div>
+      <div class="form-err full" id="p119-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-p119-close">Close</button>
     </div>
   </div>
 </div>

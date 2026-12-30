@@ -1,7 +1,7 @@
 //! Phase 8: AI-Agent-Native MCP Server (`2025-03-26`, Streamable HTTP + stdio)
 //! and Structured BIM Tool/Resource Surface for RevCraft Studio.
 //!
-//! Exposes 357 typed, schema-validated BIM tools and 4 live JSON resources over
+//! Exposes 360 typed, schema-validated BIM tools and 4 live JSON resources over
 //! JSON-RPC 2.0, sharing the exact same `writer -> history -> catalog` lock
 //! order, discipline workset-lease enforcement, RBAC hierarchy, and live
 //! WebSocket event broadcast as the interactive 3D Studio REST API.
@@ -10642,6 +10642,89 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                     "source": { "type": "string", "enum": ["active_scene", "inline"] },
                     "filename": { "type": "string", "minLength": 1, "maxLength": 128 },
                     "ifc_step": { "type": "string", "minLength": 1 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_viewport_raycast_pick",
+            description: "Exact 3D Ray-OBB slab pick or Revit-style Window/Crossing Marquee multi-select against live 3D elements, respecting yaw_rad rotation and optional section-box clipping.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "mode": { "type": "string", "enum": ["ray", "marquee"] },
+                    "origin_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "direction": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "max_distance_m": { "type": "number", "minimum": 0.1, "maximum": 50000.0 },
+                    "marquee_min_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "marquee_max_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "marquee_rule": { "type": "string", "enum": ["window", "crossing"] },
+                    "respect_section_box": { "type": "boolean" },
+                    "category_filter": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "max_hits": { "type": "integer", "minimum": 1, "maximum": 64 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_viewport_batch_transform",
+            description: "Atomic multi-select 3D gizmo translate and yaw-ring rotate with endpoint/midpoint/grid/grid-intersection snapping, discipline workset lease enforcement, pinned-element protection, and 1-step Undo/Redo.",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["element_ids"],
+                "properties": {
+                    "element_ids": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1, "maxItems": 512 },
+                    "delta_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "delta_yaw_deg": { "type": "number", "minimum": -360.0, "maximum": 360.0 },
+                    "pivot_m": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "snap": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "enabled": { "type": "boolean" },
+                            "mode": { "type": "string", "enum": ["all", "endpoint", "midpoint", "grid", "grid_intersection"] },
+                            "grid_step_m": { "type": "number", "minimum": 0.05, "maximum": 10.0 },
+                            "snap_tol_m": { "type": "number", "minimum": 0.01, "maximum": 2.0 },
+                            "angle_step_deg": { "type": "number", "minimum": 1.0, "maximum": 90.0 }
+                        }
+                    }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_viewport_section_box_drag",
+            description: "Drag or set any of the 6 interactive 3D section-box clipping faces (min_x|max_x|min_y|max_y|min_z|max_z) with minimum 0.20 m span enforcement and live clipped-element counts.",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["face"],
+                "properties": {
+                    "face": { "type": "string", "enum": ["min_x", "max_x", "min_y", "max_y", "min_z", "max_z"] },
+                    "delta_m": { "type": "number" },
+                    "target_m": { "type": "number" },
+                    "snap_step_m": { "type": "number", "minimum": 0.05, "maximum": 10.0 },
+                    "auto_enable": { "type": "boolean" }
                 }
             }),
         },
@@ -21433,6 +21516,29 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 .map_err(|e| map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("worker join error: {e}")))?
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Pre-flight IFC4 interop package inspection completed".to_string(), None))
+        })
+        .await,
+        "revcraft_viewport_raycast_pick" => (async {
+            let args_val = Value::Object(args_obj.clone());
+            let structured = crate::phase119::mcp_viewport_raycast_pick(state, role, args_val)
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "3D viewport raycast/marquee pick completed".to_string(), None))
+        })
+        .await,
+        "revcraft_viewport_batch_transform" => (async {
+            let args_val = Value::Object(args_obj.clone());
+            let structured = crate::phase119::mcp_viewport_batch_transform(state, actor, role, args_val)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let first_id = structured.get("element_ids").and_then(|v| v.as_array()).and_then(|a| a.first()).and_then(Value::as_u64).map(|v| v as u32);
+            Ok((structured, "3D viewport batch transform applied".to_string(), first_id))
+        })
+        .await,
+        "revcraft_viewport_section_box_drag" => (async {
+            let args_val = Value::Object(args_obj.clone());
+            let structured = crate::phase119::mcp_viewport_section_box_drag(state, actor, role, args_val)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "3D viewport section-box face updated".to_string(), None))
         })
         .await,
 
