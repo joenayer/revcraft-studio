@@ -567,7 +567,7 @@ async fn phase94_mcp_dispatch_285_tools_full_crud_rbac_and_scene_reset() {
     let (st, list_resp) = mcp_call(&base, &viewer, 1, "tools/list", json!({})).await;
     assert_eq!(st, 200);
     let tools = list_resp["result"]["tools"].as_array().expect("tools");
-    assert_eq!(tools.len(), 372, "expected 303 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 375, "expected 303 MCP tools, got {}", tools.len());
     for name in ["revcraft_manage_highway_alignment", "revcraft_manage_bridge_girder_deck", "revcraft_manage_pavement_subgrade"] {
         assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
     }

@@ -299,7 +299,7 @@ async fn test_p116_mcp_351_tools_dispatch_rbac_and_readonly_guard() {
     .await;
     assert_eq!(st, 200);
     let tools = list_resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 372);
+    assert_eq!(tools.len(), 375);
 
     for (tool, payload) in [
         ("revcraft_manage_ahu_doas_erv", valid_ahu("MCP-AHU", true)),

@@ -13490,6 +13490,146 @@ function renderSchedules() {
   const box = document.getElementById('tab-schedules');
   if (!box || box.style.display === 'none') return;
   box.textContent = '';
+
+  // Phase 124: Bi-Directional Schedule, Formula Columns & Multi-Layer Material Takeoff Card
+  const p124Draft = state.p124Draft || (state.p124Draft = {
+    formula: 'Volume * UnitCost',
+    grouped: false,
+    editField: 'fire_rating',
+    editVal: '2 HR UL-U419',
+    groupBy: 'material',
+  });
+  const p124Card = document.createElement('div');
+  p124Card.className = 'card';
+  p124Card.id = 'p124-schedule-card';
+  const p124Head = document.createElement('div');
+  p124Head.className = 'card-title';
+  p124Head.textContent = 'Bi-Directional Schedule & Material Takeoff';
+  p124Card.appendChild(p124Head);
+
+  const p124Grid = document.createElement('div');
+  p124Grid.className = 'form-grid';
+
+  const mkP124Field = (id, labelTxt, val, draftKey) => {
+    const wrap = document.createElement('label');
+    wrap.textContent = labelTxt;
+    const inp = document.createElement('input');
+    inp.id = id;
+    inp.value = val;
+    inp.addEventListener('input', () => { p124Draft[draftKey] = inp.value; });
+    wrap.appendChild(inp);
+    p124Grid.appendChild(wrap);
+    return inp;
+  };
+  const p124Formula = mkP124Field('p124-formula', 'Calculated Formula (ExtendedCost)', p124Draft.formula, 'formula');
+  const p124EditVal = mkP124Field('p124-edit-val', 'Bulk Cell Edit Value (Fire Rating)', p124Draft.editVal, 'editVal');
+
+  const p124Status = document.createElement('div');
+  p124Status.id = 'p124-status';
+  p124Status.className = state.p124LastErr ? 'p124-err full' : 'muted full';
+  p124Status.setAttribute('role', state.p124LastErr ? 'alert' : 'status');
+  p124Status.setAttribute('aria-live', state.p124LastErr ? 'assertive' : 'polite');
+  if (state.p124LastMsg) p124Status.textContent = state.p124LastMsg;
+
+  const setP124Status = (msg, isErr) => {
+    const text = String(msg || '').slice(0, 240);
+    state.p124LastMsg = text;
+    state.p124LastErr = !!isErr;
+    const target = document.getElementById('p124-status') || p124Status;
+    target.textContent = text;
+    target.className = isErr ? 'p124-err full' : 'muted full';
+    target.setAttribute('role', isErr ? 'alert' : 'status');
+    target.setAttribute('aria-live', isErr ? 'assertive' : 'polite');
+  };
+
+  const evalBtn = document.createElement('button');
+  evalBtn.type = 'button';
+  evalBtn.id = 'p124-eval-btn';
+  evalBtn.textContent = 'Evaluate Schedule';
+  evalBtn.addEventListener('click', async () => {
+    try {
+      const expr = p124Formula.value.trim();
+      if (!expr) throw new Error('Formula expression must not be empty');
+      const res = await apiJson('/api/studio/schedules/bidirectional/evaluate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Live Studio Schedule',
+          group_by: ['level', 'category'],
+          itemize_every_instance: !p124Draft.grouped,
+          calculated_columns: [{ name: 'ExtendedCost', expression: expr, unit_label: 'USD', aggregate: 'sum' }],
+          include_csv: true,
+        }),
+      });
+      state.p124LastEval = res;
+      const tot = (res.grand_totals && res.grand_totals.calculated && res.grand_totals.calculated.ExtendedCost && res.grand_totals.calculated.ExtendedCost.sum) || 0;
+      setP124Status('Evaluated ' + (res.rows || []).length + ' rows (' + (res.groups || []).length + ' groups), ExtendedCost=$' + Number(tot).toFixed(2), false);
+    } catch (e) {
+      setP124Status('Evaluate failed: ' + (e.message || e), true);
+    }
+  });
+
+  const editBtn = document.createElement('button');
+  editBtn.type = 'button';
+  editBtn.id = 'p124-edit-btn';
+  editBtn.textContent = 'Apply Cell Edit';
+  editBtn.addEventListener('click', async () => {
+    try {
+      const last = state.p124LastEval;
+      const rows = (last && last.rows) || [];
+      const ids = rows.length > 0 && Array.isArray(rows[0].element_ids) ? rows[0].element_ids : [];
+      if (ids.length === 0) throw new Error('Evaluate schedule first to select target rows');
+      const val = p124EditVal.value.trim();
+      const res = await apiJson('/api/studio/schedules/bidirectional/edit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          edits: [{ element_ids: ids, field: p124Draft.editField || 'fire_rating', value: val }],
+        }),
+      });
+      await refreshAll();
+      setP124Status('Updated ' + (res.updated_element_ids || []).length + ' element(s) via bi-directional edit (undo=' + res.undo_depth + ')', false);
+    } catch (e) {
+      setP124Status('Cell edit failed: ' + (e.message || e), true);
+    }
+  });
+
+  const takeoffBtn = document.createElement('button');
+  takeoffBtn.type = 'button';
+  takeoffBtn.id = 'p124-takeoff-btn';
+  takeoffBtn.textContent = 'Material Takeoff';
+  takeoffBtn.addEventListener('click', async () => {
+    try {
+      const res = await apiJson('/api/studio/schedules/material-takeoff', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Project Material Takeoff',
+          group_by: p124Draft.groupBy || 'material',
+          include_csv: true,
+        }),
+      });
+      state.p124LastTakeoff = res;
+      const gt = res.grand_totals || {};
+      setP124Status(
+        'Takeoff: ' + (res.rows || []).length + ' materials, Vol=' + Number(gt.volume_m3 || 0).toFixed(2) + 'm3, Mass=' + Number(gt.mass_kg || 0).toFixed(0) + 'kg, CO2e=' + Number(gt.embodied_carbon_kgco2e || 0).toFixed(0) + 'kg',
+        false
+      );
+    } catch (e) {
+      setP124Status('Material takeoff failed: ' + (e.message || e), true);
+    }
+  });
+
+  const p124Btns = document.createElement('div');
+  p124Btns.className = 'btn-row full';
+  p124Btns.appendChild(evalBtn);
+  p124Btns.appendChild(editBtn);
+  p124Btns.appendChild(takeoffBtn);
+  p124Grid.appendChild(p124Btns);
+  p124Grid.appendChild(p124Status);
+  p124Card.appendChild(p124Grid);
+  box.appendChild(p124Card);
+
   const sched = state.schedule;
   if (!sched) {
     const empty = document.createElement('div');

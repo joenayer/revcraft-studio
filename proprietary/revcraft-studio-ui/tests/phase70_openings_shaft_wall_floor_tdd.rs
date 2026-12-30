@@ -527,7 +527,7 @@ async fn phase70_mcp_213_tools_parity_rbac_and_error_contracts() {
     let (st, resp) = mcp_call(addr, &viewer, "tools/list", json!({})).await;
     assert_eq!(st, StatusCode::OK);
     let tools = resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 372, "expected 303 MCP tools");
+    assert_eq!(tools.len(), 375, "expected 303 MCP tools");
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     for expected in ["revcraft_manage_shaft_openings", "revcraft_manage_wall_openings", "revcraft_manage_floor_openings"] {
         assert!(names.contains(&expected), "missing MCP tool {expected}");

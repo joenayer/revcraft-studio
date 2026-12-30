@@ -59,6 +59,16 @@ pub struct StudioElementMetadata {
     pub host_wall_id: Option<u32>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioScheduleExtraMeta {
+    #[serde(default)]
+    pub fire_rating: String,
+    #[serde(default)]
+    pub material_override: Option<String>,
+    #[serde(default)]
+    pub name_override: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct StudioRoomGeometry {
     pub(crate) area_m2: f64,
@@ -420,6 +430,7 @@ pub struct StudioModelGroup {
 pub(crate) struct StudioCatalog {
     pub(crate) families: BTreeMap<u32, StudioFamilyType>,
     pub(crate) element_meta: BTreeMap<u32, StudioElementMetadata>,
+    pub(crate) schedule_extra_meta: BTreeMap<u32, StudioScheduleExtraMeta>,
     pub(crate) room_geometry: BTreeMap<u32, StudioRoomGeometry>,
     pub(crate) curtain_walls: BTreeMap<u32, StudioCurtainWallRecord>,
     pub(crate) stairs: BTreeMap<u32, StudioStairRecord>,
@@ -858,6 +869,7 @@ pub(crate) fn seed_default_catalog(writer: &mut RvtWriter) -> StudioCatalog {
     let mut catalog = StudioCatalog {
         families: BTreeMap::new(),
         element_meta: BTreeMap::new(),
+        schedule_extra_meta: BTreeMap::new(),
         room_geometry: BTreeMap::new(),
         curtain_walls: BTreeMap::new(),
         stairs: BTreeMap::new(),

@@ -1308,6 +1308,20 @@ pub(crate) async fn get_studio_sheet_svg(
                         xml_escape(rev)
                     );
                 }
+                "schedule_table" => {
+                    let [bx, by, bw, bh] = ann.box_mm.unwrap_or([ax, ay, 180.0, 28.0]);
+                    let _ = writeln!(
+                        svg,
+                        "    <rect class=\"schedule-table-block\" x=\"{bx:.2}\" y=\"{by:.2}\" width=\"{bw:.2}\" height=\"{bh:.2}\" rx=\"2\" fill=\"#f8fafc\" stroke=\"#0f172a\" stroke-width=\"0.40\"/>"
+                    );
+                    let _ = writeln!(
+                        svg,
+                        "    <text x=\"{:.2}\" y=\"{:.2}\" font-family=\"sans-serif\" font-size=\"4.4\" font-weight=\"bold\" fill=\"#0f172a\">{}</text>",
+                        bx + 4.0,
+                        by + 9.0,
+                        xml_escape(&ann.label)
+                    );
+                }
                 _ => {}
             }
         }

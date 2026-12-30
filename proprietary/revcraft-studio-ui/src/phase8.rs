@@ -1,7 +1,7 @@
 //! Phase 8: AI-Agent-Native MCP Server (`2025-03-26`, Streamable HTTP + stdio)
 //! and Structured BIM Tool/Resource Surface for RevCraft Studio.
 //!
-//! Exposes 372 typed, schema-validated BIM tools and 4 live JSON resources over
+//! Exposes 375 typed, schema-validated BIM tools and 4 live JSON resources over
 //! JSON-RPC 2.0, sharing the exact same `writer -> history -> catalog` lock
 //! order, discipline workset-lease enforcement, RBAC hierarchy, and live
 //! WebSocket event broadcast as the interactive 3D Studio REST API.
@@ -11038,6 +11038,75 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_schedule_evaluate",
+            description: "Evaluate a live bi-directional BIM schedule with calculated formula columns, multi-key grouping/subtotals/grand totals, itemized or collapsed rows, quality audit metrics, and formula-safe RFC-4180 CSV export (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "title": { "type": "string", "maxLength": 128 },
+                    "categories": { "type": "array", "maxItems": 64, "items": { "type": "string", "maxLength": 128 } },
+                    "levels": { "type": "array", "maxItems": 64, "items": { "type": "string", "maxLength": 128 } },
+                    "filters": { "type": "array", "maxItems": 16 },
+                    "group_by": { "type": "array", "maxItems": 4, "items": { "type": "string" } },
+                    "sort_by": { "type": "array", "maxItems": 4 },
+                    "itemize_every_instance": { "type": "boolean" },
+                    "calculated_columns": { "type": "array", "maxItems": 16 },
+                    "include_csv": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_schedule_cell_edit",
+            description: "Apply atomic bi-directional schedule cell edits (itemized or collapsed grouped rows) to live 3D BIM elements (mark, level, comments, fire_rating, material, unit_cost, name) with 1-step Undo/Redo and discipline workset-lease enforcement (Editor+).",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["edits"],
+                "properties": {
+                    "edits": { "type": "array", "minItems": 1, "maxItems": 256 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_material_takeoff",
+            description: "Run multi-layer physical material takeoff (net wall area, volume, density mass, ICE v3.0 embodied carbon, unit cost roll-up, CSV) grouped by material/category/level, optionally placing the live takeoff block onto a CD Sheet (Viewer+ read-only, Editor+ for sheet placement).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "title": { "type": "string", "maxLength": 128 },
+                    "categories": { "type": "array", "maxItems": 64, "items": { "type": "string", "maxLength": 128 } },
+                    "levels": { "type": "array", "maxItems": 64, "items": { "type": "string", "maxLength": 128 } },
+                    "group_by": { "type": "string", "enum": ["material", "category", "level"] },
+                    "material_rate_overrides_usd_per_m3": { "type": "object", "maxProperties": 64 },
+                    "include_csv": { "type": "boolean" },
+                    "place_on_sheet_id": { "type": "integer", "minimum": 1 }
+                }
+            }),
+        },
     ]
 }
 
@@ -12886,7 +12955,8 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_vrf_heat_recovery" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_gshp_borefield" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_radiant_chilled_beam" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_streaming_import" && matches!(subaction_ref, Some("list" | "summary" | "status")));
+        || (tool_name == "revcraft_manage_streaming_import" && matches!(subaction_ref, Some("list" | "summary" | "status")))
+        || (tool_name == "revcraft_material_takeoff" && args.get("place_on_sheet_id").is_none_or(Value::is_null));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -21946,6 +22016,26 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 .await
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Parametric family instance placed in 3D Studio model".to_string(), None))
+        })
+        .await,
+        "revcraft_schedule_evaluate" => (async {
+            let structured = crate::phase124::mcp_schedule_evaluate(state, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Bi-directional BIM schedule evaluated".to_string(), None))
+        })
+        .await,
+        "revcraft_schedule_cell_edit" => (async {
+            let structured = crate::phase124::mcp_schedule_cell_edit(state, actor, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Bi-directional schedule cells updated in 3D BIM model".to_string(), None))
+        })
+        .await,
+        "revcraft_material_takeoff" => (async {
+            let structured = crate::phase124::mcp_material_takeoff(state, actor, role, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Multi-layer material takeoff evaluated".to_string(), None))
         })
         .await,
 
