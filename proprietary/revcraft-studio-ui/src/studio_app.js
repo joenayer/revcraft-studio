@@ -13293,6 +13293,7 @@ function renderProperties() {
     if (liveSel.length > 0) {
       appendBulkEditCard(box, liveSel);
       appendP125CsgCard(box, null, true);
+      appendP126JoinCard(box, null, liveSel);
       return;
     }
     const empty = document.createElement('div');
@@ -13300,6 +13301,7 @@ function renderProperties() {
     empty.textContent = 'Click any 3D element or list row to inspect, transform, or delete it.';
     box.appendChild(empty);
     appendP125CsgCard(box, null);
+    appendP126JoinCard(box, null, []);
     return;
   }
   const dx = el.bbox_max_m[0] - el.bbox_min_m[0];
@@ -13486,6 +13488,7 @@ function renderProperties() {
   metaCard.appendChild(mGrid);
   box.appendChild(metaCard);
   appendP125CsgCard(box, el);
+  appendP126JoinCard(box, el, liveSel);
   appendBulkEditCard(box, liveSel);
 }
 
@@ -13696,6 +13699,251 @@ function appendP125CsgCard(box, selectedEl, isMultiSelect) {
   grid.appendChild(btnCyl);
   grid.appendChild(btnInspect);
   grid.appendChild(btnReset);
+  grid.appendChild(statusEl);
+  card.appendChild(grid);
+  box.appendChild(card);
+}
+
+function appendP126JoinCard(box, selectedEl, liveSel) {
+  const elems = (state.scene && Array.isArray(state.scene.elements)) ? state.scene.elements : [];
+  const defaultA = selectedEl
+    ? selectedEl.id
+    : (Array.isArray(liveSel) && liveSel.length > 0 ? liveSel[0] : (elems[0] ? elems[0].id : ''));
+  const defaultB = (Array.isArray(liveSel) && liveSel.length > 1)
+    ? liveSel[1]
+    : (elems.find(e => e.id !== defaultA) ? elems.find(e => e.id !== defaultA).id : '');
+
+  const p126Draft = state.p126Draft || (state.p126Draft = {
+    elemA: String(defaultA || ''),
+    elemB: String(defaultB || ''),
+    attachment: 'top',
+  });
+  const selSig = Array.isArray(liveSel) && liveSel.length > 0
+    ? liveSel.join(',')
+    : (selectedEl ? String(selectedEl.id) : '');
+  if (state.p126LastSelSig !== selSig) {
+    state.p126LastSelSig = selSig;
+    if (Array.isArray(liveSel) && liveSel.length >= 2) {
+      p126Draft.elemA = String(liveSel[0]);
+      p126Draft.elemB = String(liveSel[1]);
+    } else if (selectedEl) {
+      p126Draft.elemA = String(selectedEl.id);
+    }
+  }
+
+  const card = document.createElement('div');
+  card.className = 'card';
+  card.id = 'p126-join-card';
+
+  const head = document.createElement('h4');
+  head.textContent = '3D CSG Join Geometry & Wall Attach Top/Base';
+  card.appendChild(head);
+
+  const grid = document.createElement('div');
+  grid.className = 'form-grid';
+
+  const mkNumInp = (id, labelTxt, draftKey, onUserEdit) => {
+    const lbl = document.createElement('label');
+    lbl.textContent = labelTxt;
+    const inp = document.createElement('input');
+    inp.id = id;
+    inp.type = 'number';
+    inp.step = '1';
+    inp.min = '1';
+    inp.value = String(p126Draft[draftKey] || '');
+    inp.addEventListener('input', () => {
+      p126Draft[draftKey] = inp.value;
+      if (onUserEdit) onUserEdit();
+    });
+    lbl.appendChild(inp);
+    grid.appendChild(lbl);
+    return inp;
+  };
+  const inpA = mkNumInp('p126-elem-a', 'Element A / Wall ID', 'elemA');
+  const inpB = mkNumInp('p126-elem-b', 'Element B / Target ID', 'elemB');
+
+  const attLbl = document.createElement('label');
+  attLbl.textContent = 'Wall Attachment';
+  const attSel = document.createElement('select');
+  attSel.id = 'p126-attach-side';
+  for (const optVal of ['top', 'base']) {
+    const opt = document.createElement('option');
+    opt.value = optVal;
+    opt.textContent = optVal === 'top' ? 'Attach Top' : 'Attach Base';
+    if (p126Draft.attachment === optVal) opt.selected = true;
+    attSel.appendChild(opt);
+  }
+  attSel.addEventListener('change', () => { p126Draft.attachment = attSel.value; });
+  attLbl.appendChild(attSel);
+  grid.appendChild(attLbl);
+
+  const statusEl = document.createElement('div');
+  statusEl.id = 'p126-status';
+  statusEl.className = state.p126LastErr ? 'p126-err full' : 'muted full';
+  statusEl.setAttribute('role', state.p126LastErr ? 'alert' : 'status');
+  statusEl.setAttribute('aria-live', state.p126LastErr ? 'assertive' : 'polite');
+  if (state.p126LastMsg) statusEl.textContent = state.p126LastMsg;
+
+  const setP126Status = (msg, isErr) => {
+    const text = String(msg || '').slice(0, 260);
+    state.p126LastMsg = text;
+    state.p126LastErr = !!isErr;
+    const dst = document.getElementById('p126-status') || statusEl;
+    dst.textContent = text;
+    dst.className = isErr ? 'p126-err full' : 'muted full';
+    dst.setAttribute('role', isErr ? 'alert' : 'status');
+    dst.setAttribute('aria-live', isErr ? 'assertive' : 'polite');
+  };
+
+  const actionBtns = [];
+  const setBusy = (busy) => {
+    for (const b of actionBtns) b.disabled = busy;
+  };
+
+  const callP126 = async (url, method, payload, onOk) => {
+    setBusy(true);
+    try {
+      const opts = {
+        method,
+        headers: authHeaders(),
+      };
+      if (payload !== undefined) {
+        opts.headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers);
+        opts.body = JSON.stringify(payload);
+      }
+      const res = await fetch(url, opts);
+      if (res.status === 401) { openAuthModal(); return; }
+      if (!res.ok) {
+        const errTxt = await res.text();
+        setP126Status('Join/Attach error (' + res.status + '): ' + errTxt, true);
+        return;
+      }
+      const data = await res.json();
+      await onOk(data);
+    } catch (err) {
+      setP126Status('Join/Attach request failed: ' + (err && err.message ? err.message : String(err)), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const MAX_U32 = 4294967295;
+  const parsePair = () => {
+    const a = Number(inpA.value);
+    const b = Number(inpB.value);
+    if (!Number.isInteger(a) || a < 1 || a > MAX_U32 || !Number.isInteger(b) || b < 1 || b > MAX_U32 || a === b) {
+      setP126Status('Enter two distinct positive integer element IDs (1..' + MAX_U32 + ').', true);
+      return null;
+    }
+    return { a, b };
+  };
+
+  const mkBtn = (id, text, cls, handler) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = id;
+    if (cls) btn.className = cls;
+    btn.textContent = text;
+    btn.addEventListener('click', handler);
+    actionBtns.push(btn);
+    grid.appendChild(btn);
+    return btn;
+  };
+
+  mkBtn('p126-join-btn', 'Join Geometry', 'primary', async () => {
+    const pair = parsePair();
+    if (!pair) return;
+    await callP126('/api/studio/geometry/join', 'POST', {
+      element_a_id: pair.a,
+      element_b_id: pair.b,
+      mode: 'join',
+    }, async (data) => {
+      const m = data.manifold || {};
+      setP126Status(
+        'Joined #' + data.cutter_element_id + ' -> #' + data.cut_element_id + ': ' + m.triangle_count + ' tris, watertight=' + m.watertight + ', cut=' + Number(m.void_cut_volume_m3 || 0).toFixed(3) + ' m3',
+        false
+      );
+      await refreshAll();
+    });
+  });
+
+  mkBtn('p126-switch-btn', 'Switch Join Order', '', async () => {
+    const pair = parsePair();
+    if (!pair) return;
+    await callP126('/api/studio/geometry/join', 'POST', {
+      element_a_id: pair.a,
+      element_b_id: pair.b,
+      mode: 'switch',
+    }, async (data) => {
+      const m = data.manifold || {};
+      setP126Status(
+        'Switched join order: #' + data.cutter_element_id + ' now cuts #' + data.cut_element_id + ' (' + m.triangle_count + ' tris, watertight=' + m.watertight + ')',
+        false
+      );
+      await refreshAll();
+    });
+  });
+
+  mkBtn('p126-unjoin-btn', 'Unjoin Geometry', '', async () => {
+    const pair = parsePair();
+    if (!pair) return;
+    await callP126('/api/studio/geometry/join', 'POST', {
+      element_a_id: pair.a,
+      element_b_id: pair.b,
+      mode: 'unjoin',
+    }, async (data) => {
+      setP126Status(
+        data.did_change ? ('Unjoined #' + pair.a + ' & #' + pair.b + ' to base solids.') : ('Elements #' + pair.a + ' & #' + pair.b + ' were not joined.'),
+        false
+      );
+      await refreshAll();
+    });
+  });
+
+  mkBtn('p126-attach-btn', 'Attach Wall Top/Base', 'primary', async () => {
+    const pair = parsePair();
+    if (!pair) return;
+    await callP126('/api/studio/geometry/wall-attach', 'POST', {
+      wall_id: pair.a,
+      target_element_id: pair.b,
+      attachment: attSel.value || 'top',
+      detach: false,
+    }, async (data) => {
+      const m = data.manifold || {};
+      setP126Status(
+        'Attached wall #' + data.wall_id + ' ' + data.attachment + ' to #' + data.target_element_id + ': ' + m.triangle_count + ' tris, watertight=' + m.watertight + ', net=' + Number(m.net_volume_m3 || 0).toFixed(3) + ' m3',
+        false
+      );
+      await refreshAll();
+    });
+  });
+
+  mkBtn('p126-detach-btn', 'Detach Wall', '', async () => {
+    const pair = parsePair();
+    if (!pair) return;
+    await callP126('/api/studio/geometry/wall-attach', 'POST', {
+      wall_id: pair.a,
+      target_element_id: pair.b,
+      attachment: attSel.value || 'top',
+      detach: true,
+    }, async (data) => {
+      setP126Status(
+        data.did_change ? ('Detached wall #' + data.wall_id + ' ' + data.attachment + '.') : ('Wall #' + data.wall_id + ' had no active ' + data.attachment + ' attachment.'),
+        false
+      );
+      await refreshAll();
+    });
+  });
+
+  mkBtn('p126-list-btn', 'List Joins', '', async () => {
+    await callP126('/api/studio/geometry/joins', 'GET', undefined, async (data) => {
+      setP126Status(
+        'Active joins: ' + (data.join_count || 0) + ', wall attachments: ' + (data.attachment_count || 0) + '.',
+        false
+      );
+    });
+  });
+
   grid.appendChild(statusEl);
   card.appendChild(grid);
   box.appendChild(card);

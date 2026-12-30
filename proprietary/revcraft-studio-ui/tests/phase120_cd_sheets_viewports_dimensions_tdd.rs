@@ -545,7 +545,7 @@ async fn phase120_mcp_363_tools_and_csp_wcag_ui_tdd() {
     assert_eq!(st_list, StatusCode::OK, "mcp list failed: {raw_list}");
     let list_v: Value = serde_json::from_str(&raw_list).expect("mcp list json");
     let tools = list_v["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 378, "expected 363 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 381, "expected 363 MCP tools, got {}", tools.len());
     for name in ["revcraft_sheet_viewport_layout", "revcraft_sheet_dimension_chain", "revcraft_sheet_callout_annotation"] {
         assert!(tools.iter().any(|t| t["name"].as_str() == Some(name)), "missing Phase 120 MCP tool {name}");
     }

@@ -1,7 +1,7 @@
 //! Phase 8: AI-Agent-Native MCP Server (`2025-03-26`, Streamable HTTP + stdio)
 //! and Structured BIM Tool/Resource Surface for RevCraft Studio.
 //!
-//! Exposes 378 typed, schema-validated BIM tools and 4 live JSON resources over
+//! Exposes 381 typed, schema-validated BIM tools and 4 live JSON resources over
 //! JSON-RPC 2.0, sharing the exact same `writer -> history -> catalog` lock
 //! order, discipline workset-lease enforcement, RBAC hierarchy, and live
 //! WebSocket event broadcast as the interactive 3D Studio REST API.
@@ -11273,6 +11273,66 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_geometry_join",
+            description: "Join two intersecting 3D BIM elements via true 3D BSP B-rep CSG subtraction using Revit discipline precedence (Column/Beam > Floor > Roof > Wall), switch join order, or unjoin geometry with 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["element_a_id", "element_b_id"],
+                "properties": {
+                    "element_a_id": { "type": "integer", "minimum": 1 },
+                    "element_b_id": { "type": "integer", "minimum": 1 },
+                    "mode": { "type": "string", "enum": ["join", "switch", "unjoin"] },
+                    "switch_order": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_wall_attach_top_base",
+            description: "Attach or detach a Wall's top or base to a Roof or Floor (including sloped roofs/slabs) via true 3D half-space BSP B-rep CSG trimming with 2-manifold verification and 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["wall_id", "target_element_id"],
+                "properties": {
+                    "wall_id": { "type": "integer", "minimum": 1 },
+                    "target_element_id": { "type": "integer", "minimum": 1 },
+                    "attachment": { "type": "string", "enum": ["top", "base"] },
+                    "detach": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_geometry_joins_list",
+            description: "List all active 3D CSG geometry joins (cutter/cut order, cut volume, watertightness) and wall top/base attachments in the studio scene (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
     ]
 }
 
@@ -22224,6 +22284,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 .await
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "3D mesh 2-manifold topology inspected".to_string(), None))
+        })
+        .await,
+        "revcraft_geometry_join" => (async {
+            crate::phase126::mcp_geometry_join(state, actor, role, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))
+        })
+        .await,
+        "revcraft_wall_attach_top_base" => (async {
+            crate::phase126::mcp_wall_attach_top_base(state, actor, role, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))
+        })
+        .await,
+        "revcraft_geometry_joins_list" => (async {
+            crate::phase126::mcp_geometry_joins_list(state, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))
         })
         .await,
 

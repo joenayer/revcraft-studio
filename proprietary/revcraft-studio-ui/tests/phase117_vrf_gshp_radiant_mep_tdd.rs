@@ -265,7 +265,7 @@ async fn test_p117_mcp_354_tools_dispatch_rbac_and_delete_contracts() {
     .await;
     assert_eq!(st, 200);
     let tools = list_resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 378);
+    assert_eq!(tools.len(), 381);
 
     for (tool, payload) in [
         ("revcraft_manage_vrf_heat_recovery", valid_vrf("MCP-VRF", true)),

@@ -66,6 +66,10 @@ pub struct StudioCsgVoidMeshRecord {
     pub source_yaw_rad: f64,
     pub triangles_m: Vec<[[f64; 3]; 3]>,
     pub manifold: CsgManifoldDiagnostics,
+    /// Preserved Phase 125 user-authored void polygon sets (world meters) so Phase 126
+    /// join / wall-attach recomputations never erase existing Phase 125 void cuts.
+    #[serde(default)]
+    pub user_void_poly_sets: Vec<Vec<Vec<[f64; 3]>>>,
 }
 
 impl StudioCsgVoidMeshRecord {
@@ -269,13 +273,13 @@ impl Plane3 {
 }
 
 #[derive(Debug, Clone)]
-struct Poly3 {
+pub(crate) struct Poly3 {
     vertices: Vec<Vec3>,
     plane: Plane3,
 }
 
 impl Poly3 {
-    fn from_vertices(verts: Vec<Vec3>) -> Option<Self> {
+    pub(crate) fn from_vertices(verts: Vec<Vec3>) -> Option<Self> {
         if verts.len() < 3 {
             return None;
         }
@@ -576,7 +580,7 @@ fn csg_union_polys(solid_a: Vec<Poly3>, solid_b: Vec<Poly3>, poly_budget: &mut u
 // Primitive Solid Builders (Outward-Oriented Convex Polygons)
 // ---------------------------------------------------------------------------
 
-fn box_polygons(min_m: Vec3, max_m: Vec3, yaw_rad: f64) -> Vec<Poly3> {
+pub(crate) fn box_polygons(min_m: Vec3, max_m: Vec3, yaw_rad: f64) -> Vec<Poly3> {
     let cx = (min_m[0] + max_m[0]) * 0.5;
     let cy = (min_m[1] + max_m[1]) * 0.5;
     let x0 = min_m[0].min(max_m[0]);
@@ -767,7 +771,7 @@ fn quant_key(v: Vec3) -> QuantKey {
     ((v[0] * WELD_SCALE).round() as i64, (v[1] * WELD_SCALE).round() as i64, (v[2] * WELD_SCALE).round() as i64)
 }
 
-type CsgMeshOutput = (Vec<[[f64; 3]; 3]>, CsgManifoldDiagnostics);
+pub(crate) type CsgMeshOutput = (Vec<[[f64; 3]; 3]>, CsgManifoldDiagnostics);
 
 fn polygons_to_watertight_mesh(polys: &[Poly3], gross_volume_m3: f64) -> Result<CsgMeshOutput, (StatusCode, String)> {
     // 1. Weld vertices onto a 1e-6 m grid
@@ -1084,7 +1088,10 @@ fn poly_list_signed_volume(polys: &[Poly3]) -> f64 {
     (v6 / 6.0).abs()
 }
 
-fn run_csg_subtraction_pipeline(solid_polys: Vec<Poly3>, void_poly_sets: Vec<Vec<Poly3>>) -> Result<CsgMeshOutput, (StatusCode, String)> {
+pub(crate) fn run_csg_subtraction_pipeline(
+    solid_polys: Vec<Poly3>,
+    void_poly_sets: Vec<Vec<Poly3>>,
+) -> Result<CsgMeshOutput, (StatusCode, String)> {
     let gross_vol = poly_list_signed_volume(&solid_polys);
     let mut current = solid_polys;
     let mut poly_budget = current.len();
@@ -1336,6 +1343,8 @@ pub(crate) async fn csg_void_cut_inner(
         return Err((StatusCode::BAD_REQUEST, format!("total voids exceed cap of {MAX_VOIDS_PER_CUT}")));
     }
     let voids_applied = void_poly_sets.len();
+    let user_void_poly_sets: Vec<Vec<Vec<[f64; 3]>>> =
+        void_poly_sets.iter().map(|set| set.iter().map(|p| p.vertices.clone()).collect()).collect();
 
     // Offload CPU-heavy BSP CSG subtraction + T-junction resolution + manifold audit to spawn_blocking
     let (triangles_m, manifold) = tokio::task::spawn_blocking(move || run_csg_subtraction_pipeline(solid_polys, void_poly_sets))
@@ -1350,6 +1359,7 @@ pub(crate) async fn csg_void_cut_inner(
         source_yaw_rad: src_yaw_rad,
         triangles_m: triangles_m.clone(),
         manifold: manifold.clone(),
+        user_void_poly_sets,
     };
 
     // Commit atomically under canonical lock order: writer -> history -> catalog (zero-TOCTOU)

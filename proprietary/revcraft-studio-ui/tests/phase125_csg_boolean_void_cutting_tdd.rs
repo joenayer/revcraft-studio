@@ -403,7 +403,7 @@ async fn phase125_csg_inspect_family_brep_mcp_376_378_readonly_and_csp_ui() {
     let (st_list, list_res) = mcp_call(addr, &viewer, 1, "tools/list", json!({})).await;
     assert_eq!(st_list, StatusCode::OK);
     let tools = list_res["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 378, "expected 378 MCP tools after Phase 125 (375 -> 378)");
+    assert_eq!(tools.len(), 381, "expected 378 MCP tools after Phase 125 (375 -> 378)");
     for name in ["revcraft_csg_void_cut", "revcraft_csg_void_reset", "revcraft_csg_mesh_inspect"] {
         assert!(tools.iter().any(|t| t["name"].as_str() == Some(name)), "missing MCP tool {name}");
     }
