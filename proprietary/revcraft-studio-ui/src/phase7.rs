@@ -307,7 +307,7 @@ pub(crate) async fn get_studio_scene_chunks(
                 let max_m = [ft_to_m(e.bbox.max[0]), ft_to_m(e.bbox.max[1]), ft_to_m(e.bbox.max[2])];
                 let yaw_rad = resolve_element_yaw_rad_with_map(&native_yaws, &cat, e.id);
                 let crate::ResolvedElementShape { slope_deg, arc_sagitta_m, cantilever_m, material_name, mesh_triangles_m } =
-                    crate::resolve_element_shape_and_mesh(&w, e, min_m, max_m, yaw_rad);
+                    crate::resolve_element_shape_and_mesh(&w, &cat, e, min_m, max_m, yaw_rad);
                 let (group_id, group_name) = cat.group_for_element(e.id);
                 Some(SceneElementDto {
                     id: e.id,

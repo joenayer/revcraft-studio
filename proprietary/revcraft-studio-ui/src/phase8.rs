@@ -1,7 +1,7 @@
 //! Phase 8: AI-Agent-Native MCP Server (`2025-03-26`, Streamable HTTP + stdio)
 //! and Structured BIM Tool/Resource Surface for RevCraft Studio.
 //!
-//! Exposes 375 typed, schema-validated BIM tools and 4 live JSON resources over
+//! Exposes 378 typed, schema-validated BIM tools and 4 live JSON resources over
 //! JSON-RPC 2.0, sharing the exact same `writer -> history -> catalog` lock
 //! order, discipline workset-lease enforcement, RBAC hierarchy, and live
 //! WebSocket event broadcast as the interactive 3D Studio REST API.
@@ -11107,6 +11107,172 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_csg_void_cut",
+            description: "Execute true 3D BSP CSG boolean void subtraction (A \\ (V1 U ... U Vk)) on a target BIM element (box, cylinder, or convex prism voids and/or auto-cut hosted Door/Window openings), verifying 2-manifold watertightness, Euler characteristic, genus, and net volume, persisting the triangulated mesh for live 3D WebGL2 rendering with 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["target_element_id"],
+                "properties": {
+                    "target_element_id": { "type": "integer", "minimum": 1 },
+                    "voids": {
+                        "type": "array",
+                        "maxItems": 16,
+                        "items": {
+                            "oneOf": [
+                                {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": ["kind", "center_m", "size_m"],
+                                    "properties": {
+                                        "kind": { "const": "box" },
+                                        "center_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+                                        "size_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": 0.002, "maximum": 500.0 } },
+                                        "yaw_deg": { "type": "number", "minimum": -360.0, "maximum": 360.0 }
+                                    }
+                                },
+                                {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": ["kind", "center_m", "radius_m", "length_m"],
+                                    "properties": {
+                                        "kind": { "const": "cylinder" },
+                                        "center_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+                                        "radius_m": { "type": "number", "minimum": 0.002, "maximum": 250.0 },
+                                        "length_m": { "type": "number", "minimum": 0.002, "maximum": 500.0 },
+                                        "axis": { "type": "string", "enum": ["x", "y", "z"] },
+                                        "segments": { "type": "integer", "minimum": 3, "maximum": 32 }
+                                    }
+                                },
+                                {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": ["kind", "profile_xy_m", "z_min_m", "z_max_m"],
+                                    "properties": {
+                                        "kind": { "const": "prism" },
+                                        "profile_xy_m": {
+                                            "type": "array",
+                                            "minItems": 3,
+                                            "maxItems": 32,
+                                            "items": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } }
+                                        },
+                                        "z_min_m": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 },
+                                        "z_max_m": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "use_hosted_openings": { "type": "boolean" },
+                    "include_triangles": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_csg_void_reset",
+            description: "Remove persisted CSG boolean void cuts from a target BIM element and restore its uncut base solid geometry with 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["target_element_id"],
+                "properties": {
+                    "target_element_id": { "type": "integer", "minimum": 1 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_csg_mesh_inspect",
+            description: "Inspect 3D triangulated mesh topology (2-manifoldness, watertightness, boundary/non-manifold edge counts, Euler characteristic V-E+F, topological genus, connected components, signed volume, surface area) for a studio element, a Phase 123 Parametric Family solid-minus-void CSG B-rep, or an ad-hoc solid_box_m preview (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "element_id": { "type": "integer", "minimum": 1 },
+                    "family_id": { "type": "integer", "minimum": 1 },
+                    "solid_box_m": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["min_m", "max_m"],
+                        "properties": {
+                            "min_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+                            "max_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+                            "yaw_deg": { "type": "number", "minimum": -360.0, "maximum": 360.0 }
+                        }
+                    },
+                    "voids": {
+                        "type": "array",
+                        "maxItems": 16,
+                        "items": {
+                            "oneOf": [
+                                {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": ["kind", "center_m", "size_m"],
+                                    "properties": {
+                                        "kind": { "const": "box" },
+                                        "center_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+                                        "size_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": 0.002, "maximum": 500.0 } },
+                                        "yaw_deg": { "type": "number", "minimum": -360.0, "maximum": 360.0 }
+                                    }
+                                },
+                                {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": ["kind", "center_m", "radius_m", "length_m"],
+                                    "properties": {
+                                        "kind": { "const": "cylinder" },
+                                        "center_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } },
+                                        "radius_m": { "type": "number", "minimum": 0.002, "maximum": 250.0 },
+                                        "length_m": { "type": "number", "minimum": 0.002, "maximum": 500.0 },
+                                        "axis": { "type": "string", "enum": ["x", "y", "z"] },
+                                        "segments": { "type": "integer", "minimum": 3, "maximum": 32 }
+                                    }
+                                },
+                                {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": ["kind", "profile_xy_m", "z_min_m", "z_max_m"],
+                                    "properties": {
+                                        "kind": { "const": "prism" },
+                                        "profile_xy_m": {
+                                            "type": "array",
+                                            "minItems": 3,
+                                            "maxItems": 32,
+                                            "items": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 } }
+                                        },
+                                        "z_min_m": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 },
+                                        "z_max_m": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "include_triangles": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -22036,6 +22202,28 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 .await
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Multi-layer material takeoff evaluated".to_string(), None))
+        })
+        .await,
+        "revcraft_csg_void_cut" => (async {
+            let structured = crate::phase125::mcp_csg_void_cut(state, actor, role, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let eid = structured.get("element_id").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
+            Ok((structured, "True 3D CSG boolean void subtraction applied and manifold-verified".to_string(), eid))
+        })
+        .await,
+        "revcraft_csg_void_reset" => (async {
+            let structured = crate::phase125::mcp_csg_void_reset(state, actor, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let eid = structured.get("element_id").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
+            Ok((structured, "CSG boolean void cuts reset to base solid".to_string(), eid))
+        })
+        .await,
+        "revcraft_csg_mesh_inspect" => (async {
+            let structured = crate::phase125::mcp_csg_mesh_inspect(state, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "3D mesh 2-manifold topology inspected".to_string(), None))
         })
         .await,
 

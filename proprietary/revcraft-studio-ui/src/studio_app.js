@@ -13292,12 +13292,14 @@ function renderProperties() {
   if (!el) {
     if (liveSel.length > 0) {
       appendBulkEditCard(box, liveSel);
+      appendP125CsgCard(box, null, true);
       return;
     }
     const empty = document.createElement('div');
     empty.className = 'card';
     empty.textContent = 'Click any 3D element or list row to inspect, transform, or delete it.';
     box.appendChild(empty);
+    appendP125CsgCard(box, null);
     return;
   }
   const dx = el.bbox_max_m[0] - el.bbox_min_m[0];
@@ -13483,7 +13485,220 @@ function renderProperties() {
   mGrid.appendChild(saveMetaBtn);
   metaCard.appendChild(mGrid);
   box.appendChild(metaCard);
+  appendP125CsgCard(box, el);
   appendBulkEditCard(box, liveSel);
+}
+
+function appendP125CsgCard(box, selectedEl, isMultiSelect) {
+  const elems = (state.scene && Array.isArray(state.scene.elements)) ? state.scene.elements : [];
+  const target = isMultiSelect
+    ? null
+    : (selectedEl || elems.find(e => e.category === 'Wall' || e.category === 'Floor' || e.category === 'StructuralColumn') || elems[0] || null);
+  const targetId = target ? target.id : null;
+  if (state.p125LastTargetId !== targetId) {
+    state.p125LastTargetId = targetId;
+    state.p125LastMsg = isMultiSelect ? 'Select a single element to cut or inspect CSG voids.' : '';
+    state.p125LastErr = false;
+  }
+  const p125Draft = state.p125Draft || (state.p125Draft = {
+    boxW: '1.20',
+    boxH: '1.20',
+    cylR: '0.35',
+  });
+  const card = document.createElement('div');
+  card.className = 'card';
+  card.id = 'p125-csg-card';
+
+  const head = document.createElement('h4');
+  head.textContent = target
+    ? ('True CSG Boolean Void Cutting — #' + target.id + ' (' + target.category + ')')
+    : 'True CSG Boolean Void Cutting';
+  card.appendChild(head);
+
+  const grid = document.createElement('div');
+  grid.className = 'form-grid';
+
+  const mkInp = (id, labelTxt, draftKey) => {
+    const lbl = document.createElement('label');
+    lbl.textContent = labelTxt;
+    const inp = document.createElement('input');
+    inp.id = id;
+    inp.type = 'number';
+    inp.step = '0.05';
+    inp.min = '0.05';
+    inp.value = String(p125Draft[draftKey]);
+    inp.addEventListener('input', () => { p125Draft[draftKey] = inp.value; });
+    lbl.appendChild(inp);
+    grid.appendChild(lbl);
+    return inp;
+  };
+  const inpBoxW = mkInp('p125-box-w', 'Box Void Width (m)', 'boxW');
+  const inpBoxH = mkInp('p125-box-h', 'Box Void Height (m)', 'boxH');
+  const inpCylR = mkInp('p125-cyl-r', 'Cylinder Radius (m)', 'cylR');
+
+  const statusEl = document.createElement('div');
+  statusEl.id = 'p125-status';
+  statusEl.className = state.p125LastErr ? 'p125-err full' : 'muted full';
+  statusEl.setAttribute('role', state.p125LastErr ? 'alert' : 'status');
+  statusEl.setAttribute('aria-live', state.p125LastErr ? 'assertive' : 'polite');
+  if (state.p125LastMsg) statusEl.textContent = state.p125LastMsg;
+
+  const setP125Status = (msg, isErr) => {
+    const text = String(msg || '').slice(0, 260);
+    state.p125LastMsg = text;
+    state.p125LastErr = !!isErr;
+    const dst = document.getElementById('p125-status') || statusEl;
+    dst.textContent = text;
+    dst.className = isErr ? 'p125-err full' : 'muted full';
+    dst.setAttribute('role', isErr ? 'alert' : 'status');
+    dst.setAttribute('aria-live', isErr ? 'assertive' : 'polite');
+  };
+
+  const centerAndSpan = (el) => {
+    const cx = 0.5 * (el.bbox_min_m[0] + el.bbox_max_m[0]);
+    const cy = 0.5 * (el.bbox_min_m[1] + el.bbox_max_m[1]);
+    const cz = 0.5 * (el.bbox_min_m[2] + el.bbox_max_m[2]);
+    const sx = Math.max(0.05, el.bbox_max_m[0] - el.bbox_min_m[0]);
+    const sy = Math.max(0.05, el.bbox_max_m[1] - el.bbox_min_m[1]);
+    const sz = Math.max(0.05, el.bbox_max_m[2] - el.bbox_min_m[2]);
+    return { cx, cy, cz, sx, sy, sz };
+  };
+
+  const actionBtns = [];
+  const setBusy = (busy) => {
+    for (const b of actionBtns) {
+      b.disabled = busy || !target;
+    }
+  };
+
+  const postCsg = async (url, payload, onOk) => {
+    setBusy(true);
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+        body: JSON.stringify(payload),
+      });
+      if (res.status === 401) { openAuthModal(); return; }
+      if (!res.ok) {
+        const errTxt = await res.text();
+        setP125Status('CSG error (' + res.status + '): ' + errTxt, true);
+        return;
+      }
+      const data = await res.json();
+      await onOk(data);
+    } catch (err) {
+      setP125Status('CSG request failed: ' + (err && err.message ? err.message : String(err)), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const btnBox = document.createElement('button');
+  btnBox.type = 'button';
+  btnBox.id = 'p125-cut-box-btn';
+  btnBox.className = 'primary';
+  btnBox.textContent = 'Cut Box Void';
+  btnBox.disabled = !target;
+  btnBox.addEventListener('click', async () => {
+    if (!target) return;
+    const vw = Number(inpBoxW.value);
+    const vh = Number(inpBoxH.value);
+    if (!Number.isFinite(vw) || vw <= 0 || !Number.isFinite(vh) || vh <= 0) {
+      setP125Status('Enter positive finite width and height for box void.', true);
+      return;
+    }
+    const { cx, cy, cz, sx, sy, sz } = centerAndSpan(target);
+    const size = sx >= sy
+      ? [Math.min(vw, sx * 0.8), sy + 0.4, Math.min(vh, sz * 0.8)]
+      : [sx + 0.4, Math.min(vw, sy * 0.8), Math.min(vh, sz * 0.8)];
+    const yawDeg = (Number(target.yaw_rad) || 0) * 180 / Math.PI;
+    await postCsg('/api/studio/geometry/csg/void-cut', {
+      target_element_id: target.id,
+      voids: [{ kind: 'box', center_m: [cx, cy, cz], size_m: size, yaw_deg: yawDeg }],
+    }, async (data) => {
+      const m = data.manifold || {};
+      setP125Status(
+        'Cut box void on #' + target.id + ': ' + m.triangle_count + ' tris, watertight=' + m.watertight + ', genus=' + m.genus + ', net=' + Number(m.net_volume_m3 || 0).toFixed(3) + ' m3',
+        false
+      );
+      await refreshAll();
+    });
+  });
+
+  const btnCyl = document.createElement('button');
+  btnCyl.type = 'button';
+  btnCyl.id = 'p125-cut-cyl-btn';
+  btnCyl.textContent = 'Cut Cylinder Void';
+  btnCyl.disabled = !target;
+  btnCyl.addEventListener('click', async () => {
+    if (!target) return;
+    const rad = Number(inpCylR.value);
+    if (!Number.isFinite(rad) || rad <= 0) {
+      setP125Status('Enter a positive finite cylinder radius.', true);
+      return;
+    }
+    const { cx, cy, cz, sx, sy, sz } = centerAndSpan(target);
+    const axis = sx >= sy ? 'y' : 'x';
+    const length = (axis === 'y' ? sy : sx) + 0.4;
+    const maxR = Math.max(0.05, Math.min(sz, Math.max(sx, sy)) * 0.35);
+    await postCsg('/api/studio/geometry/csg/void-cut', {
+      target_element_id: target.id,
+      voids: [{ kind: 'cylinder', center_m: [cx, cy, cz], radius_m: Math.min(rad, maxR), length_m: length, axis, segments: 12 }],
+    }, async (data) => {
+      const m = data.manifold || {};
+      setP125Status(
+        'Cut cylinder void on #' + target.id + ': ' + m.triangle_count + ' tris, watertight=' + m.watertight + ', genus=' + m.genus + ', net=' + Number(m.net_volume_m3 || 0).toFixed(3) + ' m3',
+        false
+      );
+      await refreshAll();
+    });
+  });
+
+  const btnInspect = document.createElement('button');
+  btnInspect.type = 'button';
+  btnInspect.id = 'p125-inspect-btn';
+  btnInspect.textContent = 'Inspect Manifold';
+  btnInspect.disabled = !target;
+  btnInspect.addEventListener('click', async () => {
+    if (!target) return;
+    await postCsg('/api/studio/geometry/csg/inspect', {
+      element_id: target.id,
+    }, async (data) => {
+      const m = data.manifold || {};
+      setP125Status(
+        'Manifold #' + target.id + ': V=' + m.vertex_count + ' E=' + m.edge_count + ' F=' + m.triangle_count + ' chi=' + m.euler_characteristic + ' g=' + m.genus + ' watertight=' + m.watertight,
+        false
+      );
+    });
+  });
+
+  const btnReset = document.createElement('button');
+  btnReset.type = 'button';
+  btnReset.id = 'p125-reset-btn';
+  btnReset.textContent = 'Reset Solid';
+  btnReset.disabled = !target;
+  btnReset.addEventListener('click', async () => {
+    if (!target) return;
+    await postCsg('/api/studio/geometry/csg/void-reset', {
+      target_element_id: target.id,
+    }, async (data) => {
+      setP125Status(
+        data.did_reset ? ('Reset CSG void cuts on #' + target.id + ' to base solid.') : ('Element #' + target.id + ' has no active CSG cuts.'),
+        false
+      );
+      await refreshAll();
+    });
+  });
+
+  actionBtns.push(btnBox, btnCyl, btnInspect, btnReset);
+  grid.appendChild(btnBox);
+  grid.appendChild(btnCyl);
+  grid.appendChild(btnInspect);
+  grid.appendChild(btnReset);
+  grid.appendChild(statusEl);
+  card.appendChild(grid);
+  box.appendChild(card);
 }
 
 function renderSchedules() {
