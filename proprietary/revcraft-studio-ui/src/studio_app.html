@@ -99,6 +99,9 @@
   .modal-p115 { width: min(760px, 96vw); max-height: 90vh; overflow: auto; }
   .p115-list-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border, #2b3545); font-size: 12px; }
   .p115-list-row > span { overflow-wrap: anywhere; }
+  .modal-p116 { width: min(760px, 96vw); max-height: 90vh; overflow: auto; }
+  .p116-list-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border, #2b3545); font-size: 12px; }
+  .p116-list-row > span { overflow-wrap: anywhere; }
   .modal h3 { margin: 0 0 8px 0; }
   .modal-desc { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
   .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
@@ -216,6 +219,7 @@
       <button type="button" id="btn-p113-open" title="Enclosed Parking Garage Ventilation IMC §404 / ASHRAE 62.1 (PG), EV Charging Load Management NEC Art. 625 (EV), and EV Fire Protection NFPA 88A / NFPA 13 (EF)">Parking &amp; EV MEP (PG/EV/EF)</button>
       <button type="button" id="btn-p114-open" title="Steam Boiler Plant ASME BPVC (SB), Condensate Return & Deaerator (CR), and Steam Piping & Traps ASME B31.1 (ST)">Steam Boiler MEP (SB/CR/ST)</button>
       <button type="button" id="btn-p115-open" title="Chilled Water Central Plant AHRI 550/590 (CW), Cooling Towers CTI STD-201 (CT), and Hydronic Pumping & Piping Distribution (HP)">Chiller Plant MEP (CW/CT/HP)</button>
+      <button type="button" id="btn-p116-open" title="Central AHU/DOAS Energy Recovery AHRI 1060 (AHU), VAV Terminal & Duct Static SMACNA (VAV), and Air-Side Economizer ASHRAE 90.1 (ECO)">Air Handling MEP (AHU/VAV/ECO)</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -4220,6 +4224,104 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-p115-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-p116" role="dialog" aria-modal="true" aria-labelledby="modal-p116-title">
+  <div class="modal modal-p116">
+    <h3 id="modal-p116-title">Phase 116: Central AHU/DOAS, VAV Ductwork &amp; Air-Side Economizer Suite</h3>
+    <p class="modal-desc">AHRI 1060 ERV &amp; ASHRAE 90.1 fan power (AHU #349), SMACNA Darcy-Weisbach VAV ducts &amp; NC acoustics (VAV #350), and Magnus-Tetens air-side economizer psychrometrics (ECO #351).</p>
+    <div class="form-grid">
+      <fieldset class="full">
+        <legend>Central AHU / DOAS &amp; Energy Recovery (AHU #349 — AHRI 1060 / ASHRAE 90.1 / 62.1)</legend>
+        <div class="field">
+          <label for="p116-ahu-name">AHU / DOAS Name</label>
+          <input id="p116-ahu-name" type="text" value="DOAS-Central-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p116-ahu-type">Unit Type</label>
+          <select id="p116-ahu-type">
+            <option value="doas_dedicated_oa" selected>DOAS Dedicated OA (&le;1.05 W/CFM)</option>
+            <option value="vav_central_ahu">VAV Central AHU (&le;1.15 W/CFM)</option>
+            <option value="cav_single_zone">CAV Single-Zone (&le;0.95 W/CFM)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p116-ahu-erv">Energy Recovery Type</label>
+          <select id="p116-ahu-erv">
+            <option value="enthalpy_wheel" selected>Enthalpy Wheel (&ge;60% sens.)</option>
+            <option value="plate_exchanger">Plate Exchanger (&ge;55% sens.)</option>
+            <option value="runaround_loop">Run-Around Loop (&ge;50% sens.)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p116-ahu-create">Add AHU / DOAS</button>
+        </div>
+        <div class="full" id="p116-ahu-list" role="region" aria-label="AHU and DOAS Units"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>VAV Terminal Box &amp; Duct Static Pressure (VAV #350 — SMACNA / ASHRAE 90.1 §6.5.2.1)</legend>
+        <div class="field">
+          <label for="p116-vav-name">VAV Duct Zone Name</label>
+          <input id="p116-vav-name" type="text" value="VAV-Zone-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p116-vav-type">Terminal Type</label>
+          <select id="p116-vav-type">
+            <option value="single_duct_reheat" selected>Single-Duct Reheat</option>
+            <option value="fan_powered_parallel">Fan-Powered Parallel</option>
+            <option value="cooling_only_vav">Cooling-Only VAV</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p116-vav-space">Space Acoustic Class</label>
+          <select id="p116-vav-space">
+            <option value="office_open" selected>Open Office (&le;NC-35)</option>
+            <option value="conference_room">Conference Room (&le;NC-30)</option>
+            <option value="corridor_lobby">Corridor / Lobby (&le;NC-40)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p116-vav-create">Add VAV Duct System</button>
+        </div>
+        <div class="full" id="p116-vav-list" role="region" aria-label="VAV Duct Systems"></div>
+      </fieldset>
+
+      <fieldset class="full">
+        <legend>Air-Side Economizer &amp; Psychrometrics (ECO #351 — ASHRAE 90.1 §6.5.1 / AMCA 1A)</legend>
+        <div class="field">
+          <label for="p116-eco-name">Economizer System Name</label>
+          <input id="p116-eco-name" type="text" value="ECO-Main-01" maxlength="120" required aria-required="true">
+        </div>
+        <div class="field">
+          <label for="p116-eco-ctrl">Economizer Control</label>
+          <select id="p116-eco-ctrl">
+            <option value="differential_enthalpy" selected>Differential Enthalpy</option>
+            <option value="fixed_enthalpy">Fixed Enthalpy High-Limit</option>
+            <option value="differential_dry_bulb">Differential Dry-Bulb</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p116-eco-zone">Climate Zone</label>
+          <select id="p116-eco-zone">
+            <option value="zone_4a_mixed_humid" selected>Zone 4A Mixed-Humid (&le;65 kJ/kg)</option>
+            <option value="zone_5a_cool_humid">Zone 5A Cool-Humid (&le;65 kJ/kg)</option>
+            <option value="zone_3b_warm_dry">Zone 3B Warm-Dry (&le;70 kJ/kg)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p116-eco-create">Add Economizer</button>
+        </div>
+        <div class="full" id="p116-eco-list" role="region" aria-label="Air-Side Economizers"></div>
+      </fieldset>
+
+      <div class="muted full" id="p116-form-status" role="status" aria-live="polite"></div>
+      <div class="form-err full" id="p116-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-p116-close">Close</button>
     </div>
   </div>
 </div>

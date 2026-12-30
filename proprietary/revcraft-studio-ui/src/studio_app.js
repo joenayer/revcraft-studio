@@ -12330,6 +12330,312 @@ async function submitP115AddHp() {
   }
 }
 
+function handleP116FocusTrap(e) {
+  if (e.key !== 'Tab') return;
+  const modal = document.getElementById('modal-p116');
+  if (!modal || !modal.classList.contains('open')) return;
+  const focusable = Array.from(modal.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])')).filter(el => el.offsetParent !== null);
+  if (focusable.length === 0) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+function openAirHandlingToolsModal() {
+  const modal = document.getElementById('modal-p116');
+  if (!modal) return;
+  const err = document.getElementById('p116-form-err');
+  const statusEl = document.getElementById('p116-form-status');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const isViewer = state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  for (const id of ['p116-ahu-create', 'p116-vav-create', 'p116-eco-create']) {
+    const b = document.getElementById(id);
+    if (b) b.disabled = isViewer;
+  }
+  for (const id of ['p116-ahu-name', 'p116-vav-name', 'p116-eco-name']) {
+    const inp = document.getElementById(id);
+    if (inp) {
+      inp.setAttribute('aria-invalid', 'false');
+      inp.removeAttribute('aria-describedby');
+    }
+  }
+  modal.classList.add('open');
+  document.addEventListener('keydown', handleP116FocusTrap);
+  refreshAirHandlingToolsLists();
+  const focusTarget = document.getElementById('p116-ahu-name') || document.getElementById('btn-p116-close');
+  if (focusTarget) focusTarget.focus();
+}
+
+function closeAirHandlingToolsModal() {
+  const modal = document.getElementById('modal-p116');
+  if (!modal) return;
+  modal.classList.remove('open');
+  document.removeEventListener('keydown', handleP116FocusTrap);
+  const trigger = document.getElementById('btn-p116-open');
+  if (trigger) trigger.focus();
+}
+
+function renderAirHandlingList(containerId, items, formatter, deleteBase) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.textContent = '';
+  if (!items || items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'None created yet.';
+    box.appendChild(empty);
+    return;
+  }
+  const isP116ReadOnly = () => state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'p116-list-row';
+    const label = document.createElement('span');
+    label.textContent = formatter(item);
+    row.appendChild(label);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = 'Delete';
+    delBtn.setAttribute('aria-label', `Delete ${item.name || item.id}`);
+    delBtn.disabled = isP116ReadOnly() || item.locked === true;
+    delBtn.addEventListener('click', async () => {
+      if (isP116ReadOnly()) return;
+      const err = document.getElementById('p116-form-err');
+      const statusEl = document.getElementById('p116-form-status');
+      if (err) err.textContent = '';
+      if (statusEl) statusEl.textContent = '';
+      delBtn.disabled = true;
+      try {
+        await apiJson(`${deleteBase}/${item.id}`, { method: 'DELETE' });
+        if (statusEl) statusEl.textContent = `Deleted #${item.id}.`;
+        await refreshAirHandlingToolsLists();
+        await refreshAll();
+        const modal = document.getElementById('modal-p116');
+        if (modal && modal.classList.contains('open')) {
+          const nextBtn = box.querySelector('button:not([disabled])');
+          const fallbackEl = document.getElementById('btn-p116-close');
+          if (nextBtn) nextBtn.focus();
+          else if (fallbackEl) fallbackEl.focus();
+        }
+      } catch (e) {
+        if (err) err.textContent = e?.message || String(e);
+      } finally {
+        delBtn.disabled = isP116ReadOnly() || item.locked === true;
+      }
+    });
+    row.appendChild(delBtn);
+    box.appendChild(row);
+  }
+}
+
+async function refreshAirHandlingToolsLists() {
+  const err = document.getElementById('p116-form-err');
+  try {
+    const [ahus, vavs, ecos] = await Promise.all([
+      apiJson('/api/studio/air-handling/ahu-doas'),
+      apiJson('/api/studio/air-handling/vav-ducts'),
+      apiJson('/api/studio/air-handling/economizers'),
+    ]);
+    renderAirHandlingList(
+      'p116-ahu-list',
+      ahus,
+      x => `#${x.id} ${x.name} (${x.unit_type}/${x.erv_type}) | Q=${x.supply_airflow_l_s} L/s | Vface=${x.coil_face_velocity_m_s} m/s | ${x.specific_fan_power_w_per_cfm} W/CFM | ERV=${x.erv_sensible_recovery_kw} kW | ${x.ashrae_90_1_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/air-handling/ahu-doas'
+    );
+    renderAirHandlingList(
+      'p116-vav-list',
+      vavs,
+      x => `#${x.id} ${x.name} (${x.terminal_type}/${x.space_class}) | v=${x.duct_velocity_m_s} m/s | dP/L=${x.friction_gradient_pa_m} Pa/m | TD=${x.turndown_ratio_pct}% | RH=${x.reheat_capacity_kw} kW | ${x.smacna_ashrae_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/air-handling/vav-ducts'
+    );
+    renderAirHandlingList(
+      'p116-eco-list',
+      ecos,
+      x => `#${x.id} ${x.name} (${x.economizer_control}/${x.climate_zone}) | hOA=${x.oa_enthalpy_kj_kg} kJ/kg | Tmix=${x.mixed_air_temp_c}C | Save=${x.free_cooling_savings_kw} kW | ${x.ashrae_90_1_economizer_compliant ? 'OK' : 'CHECK'}`,
+      '/api/studio/air-handling/economizers'
+    );
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  }
+}
+
+async function submitP116AddAhu() {
+  const isViewer = () => state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  if (isViewer()) return;
+  const err = document.getElementById('p116-form-err');
+  const statusEl = document.getElementById('p116-form-status');
+  const btn = document.getElementById('p116-ahu-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameInput = document.getElementById('p116-ahu-name');
+  const name = (nameInput?.value || '').trim();
+  if (!name) {
+    if (err) err.textContent = 'AHU / DOAS name is required.';
+    if (nameInput) {
+      nameInput.setAttribute('aria-invalid', 'true');
+      nameInput.setAttribute('aria-describedby', 'p116-form-err');
+      nameInput.focus();
+    }
+    return;
+  }
+  if (nameInput) {
+    nameInput.setAttribute('aria-invalid', 'false');
+    nameInput.removeAttribute('aria-describedby');
+  }
+  const unit_type = document.getElementById('p116-ahu-type')?.value || 'doas_dedicated_oa';
+  const erv_type = document.getElementById('p116-ahu-erv')?.value || 'enthalpy_wheel';
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/air-handling/ahu-doas', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        unit_type,
+        erv_type,
+        supply_airflow_l_s: 5000.0,
+        outdoor_air_fraction: 1.0,
+        coil_face_area_m2: 2.4,
+        total_static_pressure_pa: 600.0,
+        fan_total_efficiency: 0.75,
+        motor_efficiency: 0.95,
+        erv_sensible_eff: 0.78,
+        erv_latent_eff: 0.72,
+        oa_temp_c: 35.0,
+        exhaust_temp_c: 24.0,
+        merv_rating: 14,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added AHU / DOAS ${name}.`;
+    await refreshAirHandlingToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = isViewer();
+  }
+}
+
+async function submitP116AddVav() {
+  const isViewer = () => state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  if (isViewer()) return;
+  const err = document.getElementById('p116-form-err');
+  const statusEl = document.getElementById('p116-form-status');
+  const btn = document.getElementById('p116-vav-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameInput = document.getElementById('p116-vav-name');
+  const name = (nameInput?.value || '').trim();
+  if (!name) {
+    if (err) err.textContent = 'VAV duct zone name is required.';
+    if (nameInput) {
+      nameInput.setAttribute('aria-invalid', 'true');
+      nameInput.setAttribute('aria-describedby', 'p116-form-err');
+      nameInput.focus();
+    }
+    return;
+  }
+  if (nameInput) {
+    nameInput.setAttribute('aria-invalid', 'false');
+    nameInput.removeAttribute('aria-describedby');
+  }
+  const terminal_type = document.getElementById('p116-vav-type')?.value || 'single_duct_reheat';
+  const space_class = document.getElementById('p116-vav-space')?.value || 'office_open';
+  const nc_rating = space_class === 'conference_room' ? 28.0 : space_class === 'office_open' ? 32.0 : 36.0;
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/air-handling/vav-ducts', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        terminal_type,
+        space_class,
+        design_airflow_l_s: 1200.0,
+        min_airflow_l_s: 300.0,
+        duct_width_mm: 600.0,
+        duct_height_mm: 400.0,
+        duct_length_m: 45.0,
+        minor_loss_k: 3.5,
+        reheat_supply_temp_c: 32.0,
+        primary_air_temp_c: 13.0,
+        nc_rating,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added VAV duct system ${name}.`;
+    await refreshAirHandlingToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = isViewer();
+  }
+}
+
+async function submitP116AddEco() {
+  const isViewer = () => state?.role === 'Viewer' || state?.role === 'Reviewer' || state?.readOnly === true;
+  if (isViewer()) return;
+  const err = document.getElementById('p116-form-err');
+  const statusEl = document.getElementById('p116-form-status');
+  const btn = document.getElementById('p116-eco-create');
+  if (err) err.textContent = '';
+  if (statusEl) statusEl.textContent = '';
+  const nameInput = document.getElementById('p116-eco-name');
+  const name = (nameInput?.value || '').trim();
+  if (!name) {
+    if (err) err.textContent = 'Economizer system name is required.';
+    if (nameInput) {
+      nameInput.setAttribute('aria-invalid', 'true');
+      nameInput.setAttribute('aria-describedby', 'p116-form-err');
+      nameInput.focus();
+    }
+    return;
+  }
+  if (nameInput) {
+    nameInput.setAttribute('aria-invalid', 'false');
+    nameInput.removeAttribute('aria-describedby');
+  }
+  const economizer_control = document.getElementById('p116-eco-ctrl')?.value || 'differential_enthalpy';
+  const climate_zone = document.getElementById('p116-eco-zone')?.value || 'zone_4a_mixed_humid';
+  if (btn) btn.disabled = true;
+  try {
+    await apiJson('/api/studio/air-handling/economizers', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        economizer_control,
+        climate_zone,
+        supply_airflow_l_s: 8000.0,
+        oa_dry_bulb_c: 16.0,
+        oa_rel_humidity_pct: 55.0,
+        ra_dry_bulb_c: 24.0,
+        ra_rel_humidity_pct: 50.0,
+        oa_fraction: 0.75,
+        damper_leakage_cfm_ft2: 3.0,
+        building_pressure_pa: 18.0,
+        locked: false,
+      }),
+    });
+    if (statusEl) statusEl.textContent = `Added air-side economizer ${name}.`;
+    await refreshAirHandlingToolsLists();
+    await refreshAll();
+  } catch (e) {
+    if (err) err.textContent = e?.message || String(e);
+  } finally {
+    if (btn) btn.disabled = isViewer();
+  }
+}
+
 function renderHealthcareList(containerId, items, formatter, deleteBase) {
   const box = document.getElementById(containerId);
   if (!box) return;
@@ -16495,6 +16801,25 @@ function bindEvents() {
       inp.removeAttribute('aria-describedby');
     });
   }
+  const p116OpenBtn = document.getElementById('btn-p116-open');
+  if (p116OpenBtn) p116OpenBtn.addEventListener('click', openAirHandlingToolsModal);
+  const p116ModalEl = document.getElementById('modal-p116');
+  if (p116ModalEl) p116ModalEl.addEventListener('click', e => { if (e.target === p116ModalEl) closeAirHandlingToolsModal(); });
+  const p116CloseBtn = document.getElementById('btn-p116-close');
+  if (p116CloseBtn) p116CloseBtn.addEventListener('click', closeAirHandlingToolsModal);
+  const p116AhuBtn = document.getElementById('p116-ahu-create');
+  if (p116AhuBtn) p116AhuBtn.addEventListener('click', submitP116AddAhu);
+  const p116VavBtn = document.getElementById('p116-vav-create');
+  if (p116VavBtn) p116VavBtn.addEventListener('click', submitP116AddVav);
+  const p116EcoBtn = document.getElementById('p116-eco-create');
+  if (p116EcoBtn) p116EcoBtn.addEventListener('click', submitP116AddEco);
+  for (const id of ['p116-ahu-name', 'p116-vav-name', 'p116-eco-name']) {
+    const inp = document.getElementById(id);
+    if (inp) inp.addEventListener('input', () => {
+      inp.setAttribute('aria-invalid', 'false');
+      inp.removeAttribute('aria-describedby');
+    });
+  }
   const selAllBtn = document.getElementById('btn-select-filtered');
   if (selAllBtn) selAllBtn.addEventListener('click', selectFilteredElements);
   const clearSelBtn = document.getElementById('btn-clear-selection');
@@ -17102,13 +17427,18 @@ function bindEvents() {
       closeChillerPlantToolsModal();
       return;
     }
+    const p116Modal = document.getElementById('modal-p116');
+    if (e.key === 'Escape' && p116Modal && p116Modal.classList.contains('open')) {
+      closeAirHandlingToolsModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108', 'modal-p109', 'modal-p110', 'modal-p111', 'modal-p112', 'modal-p113', 'modal-p114', 'modal-p115'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108', 'modal-p109', 'modal-p110', 'modal-p111', 'modal-p112', 'modal-p113', 'modal-p114', 'modal-p115', 'modal-p116'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

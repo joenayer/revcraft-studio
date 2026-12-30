@@ -10386,6 +10386,106 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_manage_ahu_doas_erv",
+            description: "List, create, or delete central AHU / DOAS air handling units with AHRI 1060 ERV sensible/latent recovery, ASHRAE 90.1 Table 6.5.3.1-1 fan power limit (W/CFM), cooling coil face velocity (<= 2.54 m/s), and MERV filtration (>= MERV 13).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "unit_type": { "type": "string", "enum": ["doas_dedicated_oa", "vav_central_ahu", "cav_single_zone"] },
+                    "erv_type": { "type": "string", "enum": ["enthalpy_wheel", "plate_exchanger", "runaround_loop"] },
+                    "supply_airflow_l_s": { "type": "number", "minimum": 100.0, "maximum": 100000.0 },
+                    "outdoor_air_fraction": { "type": "number", "minimum": 0.05, "maximum": 1.0 },
+                    "coil_face_area_m2": { "type": "number", "minimum": 0.1, "maximum": 50.0 },
+                    "total_static_pressure_pa": { "type": "number", "minimum": 100.0, "maximum": 2500.0 },
+                    "fan_total_efficiency": { "type": "number", "minimum": 0.40, "maximum": 0.90 },
+                    "motor_efficiency": { "type": "number", "minimum": 0.75, "maximum": 0.98 },
+                    "erv_sensible_eff": { "type": "number", "minimum": 0.0, "maximum": 0.92 },
+                    "erv_latent_eff": { "type": "number", "minimum": 0.0, "maximum": 0.90 },
+                    "oa_temp_c": { "type": "number", "minimum": -40.0, "maximum": 55.0 },
+                    "exhaust_temp_c": { "type": "number", "minimum": 10.0, "maximum": 35.0 },
+                    "merv_rating": { "type": "integer", "minimum": 6, "maximum": 16 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_vav_duct_static",
+            description: "List, create, or delete VAV terminal boxes and main duct runs with SMACNA/ASHRAE 3-regime Darcy-Weisbach friction, velocity & friction gradient (<= 1.0 Pa/m) caps, ASHRAE 90.1 §6.5.2.1 turndown (<= 30%), reheat capacity, and NC acoustics.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "terminal_type": { "type": "string", "enum": ["single_duct_reheat", "fan_powered_parallel", "cooling_only_vav"] },
+                    "space_class": { "type": "string", "enum": ["office_open", "conference_room", "corridor_lobby"] },
+                    "design_airflow_l_s": { "type": "number", "minimum": 50.0, "maximum": 20000.0 },
+                    "min_airflow_l_s": { "type": "number", "minimum": 10.0, "maximum": 15000.0 },
+                    "duct_width_mm": { "type": "number", "minimum": 150.0, "maximum": 2400.0 },
+                    "duct_height_mm": { "type": "number", "minimum": 150.0, "maximum": 2400.0 },
+                    "duct_length_m": { "type": "number", "minimum": 2.0, "maximum": 500.0 },
+                    "minor_loss_k": { "type": "number", "minimum": 0.0, "maximum": 50.0 },
+                    "reheat_supply_temp_c": { "type": "number", "minimum": 15.0, "maximum": 45.0 },
+                    "primary_air_temp_c": { "type": "number", "minimum": 8.0, "maximum": 20.0 },
+                    "nc_rating": { "type": "number", "minimum": 15.0, "maximum": 65.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_airside_economizer",
+            description: "List, create, or delete air-side economizers with Magnus-Tetens moist-air psychrometrics (enthalpy kJ/kg), ASHRAE 90.1 §6.5.1 free-cooling activation & savings, AMCA Class 1A damper leakage (<= 4.0 cfm/ft²), and building pressurization (+12.5..+25 Pa).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"] },
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "economizer_control": { "type": "string", "enum": ["differential_enthalpy", "fixed_enthalpy", "differential_dry_bulb"] },
+                    "climate_zone": { "type": "string", "enum": ["zone_4a_mixed_humid", "zone_5a_cool_humid", "zone_3b_warm_dry"] },
+                    "supply_airflow_l_s": { "type": "number", "minimum": 200.0, "maximum": 100000.0 },
+                    "oa_dry_bulb_c": { "type": "number", "minimum": -30.0, "maximum": 50.0 },
+                    "oa_rel_humidity_pct": { "type": "number", "minimum": 5.0, "maximum": 100.0 },
+                    "ra_dry_bulb_c": { "type": "number", "minimum": 15.0, "maximum": 35.0 },
+                    "ra_rel_humidity_pct": { "type": "number", "minimum": 10.0, "maximum": 90.0 },
+                    "oa_fraction": { "type": "number", "minimum": 0.05, "maximum": 1.0 },
+                    "damper_leakage_cfm_ft2": { "type": "number", "minimum": 0.1, "maximum": 20.0 },
+                    "building_pressure_pa": { "type": "number", "minimum": -25.0, "maximum": 50.0 },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -12223,7 +12323,10 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_steam_piping_traps" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_chilled_water_plant" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_cooling_tower_system" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_hydronic_distribution" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_hydronic_distribution" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_ahu_doas_erv" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_vav_duct_static" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_airside_economizer" && matches!(subaction_ref, Some("list")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -21099,6 +21202,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase115::mcp_manage_hydronic_distribution(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Hydronic distribution updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_ahu_doas_erv" => (async {
+            let structured = crate::phase116::mcp_manage_ahu_doas_erv(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "AHU/DOAS ERV updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_vav_duct_static" => (async {
+            let structured = crate::phase116::mcp_manage_vav_duct_static(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "VAV duct static system updated".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_airside_economizer" => (async {
+            let structured = crate::phase116::mcp_manage_airside_economizer(state, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Air-side economizer updated".to_string(), None))
         })
         .await,
 
