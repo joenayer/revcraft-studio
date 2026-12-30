@@ -59,6 +59,7 @@ mod phase114;
 mod phase115;
 mod phase116;
 mod phase117;
+mod phase118;
 mod phase12;
 mod phase13;
 mod phase14;
@@ -1042,6 +1043,7 @@ pub(crate) enum StudioCommand {
         added_elements: Vec<ElementSpec>,
         added_phases: Vec<ElementPhaseSpec>,
         added_transforms: Vec<revcraft_rvt_writer::ElementTransformRecord>,
+        added_levels: Vec<LevelSpec>,
     },
     LevelCreated {
         level: LevelSpec,
@@ -1737,6 +1739,7 @@ pub struct StudioState {
     section_box: Arc<RwLock<StudioSectionBox>>,
     cursors: Arc<RwLock<BTreeMap<String, CursorOverlay>>>,
     ws_tickets: Arc<RwLock<BTreeMap<String, WsTicketEntry>>>,
+    pub(crate) stream_imports: Arc<RwLock<BTreeMap<String, phase118::StreamImportSession>>>,
     studio_events: broadcast::Sender<StudioWsEvent>,
 }
 
@@ -1786,6 +1789,7 @@ impl StudioState {
             section_box: Arc::new(RwLock::new(StudioSectionBox::default())),
             cursors: Arc::new(RwLock::new(BTreeMap::new())),
             ws_tickets: Arc::new(RwLock::new(BTreeMap::new())),
+            stream_imports: Arc::new(RwLock::new(BTreeMap::new())),
             studio_events,
         })
     }
@@ -2856,9 +2860,22 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/cloud/status", get(get_cloud_status))
         .route("/api/studio/cloud/sync", post(sync_studio_to_cloud))
         .route("/api/studio/mcp", post(phase8::handle_studio_mcp_http))
+        .route("/api/studio/import/stream/sessions", get(phase118::api_list_stream_sessions))
+        .route("/api/studio/import/stream/init", post(phase118::api_stream_import_init))
+        .route("/api/studio/import/stream/{id}", get(phase118::api_stream_import_status).delete(phase118::api_stream_import_abort))
+        .route("/api/studio/import/stream/{id}/commit", post(phase118::api_stream_import_commit))
+        .route("/api/studio/interop/roundtrip-audit", post(phase118::api_roundtrip_fidelity_audit))
         .layer(DefaultBodyLimit::max(MAX_STUDIO_BODY_BYTES))
         .route("/api/studio/import/ifc", post(import_studio_ifc).layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES)))
         .route("/api/studio/import/rvt", post(import_studio_rvt).layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES)))
+        .route(
+            "/api/studio/import/stream/{id}/chunk",
+            axum::routing::put(phase118::api_stream_import_chunk).layer(DefaultBodyLimit::max(phase118::MAX_STREAM_CHUNK_BYTES)),
+        )
+        .route(
+            "/api/studio/interop/inspect-ifc4",
+            post(phase118::api_inspect_ifc4_preflight).layer(DefaultBodyLimit::max(phase118::MAX_PREFLIGHT_IFC_BYTES + 65_536)),
+        )
         .with_state(state);
 
     studio_routes.merge(workshare_router)
@@ -7821,11 +7838,23 @@ fn apply_command_inverse(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             restore_deleted_cascade(w, element.id, cascade);
             element.id
         }
-        StudioCommand::Imported { replaced_elements, replaced_phases, replaced_meta, replaced_cascades, added_elements, .. } => {
+        StudioCommand::Imported {
+            replaced_elements,
+            replaced_phases,
+            replaced_meta,
+            replaced_cascades,
+            added_elements,
+            added_levels,
+            ..
+        } => {
             let added_ids: BTreeSet<u32> = added_elements.iter().map(|e| e.id).collect();
+            let added_level_ids: BTreeSet<u32> = added_levels.iter().map(|l| l.id).collect();
             w.elements.retain(|e| !added_ids.contains(&e.id));
             w.element_phases.retain(|ep| !added_ids.contains(&ep.element_id));
             w.element_transforms.retain(|r| !added_ids.contains(&r.element_id));
+            if !added_level_ids.is_empty() {
+                w.levels.retain(|l| !added_level_ids.contains(&l.id));
+            }
             for id in &added_ids {
                 cat.element_meta.remove(id);
                 phase65::prune_element_tags(cat, *id);
@@ -9448,7 +9477,12 @@ fn apply_command_forward(w: &mut RvtWriter, cat: &mut StudioCatalog, cmd: &Studi
             let _ = cascade_prune_element_refs(w, element.id);
             element.id
         }
-        StudioCommand::Imported { replaced_elements, added_elements, added_phases, added_transforms, .. } => {
+        StudioCommand::Imported { replaced_elements, added_elements, added_phases, added_transforms, added_levels, .. } => {
+            for lvl in added_levels {
+                if !w.levels.iter().any(|l| l.id == lvl.id) {
+                    w.levels.push(lvl.clone());
+                }
+            }
             let replaced_ids: BTreeSet<u32> = replaced_elements.iter().map(|e| e.id).collect();
             w.elements.retain(|e| !replaced_ids.contains(&e.id));
             w.element_phases.retain(|ep| !replaced_ids.contains(&ep.element_id));
@@ -10850,7 +10884,7 @@ struct StudioImportQuery {
     filename: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StudioImportResponse {
     pub format: String,
     pub filename: String,
@@ -10948,18 +10982,54 @@ fn polygon_bounds_m(boundary: &[bimcraft_core::geom::P2]) -> Option<(f64, f64, f
     Some((min_x, max_x, min_y, max_y))
 }
 
-fn extract_elements_from_bimcraft_model(model: &bimcraft_core::model::Model) -> (Vec<(CategoryId, FeetBox)>, Vec<String>) {
+#[derive(Debug, Clone)]
+pub(crate) struct ImportedLevelInfo {
+    pub name: String,
+    pub elevation_m: f64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ParsedImportElement {
+    pub cat: CategoryId,
+    pub bbox: FeetBox,
+    pub tf: Option<revcraft_rvt_writer::ElementTransformRecord>,
+    pub level_name: Option<String>,
+    pub source_guid: Option<String>,
+    pub host_wall_guid: Option<String>,
+}
+
+pub(crate) struct ParsedImportBatch {
+    pub schema: String,
+    pub levels: Vec<ImportedLevelInfo>,
+    pub elements: Vec<ParsedImportElement>,
+    pub notes: Vec<String>,
+}
+
+fn extract_elements_from_bimcraft_model(
+    model: &bimcraft_core::model::Model,
+) -> (Vec<ParsedImportElement>, Vec<ImportedLevelInfo>, Vec<String>) {
     use bimcraft_core::model::Element;
 
     let mut level_elev_m: BTreeMap<bimcraft_core::ids::Guid, f64> = BTreeMap::new();
+    let mut level_names: BTreeMap<bimcraft_core::ids::Guid, String> = BTreeMap::new();
+    let mut levels = Vec::new();
     for (id, elem) in model.elements.iter() {
         if let Element::Level(lvl) = elem
             && lvl.elevation.is_finite()
         {
-            level_elev_m.insert(model.guid(*id), lvl.elevation / 1000.0);
+            let guid = model.guid(*id);
+            let elev_m = lvl.elevation / 1000.0;
+            level_elev_m.insert(guid, elev_m);
+            let clean_lvl = lvl.name.trim().to_string();
+            if !clean_lvl.is_empty() {
+                level_names.insert(guid, clean_lvl.clone());
+                levels.push(ImportedLevelInfo { name: clean_lvl, elevation_m: elev_m });
+            }
         }
     }
-    let wall_spans: BTreeMap<bimcraft_core::ids::Guid, ([f64; 2], [f64; 2], f64, f64)> = model
+    type WallSpanEntry = ([f64; 2], [f64; 2], f64, f64, Option<String>);
+    type ExtractedRawElem = (CategoryId, [f64; 3], [f64; 3], f64, f64, Option<String>, Option<String>);
+    let wall_spans: BTreeMap<bimcraft_core::ids::Guid, WallSpanEntry> = model
         .elements
         .iter()
         .filter_map(|(id, elem)| {
@@ -10977,7 +11047,16 @@ fn extract_elements_from_bimcraft_model(model: &bimcraft_core::model::Model) -> 
                     Some(t) => finite_pos_or_min(t.thickness / 1000.0, 0.05)?,
                     None => 0.2,
                 };
-                Some((model.guid(*id), ([w.start.0 / 1000.0, w.start.1 / 1000.0], [w.end.0 / 1000.0, w.end.1 / 1000.0], z0, thick)))
+                Some((
+                    model.guid(*id),
+                    (
+                        [w.start.0 / 1000.0, w.start.1 / 1000.0],
+                        [w.end.0 / 1000.0, w.end.1 / 1000.0],
+                        z0,
+                        thick,
+                        level_names.get(&w.level).cloned(),
+                    ),
+                ))
             } else {
                 None
             }
@@ -10988,7 +11067,8 @@ fn extract_elements_from_bimcraft_model(model: &bimcraft_core::model::Model) -> 
     let mut skipped = Vec::new();
 
     for (id, elem) in model.elements.iter() {
-        let extracted: Option<(CategoryId, [f64; 3], [f64; 3])> = match elem {
+        let source_guid = Some(model.guid(*id).to_string());
+        let extracted: Option<ExtractedRawElem> = match elem {
             Element::Wall(w) => {
                 if !w.start.0.is_finite()
                     || !w.start.1.is_finite()
@@ -11012,17 +11092,37 @@ fn extract_elements_from_bimcraft_model(model: &bimcraft_core::model::Model) -> 
                         Some(t) => finite_pos_or_min(t.thickness / 2000.0, 0.02),
                         None => Some(0.1),
                     };
+                    let lvl_name = level_names.get(&w.level).cloned();
                     match (h, half_t) {
                         (Some(h), Some(half_t)) => {
                             let sx = w.start.0 / 1000.0;
                             let sy = w.start.1 / 1000.0;
                             let ex = w.end.0 / 1000.0;
                             let ey = w.end.1 / 1000.0;
-                            Some((
-                                CategoryId::Wall,
-                                [sx.min(ex) - half_t, sy.min(ey) - half_t, z0],
-                                [sx.max(ex) + half_t, sy.max(ey) + half_t, z0 + h],
-                            ))
+                            let dx = ex - sx;
+                            let dy = ey - sy;
+                            let len = dx.hypot(dy);
+                            let raw_yaw = dy.atan2(dx);
+                            if (2.0 * raw_yaw).sin().abs() > 1e-3 && len > 1e-3 {
+                                let cx = 0.5 * (sx + ex);
+                                let cy = 0.5 * (sy + ey);
+                                Some((
+                                    CategoryId::Wall,
+                                    [cx - 0.5 * len, cy - half_t, z0],
+                                    [cx + 0.5 * len, cy + half_t, z0 + h],
+                                    raw_yaw,
+                                    0.0,
+                                    lvl_name,
+                                    None,
+                                ))
+                            } else {
+                                let (x0, x1, y0, y1) = if dx.abs() >= dy.abs() {
+                                    (sx.min(ex), sx.max(ex), sy.min(ey) - half_t, sy.max(ey) + half_t)
+                                } else {
+                                    (sx.min(ex) - half_t, sx.max(ex) + half_t, sy.min(ey), sy.max(ey))
+                                };
+                                Some((CategoryId::Wall, [x0, y0, z0], [x1, y1, z0 + h], 0.0, 0.0, lvl_name, None))
+                            }
                         }
                         _ => None,
                     }
@@ -11037,7 +11137,8 @@ fn extract_elements_from_bimcraft_model(model: &bimcraft_core::model::Model) -> 
                         Some(t) => finite_pos_or_min(t.thickness / 1000.0, 0.05),
                         None => Some(0.25),
                     };
-                    thick.map(|t| (CategoryId::Floor, [min_x, min_y, z1 - t], [max_x, max_y, z1]))
+                    let lvl_name = level_names.get(&fl.level).cloned();
+                    thick.map(|t| (CategoryId::Floor, [min_x, min_y, z1 - t], [max_x, max_y, z1], 0.0, 0.0, lvl_name, None))
                 } else {
                     None
                 }
@@ -11046,9 +11147,10 @@ fn extract_elements_from_bimcraft_model(model: &bimcraft_core::model::Model) -> 
                 if !cl.offset.is_finite() {
                     None
                 } else {
+                    let lvl_name = level_names.get(&cl.level).cloned();
                     polygon_bounds_m(&cl.boundary).map(|(min_x, max_x, min_y, max_y)| {
                         let z0 = level_elev_m.get(&cl.level).copied().unwrap_or(0.0) + cl.offset / 1000.0;
-                        (CategoryId::Ceiling, [min_x, min_y, z0], [max_x, max_y, z0 + 0.1])
+                        (CategoryId::Ceiling, [min_x, min_y, z0], [max_x, max_y, z0 + 0.1], 0.0, 0.0, lvl_name, None)
                     })
                 }
             }
@@ -11056,9 +11158,10 @@ fn extract_elements_from_bimcraft_model(model: &bimcraft_core::model::Model) -> 
                 if !rf.offset.is_finite() {
                     None
                 } else {
+                    let lvl_name = level_names.get(&rf.level).cloned();
                     polygon_bounds_m(&rf.boundary).map(|(min_x, max_x, min_y, max_y)| {
                         let z0 = level_elev_m.get(&rf.level).copied().unwrap_or(0.0) + rf.offset / 1000.0;
-                        (CategoryId::Roof, [min_x, min_y, z0], [max_x, max_y, z0 + 0.3])
+                        (CategoryId::Roof, [min_x, min_y, z0], [max_x, max_y, z0 + 0.3], 0.0, 0.0, lvl_name, None)
                     })
                 }
             }
@@ -11085,11 +11188,12 @@ fn extract_elements_from_bimcraft_model(model: &bimcraft_core::model::Model) -> 
                         Some(t) => finite_pos_or_min(t.width / 2000.0, 0.05).zip(finite_pos_or_min(t.depth / 2000.0, 0.05)),
                         None => Some((0.2, 0.2)),
                     };
+                    let lvl_name = level_names.get(&c.level).cloned();
                     match (h, dims) {
                         (Some(h), Some((hw, hd))) => {
                             let cx = c.at.0 / 1000.0;
                             let cy = c.at.1 / 1000.0;
-                            Some((cat, [cx - hw, cy - hd, z0], [cx + hw, cy + hd, z0 + h]))
+                            Some((cat, [cx - hw, cy - hd, z0], [cx + hw, cy + hd, z0 + h], 0.0, 0.0, lvl_name, None))
                         }
                         _ => None,
                     }
@@ -11119,22 +11223,57 @@ fn extract_elements_from_bimcraft_model(model: &bimcraft_core::model::Model) -> 
                         _ => CategoryId::CableTray,
                     };
                     let lvl_z = level_elev_m.get(&r.level).copied().unwrap_or(0.0);
-                    let z_start = lvl_z + r.offset / 1000.0;
-                    let z_end = lvl_z + end_off / 1000.0;
-                    let dims = match model.run_type(elem) {
-                        Some(t) => finite_pos_or_min(t.width / 2000.0, 0.025).zip(finite_pos_or_min(t.depth / 2000.0, 0.025)),
-                        None => Some((0.15, 0.15)),
+                    let lvl_name = level_names.get(&r.level).cloned();
+                    let (z_start, z_end, dims) = if let Some(g) = model.run_geom(elem) {
+                        let hw = finite_pos_or_min(g.width / 2000.0, 0.025);
+                        let hd = finite_pos_or_min(g.depth / 2000.0, 0.025);
+                        (g.a[2] / 1000.0, g.b[2] / 1000.0, hw.zip(hd))
+                    } else {
+                        let z_s = lvl_z + r.offset / 1000.0;
+                        let z_e = lvl_z + end_off / 1000.0;
+                        let d = match model.run_type(elem) {
+                            Some(t) => finite_pos_or_min(t.width / 2000.0, 0.025).zip(finite_pos_or_min(t.depth / 2000.0, 0.025)),
+                            None => Some((0.15, 0.15)),
+                        };
+                        (z_s, z_e, d)
                     };
                     dims.map(|(hw, hd)| {
                         let sx = r.start.0 / 1000.0;
                         let sy = r.start.1 / 1000.0;
                         let ex = r.end.0 / 1000.0;
                         let ey = r.end.1 / 1000.0;
-                        (
-                            cat,
-                            [sx.min(ex) - hw, sy.min(ey) - hw, z_start.min(z_end) - hd],
-                            [sx.max(ex) + hw, sy.max(ey) + hw, z_start.max(z_end) + hd],
-                        )
+                        let dx = ex - sx;
+                        let dy = ey - sy;
+                        let dz = z_end - z_start;
+                        let horiz_len = dx.hypot(dy);
+                        let raw_yaw = dy.atan2(dx);
+                        let raw_slope_deg = if horiz_len > 1e-4 {
+                            dz.atan2(horiz_len).to_degrees().clamp(-revcraft_rvt_writer::MAX_SLOPE_DEG, revcraft_rvt_writer::MAX_SLOPE_DEG)
+                        } else {
+                            0.0
+                        };
+                        if ((2.0 * raw_yaw).sin().abs() > 1e-3 && horiz_len > 1e-3) || raw_slope_deg.abs() > 1e-2 {
+                            let cx = 0.5 * (sx + ex);
+                            let cy = 0.5 * (sy + ey);
+                            let z_mid = 0.5 * (z_start + z_end);
+                            let half_l = 0.5 * horiz_len.max(2.0 * hw);
+                            (
+                                cat,
+                                [cx - half_l, cy - hw, z_mid - hd],
+                                [cx + half_l, cy + hw, z_mid + hd],
+                                raw_yaw,
+                                raw_slope_deg,
+                                lvl_name,
+                                None,
+                            )
+                        } else {
+                            let (x0, x1, y0, y1) = if dx.abs() >= dy.abs() {
+                                (sx.min(ex), sx.max(ex), sy.min(ey) - hw, sy.max(ey) + hw)
+                            } else {
+                                (sx.min(ex) - hw, sx.max(ex) + hw, sy.min(ey), sy.max(ey))
+                            };
+                            (cat, [x0, y0, z_start.min(z_end) - hd], [x1, y1, z_start.max(z_end) + hd], 0.0, 0.0, lvl_name, None)
+                        }
                     })
                 }
             }
@@ -11144,7 +11283,8 @@ fn extract_elements_from_bimcraft_model(model: &bimcraft_core::model::Model) -> 
                 } else {
                     let is_door = matches!(elem, Element::Door(_));
                     let cat = if is_door { CategoryId::Door } else { CategoryId::Window };
-                    wall_spans.get(&op.host).and_then(|(s, e, wz0, thick)| {
+                    let host_guid = Some(op.host.to_string());
+                    wall_spans.get(&op.host).and_then(|(s, e, wz0, thick, wl_name)| {
                         let dx = e[0] - s[0];
                         let dy = e[1] - s[1];
                         let len = (dx * dx + dy * dy).sqrt().max(1e-6);
@@ -11166,12 +11306,30 @@ fn extract_elements_from_bimcraft_model(model: &bimcraft_core::model::Model) -> 
                         };
                         let half_w = 0.5 * w_m;
                         let half_t = 0.5 * thick;
-                        let z0 = wz0 + (op.sill / 1000.0).max(0.0);
-                        Some((
-                            cat,
-                            [cx - half_w.max(half_t), cy - half_w.max(half_t), z0],
-                            [cx + half_w.max(half_t), cy + half_w.max(half_t), z0 + h_m],
-                        ))
+                        let z0 = wz0 + op.sill / 1000.0;
+                        let raw_yaw = dy.atan2(dx);
+                        if (2.0 * raw_yaw).sin().abs() > 1e-3 {
+                            Some((
+                                cat,
+                                [cx - half_w, cy - half_t, z0],
+                                [cx + half_w, cy + half_t, z0 + h_m],
+                                raw_yaw,
+                                0.0,
+                                wl_name.clone(),
+                                host_guid.clone(),
+                            ))
+                        } else {
+                            let (half_x, half_y) = if ux.abs() >= uy.abs() { (half_w, half_t) } else { (half_t, half_w) };
+                            Some((
+                                cat,
+                                [cx - half_x, cy - half_y, z0],
+                                [cx + half_x, cy + half_y, z0 + h_m],
+                                0.0,
+                                0.0,
+                                wl_name.clone(),
+                                host_guid.clone(),
+                            ))
+                        }
                     })
                 }
             }
@@ -11182,9 +11340,26 @@ fn extract_elements_from_bimcraft_model(model: &bimcraft_core::model::Model) -> 
             }
         };
 
-        if let Some((cat, min_m, max_m)) = extracted {
+        if let Some((cat, min_m, max_m, yaw_rad, slope_deg, level_name, host_wall_guid)) = extracted {
             if let Some(bbox) = sanitize_box_m(min_m, max_m) {
-                out.push((cat, bbox));
+                let tf = if yaw_rad.abs() > 1e-4 || slope_deg.abs() > 1e-2 {
+                    Some(revcraft_rvt_writer::ElementTransformRecord {
+                        element_id: 0,
+                        category: cat,
+                        partition_id: 21,
+                        bbox_min_m: min_m,
+                        bbox_max_m: max_m,
+                        yaw_rad,
+                        slope_deg,
+                        arc_sagitta_m: 0.0,
+                        cantilever_m: 0.0,
+                        material_id: None,
+                        material_name: String::new(),
+                    })
+                } else {
+                    None
+                };
+                out.push(ParsedImportElement { cat, bbox, tf, level_name, source_guid, host_wall_guid });
             } else {
                 skipped.push(format!("Element {id}: non-finite or out-of-range bounding box"));
             }
@@ -11193,13 +11368,7 @@ fn extract_elements_from_bimcraft_model(model: &bimcraft_core::model::Model) -> 
         }
     }
 
-    (out, skipped)
-}
-
-struct ParsedImportBatch {
-    schema: String,
-    elements: Vec<(CategoryId, FeetBox, Option<revcraft_rvt_writer::ElementTransformRecord>)>,
-    notes: Vec<String>,
+    (out, levels, skipped)
 }
 
 fn ifc_type_to_category(ifc_type: &str) -> Option<CategoryId> {
@@ -11245,38 +11414,44 @@ fn ifc_type_matches_category(ifc_type: &str, cat: CategoryId) -> bool {
     }
 }
 
-fn parse_ifc_for_studio(bytes: &[u8], filename: &str) -> Result<ParsedImportBatch, (StatusCode, String)> {
+pub(crate) fn parse_ifc_for_studio(bytes: &[u8], filename: &str) -> Result<ParsedImportBatch, (StatusCode, String)> {
     if bytes.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "empty IFC payload".to_string()));
     }
     let text = std::str::from_utf8(bytes).map_err(|_| (StatusCode::BAD_REQUEST, "IFC payload must be valid UTF-8".to_string()))?;
     let imported = bimcraft_core::import::ifc(bytes, filename).map_err(|e| (StatusCode::BAD_REQUEST, format!("IFC import failed: {e}")))?;
-    let (raw_elements, mut notes) = extract_elements_from_bimcraft_model(&imported.model);
+    let (raw_elements, levels, mut notes) = extract_elements_from_bimcraft_model(&imported.model);
 
     // Phase 56: Extract clean-room Pset_RevCraftGeometry + IFCMATERIAL metadata for lossless round-trip
     // (failing closed on malformed/out-of-bounds geometry properties).
     let mut meta_entries = revcraft_rvt_writer::extract_ifc4_revcraft_metadata(text)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid IFC4 RevCraft metadata: {e}")))?;
     let mut used_meta = vec![false; meta_entries.len()];
-    let mut used_element_ids: std::collections::HashSet<u32> = std::collections::HashSet::new();
-    let mut next_fallback_id: u32 = 1;
-    let mut elements = Vec::with_capacity(raw_elements.len());
-    for (cat, mut bbox) in raw_elements {
-        let mut min_m = [
-            bbox.min[0] * revcraft_rvt_writer::METERS_PER_FOOT,
-            bbox.min[1] * revcraft_rvt_writer::METERS_PER_FOOT,
-            bbox.min[2] * revcraft_rvt_writer::METERS_PER_FOOT,
-        ];
-        let mut max_m = [
-            bbox.max[0] * revcraft_rvt_writer::METERS_PER_FOOT,
-            bbox.max[1] * revcraft_rvt_writer::METERS_PER_FOOT,
-            bbox.max[2] * revcraft_rvt_writer::METERS_PER_FOOT,
-        ];
-        let center_m = [0.5 * (min_m[0] + max_m[0]), 0.5 * (min_m[1] + max_m[1]), 0.5 * (min_m[2] + max_m[2])];
-        // Pass 1: closest-distance unused match by category + exact bbox (<= 2 cm per axis).
-        let mut best_exact: Option<(usize, f64)> = None;
+    let mut matched_meta: Vec<Option<usize>> = vec![None; raw_elements.len()];
+    let raw_bounds: Vec<([f64; 3], [f64; 3], [f64; 3])> = raw_elements
+        .iter()
+        .map(|raw_el| {
+            let min_m = [
+                raw_el.bbox.min[0] * revcraft_rvt_writer::METERS_PER_FOOT,
+                raw_el.bbox.min[1] * revcraft_rvt_writer::METERS_PER_FOOT,
+                raw_el.bbox.min[2] * revcraft_rvt_writer::METERS_PER_FOOT,
+            ];
+            let max_m = [
+                raw_el.bbox.max[0] * revcraft_rvt_writer::METERS_PER_FOOT,
+                raw_el.bbox.max[1] * revcraft_rvt_writer::METERS_PER_FOOT,
+                raw_el.bbox.max[2] * revcraft_rvt_writer::METERS_PER_FOOT,
+            ];
+            let center_m = [0.5 * (min_m[0] + max_m[0]), 0.5 * (min_m[1] + max_m[1]), 0.5 * (min_m[2] + max_m[2])];
+            (min_m, max_m, center_m)
+        })
+        .collect();
+
+    // Pass 1 (Global): closest-distance exact bbox match (<= 2 cm per axis) across all elements.
+    let mut exact_pairs: Vec<(f64, usize, usize)> = Vec::new();
+    for (r_idx, raw_el) in raw_elements.iter().enumerate() {
+        let (min_m, max_m, _) = raw_bounds[r_idx];
         for (m_idx, m) in meta_entries.iter().enumerate() {
-            if used_meta[m_idx] || !ifc_type_matches_category(&m.ifc_type, cat) {
+            if !ifc_type_matches_category(&m.ifc_type, raw_el.cat) {
                 continue;
             }
             if let (Some(bmin), Some(bmax)) = (m.bbox_min_m, m.bbox_max_m) {
@@ -11284,81 +11459,141 @@ fn parse_ifc_for_studio(bytes: &[u8], filename: &str) -> Result<ParsedImportBatc
                 for k in 0..3 {
                     max_delta = max_delta.max((bmin[k] - min_m[k]).abs()).max((bmax[k] - max_m[k]).abs());
                 }
-                if max_delta <= 0.02 && best_exact.is_none_or(|(_, d)| max_delta < d) {
-                    best_exact = Some((m_idx, max_delta));
+                if max_delta <= 0.02 {
+                    exact_pairs.push((max_delta, r_idx, m_idx));
                 }
             }
         }
-        // Pass 2: closest-distance unused match by category + bbox center (<= 25 cm per axis,
-        // or <= 2.5 m when curved/cantilevered tessellation shifts the imported AABB center).
-        let matched_idx = best_exact
-            .map(|(i, _)| i)
-            .or_else(|| {
-                let mut best_center: Option<(usize, f64)> = None;
-                for (m_idx, m) in meta_entries.iter().enumerate() {
-                    if used_meta[m_idx] || !ifc_type_matches_category(&m.ifc_type, cat) {
-                        continue;
-                    }
-                    if let (Some(bmin), Some(bmax)) = (m.bbox_min_m, m.bbox_max_m) {
-                        let mc = [0.5 * (bmin[0] + bmax[0]), 0.5 * (bmin[1] + bmax[1]), 0.5 * (bmin[2] + bmax[2])];
-                        let tol =
-                            if m.arc_sagitta_m.abs() > 1e-4 || m.cantilever_m > 1e-4 || m.slope_deg.abs() > 1e-4 { 2.5 } else { 0.25 };
-                        if (0..3).all(|k| (mc[k] - center_m[k]).abs() <= tol) {
-                            let dist2 = (0..3).map(|k| (mc[k] - center_m[k]).powi(2)).sum::<f64>();
-                            if best_center.is_none_or(|(_, d)| dist2 < d) {
-                                best_center = Some((m_idx, dist2));
-                            }
-                        }
-                    }
-                }
-                best_center.map(|(i, _)| i)
-            })
-            // Pass 3: IFCMATERIAL-only metadata without Pset_RevCraftGeometry bbox.
-            .or_else(|| {
-                meta_entries.iter().enumerate().position(|(m_idx, m)| {
-                    !used_meta[m_idx]
-                        && ifc_type_matches_category(&m.ifc_type, cat)
-                        && m.bbox_min_m.is_none()
-                        && m.bbox_max_m.is_none()
-                        && !m.material_name.is_empty()
-                })
-            });
-        let opt_tf = matched_idx.map(|m_idx| {
+    }
+    exact_pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, r_idx, m_idx) in exact_pairs {
+        if matched_meta[r_idx].is_none() && !used_meta[m_idx] {
+            matched_meta[r_idx] = Some(m_idx);
             used_meta[m_idx] = true;
-            let m = &mut meta_entries[m_idx];
-            if let (Some(bmin), Some(bmax)) = (m.bbox_min_m, m.bbox_max_m)
-                && let Some(exact_box) = sanitize_box_m(bmin, bmax)
-            {
-                bbox = exact_box;
-                min_m = bmin;
-                max_m = bmax;
+        }
+    }
+
+    // Pass 2 (Global): closest-distance center match (<= 25 cm per axis, or <= 2.5 m for
+    // curved/cantilevered/sloped elements) so an orthogonal sibling cannot steal a sloped element's Pset.
+    let mut center_pairs: Vec<(f64, usize, usize)> = Vec::new();
+    for (r_idx, raw_el) in raw_elements.iter().enumerate() {
+        if matched_meta[r_idx].is_some() {
+            continue;
+        }
+        let (_, _, center_m) = raw_bounds[r_idx];
+        for (m_idx, m) in meta_entries.iter().enumerate() {
+            if used_meta[m_idx] || !ifc_type_matches_category(&m.ifc_type, raw_el.cat) {
+                continue;
             }
-            let elem_id = match m.element_id {
-                Some(id) if id > 0 && used_element_ids.insert(id) => id,
-                _ => {
-                    while !used_element_ids.insert(next_fallback_id) {
-                        next_fallback_id = next_fallback_id.saturating_add(1);
-                    }
-                    let assigned = next_fallback_id;
-                    next_fallback_id = next_fallback_id.saturating_add(1);
-                    assigned
+            if let (Some(bmin), Some(bmax)) = (m.bbox_min_m, m.bbox_max_m) {
+                let mc = [0.5 * (bmin[0] + bmax[0]), 0.5 * (bmin[1] + bmax[1]), 0.5 * (bmin[2] + bmax[2])];
+                let tol = if m.arc_sagitta_m.abs() > 1e-4 || m.cantilever_m > 1e-4 || m.slope_deg.abs() > 1e-4 { 2.5 } else { 0.25 };
+                if (0..3).all(|k| (mc[k] - center_m[k]).abs() <= tol) {
+                    let dist2 = (0..3).map(|k| (mc[k] - center_m[k]).powi(2)).sum::<f64>();
+                    center_pairs.push((dist2, r_idx, m_idx));
                 }
-            };
-            revcraft_rvt_writer::ElementTransformRecord {
-                element_id: elem_id,
-                category: cat,
-                partition_id: 21,
-                bbox_min_m: min_m,
-                bbox_max_m: max_m,
-                yaw_rad: m.yaw_rad,
-                slope_deg: m.slope_deg,
-                arc_sagitta_m: m.arc_sagitta_m,
-                cantilever_m: m.cantilever_m,
-                material_id: None,
-                material_name: std::mem::take(&mut m.material_name),
             }
+        }
+    }
+    center_pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, r_idx, m_idx) in center_pairs {
+        if matched_meta[r_idx].is_none() && !used_meta[m_idx] {
+            matched_meta[r_idx] = Some(m_idx);
+            used_meta[m_idx] = true;
+        }
+    }
+
+    // Pass 3: IFCMATERIAL-only metadata without Pset_RevCraftGeometry bbox
+    // (prefer exact IFC GlobalId match before positional category fallback).
+    for (r_idx, raw_el) in raw_elements.iter().enumerate() {
+        if matched_meta[r_idx].is_some() {
+            continue;
+        }
+        if let Some(src_guid) = raw_el.source_guid.as_deref().filter(|g| !g.is_empty())
+            && let Some(m_idx) = meta_entries.iter().enumerate().position(|(m_idx, m)| {
+                !used_meta[m_idx]
+                    && ifc_type_matches_category(&m.ifc_type, raw_el.cat)
+                    && m.bbox_min_m.is_none()
+                    && m.bbox_max_m.is_none()
+                    && !m.material_name.is_empty()
+                    && m.global_id == src_guid
+            })
+        {
+            matched_meta[r_idx] = Some(m_idx);
+            used_meta[m_idx] = true;
+        }
+    }
+    for (r_idx, raw_el) in raw_elements.iter().enumerate() {
+        if matched_meta[r_idx].is_some() {
+            continue;
+        }
+        if let Some(m_idx) = meta_entries.iter().enumerate().position(|(m_idx, m)| {
+            !used_meta[m_idx]
+                && ifc_type_matches_category(&m.ifc_type, raw_el.cat)
+                && m.bbox_min_m.is_none()
+                && m.bbox_max_m.is_none()
+                && !m.material_name.is_empty()
+        }) {
+            matched_meta[r_idx] = Some(m_idx);
+            used_meta[m_idx] = true;
+        }
+    }
+
+    let mut used_element_ids: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut next_fallback_id: u32 = 1;
+    let mut elements = Vec::with_capacity(raw_elements.len());
+    for (r_idx, raw_el) in raw_elements.into_iter().enumerate() {
+        let cat = raw_el.cat;
+        let mut bbox = raw_el.bbox;
+        let (mut min_m, mut max_m, _) = raw_bounds[r_idx];
+        let matched_idx = matched_meta[r_idx];
+        let opt_tf = matched_idx
+            .map(|m_idx| {
+                let m = &mut meta_entries[m_idx];
+                if let (Some(bmin), Some(bmax)) = (m.bbox_min_m, m.bbox_max_m)
+                    && let Some(exact_box) = sanitize_box_m(bmin, bmax)
+                {
+                    bbox = exact_box;
+                    min_m = bmin;
+                    max_m = bmax;
+                }
+                let elem_id = match m.element_id {
+                    Some(id) if id > 0 && used_element_ids.insert(id) => id,
+                    _ => {
+                        while !used_element_ids.insert(next_fallback_id) {
+                            next_fallback_id = next_fallback_id.saturating_add(1);
+                        }
+                        let assigned = next_fallback_id;
+                        next_fallback_id = next_fallback_id.saturating_add(1);
+                        assigned
+                    }
+                };
+                // Preserve parametric yaw/slope extracted from third-party IFC4 if metadata had none
+                let fallback_yaw = raw_el.tf.as_ref().map_or(0.0, |t| t.yaw_rad);
+                let fallback_slope = raw_el.tf.as_ref().map_or(0.0, |t| t.slope_deg);
+                revcraft_rvt_writer::ElementTransformRecord {
+                    element_id: elem_id,
+                    category: cat,
+                    partition_id: 21,
+                    bbox_min_m: min_m,
+                    bbox_max_m: max_m,
+                    yaw_rad: if m.yaw_rad.abs() > 1e-6 { m.yaw_rad } else { fallback_yaw },
+                    slope_deg: if m.slope_deg.abs() > 1e-6 { m.slope_deg } else { fallback_slope },
+                    arc_sagitta_m: m.arc_sagitta_m,
+                    cantilever_m: m.cantilever_m,
+                    material_id: None,
+                    material_name: std::mem::take(&mut m.material_name),
+                }
+            })
+            .or(raw_el.tf);
+        elements.push(ParsedImportElement {
+            cat,
+            bbox,
+            tf: opt_tf,
+            level_name: raw_el.level_name,
+            source_guid: raw_el.source_guid,
+            host_wall_guid: raw_el.host_wall_guid,
         });
-        elements.push((cat, bbox, opt_tf));
     }
     // Restore any remaining Pset_RevCraftGeometry elements that bimcraft_core skipped (e.g. tessellated sloped roofs).
     for (m_idx, m) in meta_entries.iter_mut().enumerate() {
@@ -11393,14 +11628,21 @@ fn parse_ifc_for_studio(bytes: &[u8], filename: &str) -> Result<ParsedImportBatc
                 material_id: None,
                 material_name: std::mem::take(&mut m.material_name),
             };
-            elements.push((cat, exact_box, Some(tf)));
+            elements.push(ParsedImportElement {
+                cat,
+                bbox: exact_box,
+                tf: Some(tf),
+                level_name: None,
+                source_guid: None,
+                host_wall_guid: None,
+            });
         }
     }
     notes.extend(imported.skipped);
-    Ok(ParsedImportBatch { schema: imported.schema, elements, notes })
+    Ok(ParsedImportBatch { schema: imported.schema, levels, elements, notes })
 }
 
-fn parse_rvt_for_studio(bytes: &[u8], filename: &str) -> Result<ParsedImportBatch, (StatusCode, String)> {
+pub(crate) fn parse_rvt_for_studio(bytes: &[u8], filename: &str) -> Result<ParsedImportBatch, (StatusCode, String)> {
     if bytes.len() < 8 {
         return Err((StatusCode::BAD_REQUEST, "empty or truncated RVT payload".to_string()));
     }
@@ -11430,13 +11672,13 @@ fn parse_rvt_for_studio(bytes: &[u8], filename: &str) -> Result<ParsedImportBatc
                     material_id: rec.material_id,
                     material_name: rec.material_name,
                 };
-                elements.push((cat, bbox, Some(tf)));
+                elements.push(ParsedImportElement { cat, bbox, tf: Some(tf), level_name: None, source_guid: None, host_wall_guid: None });
             } else {
                 notes.push(format!("RVT element {}: out-of-range bounding box skipped", rec.element_id));
             }
         }
         if !elements.is_empty() {
-            return Ok(ParsedImportBatch { schema, elements, notes });
+            return Ok(ParsedImportBatch { schema, levels: Vec::new(), elements, notes });
         }
     }
 
@@ -11446,9 +11688,24 @@ fn parse_rvt_for_studio(bytes: &[u8], filename: &str) -> Result<ParsedImportBatc
         revit.basic_file_info().ok().and_then(|i| i.property("Format").and_then(|v| v.trim().parse::<u32>().ok())).unwrap_or(2025);
     let schema = format!("RVT-{release}");
 
+    // Phase 118: Prefer parametric `bimcraft_rvt::import` before bbox-only `detailed_inventory`
+    // so third-party `.rvt` files preserve diagonal wall/beam yaw, slope, levels, and hosted openings.
     let mut elements = Vec::new();
+    let mut levels = Vec::new();
     let mut notes = Vec::new();
-    if let Ok(detailed) = revit.detailed_inventory() {
+    if let Ok(imported) = bimcraft_rvt::import(bytes, filename) {
+        let (param_elems, param_levels, mut extra_notes) = extract_elements_from_bimcraft_model(&imported.model);
+        if !param_elems.is_empty() {
+            elements = param_elems;
+            levels = param_levels;
+            notes.extend(imported.skipped);
+            notes.append(&mut extra_notes);
+        }
+    }
+
+    if elements.is_empty()
+        && let Ok(detailed) = revit.detailed_inventory()
+    {
         for de in detailed.elements_detail {
             if !de.placed {
                 continue;
@@ -11460,23 +11717,14 @@ fn parse_rvt_for_studio(bytes: &[u8], filename: &str) -> Result<ParsedImportBatc
             let min_m = [de.bbox_min_mm[0] / 1000.0, de.bbox_min_mm[1] / 1000.0, de.bbox_min_mm[2] / 1000.0];
             let max_m = [de.bbox_max_mm[0] / 1000.0, de.bbox_max_mm[1] / 1000.0, de.bbox_max_mm[2] / 1000.0];
             if let Some(bbox) = sanitize_box_m(min_m, max_m) {
-                elements.push((cat, bbox, None));
+                elements.push(ParsedImportElement { cat, bbox, tf: None, level_name: None, source_guid: None, host_wall_guid: None });
             } else {
                 notes.push(format!("RVT element {}: out-of-range bounding box skipped", de.id));
             }
         }
     }
 
-    if elements.is_empty() {
-        let imported =
-            bimcraft_rvt::import(bytes, filename).map_err(|e| (StatusCode::BAD_REQUEST, format!("RVT parametric import failed: {e}")))?;
-        let (fallback, mut extra_notes) = extract_elements_from_bimcraft_model(&imported.model);
-        elements = fallback.into_iter().map(|(cat, bbox)| (cat, bbox, None)).collect();
-        notes.extend(imported.skipped);
-        notes.append(&mut extra_notes);
-    }
-
-    Ok(ParsedImportBatch { schema, elements, notes })
+    Ok(ParsedImportBatch { schema, levels, elements, notes })
 }
 
 impl StudioState {
@@ -11490,8 +11738,22 @@ impl StudioState {
         actor: &str,
         bytes: &[u8],
     ) -> Result<StudioImportResponse, (StatusCode, String)> {
-        if bytes.len() > MAX_IMPORT_BYTES {
-            return Err((StatusCode::PAYLOAD_TOO_LARGE, format!("import file exceeds {MAX_IMPORT_BYTES} bytes")));
+        self.import_file_bytes_with_limit(format, mode, filename, actor, bytes, MAX_IMPORT_BYTES)
+    }
+
+    /// Imports a `.ifc` or `.rvt` byte payload with a caller-specified byte ceiling
+    /// (`MAX_IMPORT_BYTES` for single-shot uploads, `MAX_STREAM_IMPORT_BYTES` for chunked streaming).
+    pub(crate) fn import_file_bytes_with_limit(
+        &self,
+        format: &str,
+        mode: &str,
+        filename: &str,
+        actor: &str,
+        bytes: &[u8],
+        max_bytes: usize,
+    ) -> Result<StudioImportResponse, (StatusCode, String)> {
+        if bytes.len() > max_bytes {
+            return Err((StatusCode::PAYLOAD_TOO_LARGE, format!("import file exceeds {max_bytes} bytes")));
         }
         let replace = match mode {
             "merge" => false,
@@ -11506,7 +11768,7 @@ impl StudioState {
             .unwrap_or(if format == "ifc" { "imported.ifc" } else { "imported.rvt" })
             .to_string();
 
-        let ParsedImportBatch { schema, elements: parsed, notes } = match format {
+        let ParsedImportBatch { schema, levels: imported_levels, elements: parsed, mut notes } = match format {
             "ifc" => parse_ifc_for_studio(bytes, &clean_name)?,
             "rvt" => parse_rvt_for_studio(bytes, &clean_name)?,
             other => return Err((StatusCode::BAD_REQUEST, format!("unsupported import format '{other}'"))),
@@ -11518,7 +11780,7 @@ impl StudioState {
         let mut w = self.writer.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
         let mut hist = self.history.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "history lock poisoned".to_string()))?;
 
-        let mut touched_worksets: BTreeSet<&'static str> = parsed.iter().map(|(cat, _, _)| workset_for_category(*cat)).collect();
+        let mut touched_worksets: BTreeSet<&'static str> = parsed.iter().map(|el| workset_for_category(el.cat)).collect();
         if replace {
             for existing in w.elements.iter().filter(|e| e.placed && is_3d_model_category(e.category)) {
                 touched_worksets.insert(workset_for_category(existing.category));
@@ -11543,10 +11805,28 @@ impl StudioState {
             return Err((StatusCode::BAD_REQUEST, "element ID space exhausted".to_string()));
         }
 
+        // Register any newly discovered levels from the imported model (bounded at 64 levels).
+        let mut added_levels = Vec::new();
+        let mut next_level_id = w.levels.iter().map(|l| l.id).max().unwrap_or(1000).saturating_add(1);
+        for lvl in &imported_levels {
+            if w.levels.len() >= 64 {
+                notes.push(format!("level '{}' omitted: 64-level studio cap reached", lvl.name));
+                break;
+            }
+            if !w.levels.iter().any(|existing| existing.name.eq_ignore_ascii_case(&lvl.name)) {
+                let spec =
+                    LevelSpec { id: next_level_id, name: lvl.name.clone(), elevation_feet: m_to_ft(lvl.elevation_m), building_story: true };
+                w.add_level(spec.clone());
+                added_levels.push(spec);
+                next_level_id = next_level_id.saturating_add(1);
+            }
+        }
+
         let mut replaced_elements = Vec::new();
         let mut replaced_phases = Vec::new();
         let mut replaced_meta = Vec::new();
         let mut replaced_cascades = Vec::new();
+        let mut cat_guard = self.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
         if replace {
             let mut removed_ids = BTreeSet::new();
             let mut kept = Vec::with_capacity(w.elements.len());
@@ -11571,54 +11851,94 @@ impl StudioState {
             for &id in &removed_ids {
                 replaced_cascades.push((id, cascade_prune_element_refs(&mut w, id)));
             }
-            let mut cat = self.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
             for id in &removed_ids {
-                if let Some(meta) = cat.element_meta.remove(id) {
+                if let Some(meta) = cat_guard.element_meta.remove(id) {
                     replaced_meta.push((*id, meta));
                 }
-                phase65::prune_element_tags(&mut cat, *id);
-                phase66::prune_element_annotations(&mut cat, *id);
-                phase67::prune_element_text_notes(&mut cat, *id);
-                phase68::prune_element_keynotes(&mut cat, *id);
-                phase70::prune_element_openings(&mut cat, *id);
-                phase71::prune_element_facade_items(&mut cat, *id);
+                phase65::prune_element_tags(&mut cat_guard, *id);
+                phase66::prune_element_annotations(&mut cat_guard, *id);
+                phase67::prune_element_text_notes(&mut cat_guard, *id);
+                phase68::prune_element_keynotes(&mut cat_guard, *id);
+                phase70::prune_element_openings(&mut cat_guard, *id);
+                phase71::prune_element_facade_items(&mut cat_guard, *id);
             }
         }
 
         let default_level_id = w.levels.first().map_or(1001, |l| l.id);
+        let default_level_name = w.levels.first().map_or_else(|| "Level 1".to_string(), |l| l.name.clone());
         let mut added_elements = Vec::with_capacity(parsed.len());
         let mut added_phases = Vec::with_capacity(parsed.len());
         let mut added_transforms = Vec::new();
+        let mut guid_to_id: BTreeMap<String, u32> = BTreeMap::new();
+        let mut pending_host_links: Vec<(u32, String)> = Vec::new();
 
-        for (cat, bbox, opt_tf) in parsed {
+        for item in parsed {
             next_id = next_id.checked_add(1).ok_or((StatusCode::BAD_REQUEST, "element ID space exhausted".to_string()))?;
-            let spec = ElementSpec { id: next_id, category: cat, placed: true, bbox, refs: vec![u64::from(default_level_id)] };
+            let (lvl_id, lvl_name) = match item.level_name.as_deref() {
+                Some(name) => {
+                    w.levels.iter().find(|l| l.name.eq_ignore_ascii_case(name)).map(|l| (l.id, l.name.clone())).unwrap_or_else(|| {
+                        notes.push(format!("unregistered level '{name}' mapped to '{default_level_name}'"));
+                        (default_level_id, default_level_name.clone())
+                    })
+                }
+                None => (default_level_id, default_level_name.clone()),
+            };
+            let spec = ElementSpec { id: next_id, category: item.cat, placed: true, bbox: item.bbox, refs: vec![u64::from(lvl_id)] };
             w.add_element(spec.clone());
             let _ = w.assign_element_phase(next_id, DEFAULT_PHASE_ID, None);
             if let Some(ep) = w.element_phases.iter().find(|ep| ep.element_id == next_id).copied() {
                 added_phases.push(ep);
             }
-            if let Some(mut tf) = opt_tf {
+            if let Some(src_guid) = item.source_guid {
+                guid_to_id.insert(src_guid, next_id);
+            }
+            if let Some(host_guid) = item.host_wall_guid {
+                pending_host_links.push((next_id, host_guid));
+            }
+            let mut yaw_opt = None;
+            if let Some(mut tf) = item.tf {
                 tf.element_id = next_id;
-                w.add_element_transform(tf.clone());
                 if tf.yaw_rad.is_finite() && tf.yaw_rad.abs() > 1e-6 {
-                    let mut cat_guard =
-                        self.catalog.write().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
-                    let entry = cat_guard.element_meta.entry(next_id).or_insert_with(|| StudioElementMetadata {
-                        type_id: None,
-                        mark: default_mark_for_element(tf.category, next_id),
-                        level_name: "Level 1".to_string(),
-                        comments: String::new(),
-                        unit_cost_override_usd: None,
-                        yaw_rad: None,
-                        host_wall_id: None,
-                    });
-                    entry.yaw_rad = Some(tf.yaw_rad);
+                    yaw_opt = Some(tf.yaw_rad);
                 }
+                w.add_element_transform(tf.clone());
                 added_transforms.push(tf);
+            }
+            if yaw_opt.is_some() || lvl_name != default_level_name {
+                let entry = cat_guard.element_meta.entry(next_id).or_insert_with(|| StudioElementMetadata {
+                    type_id: None,
+                    mark: default_mark_for_element(item.cat, next_id),
+                    level_name: lvl_name.clone(),
+                    comments: String::new(),
+                    unit_cost_override_usd: None,
+                    yaw_rad: None,
+                    host_wall_id: None,
+                });
+                entry.level_name = lvl_name;
+                if let Some(y) = yaw_opt {
+                    entry.yaw_rad = Some(y);
+                }
             }
             added_elements.push(spec);
         }
+
+        // Resolve hosted Door/Window -> Wall relationships using imported GUID mapping.
+        for (opening_id, host_guid) in pending_host_links {
+            if let Some(&host_wall_id) = guid_to_id.get(&host_guid) {
+                let cat = added_elements.iter().find(|e| e.id == opening_id).map_or(CategoryId::Door, |e| e.category);
+                let entry = cat_guard.element_meta.entry(opening_id).or_insert_with(|| StudioElementMetadata {
+                    type_id: None,
+                    mark: default_mark_for_element(cat, opening_id),
+                    level_name: default_level_name.clone(),
+                    comments: String::new(),
+                    unit_cost_override_usd: None,
+                    yaw_rad: None,
+                    host_wall_id: None,
+                });
+                entry.host_wall_id = Some(host_wall_id);
+            }
+        }
+        drop(cat_guard);
 
         let imported_count = added_elements.len();
         hist.push_undo(StudioCommand::Imported {
@@ -11629,6 +11949,7 @@ impl StudioState {
             added_elements,
             added_phases,
             added_transforms,
+            added_levels,
         });
         let undo_depth = hist.undo_stack.len();
         let redo_depth = hist.redo_stack.len();
@@ -12968,7 +13289,7 @@ mod tests {
         assert!(STUDIO_APP_JS.contains("hitTestGizmoHandle"));
         assert!(STUDIO_APP_JS.contains("/api/studio/import/"));
         assert!(STUDIO_APP_JS.contains("denom >= 36"));
-        assert!(STUDIO_APP_JS.contains("file.size > 64 * 1024 * 1024"));
+        assert!(STUDIO_APP_JS.contains("const MAX_STREAM_BYTES = 256 * 1024 * 1024;"));
         assert!(STUDIO_APP_JS.contains("cancelActiveDrag"));
         for forbidden_html in ["onclick=", "onchange=", "oninput=", "ondrop=", "<script>"] {
             assert!(!STUDIO_APP_HTML.contains(forbidden_html), "forbidden inline HTML construct: {forbidden_html}");
@@ -14304,7 +14625,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let list_json: serde_json::Value = serde_json::from_slice(&body_list).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 354);
+        assert_eq!(tools.len(), 357);
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_view_filters"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_color_fill_schemes"));
         assert!(tools.iter().any(|t| t["name"] == "revcraft_manage_model_groups"));
@@ -20516,7 +20837,7 @@ mod tests {
         let (st_ml, _, ml_b) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_req)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_j: serde_json::Value = serde_json::from_slice(&ml_b).unwrap();
-        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 354);
+        assert_eq!(ml_j["result"]["tools"].as_array().unwrap().len(), 357);
 
         for (idx, tool) in [
             "revcraft_create_custom_schedule",
@@ -21786,7 +22107,7 @@ mod tests {
         assert_eq!(st_tl, StatusCode::OK);
         let tl_val: serde_json::Value = serde_json::from_slice(&b_tl).unwrap();
         let tools_arr = tl_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 354, "expected 303 MCP tools");
+        assert_eq!(tools_arr.len(), 357, "expected 303 MCP tools");
         for expected in [
             "revcraft_manage_scope_boxes",
             "revcraft_manage_shared_parameters",
@@ -22127,7 +22448,7 @@ mod tests {
         let (st_ml, _, b_ml) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_ml, StatusCode::OK);
         let ml_val: serde_json::Value = serde_json::from_slice(&b_ml).unwrap();
-        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 354);
+        assert_eq!(ml_val["result"]["tools"].as_array().unwrap().len(), 357);
 
         // Viewer RBAC: HTTP 403 and MCP FORBIDDEN_ROLE on all 3 mutating Phase 31 endpoints/tools
         for (path, body) in
@@ -22567,7 +22888,7 @@ mod tests {
         let (st_list, _, b_list) = http_call(s.addr, Method::POST, "/api/studio/mcp", Some(&s.viewer_tok), Some(&list_rpc)).await;
         assert_eq!(st_list, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
-        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 354);
+        assert_eq!(list_j["result"]["tools"].as_array().unwrap().len(), 357);
 
         for (id, tool_name, args) in [
             (2, "revcraft_solve_mep_network", serde_json::json!({ "mode": "model", "reservoir_head_m": 35.0 })),
@@ -23854,7 +24175,7 @@ mod tests {
         assert_eq!(st_list, StatusCode::OK);
         let j_list: serde_json::Value = serde_json::from_slice(&b_list).unwrap();
         let tools_arr = j_list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools_arr.len(), 354, "expected 303 MCP tools");
+        assert_eq!(tools_arr.len(), 357, "expected 303 MCP tools");
         for expected in
             ["revcraft_analyze_curved_wall", "revcraft_solve_wall_joins", "revcraft_generate_sheet_svg", "revcraft_inspect_rvt_forensics"]
         {
@@ -24058,7 +24379,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 354, "expected 303 MCP tools");
+        assert_eq!(tools.len(), 357, "expected 303 MCP tools");
         for name in ["revcraft_generate_rebar_cage", "revcraft_check_obb_clash", "revcraft_size_mep_segment", "revcraft_compute_csi_qto"] {
             assert!(tools.iter().any(|t| t["name"] == name), "missing MCP tool {name}");
         }
@@ -24274,7 +24595,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 354, "expected 303 MCP tools");
+        assert_eq!(tools.len(), 357, "expected 303 MCP tools");
         for name in [
             "revcraft_solve_family_formulas",
             "revcraft_extract_saf_model",
@@ -24569,7 +24890,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 354);
+        assert_eq!(tools.len(), 357);
         for name in [
             "revcraft_design_rc_member",
             "revcraft_calculate_rebar_shape",
@@ -24867,7 +25188,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 354);
+        assert_eq!(tools.len(), 357);
         for name in [
             "revcraft_downsample_point_cloud",
             "revcraft_simulate_monthly_energy",
@@ -25148,7 +25469,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 354);
+        assert_eq!(tools.len(), 357);
         for name in [
             "revcraft_generate_ifc_guid",
             "revcraft_compute_grid_stations",
@@ -25468,7 +25789,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 354);
+        assert_eq!(tools.len(), 357);
         for name in [
             "revcraft_calculate_daylight_factor",
             "revcraft_solve_pdm_evm",
@@ -25747,7 +26068,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 354);
+        assert_eq!(tools.len(), 357);
         for name in [
             "revcraft_compute_w_shape_section",
             "revcraft_size_ashrae_duct_tree",
@@ -26041,7 +26362,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 354);
+        assert_eq!(tools.len(), 357);
         for name in [
             "revcraft_generate_ifc_swept_solid",
             "revcraft_build_ifc_spatial_tree",
@@ -26481,7 +26802,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 354);
+        assert_eq!(tools.len(), 357);
         for name in [
             "revcraft_generate_ifc_file_skeleton",
             "revcraft_generate_ifc_building_element",
@@ -27137,7 +27458,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 354);
+        assert_eq!(tools.len(), 357);
         for expected in [
             "revcraft_validate_ifc_file",
             "revcraft_inspect_ifc_schema",
@@ -27667,7 +27988,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 354);
+        assert_eq!(tools.len(), 357);
         for name in [
             "revcraft_run_revit_model_audit",
             "revcraft_preview_parameter_bulk_edit",
@@ -28109,7 +28430,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 354);
+        assert_eq!(tools.len(), 357);
         for name in [
             "revcraft_run_revit_quantity_takeoff",
             "revcraft_evaluate_room_rt60_sti",
@@ -28529,7 +28850,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 354);
+        assert_eq!(tools.len(), 357);
         for name in [
             "revcraft_plan_wasmi_plugin_fuel_budget",
             "revcraft_audit_crdt_hlc_sync",
@@ -29059,7 +29380,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let list_j: serde_json::Value = serde_json::from_slice(&list_body).unwrap();
         let tools = list_j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 354, "expected 303 MCP tools");
+        assert_eq!(tools.len(), 357, "expected 303 MCP tools");
         for name in [
             "revcraft_audit_structural_code_design_saf",
             "revcraft_audit_fea_solver_benchmark",
@@ -29598,7 +29919,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 354, "expected 303 MCP tools");
+        assert_eq!(tools.len(), 357, "expected 303 MCP tools");
         for name in [
             "revcraft_audit_mep_gga_duct",
             "revcraft_audit_parametric_constraints",
@@ -29985,7 +30306,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 354, "expected 303 MCP tools");
+        assert_eq!(tools.len(), 357, "expected 303 MCP tools");
         for name in [
             "revcraft_audit_rvt_cfb_binary",
             "revcraft_audit_rvt_native_geometry",
@@ -30538,7 +30859,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let lj: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = lj["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 354, "expected 303 MCP tools");
+        assert_eq!(tools.len(), 357, "expected 303 MCP tools");
         for name in [
             "revcraft_audit_structural_foundation_geotech",
             "revcraft_audit_fire_life_safety_egress",
@@ -30844,7 +31165,7 @@ ENDSEC;\n";
         assert_eq!(st, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let tools = j["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 354, "expected 303 MCP tools");
+        assert_eq!(tools.len(), 357, "expected 303 MCP tools");
         for name in [
             "revcraft_audit_seismic_wind_lateral",
             "revcraft_audit_embodied_carbon_lca",
@@ -31342,7 +31663,7 @@ ENDSEC;\n";
 
         // Verify MCP tool revcraft_reset_scene is registered and executes cleanly via JSON-RPC
         let tools = list_mcp_tools();
-        assert_eq!(tools.len(), 354, "expected 303 MCP tools including revcraft_reset_scene");
+        assert_eq!(tools.len(), 357, "expected 303 MCP tools including revcraft_reset_scene");
         assert!(tools.iter().any(|t| t.name == "revcraft_reset_scene"), "missing revcraft_reset_scene MCP tool");
         let (st_mcp, _, b_mcp) = http_call(
             s.addr,

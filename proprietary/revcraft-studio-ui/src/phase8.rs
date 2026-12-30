@@ -1,7 +1,7 @@
 //! Phase 8: AI-Agent-Native MCP Server (`2025-03-26`, Streamable HTTP + stdio)
 //! and Structured BIM Tool/Resource Surface for RevCraft Studio.
 //!
-//! Exposes 17 typed, schema-validated BIM tools and 4 live JSON resources over
+//! Exposes 357 typed, schema-validated BIM tools and 4 live JSON resources over
 //! JSON-RPC 2.0, sharing the exact same `writer -> history -> catalog` lock
 //! order, discipline workset-lease enforcement, RBAC hierarchy, and live
 //! WebSocket event broadcast as the interactive 3D Studio REST API.
@@ -10582,6 +10582,69 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_audit_roundtrip_fidelity",
+            description: "Export the active Studio model to clean-room .rvt and/or .ifc4, re-parse it, and compute lossless round-trip fidelity metrics (element_count_delta, max_bbox_drift_mm, max_yaw_drift_deg, max_slope_drift_deg, materials_preserved, artifact_sha256, fidelity_score_pct).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "format": { "type": "string", "enum": ["rvt", "ifc4", "both"] }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_manage_streaming_import",
+            description: "Inspect, initialize, or abort chunked streaming large-file .rvt/.ifc4 import sessions (up to 256 MiB assembled, 16 MiB chunks, incremental SHA-256 verification).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "summary", "status", "init", "abort"] },
+                    "session_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "format": { "type": "string", "enum": ["ifc", "rvt"] },
+                    "mode": { "type": "string", "enum": ["merge", "replace"] },
+                    "filename": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "expected_bytes": { "type": "integer", "minimum": 1, "maximum": 268435456 },
+                    "expected_sha256": { "type": "string", "minLength": 64, "maxLength": 64 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_inspect_interop_package",
+            description: "Dry-run pre-flight IFC4 STEP package inspector reporting schema, SHA-256, Pset_RevCraftGeometry presence, total/rotated/sloped element counts, detected levels, hosted openings, and category breakdown without mutating the scene.",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "source": { "type": "string", "enum": ["active_scene", "inline"] },
+                    "filename": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "ifc_step": { "type": "string", "minLength": 1 }
+                }
+            }),
+        },
     ]
 }
 
@@ -12425,7 +12488,8 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
         || (tool_name == "revcraft_manage_airside_economizer" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_vrf_heat_recovery" && matches!(subaction_ref, Some("list")))
         || (tool_name == "revcraft_manage_gshp_borefield" && matches!(subaction_ref, Some("list")))
-        || (tool_name == "revcraft_manage_radiant_chilled_beam" && matches!(subaction_ref, Some("list")));
+        || (tool_name == "revcraft_manage_radiant_chilled_beam" && matches!(subaction_ref, Some("list")))
+        || (tool_name == "revcraft_manage_streaming_import" && matches!(subaction_ref, Some("list" | "summary" | "status")));
 
     if read_only && !spec.annotations.read_only_hint && !is_readonly_subaction {
         return mcp_tool_err(McpToolError {
@@ -21337,6 +21401,38 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase117::mcp_manage_radiant_chilled_beam(state, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Radiant slab / chilled beam updated".to_string(), None))
+        })
+        .await,
+        "revcraft_audit_roundtrip_fidelity" => (async {
+            let st_clone = state.clone();
+            let args_val = Value::Object(args_obj.clone());
+            let structured = tokio::task::spawn_blocking(move || crate::phase118::mcp_audit_roundtrip_fidelity(&st_clone, role, args_val))
+                .await
+                .map_err(|e| map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("worker join error: {e}")))?
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Bidirectional RVT/IFC4 round-trip fidelity audit completed".to_string(), None))
+        })
+        .await,
+        "revcraft_manage_streaming_import" => (async {
+            let st_clone = state.clone();
+            let actor_owned = actor.to_string();
+            let args_val = Value::Object(args_obj.clone());
+            let structured =
+                tokio::task::spawn_blocking(move || crate::phase118::mcp_manage_streaming_import(&st_clone, role, &actor_owned, args_val))
+                    .await
+                    .map_err(|e| map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("worker join error: {e}")))?
+                    .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Streaming import session operation completed".to_string(), None))
+        })
+        .await,
+        "revcraft_inspect_interop_package" => (async {
+            let st_clone = state.clone();
+            let args_val = Value::Object(args_obj.clone());
+            let structured = tokio::task::spawn_blocking(move || crate::phase118::mcp_inspect_interop_package(&st_clone, role, args_val))
+                .await
+                .map_err(|e| map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("worker join error: {e}")))?
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Pre-flight IFC4 interop package inspection completed".to_string(), None))
         })
         .await,
 

@@ -14494,13 +14494,63 @@ async function importBimFile(file) {
     setStatus('Import failed: please select a .ifc or .rvt file');
     return;
   }
-  if (file.size > 64 * 1024 * 1024) {
-    setStatus('Import failed: file exceeds 64 MiB limit');
+  const MAX_STREAM_BYTES = 256 * 1024 * 1024;
+  const CHUNK_SIZE = 16 * 1024 * 1024;
+  if (file.size > MAX_STREAM_BYTES) {
+    setStatus('Import failed: file exceeds 256 MiB streaming limit');
     return;
   }
   const modeSel = document.getElementById('import-mode');
   const mode = modeSel && modeSel.value === 'replace' ? 'replace' : 'merge';
+  let activeStreamSid = null;
   try {
+    if (file.size > CHUNK_SIZE) {
+      setStatus('Initializing 256 MiB chunked stream for ' + file.name + '...');
+      const initRes = await fetch('/api/studio/import/stream/init', {
+        method: 'POST',
+        headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ format: fmt, mode, filename: file.name, expected_bytes: file.size }),
+      });
+      if (initRes.status === 401) { openAuthModal(); return; }
+      if (!initRes.ok) throw new Error(await initRes.text());
+      const sess = await initRes.json();
+      const sid = sess.session_id;
+      activeStreamSid = sid;
+      let chunkIdx = 0;
+      for (let offset = 0; offset < file.size; offset += CHUNK_SIZE) {
+        const slice = file.slice(offset, Math.min(file.size, offset + CHUNK_SIZE));
+        const buf = await slice.arrayBuffer();
+        const pct = Math.round((Math.min(file.size, offset + CHUNK_SIZE) / file.size) * 100);
+        setStatus('Streaming ' + file.name + ' chunk ' + (chunkIdx + 1) + ' (' + pct + '%)...');
+        const putRes = await fetch('/api/studio/import/stream/' + encodeURIComponent(sid) + '/chunk?index=' + chunkIdx, {
+          method: 'PUT',
+          headers: { ...authHeaders(), 'Content-Type': 'application/octet-stream' },
+          body: buf,
+        });
+        if (putRes.status === 401) { activeStreamSid = null; openAuthModal(); return; }
+        if (!putRes.ok) {
+          throw new Error(await putRes.text());
+        }
+        chunkIdx += 1;
+      }
+      setStatus('Committing streamed import ' + file.name + '...');
+      activeStreamSid = null;
+      const commitRes = await fetch('/api/studio/import/stream/' + encodeURIComponent(sid) + '/commit', {
+        method: 'POST',
+        headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (commitRes.status === 401) { openAuthModal(); return; }
+      if (!commitRes.ok) throw new Error(await commitRes.text());
+      const cdata = await commitRes.json();
+      const data = cdata.import;
+      await refreshAll();
+      setStatus(
+        'Stream-imported ' + data.imported_count + ' elements from ' + data.filename +
+        ' (' + data.schema + ', ' + cdata.chunk_count + ' chunks, sha256=' + (cdata.sha256 || '').slice(0, 12) + ')'
+      );
+      return;
+    }
     setStatus('Importing ' + file.name + ' (' + mode + ')...');
     const buf = await file.arrayBuffer();
     const qs = '?mode=' + encodeURIComponent(mode) + '&filename=' + encodeURIComponent(file.name);
@@ -14521,8 +14571,148 @@ async function importBimFile(file) {
       ' (' + data.schema + ', ' + data.mode + '; ' + data.skipped_count + ' notes)'
     );
   } catch (e) {
-    setStatus('Import failed: ' + e.message);
+    if (activeStreamSid) {
+      await fetch('/api/studio/import/stream/' + encodeURIComponent(activeStreamSid), {
+        method: 'DELETE',
+        headers: authHeaders(),
+      }).catch(() => {});
+    }
+    setStatus('Import failed: ' + (e && e.message ? e.message : String(e)));
   }
+}
+
+function setP118Status(msg, isErr) {
+  const st = document.getElementById('p118-form-status');
+  const er = document.getElementById('p118-form-err');
+  if (st) st.textContent = isErr ? '' : (msg || '');
+  if (er) er.textContent = isErr ? (msg || '') : '';
+}
+
+function renderP118AuditResults(title, lines) {
+  const host = document.getElementById('p118-audit-results');
+  if (!host) return;
+  host.textContent = '';
+  const heading = document.createElement('div');
+  heading.className = 'p117-list-row';
+  const strong = document.createElement('strong');
+  strong.textContent = title;
+  heading.appendChild(strong);
+  host.appendChild(heading);
+  for (const line of lines) {
+    const row = document.createElement('div');
+    row.className = 'p117-list-row';
+    const span = document.createElement('span');
+    span.textContent = line;
+    row.appendChild(span);
+    host.appendChild(row);
+  }
+}
+
+async function refreshP118Streams() {
+  const host = document.getElementById('p118-stream-list');
+  if (!host) return;
+  try {
+    const res = await fetch('/api/studio/import/stream/sessions', { headers: authHeaders() });
+    if (res.status === 401) { openAuthModal(); return; }
+    if (!res.ok) throw new Error(await res.text());
+    const data = await res.json();
+    host.textContent = '';
+    const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+    if (sessions.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = 'No active streaming import sessions (limit: 256 MiB assembled / 16 MiB chunks).';
+      host.appendChild(empty);
+      return;
+    }
+    for (const s of sessions) {
+      const row = document.createElement('div');
+      row.className = 'p117-list-row';
+      const txt = document.createElement('span');
+      txt.textContent = s.session_id + ' | ' + s.filename + ' (' + s.format + '/' + s.mode + ') | ' + s.received_bytes + ' B across ' + s.chunk_count + ' chunk(s)';
+      row.appendChild(txt);
+      host.appendChild(row);
+    }
+  } catch (e) {
+    setP118Status('Failed to load streaming sessions: ' + e.message, true);
+  }
+}
+
+async function runP118RoundtripAudit() {
+  const fmtEl = document.getElementById('p118-audit-format');
+  const format = fmtEl ? fmtEl.value : 'both';
+  setP118Status('Running bidirectional round-trip fidelity audit (' + format + ')...', false);
+  try {
+    const res = await fetch('/api/studio/interop/roundtrip-audit', {
+      method: 'POST',
+      headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ format }),
+    });
+    if (res.status === 401) { openAuthModal(); return; }
+    if (!res.ok) throw new Error(await res.text());
+    const d = await res.json();
+    const lines = [];
+    if (d.rvt) {
+      const r = d.rvt;
+      lines.push(
+        'RVT (' + r.schema + '): score=' + r.fidelity_score_pct + '% | lossless=' + r.lossless +
+        ' | elems=' + r.roundtripped_element_count + '/' + r.source_element_count +
+        ' | bbox_drift=' + r.max_bbox_drift_mm + 'mm | yaw_drift=' + r.max_yaw_drift_deg + 'deg | sha256=' + r.artifact_sha256.slice(0, 12)
+      );
+    }
+    if (d.ifc4) {
+      const r = d.ifc4;
+      lines.push(
+        'IFC4 (' + r.schema + '): score=' + r.fidelity_score_pct + '% | lossless=' + r.lossless +
+        ' | elems=' + r.roundtripped_element_count + '/' + r.source_element_count +
+        ' | bbox_drift=' + r.max_bbox_drift_mm + 'mm | yaw_drift=' + r.max_yaw_drift_deg + 'deg | sha256=' + r.artifact_sha256.slice(0, 12)
+      );
+    }
+    renderP118AuditResults('Bidirectional Round-Trip Fidelity Report', lines);
+    setP118Status('Round-trip audit complete.', false);
+  } catch (e) {
+    setP118Status('Round-trip audit failed: ' + e.message, true);
+  }
+}
+
+async function runP118PreflightInspect() {
+  setP118Status('Inspecting active scene IFC4 package (read-only)...', false);
+  try {
+    const res = await fetch('/api/studio/interop/inspect-ifc4', {
+      method: 'POST',
+      headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source: 'active_scene' }),
+    });
+    if (res.status === 401) { openAuthModal(); return; }
+    if (!res.ok) throw new Error(await res.text());
+    const d = await res.json();
+    const lines = [
+      'Schema: ' + d.schema + ' | Size: ' + d.payload_bytes + ' B | SHA-256: ' + d.payload_sha256.slice(0, 16),
+      'Elements: ' + d.total_elements + ' | Rotated: ' + d.rotated_elements + ' | Sloped: ' + d.sloped_elements + ' | Hosted Openings: ' + d.hosted_openings_detected,
+      'Pset_RevCraftGeometry: ' + d.has_revcraft_pset + ' | Levels (' + d.levels_detected + '): ' + (d.level_names || []).join(', '),
+    ];
+    renderP118AuditResults('Pre-Flight IFC4 Interop Inspection', lines);
+    setP118Status('Pre-flight IFC4 inspection complete.', false);
+  } catch (e) {
+    setP118Status('Pre-flight inspection failed: ' + e.message, true);
+  }
+}
+
+function openInteropRoundtripModal() {
+  const modal = document.getElementById('modal-p118');
+  if (!modal) return;
+  modal.classList.add('open');
+  setP118Status('', false);
+  refreshP118Streams();
+  const focusTarget = document.getElementById('p118-run-audit');
+  if (focusTarget) focusTarget.focus();
+}
+
+function closeInteropRoundtripModal() {
+  const modal = document.getElementById('modal-p118');
+  if (modal) modal.classList.remove('open');
+  const trigger = document.getElementById('btn-p118-open');
+  if (trigger) trigger.focus();
 }
 
 async function downloadExport(kind, filename) {
@@ -17138,6 +17328,18 @@ function bindEvents() {
   if (p117GshpBtn) p117GshpBtn.addEventListener('click', submitP117AddGshp);
   const p117RadBtn = document.getElementById('p117-rad-create');
   if (p117RadBtn) p117RadBtn.addEventListener('click', submitP117AddRad);
+  const p118OpenBtn = document.getElementById('btn-p118-open');
+  if (p118OpenBtn) p118OpenBtn.addEventListener('click', openInteropRoundtripModal);
+  const p118ModalEl = document.getElementById('modal-p118');
+  if (p118ModalEl) p118ModalEl.addEventListener('click', e => { if (e.target === p118ModalEl) closeInteropRoundtripModal(); });
+  const p118CloseBtn = document.getElementById('btn-p118-close');
+  if (p118CloseBtn) p118CloseBtn.addEventListener('click', closeInteropRoundtripModal);
+  const p118AuditBtn = document.getElementById('p118-run-audit');
+  if (p118AuditBtn) p118AuditBtn.addEventListener('click', runP118RoundtripAudit);
+  const p118PreflightBtn = document.getElementById('p118-run-preflight');
+  if (p118PreflightBtn) p118PreflightBtn.addEventListener('click', runP118PreflightInspect);
+  const p118StreamsBtn = document.getElementById('p118-refresh-streams');
+  if (p118StreamsBtn) p118StreamsBtn.addEventListener('click', refreshP118Streams);
   for (const id of ['p117-vrf-name', 'p117-gshp-name', 'p117-rad-name']) {
     const inp = document.getElementById(id);
     if (inp) inp.addEventListener('input', () => {
@@ -17762,13 +17964,18 @@ function bindEvents() {
       closeHeatPumpRadiantToolsModal();
       return;
     }
+    const p118Modal = document.getElementById('modal-p118');
+    if (e.key === 'Escape' && p118Modal && p118Modal.classList.contains('open')) {
+      closeInteropRoundtripModal();
+      return;
+    }
     if (e.key === 'Escape' && document.getElementById('auth-modal').classList.contains('open')) {
       closeAuthModal();
       return;
     }
     const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
-    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108', 'modal-p109', 'modal-p110', 'modal-p111', 'modal-p112', 'modal-p113', 'modal-p114', 'modal-p115', 'modal-p116', 'modal-p117'].some(id => {
+    const anyModalOpen = ['reset-scene-modal', 'auth-modal', 'bcf-pin-modal', 'duplicate-modal', 'mirror-modal', 'transform-modal', 'align-modal', 'match-type-modal', 'split-modal', 'offset-modal', 'group-modal', 'radial-array-modal', 'scale-modal', 'create-similar-modal', 'paste-levels-modal', 'selection-sets-modal', 'override-graphics-modal', 'view-filters-modal', 'linear-array-modal', 'tag-all-modal', 'doc-tools-modal', 'datum-notes-modal', 'detail-tools-modal', 'spatial-tools-modal', 'openings-tools-modal', 'facade-tools-modal', 'circulation-tools-modal', 'envelope-tools-modal', 'foundations-tools-modal', 'framing-tools-modal', 'reinforcement-tools-modal', 'mep-hvac-tools-modal', 'mep-plumbing-tools-modal', 'mep-electrical-tools-modal', 'mep-coordination-tools-modal', 'site-civil-tools-modal', 'construction-tools-modal', 'fm-tools-modal', 'sustainability-tools-modal', 'life-safety-tools-modal', 'structural-loads-tools-modal', 'healthcare-tools-modal', 'mission-critical-tools-modal', 'transit-infra-tools-modal', 'assembly-venue-tools-modal', 'water-treatment-tools-modal', 'renewable-energy-tools-modal', 'maritime-coastal-tools-modal', 'highway-infra-tools-modal', 'hydro-geo-tools-modal', 'offshore-geo-tools-modal', 'mining-processing-tools-modal', 'cryo-vessel-flare-tools-modal', 'nuclear-shielding-tools-modal', 'aerospace-launch-tools-modal', 'modal-p101', 'modal-p102', 'modal-p103', 'modal-p104', 'modal-p105', 'modal-p106', 'modal-p107', 'modal-p108', 'modal-p109', 'modal-p110', 'modal-p111', 'modal-p112', 'modal-p113', 'modal-p114', 'modal-p115', 'modal-p116', 'modal-p117', 'modal-p118'].some(id => {
       const m = document.getElementById(id);
       return m && m.classList.contains('open');
     });

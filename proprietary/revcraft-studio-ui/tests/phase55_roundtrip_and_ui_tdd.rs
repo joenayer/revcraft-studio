@@ -325,6 +325,6 @@ async fn phase55_curved_sloped_cantilevered_authoring_undo_redo_and_rvt_roundtri
     assert!(js.contains("mesh_triangles_m"));
     assert!(js.contains("clipTriangleToSectionBox"));
     assert!(js.contains("anyModalOpen"));
-    assert!(js.contains("64 * 1024 * 1024"));
+    assert!(js.contains("256 * 1024 * 1024"));
     assert!(!js.contains("innerHTML"));
 }

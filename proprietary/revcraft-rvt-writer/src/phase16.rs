@@ -710,8 +710,8 @@ impl crate::RvtWriter {
     }
 }
 
-/// Maximum IFC4 STEP text size accepted by [`extract_ifc4_revcraft_metadata`] (64 MiB).
-pub const MAX_IFC4_METADATA_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum IFC4 STEP text size accepted by [`extract_ifc4_revcraft_metadata`] (256 MiB, aligned with streaming import).
+pub const MAX_IFC4_METADATA_BYTES: usize = 256 * 1024 * 1024;
 
 /// Clean-room geometry, transform, and material metadata extracted from an IFC4 STEP file
 /// (`Pset_RevCraftGeometry` + `IFCMATERIAL`/`IFCRELASSOCIATESMATERIAL`).

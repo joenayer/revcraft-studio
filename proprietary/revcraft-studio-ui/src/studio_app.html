@@ -103,6 +103,7 @@
   .p116-list-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border, #2b3545); font-size: 12px; }
   .p116-list-row > span { overflow-wrap: anywhere; }
   .modal-p117 { width: min(760px, 96vw); max-height: 90vh; overflow: auto; }
+  .modal-p118 { width: min(780px, 96vw); max-height: 90vh; overflow: auto; }
   .p117-list-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border, #2b3545); font-size: 12px; }
   .p117-list-row > span { overflow-wrap: anywhere; }
   .modal h3 { margin: 0 0 8px 0; }
@@ -224,6 +225,7 @@
       <button type="button" id="btn-p115-open" title="Chilled Water Central Plant AHRI 550/590 (CW), Cooling Towers CTI STD-201 (CT), and Hydronic Pumping & Piping Distribution (HP)">Chiller Plant MEP (CW/CT/HP)</button>
       <button type="button" id="btn-p116-open" title="Central AHU/DOAS Energy Recovery AHRI 1060 (AHU), VAV Terminal & Duct Static SMACNA (VAV), and Air-Side Economizer ASHRAE 90.1 (ECO)">Air Handling MEP (AHU/VAV/ECO)</button>
       <button type="button" id="btn-p117-open" title="VRF Heat Recovery AHRI 1230/ASHRAE 15 (VRF), Ground-Source Heat Pump Borefield IGSHPA (GSHP), and Radiant Slab / Chilled Beam ISO 11855/EN 14240 (RAD)">Heat Pump &amp; Radiant MEP (VRF/GSHP/RAD)</button>
+      <button type="button" id="btn-p118-open" title="Bidirectional .rvt/.ifc4 Round-Trip Fidelity Audit, Pre-Flight IFC4 Inspector, and Chunked Streaming Import (up to 256 MiB)">Interop Round-Trip &amp; 256 MiB Stream</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -4424,6 +4426,46 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-p117-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-p118" role="dialog" aria-modal="true" aria-labelledby="modal-p118-title">
+  <div class="modal modal-p118">
+    <h3 id="modal-p118-title">Phase 118: Bidirectional .rvt / .ifc4 Round-Trip Fidelity &amp; 256 MiB Streaming Import</h3>
+    <div class="form-grid">
+      <fieldset class="full form-grid">
+        <legend>Bidirectional Round-Trip Fidelity Audit (.rvt &amp; .ifc4)</legend>
+        <div class="field">
+          <label for="p118-audit-format">Target Format</label>
+          <select id="p118-audit-format">
+            <option value="both" selected>Both (.rvt + .ifc4)</option>
+            <option value="rvt">Native Clean-Room .rvt</option>
+            <option value="ifc4">OpenBIM IFC4 STEP (.ifc)</option>
+          </select>
+        </div>
+        <div class="field">
+          <button type="button" class="primary" id="p118-run-audit">Run Round-Trip Audit</button>
+        </div>
+        <div class="field">
+          <button type="button" id="p118-run-preflight">Pre-Flight Inspect Active IFC4</button>
+        </div>
+        <div class="full" id="p118-audit-results" role="region" aria-label="Round-Trip Fidelity Results"></div>
+      </fieldset>
+
+      <fieldset class="full form-grid">
+        <legend>Active Chunked Streaming Import Sessions (up to 256 MiB, 16 MiB chunks)</legend>
+        <div class="field">
+          <button type="button" id="p118-refresh-streams">Refresh Streaming Sessions</button>
+        </div>
+        <div class="full" id="p118-stream-list" role="region" aria-label="Streaming Import Sessions"></div>
+      </fieldset>
+
+      <div class="muted full" id="p118-form-status" role="status" aria-live="polite"></div>
+      <div class="form-err full" id="p118-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-p118-close">Close</button>
     </div>
   </div>
 </div>
