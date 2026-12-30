@@ -279,7 +279,7 @@ fn validate_text(field: &str, raw: &str, max_len: usize) -> Result<String, (Stat
     Ok(s.to_string())
 }
 
-fn xml_escape(s: &str) -> String {
+pub(crate) fn xml_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -759,6 +759,8 @@ pub(crate) async fn create_studio_sheet_inner(
         viewports: vp_records,
         dimension_chains: Vec::new(),
         annotations: Vec::new(),
+        element_tags: Vec::new(),
+        keynote_legend: None,
     };
     cat.sheets.insert(record.id, record.clone());
 
@@ -867,13 +869,7 @@ pub(crate) async fn get_studio_sheet_svg(
         return Err((StatusCode::NOT_FOUND, format!("sheet {sheet_id} is no longer active")));
     }
 
-    let model_elems: Vec<&ElementSpec> = w
-        .elements
-        .iter()
-        .filter(|e| {
-            !matches!(e.category, CategoryId::Sheet | CategoryId::View | CategoryId::Viewport | CategoryId::Level | CategoryId::Grid)
-        })
-        .collect();
+    let model_elems: Vec<&ElementSpec> = w.elements.iter().filter(|e| crate::phase121::is_plottable_model_element(e)).collect();
 
     let mut svg = String::with_capacity(4096);
     let _ = writeln!(
@@ -1044,55 +1040,24 @@ pub(crate) async fn get_studio_sheet_svg(
                 }
                 let _ = writeln!(svg, "    </g>");
 
-                // Phase 120: ISO 128 Parametric Dimension Chains — live re-projected from active element_ids and clipped to viewport
+                // Phase 120: ISO 128 Parametric Dimension Chains — live re-projected via shared Phase 121 helper
+                let vp_x0 = vx + pad;
+                let vp_x1 = vx + pad + inner_w;
+                let vp_y0 = vy + pad;
+                let vp_y1 = vy + pad + inner_h;
                 for dc in rec.dimension_chains.iter().filter(|d| d.viewport_id == vp.viewport_id) {
-                    let mut live_pts: Vec<(f64, f64)> = Vec::with_capacity(dc.element_ids.len());
-                    for &eid in &dc.element_ids {
-                        if let Some(el) = w.elements.iter().find(|e| e.id == eid) {
-                            let (u0, v0, u1, v1) = project_element_2d(el, &vp.kind);
-                            if !u0.is_finite() || !v0.is_finite() || !u1.is_finite() || !v1.is_finite() {
-                                continue;
-                            }
-                            let (primary, cross) = if dc.axis == "horizontal" {
-                                let p = match dc.anchor_mode.as_str() {
-                                    "min" => u0,
-                                    "max" => u1,
-                                    _ => 0.5 * (u0 + u1),
-                                };
-                                (p, 0.5 * (v0 + v1))
-                            } else {
-                                let p = match dc.anchor_mode.as_str() {
-                                    "min" => v0,
-                                    "max" => v1,
-                                    _ => 0.5 * (v0 + v1),
-                                };
-                                (p, 0.5 * (u0 + u1))
-                            };
-                            live_pts.push((primary, cross));
-                        }
-                    }
-                    if live_pts.len() < 2 {
+                    let Some(live) = crate::phase121::project_live_dimension_chain(dc, &w.elements, &vp.kind) else {
                         continue;
-                    }
-                    live_pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-                    let stations: Vec<f64> = live_pts.iter().map(|p| p.0).collect();
-                    let ref_cross = live_pts.iter().map(|p| p.1).sum::<f64>() / (live_pts.len() as f64);
-                    let raw_segs: Vec<f64> = stations.windows(2).map(|p| (p[1] - p[0]).abs()).collect();
-                    let live_is_equal = raw_segs.len() >= 2 && raw_segs.iter().all(|&s| (s - raw_segs[0]).abs() <= 1e-3);
-                    let live_labels: Vec<String> = raw_segs
-                        .iter()
-                        .map(|&s| crate::phase120::format_dim_label(s, &dc.unit, dc.eq_mode, live_is_equal, &dc.label_prefix))
-                        .collect();
+                    };
+                    let stations = live.stations;
+                    let ref_cross = live.ref_cross;
+                    let live_labels = live.labels;
 
                     let _ = writeln!(
                         svg,
                         "    <g class=\"dimension-chain\" data-dim-id=\"{}\" clip-path=\"url(#clip-vp-{})\">",
                         dc.id, vp.viewport_id
                     );
-                    let vp_x0 = vx + pad;
-                    let vp_x1 = vx + pad + inner_w;
-                    let vp_y0 = vy + pad;
-                    let vp_y1 = vy + pad + inner_h;
                     if dc.axis == "horizontal" {
                         let base_y = (oy + (max_v - ref_cross) * scale_mm_per_m).clamp(vp_y0 + 1.0, vp_y1 - 1.0);
                         let (dim_y, ext_dir, text_dy) = if base_y - dc.offset_mm >= vp_y0 + 4.0 {
@@ -1184,6 +1149,19 @@ pub(crate) async fn get_studio_sheet_svg(
                     }
                     let _ = writeln!(svg, "    </g>");
                 }
+
+                // Phase 122: Live multi-category element tags clipped to viewport
+                crate::phase122::render_svg_element_tags(
+                    &mut svg,
+                    &rec.element_tags,
+                    vp,
+                    &w.elements,
+                    &hlr,
+                    ox,
+                    oy,
+                    scale_mm_per_m,
+                    [vp_x0, vp_y0, vp_x1, vp_y1],
+                );
             }
         }
 
@@ -1335,6 +1313,9 @@ pub(crate) async fn get_studio_sheet_svg(
         }
         let _ = writeln!(svg, "  </g>");
     }
+
+    // Phase 122: CSI MasterFormat Keynote Legend table on sheet
+    crate::phase122::render_svg_keynote_legend(&mut svg, rec);
 
     let _ = writeln!(svg, "</svg>");
     Ok(([(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")], svg))

@@ -19804,7 +19804,7 @@ function bindPhase121OverlayInteractions() {
       liveRect.setAttribute('width', String(bw));
       liveRect.setAttribute('height', String(bh));
     }
-    const hSize = 7;
+    const hSize = Math.max(6, Math.min(14, shW * 0.012));
     const hCoords = {
       'resize-nw': [bx - hSize / 2, by - hSize / 2],
       'resize-ne': [bx + bw - hSize / 2, by - hSize / 2],
@@ -20094,6 +20094,100 @@ function bindPhase120Ui() {
   const btnPlotDxf = document.getElementById('btn-p121-plot-dxf');
   if (btnPlotDxf) btnPlotDxf.addEventListener('click', () => downloadP121BatchPlot('dxf'));
   bindPhase121OverlayInteractions();
+
+  const setP122Status = (msg, isErr) => {
+    const el = document.getElementById('p122-status');
+    if (el) {
+      el.textContent = isErr ? clampP120Err(msg) : (msg || '');
+      el.setAttribute('role', isErr ? 'alert' : 'status');
+      el.classList.toggle('p122-err', Boolean(isErr));
+      el.classList.toggle('muted', !isErr);
+    }
+  };
+
+  const btnTagAll = document.getElementById('p122-tag-all-btn');
+  if (btnTagAll) {
+    btnTagAll.addEventListener('click', async () => {
+      try {
+        const sid = Number(document.getElementById('p120-sheet-select')?.value);
+        const vid = Number(document.getElementById('p120-vp-select')?.value);
+        if (!Number.isFinite(sid) || sid <= 0 || !Number.isFinite(vid) || vid <= 0) {
+          setP122Status('Select a sheet and viewport first.', true);
+          return;
+        }
+        const rawCats = document.getElementById('p122-tag-cats')?.value || 'all';
+        const withLeaders = Boolean(document.getElementById('p122-tag-leaders')?.checked);
+        const payload = { viewport_id: vid, with_leaders: withLeaders, leader_offset_mm: 8.0 };
+        if (rawCats !== 'all') payload.categories = rawCats.split(',');
+        const res = await fetch('/api/studio/sheets/' + sid + '/tags/auto', {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+          body: JSON.stringify(payload)
+        });
+        if (res.status === 401) { openAuthModal(); return; }
+        if (!res.ok) { setP122Status(await res.text(), true); return; }
+        const data = await res.json();
+        setP122Status('Tagged ' + data.tagged_count + ' new (' + data.already_tagged_count + ' already tagged).', false);
+        await refreshP120Sheets();
+      } catch (err) {
+        setP122Status('Tag All failed: ' + (err && err.message ? err.message : String(err)), true);
+      }
+    });
+  }
+
+  const btnKeynoteLegend = document.getElementById('p122-keynote-legend-btn');
+  if (btnKeynoteLegend) {
+    btnKeynoteLegend.addEventListener('click', async () => {
+      try {
+        const sid = Number(document.getElementById('p120-sheet-select')?.value);
+        if (!Number.isFinite(sid) || sid <= 0) {
+          setP122Status('Select a sheet first.', true);
+          return;
+        }
+        const scope = document.getElementById('p122-legend-scope')?.value || 'sheet';
+        const res = await fetch('/api/studio/sheets/' + sid + '/keynotes/legend', {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+          body: JSON.stringify({ scope, title: 'KEYNOTE LEGEND' })
+        });
+        if (res.status === 401) { openAuthModal(); return; }
+        if (!res.ok) { setP122Status(await res.text(), true); return; }
+        const data = await res.json();
+        const cnt = (data.legend && Array.isArray(data.legend.entries)) ? data.legend.entries.length : 0;
+        setP122Status('CSI Keynote Legend updated (' + cnt + ' entries).', false);
+        await refreshP120Sheets();
+      } catch (err) {
+        setP122Status('Keynote Legend failed: ' + (err && err.message ? err.message : String(err)), true);
+      }
+    });
+  }
+
+  const btnSyncRefs = document.getElementById('p122-sync-refs-btn');
+  if (btnSyncRefs) {
+    btnSyncRefs.addEventListener('click', async () => {
+      try {
+        const sid = Number(document.getElementById('p120-sheet-select')?.value);
+        if (!Number.isFinite(sid) || sid <= 0) {
+          setP122Status('Select a sheet first.', true);
+          return;
+        }
+        const res = await fetch('/api/studio/sheets/' + sid + '/references/sync', {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+          body: JSON.stringify({})
+        });
+        if (res.status === 401) { openAuthModal(); return; }
+        if (!res.ok) { setP122Status(await res.text(), true); return; }
+        const data = await res.json();
+        const broken = Array.isArray(data.broken_references) ? data.broken_references.length : 0;
+        const back = Array.isArray(data.back_references) ? data.back_references.length : 0;
+        setP122Status('Synced ' + data.synced_count + ' refs (' + broken + ' broken, ' + back + ' back-refs).', false);
+        await refreshP120Sheets();
+      } catch (err) {
+        setP122Status('Sync Refs failed: ' + (err && err.message ? err.message : String(err)), true);
+      }
+    });
+  }
 }
 
 initWebGl2();

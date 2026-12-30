@@ -1172,6 +1172,8 @@ pub(crate) fn sheet_callout_annotation_inner(
         reference_sheet: reference_sheet.clone(),
         revision_seq: revision_seq.clone(),
         target_element_id: req.target_element_id,
+        target_sheet_id: None,
+        target_viewport_id: None,
         anchor_mm,
         end_mm,
         box_mm,

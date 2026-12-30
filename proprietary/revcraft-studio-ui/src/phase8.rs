@@ -1,7 +1,7 @@
 //! Phase 8: AI-Agent-Native MCP Server (`2025-03-26`, Streamable HTTP + stdio)
 //! and Structured BIM Tool/Resource Surface for RevCraft Studio.
 //!
-//! Exposes 366 typed, schema-validated BIM tools and 4 live JSON resources over
+//! Exposes 369 typed, schema-validated BIM tools and 4 live JSON resources over
 //! JSON-RPC 2.0, sharing the exact same `writer -> history -> catalog` lock
 //! order, discipline workset-lease enforcement, RBAC hierarchy, and live
 //! WebSocket event broadcast as the interactive 3D Studio REST API.
@@ -10887,6 +10887,84 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_sheet_tag_all_not_tagged",
+            description: "Automatically place live model-linked multi-category element tags (Door circle, Window hexagon, Wall pill, Column diamond, Room/other box) with collision-avoidance offsets on every untagged visible element in a sheet viewport (Editor+, atomic Undo/Redo).",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["sheet_id", "viewport_id"],
+                "properties": {
+                    "sheet_id": { "type": "integer", "minimum": 1 },
+                    "viewport_id": { "type": "integer", "minimum": 1 },
+                    "categories": { "type": "array", "maxItems": 32, "items": { "type": "string" } },
+                    "with_leaders": { "type": "boolean" },
+                    "leader_offset_mm": { "type": "number", "minimum": 0.0, "maximum": 40.0 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_sheet_keynote_legend",
+            description: "Compile and place/refresh a sorted CSI MasterFormat Keynote Legend table on a 2D CD sheet from sheet-level or project-wide keynote tags, rendered in SVG, Vector PDF 1.7, and AutoCAD DXF R12 (Editor+, atomic Undo/Redo).",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["sheet_id"],
+                "properties": {
+                    "sheet_id": { "type": "integer", "minimum": 1 },
+                    "scope": { "type": "string", "enum": ["sheet", "project"] },
+                    "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+                    "box_mm": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_sheet_reference_sync",
+            description: "Bind and synchronize detail callout and section marker bubbles on a 2D CD sheet against live target sheet/viewport numbers, auditing broken references and cross-sheet back-references (Editor+, atomic Undo/Redo).",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["sheet_id"],
+                "properties": {
+                    "sheet_id": { "type": "integer", "minimum": 1 },
+                    "bindings": {
+                        "type": "array",
+                        "maxItems": 256,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["annotation_id", "target_sheet_id", "target_viewport_id"],
+                            "properties": {
+                                "annotation_id": { "type": "integer", "minimum": 1 },
+                                "target_sheet_id": { "type": "integer", "minimum": 1 },
+                                "target_viewport_id": { "type": "integer", "minimum": 1 }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
     ]
 }
 
@@ -12300,6 +12378,10 @@ fn map_http_err_to_mcp(tool: &str, status: StatusCode, msg: String) -> McpToolEr
         StatusCode::UNPROCESSABLE_ENTITY => (
             "CONSTRAINT_CONFLICT",
             "Inspect report.conflicts, relax or unpin conflicting constraints, and re-run with apply=false before applying.".to_string(),
+        ),
+        StatusCode::PAYLOAD_TOO_LARGE => (
+            "PAYLOAD_TOO_LARGE",
+            "Reduce sheet_ids batch size or disable inline base64/text payload and use the streaming REST plot endpoint.".to_string(),
         ),
         _ => ("INTERNAL_ERROR", "Retry the request or inspect server logs if the error persists.".to_string()),
     };
@@ -21752,6 +21834,24 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 .map_err(|e| map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("dxf task join failed: {e}")))?
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Multi-sheet AutoCAD DXF R12 set exported".to_string(), None))
+        })
+        .await,
+        "revcraft_sheet_tag_all_not_tagged" => (async {
+            let structured = crate::phase122::mcp_sheet_tag_all_not_tagged(state, actor, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Multi-category element tags placed on sheet viewport".to_string(), None))
+        })
+        .await,
+        "revcraft_sheet_keynote_legend" => (async {
+            let structured = crate::phase122::mcp_sheet_keynote_legend(state, actor, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "CSI MasterFormat keynote legend updated on sheet".to_string(), None))
+        })
+        .await,
+        "revcraft_sheet_reference_sync" => (async {
+            let structured = crate::phase122::mcp_sheet_reference_sync(state, actor, role, Value::Object(args_obj.clone()))
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Cross-sheet callout and section references synchronized".to_string(), None))
         })
         .await,
 

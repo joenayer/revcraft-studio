@@ -55,7 +55,7 @@ const MIN_VIEW_DEPTH_M: f64 = 0.05;
 const MAX_VIEW_DEPTH_M: f64 = 500.0;
 const MAX_CUT_PLANE_M: f64 = 1000.0;
 pub(crate) const MAX_PLOT_SHEETS: usize = 32;
-const MAX_PLOT_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_PLOT_BYTES: usize = 16 * 1024 * 1024;
 const TITLEBLOCK_WIDTH_MM: f64 = 110.0;
 const MM_TO_PT: f64 = 72.0 / 25.4;
 
@@ -85,6 +85,7 @@ pub enum HlrVisibility {
 
 #[derive(Debug, Clone)]
 pub(crate) struct HlrProjectedItem {
+    pub(crate) element_id: u32,
     pub(crate) category: CategoryId,
     pub(crate) u0: f64,
     pub(crate) v0: f64,
@@ -209,7 +210,7 @@ pub(crate) fn project_viewport_hlr(model_elems: &[&ElementSpec], vp: &StudioView
         max_u = max_u.max(u1);
         min_v = min_v.min(v0);
         max_v = max_v.max(v1);
-        raw_items.push(HlrProjectedItem { category: el.category, u0, v0, u1, v1, depth_near, visibility: vis });
+        raw_items.push(HlrProjectedItem { element_id: el.id, category: el.category, u0, v0, u1, v1, depth_near, visibility: vis });
     }
 
     // Hidden-line occlusion check: a Projected item fully enclosed in 2D (u, v) behind a closer Cut/Projected solid
@@ -534,7 +535,7 @@ fn snapshot_sheets_for_plot(state: &StudioState, requested_ids: &[u32]) -> Resul
 // 3. Multi-Sheet Pure-Rust Vector PDF 1.7 Batch Plotter (REST + MCP #365)
 // ---------------------------------------------------------------------------
 
-fn pdf_escape_ascii(s: &str) -> String {
+pub(crate) fn pdf_escape_ascii(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         if ch.is_control() {
@@ -555,13 +556,13 @@ fn pdf_escape_ascii(s: &str) -> String {
     out
 }
 
-struct LiveDimChain {
-    stations: Vec<f64>,
-    ref_cross: f64,
-    labels: Vec<String>,
+pub(crate) struct LiveDimChain {
+    pub(crate) stations: Vec<f64>,
+    pub(crate) ref_cross: f64,
+    pub(crate) labels: Vec<String>,
 }
 
-fn project_live_dimension_chain(
+pub(crate) fn project_live_dimension_chain(
     dc: &crate::phase5::StudioDimensionChainRecord,
     elements: &[ElementSpec],
     vp_kind: &str,
@@ -605,11 +606,11 @@ fn project_live_dimension_chain(
     Some(LiveDimChain { stations, ref_cross, labels })
 }
 
-fn pdf_stroke_color(monochrome: bool, rgb: &str, gray: &str) -> String {
+pub(crate) fn pdf_stroke_color(monochrome: bool, rgb: &str, gray: &str) -> String {
     if monochrome { format!("{gray} G") } else { format!("{rgb} RG") }
 }
 
-fn pdf_fill_color(monochrome: bool, rgb: &str, gray: &str) -> String {
+pub(crate) fn pdf_fill_color(monochrome: bool, rgb: &str, gray: &str) -> String {
     if monochrome { format!("{gray} g") } else { format!("{rgb} rg") }
 }
 
@@ -658,7 +659,7 @@ fn render_sheet_pdf_stream(
         s,
         "{:.2} {:.2} {:.2} {:.2} re S",
         pt_x(SHEET_MARGIN_MM),
-        pt_x(SHEET_MARGIN_MM),
+        pt_len(SHEET_MARGIN_MM),
         pt_len(w_mm - 2.0 * SHEET_MARGIN_MM),
         pt_len(h_mm - 2.0 * SHEET_MARGIN_MM)
     );
@@ -812,7 +813,8 @@ fn render_sheet_pdf_stream(
                                     continue;
                                 }
                                 let est_half_w_mm = (seg_lbl.len() as f64) * (6.0 * 0.52 / MM_TO_PT) * 0.5;
-                                draw_text(&mut s, (mx - est_half_w_mm).max(vp_x0 + 1.0), dim_y + text_dy, 6.0, seg_lbl);
+                                let max_x_mm = (vp_x1 - (est_half_w_mm * 2.0).min(inner_w - 2.0) - 1.0).max(vp_x0 + 1.0);
+                                draw_text(&mut s, (mx - est_half_w_mm).clamp(vp_x0 + 1.0, max_x_mm), dim_y + text_dy, 6.0, seg_lbl);
                             }
                         } else {
                             let base_x = (ox + (live.ref_cross - hlr.min_u) * scale_mm_per_m).clamp(vp_x0 + 1.0, vp_x1 - 1.0);
@@ -859,6 +861,22 @@ fn render_sheet_pdf_stream(
                         check_budget(&s)?;
                     }
                 }
+                if include_annotations {
+                    crate::phase122::render_pdf_element_tags(
+                        &mut s,
+                        h_mm,
+                        monochrome,
+                        &rec.element_tags,
+                        vp,
+                        elements,
+                        &hlr,
+                        ox,
+                        oy,
+                        scale_mm_per_m,
+                        [vp_x0, vp_y0, vp_x1, vp_y1],
+                        MAX_PLOT_BYTES.saturating_sub(max_stream_bytes),
+                    )?;
+                }
             }
         }
         let _ = writeln!(s, "Q");
@@ -882,6 +900,7 @@ fn render_sheet_pdf_stream(
             draw_text(&mut s, ax + 3.0, ay - 2.0, 6.5, &ann.label);
             check_budget(&s)?;
         }
+        crate::phase122::render_pdf_keynote_legend(&mut s, h_mm, monochrome, rec, MAX_PLOT_BYTES.saturating_sub(max_stream_bytes))?;
     }
 
     Ok(s)
@@ -997,7 +1016,7 @@ pub(crate) async fn batch_plot_sheets_pdf(
 // 4. Multi-Sheet Strict AutoCAD DXF R12 (AC1009) Plotter (REST + MCP #366)
 // ---------------------------------------------------------------------------
 
-fn sanitize_dxf_text(s: &str) -> String {
+pub(crate) fn sanitize_dxf_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         if ch.is_control() {
@@ -1252,6 +1271,22 @@ pub(crate) fn build_multi_sheet_dxf(snap: &PlotSnapshot, req: &BatchPlotSheetsRe
                             }
                         }
                     }
+                    if include_anns {
+                        crate::phase122::render_dxf_element_tags(
+                            &mut dxf,
+                            &mut entity_count,
+                            x_off,
+                            h_mm,
+                            &rec.element_tags,
+                            vp,
+                            &snap.elements,
+                            &hlr,
+                            ox,
+                            oy,
+                            scale_mm_per_m,
+                            [vp_x0, vp_y0, vp_x1, vp_y1],
+                        )?;
+                    }
                 }
             }
         }
@@ -1268,6 +1303,7 @@ pub(crate) fn build_multi_sheet_dxf(snap: &PlotSnapshot, req: &BatchPlotSheetsRe
                 }
                 emit_text(&mut dxf, &mut entity_count, layer, dx(ax + 3.0), dy(ay - 2.0), 2.5, &ann.label)?;
             }
+            crate::phase122::render_dxf_keynote_legend(&mut dxf, &mut entity_count, x_off, h_mm, rec)?;
         }
     }
 
@@ -1443,6 +1479,13 @@ pub(crate) fn mcp_sheet_batch_plot_dxf(state: &StudioState, _actor: &str, _role:
         "max_sheet_width_mm": round2(snap.sheets.iter().map(|s| s.width_mm).fold(0.0_f64, f64::max)),
     });
     if parsed.include_dxf_text.unwrap_or(false) {
+        let escaped_overhead: usize = dxf.bytes().filter(|&b| b == b'\n' || b == b'\r' || b == b'"' || b == b'\\').count();
+        if dxf.len().saturating_add(escaped_overhead) > MAX_PLOT_BYTES {
+            return Err((
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("JSON-escaped DXF response exceeds {MAX_PLOT_BYTES} byte cap; set include_dxf_text=false or use REST /plot/dxf"),
+            ));
+        }
         out["dxf_text"] = Value::String(dxf);
     }
     Ok(out)

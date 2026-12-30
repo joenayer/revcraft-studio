@@ -81,6 +81,7 @@
   .form-grid label { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--muted); }
   .form-grid .full { grid-column: 1 / -1; }
   .form-err { display: none; color: var(--err); font-size: 11px; margin-top: 4px; }
+  .p122-err { color: var(--err); font-size: 11px; }
   .toggle-row { display: flex; align-items: center; justify-content: space-between; padding: 3px 0; font-size: 12px; }
   .svg-frame { background: #fff; border-radius: 4px; padding: 4px; overflow: auto; max-height: 520px; }
   footer { display: flex; align-items: center; justify-content: space-between; padding: 0 12px; background: var(--panel); border-top: 1px solid var(--border); font-size: 11px; color: var(--muted); }
@@ -4681,6 +4682,34 @@
         <div class="field"><label for="p120-ann-x">Anchor X (mm)</label><input id="p120-ann-x" type="number" step="5" value="120" /></div>
         <div class="field"><label for="p120-ann-y">Anchor Y (mm)</label><input id="p120-ann-y" type="number" step="5" value="120" /></div>
         <div class="field"><button type="button" id="p120-add-ann">Place Annotation</button></div>
+      </fieldset>
+
+      <fieldset class="full form-grid">
+        <legend>Multi-Category Tags, CSI Keynote Legend &amp; Cross-Sheet Ref Sync</legend>
+        <div class="field">
+          <label for="p122-tag-cats">Tag Categories</label>
+          <select id="p122-tag-cats">
+            <option value="all" selected>All Taggable Categories</option>
+            <option value="Wall,Door,Window">Walls, Doors &amp; Windows</option>
+            <option value="Column,Beam">Structural Columns &amp; Beams</option>
+            <option value="Duct,Pipe,Equipment">MEP Ducts, Pipes &amp; Equipment</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p122-tag-leaders">Leaders</label>
+          <input id="p122-tag-leaders" type="checkbox" checked />
+        </div>
+        <div class="field"><button type="button" id="p122-tag-all-btn">Tag All Not Tagged</button></div>
+        <div class="field">
+          <label for="p122-legend-scope">Keynote Scope</label>
+          <select id="p122-legend-scope">
+            <option value="sheet" selected>Current Sheet</option>
+            <option value="project">Entire Project</option>
+          </select>
+        </div>
+        <div class="field"><button type="button" id="p122-keynote-legend-btn">Place/Refresh Keynote Legend</button></div>
+        <div class="field"><button type="button" id="p122-sync-refs-btn">Sync Cross-Sheet Refs</button></div>
+        <div class="muted full" id="p122-status" role="status" aria-live="polite"></div>
       </fieldset>
 
       <div class="muted full" id="p120-form-status" role="status" aria-live="polite"></div>

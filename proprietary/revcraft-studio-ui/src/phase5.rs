@@ -241,9 +241,39 @@ pub(crate) struct StudioSheetAnnotationRecord {
     pub(crate) reference_sheet: Option<String>,
     pub(crate) revision_seq: Option<String>,
     pub(crate) target_element_id: Option<u32>,
+    pub(crate) target_sheet_id: Option<u32>,
+    pub(crate) target_viewport_id: Option<u32>,
     pub(crate) anchor_mm: [f64; 2],
     pub(crate) end_mm: Option<[f64; 2]>,
     pub(crate) box_mm: Option<[f64; 4]>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct StudioSheetElementTagRecord {
+    pub(crate) id: u32,
+    pub(crate) viewport_id: u32,
+    pub(crate) element_id: u32,
+    pub(crate) category: String,
+    pub(crate) shape: String,
+    pub(crate) tag_text: String,
+    pub(crate) leader: bool,
+    pub(crate) offset_mm: [f64; 2],
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct StudioKeynoteEntryRecord {
+    pub(crate) code: String,
+    pub(crate) division: String,
+    pub(crate) description: String,
+    pub(crate) count: usize,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct StudioSheetKeynoteLegendRecord {
+    pub(crate) title: String,
+    pub(crate) scope: String,
+    pub(crate) box_mm: [f64; 4],
+    pub(crate) entries: Vec<StudioKeynoteEntryRecord>,
 }
 
 #[derive(Debug, Clone)]
@@ -263,6 +293,8 @@ pub(crate) struct StudioSheetRecord {
     pub(crate) viewports: Vec<StudioViewportRecord>,
     pub(crate) dimension_chains: Vec<StudioDimensionChainRecord>,
     pub(crate) annotations: Vec<StudioSheetAnnotationRecord>,
+    pub(crate) element_tags: Vec<StudioSheetElementTagRecord>,
+    pub(crate) keynote_legend: Option<StudioSheetKeynoteLegendRecord>,
 }
 
 #[derive(Debug, Clone)]
