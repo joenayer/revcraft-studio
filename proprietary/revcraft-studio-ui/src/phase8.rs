@@ -10728,6 +10728,95 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_sheet_viewport_layout",
+            description: "Interactively move/resize a construction sheet viewport (with sheet-grid snap & overlap guard), set/toggle its 2D model-space crop box, or place a new viewport on an existing sheet with 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["sheet_id", "action"],
+                "properties": {
+                    "sheet_id": { "type": "integer", "minimum": 1 },
+                    "action": { "type": "string", "enum": ["move_resize", "set_crop", "place_viewport"] },
+                    "viewport_id": { "type": "integer", "minimum": 1 },
+                    "box_mm": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+                    "snap_grid_mm": { "type": "number", "minimum": 0.0, "maximum": 50.0 },
+                    "scale": { "type": "integer", "minimum": 1, "maximum": 5000 },
+                    "title_on_sheet": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "detail_number": { "type": "string", "minLength": 1, "maxLength": 16 },
+                    "crop_active": { "type": "boolean" },
+                    "crop_min_m": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "crop_max_m": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "view_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "kind": { "type": "string", "enum": ["floor_plan", "reflected_ceiling_plan", "section", "elevation", "three_d", "drafting"] },
+                    "level_id": { "type": "integer", "minimum": 1 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_sheet_dimension_chain",
+            description: "Author a parametric continuous ISO 128 dimension chain anchored to 2..=16 model elements inside a sheet viewport, with Revit EQ equality toggle and optional atomic model EQ solve (Editor+).",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["sheet_id", "viewport_id", "element_ids"],
+                "properties": {
+                    "sheet_id": { "type": "integer", "minimum": 1 },
+                    "viewport_id": { "type": "integer", "minimum": 1 },
+                    "element_ids": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 2, "maxItems": 16 },
+                    "axis": { "type": "string", "enum": ["horizontal", "vertical"] },
+                    "anchor_mode": { "type": "string", "enum": ["center", "min", "max"] },
+                    "offset_mm": { "type": "number", "minimum": 2.0, "maximum": 80.0 },
+                    "unit": { "type": "string", "enum": ["mm", "m", "ft_in"] },
+                    "eq_mode": { "type": "boolean" },
+                    "apply_eq_to_model": { "type": "boolean" },
+                    "label_prefix": { "type": "string", "maxLength": 24 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_sheet_callout_annotation",
+            description: "Place a detail callout, section marker, keynote tag, or revision cloud annotation on a construction sheet with ISO 128 SVG rendering and 1-step Undo/Redo (Editor+).",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["sheet_id", "kind", "label", "anchor_mm"],
+                "properties": {
+                    "sheet_id": { "type": "integer", "minimum": 1 },
+                    "viewport_id": { "type": "integer", "minimum": 1 },
+                    "kind": { "type": "string", "enum": ["detail_callout", "section_marker", "keynote_tag", "revision_cloud"] },
+                    "label": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "reference_detail": { "type": "string", "maxLength": 16 },
+                    "reference_sheet": { "type": "string", "maxLength": 32 },
+                    "revision_seq": { "type": "string", "maxLength": 16 },
+                    "target_element_id": { "type": "integer", "minimum": 1 },
+                    "anchor_mm": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "end_mm": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "box_mm": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 }
+                }
+            }),
+        },
     ]
 }
 
@@ -21539,6 +21628,30 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase119::mcp_viewport_section_box_drag(state, actor, role, args_val)
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "3D viewport section-box face updated".to_string(), None))
+        })
+        .await,
+        "revcraft_sheet_viewport_layout" => (async {
+            let args_val = Value::Object(args_obj.clone());
+            let structured = crate::phase120::mcp_sheet_viewport_layout(state, actor, role, args_val)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let vp_id = structured.get("viewport").and_then(|v| v.get("viewport_id")).and_then(Value::as_u64).map(|v| v as u32);
+            Ok((structured, "2D sheet viewport layout updated".to_string(), vp_id))
+        })
+        .await,
+        "revcraft_sheet_dimension_chain" => (async {
+            let args_val = Value::Object(args_obj.clone());
+            let structured = crate::phase120::mcp_sheet_dimension_chain(state, actor, role, args_val)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let vp_id = structured.get("dimension_chain").and_then(|v| v.get("viewport_id")).and_then(Value::as_u64).map(|v| v as u32);
+            Ok((structured, "2D sheet parametric dimension chain created".to_string(), vp_id))
+        })
+        .await,
+        "revcraft_sheet_callout_annotation" => (async {
+            let args_val = Value::Object(args_obj.clone());
+            let structured = crate::phase120::mcp_sheet_callout_annotation(state, actor, role, args_val)
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let vp_id = structured.get("annotation").and_then(|v| v.get("viewport_id")).and_then(Value::as_u64).map(|v| v as u32);
+            Ok((structured, "2D sheet callout/annotation placed".to_string(), vp_id))
         })
         .await,
 

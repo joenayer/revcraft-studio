@@ -201,6 +201,44 @@ pub(crate) struct StudioViewportRecord {
     pub(crate) scale: u32,
     pub(crate) level_id: Option<u32>,
     pub(crate) box_mm: [f64; 4],
+    pub(crate) crop_active: bool,
+    pub(crate) crop_box_m: Option<[f64; 4]>,
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub(crate) struct StudioDimensionChainRecord {
+    pub(crate) id: u32,
+    pub(crate) viewport_id: u32,
+    pub(crate) element_ids: Vec<u32>,
+    pub(crate) axis: String,
+    pub(crate) anchor_mode: String,
+    pub(crate) offset_mm: f64,
+    pub(crate) unit: String,
+    pub(crate) eq_mode: bool,
+    pub(crate) is_equal: bool,
+    pub(crate) stations_m: Vec<f64>,
+    pub(crate) ref_cross_m: f64,
+    pub(crate) segments_m: Vec<f64>,
+    pub(crate) segment_labels: Vec<String>,
+    pub(crate) total_span_m: f64,
+    pub(crate) label_prefix: String,
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub(crate) struct StudioSheetAnnotationRecord {
+    pub(crate) id: u32,
+    pub(crate) viewport_id: Option<u32>,
+    pub(crate) kind: String,
+    pub(crate) label: String,
+    pub(crate) reference_detail: Option<String>,
+    pub(crate) reference_sheet: Option<String>,
+    pub(crate) revision_seq: Option<String>,
+    pub(crate) target_element_id: Option<u32>,
+    pub(crate) anchor_mm: [f64; 2],
+    pub(crate) end_mm: Option<[f64; 2]>,
+    pub(crate) box_mm: Option<[f64; 4]>,
 }
 
 #[derive(Debug, Clone)]
@@ -218,6 +256,8 @@ pub(crate) struct StudioSheetRecord {
     pub(crate) revision: String,
     pub(crate) drawn_by: String,
     pub(crate) viewports: Vec<StudioViewportRecord>,
+    pub(crate) dimension_chains: Vec<StudioDimensionChainRecord>,
+    pub(crate) annotations: Vec<StudioSheetAnnotationRecord>,
 }
 
 #[derive(Debug, Clone)]

@@ -349,7 +349,7 @@ async fn test_p118_mcp_357_tools_dispatch_rbac_and_readonly_contracts() {
     .await;
     assert_eq!(st, StatusCode::OK);
     let tools = list_resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 360, "expected 357 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 363, "expected 357 MCP tools, got {}", tools.len());
     for expected in ["revcraft_audit_roundtrip_fidelity", "revcraft_manage_streaming_import", "revcraft_inspect_interop_package"] {
         assert!(tools.iter().any(|t| t["name"].as_str() == Some(expected)), "missing MCP tool {expected}");
     }

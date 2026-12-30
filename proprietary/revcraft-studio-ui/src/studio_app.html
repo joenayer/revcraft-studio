@@ -126,6 +126,9 @@
   .sel-bar button { padding: 2px 6px; font-size: 11px; }
   .elem-chk { margin: 0 6px 0 0; cursor: pointer; vertical-align: middle; }
   .mat-tag { font-size: 10px; color: var(--muted); margin-left: 6px; }
+.modal-wide { max-width: 820px; width: min(92vw, 820px); }
+.p120-preview-box { background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:8px; min-height:180px; display:flex; align-items:center; justify-content:center; }
+#p120-svg-preview { max-width:100%; max-height:320px; display:none; }
 </style>
 </head>
 <body>
@@ -227,6 +230,7 @@
       <button type="button" id="btn-p117-open" title="VRF Heat Recovery AHRI 1230/ASHRAE 15 (VRF), Ground-Source Heat Pump Borefield IGSHPA (GSHP), and Radiant Slab / Chilled Beam ISO 11855/EN 14240 (RAD)">Heat Pump &amp; Radiant MEP (VRF/GSHP/RAD)</button>
       <button type="button" id="btn-p118-open" title="Bidirectional .rvt/.ifc4 Round-Trip Fidelity Audit, Pre-Flight IFC4 Inspector, and Chunked Streaming Import (up to 256 MiB)">Interop Round-Trip &amp; 256 MiB Stream</button>
       <button type="button" id="btn-p119-open" title="Interactive 3D Direct Manipulation: Multi-Select Gizmo Translate/Rotate, 3D Raycast/Marquee Pick &amp; 6-Face Section Box">3D Direct Manip</button>
+      <button type="button" id="btn-p120-open" title="Interactive 2D Construction Document Sheets: Viewport Layout/Crop, Parametric EQ Dimension Chains &amp; ISO 128 Callouts">2D CD Sheets</button>
       <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
       <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
       <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
@@ -4538,6 +4542,105 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-p119-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-p120" role="dialog" aria-modal="true" aria-labelledby="modal-p120-title">
+  <div class="modal modal-wide">
+    <h3 id="modal-p120-title">Interactive 2D Construction Document Sheets (Phase 120)</h3>
+    <div class="muted">Viewport placement, grid-snapped resize &amp; 2D crop regions, parametric ISO 128 dimension chains with Revit EQ solve, and detail/section/keynote/revision-cloud annotations.</div>
+    <div class="form-grid">
+      <fieldset class="full form-grid">
+        <legend>Active Construction Sheet &amp; Live ISO 128 Preview</legend>
+        <div class="field">
+          <label for="p120-sheet-select">Sheet</label>
+          <select id="p120-sheet-select"></select>
+        </div>
+        <div class="field">
+          <label for="p120-vp-select">Viewport</label>
+          <select id="p120-vp-select"></select>
+        </div>
+        <div class="field">
+          <button type="button" id="p120-create-default-sheet">New A1 Sheet</button>
+        </div>
+        <div class="field">
+          <button type="button" id="p120-refresh-svg">Refresh SVG</button>
+        </div>
+        <div class="full p120-preview-box">
+          <img id="p120-svg-preview" alt="Live ISO 128 2D Construction Document Sheet Preview" />
+          <span id="p120-svg-empty" class="muted">Select or create a sheet to preview live ISO 128 linework.</span>
+        </div>
+      </fieldset>
+
+      <fieldset class="full form-grid">
+        <legend>Viewport Layout, Sheet-Grid Snap &amp; 2D Crop Box</legend>
+        <div class="field"><label for="p120-vp-x">X (mm)</label><input id="p120-vp-x" type="number" step="5" value="30" /></div>
+        <div class="field"><label for="p120-vp-y">Y (mm)</label><input id="p120-vp-y" type="number" step="5" value="30" /></div>
+        <div class="field"><label for="p120-vp-w">Width (mm)</label><input id="p120-vp-w" type="number" step="5" value="300" /></div>
+        <div class="field"><label for="p120-vp-h">Height (mm)</label><input id="p120-vp-h" type="number" step="5" value="230" /></div>
+        <div class="field"><label for="p120-vp-scale">Scale (1:N)</label><input id="p120-vp-scale" type="number" step="10" value="100" /></div>
+        <div class="field"><button type="button" id="p120-apply-layout">Apply Viewport Layout</button></div>
+        <div class="field"><label for="p120-crop-u0">Crop Min U (m)</label><input id="p120-crop-u0" type="number" step="0.5" value="0" /></div>
+        <div class="field"><label for="p120-crop-v0">Crop Min V (m)</label><input id="p120-crop-v0" type="number" step="0.5" value="0" /></div>
+        <div class="field"><label for="p120-crop-u1">Crop Max U (m)</label><input id="p120-crop-u1" type="number" step="0.5" value="12" /></div>
+        <div class="field"><label for="p120-crop-v1">Crop Max V (m)</label><input id="p120-crop-v1" type="number" step="0.5" value="8" /></div>
+        <div class="field"><button type="button" id="p120-apply-crop">Apply 2D Crop Box</button></div>
+      </fieldset>
+
+      <fieldset class="full form-grid">
+        <legend>Parametric ISO 128 Dimension Chain &amp; Revit EQ Toggle</legend>
+        <div class="field"><label for="p120-dim-ids">Element IDs (comma-sep)</label><input id="p120-dim-ids" type="text" placeholder="e.g. 101,102,103" /></div>
+        <div class="field">
+          <label for="p120-dim-axis">Axis</label>
+          <select id="p120-dim-axis">
+            <option value="horizontal" selected>Horizontal (U)</option>
+            <option value="vertical">Vertical (V)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p120-dim-unit">Unit</label>
+          <select id="p120-dim-unit">
+            <option value="mm" selected>mm</option>
+            <option value="m">m</option>
+            <option value="ft_in">ft-in</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="p120-dim-eq">EQ Mode</label>
+          <input id="p120-dim-eq" type="checkbox" />
+        </div>
+        <div class="field">
+          <label for="p120-dim-apply-eq">Solve EQ on Model</label>
+          <input id="p120-dim-apply-eq" type="checkbox" />
+        </div>
+        <div class="field"><button type="button" id="p120-add-dim">Add Dimension Chain</button></div>
+      </fieldset>
+
+      <fieldset class="full form-grid">
+        <legend>Callouts, Section Markers, Keynotes &amp; Revision Clouds</legend>
+        <div class="field">
+          <label for="p120-ann-kind">Annotation Kind</label>
+          <select id="p120-ann-kind">
+            <option value="detail_callout" selected>Detail Callout</option>
+            <option value="section_marker">Section Marker</option>
+            <option value="keynote_tag">Keynote Tag</option>
+            <option value="revision_cloud">Revision Cloud</option>
+          </select>
+        </div>
+        <div class="field"><label for="p120-ann-label">Label</label><input id="p120-ann-label" type="text" value="TYP. WALL SECTION" maxlength="64" /></div>
+        <div class="field"><label for="p120-ann-ref-det">Ref Detail</label><input id="p120-ann-ref-det" type="text" value="1" maxlength="16" /></div>
+        <div class="field"><label for="p120-ann-ref-sh">Ref Sheet</label><input id="p120-ann-ref-sh" type="text" value="A301" maxlength="32" /></div>
+        <div class="field"><label for="p120-ann-x">Anchor X (mm)</label><input id="p120-ann-x" type="number" step="5" value="120" /></div>
+        <div class="field"><label for="p120-ann-y">Anchor Y (mm)</label><input id="p120-ann-y" type="number" step="5" value="120" /></div>
+        <div class="field"><button type="button" id="p120-add-ann">Place Annotation</button></div>
+      </fieldset>
+
+      <div class="muted full" id="p120-form-status" role="status" aria-live="polite"></div>
+      <div class="form-err full" id="p120-form-err" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="btn-p120-close">Close</button>
     </div>
   </div>
 </div>

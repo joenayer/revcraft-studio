@@ -17959,6 +17959,11 @@ function bindEvents() {
       closeP119Modal();
       return;
     }
+    const p120Modal = document.getElementById('modal-p120');
+    if (e.key === 'Escape' && p120Modal && p120Modal.classList.contains('open')) {
+      closeP120Modal();
+      return;
+    }
     const bcfModal = document.getElementById('bcf-pin-modal');
     if (e.key === 'Escape' && bcfModal && bcfModal.classList.contains('open')) {
       closeBcfPinModal();
@@ -19323,8 +19328,381 @@ function renderClashes(force) {
   }
 }
 
+// Phase 120: Interactive 2D Construction Document Sheets UI
+let p120SheetsCache = [];
+let p120TriggerEl = null;
+
+function clampP120Err(msg) {
+  const s = String(msg || 'Request failed').trim();
+  return s.length > 220 ? s.slice(0, 217) + '...' : s;
+}
+
+function setP120Status(msg, isErr) {
+  const okEl = document.getElementById('p120-form-status');
+  const errEl = document.getElementById('p120-form-err');
+  if (okEl) okEl.textContent = isErr ? '' : (msg || '');
+  if (errEl) errEl.textContent = isErr ? clampP120Err(msg) : '';
+}
+
+function openP120Modal() {
+  const modal = document.getElementById('modal-p120');
+  if (!modal) return;
+  p120TriggerEl = document.activeElement;
+  modal.classList.add('open');
+  setP120Status('', false);
+  refreshP120Sheets();
+  const focusTarget = document.getElementById('p120-sheet-select') || document.getElementById('btn-p120-close');
+  if (focusTarget && typeof focusTarget.focus === 'function') focusTarget.focus();
+}
+
+function closeP120Modal() {
+  const modal = document.getElementById('modal-p120');
+  if (!modal) return;
+  modal.classList.remove('open');
+  const restore = (p120TriggerEl && typeof p120TriggerEl.focus === 'function')
+    ? p120TriggerEl
+    : document.getElementById('btn-p120-open');
+  p120TriggerEl = null;
+  if (restore && typeof restore.focus === 'function') restore.focus();
+}
+
+function handleP120FocusTrap(e) {
+  const modal = document.getElementById('modal-p120');
+  if (!modal || !modal.classList.contains('open') || e.key !== 'Tab') return;
+  const focusables = Array.from(modal.querySelectorAll('button, input, select, textarea, [tabindex]:not([tabindex="-1"])'))
+    .filter(el => !el.disabled && el.offsetParent !== null);
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+function syncP120ViewportInputs() {
+  const shSel = document.getElementById('p120-sheet-select');
+  const vpSel = document.getElementById('p120-vp-select');
+  if (!shSel || !vpSel) return;
+  const sid = Number(shSel.value);
+  const vid = Number(vpSel.value);
+  const sh = p120SheetsCache.find(s => s.id === sid);
+  if (!sh || !Array.isArray(sh.viewports)) return;
+  const vp = sh.viewports.find(v => v.active && v.viewport_id === vid)
+    || sh.viewports.find(v => v.active)
+    || sh.viewports[0];
+  if (!vp) return;
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(v); };
+  if (Array.isArray(vp.box_mm) && vp.box_mm.length === 4) {
+    setVal('p120-vp-x', vp.box_mm[0]);
+    setVal('p120-vp-y', vp.box_mm[1]);
+    setVal('p120-vp-w', vp.box_mm[2]);
+    setVal('p120-vp-h', vp.box_mm[3]);
+  }
+  setVal('p120-vp-scale', vp.scale);
+  if (Array.isArray(vp.crop_box_m) && vp.crop_box_m.length === 4) {
+    setVal('p120-crop-u0', vp.crop_box_m[0]);
+    setVal('p120-crop-v0', vp.crop_box_m[1]);
+    setVal('p120-crop-u1', vp.crop_box_m[2]);
+    setVal('p120-crop-v1', vp.crop_box_m[3]);
+  }
+}
+
+function populateP120ViewportSelect() {
+  const shSel = document.getElementById('p120-sheet-select');
+  const vpSel = document.getElementById('p120-vp-select');
+  if (!shSel || !vpSel) return;
+  const sid = Number(shSel.value);
+  const prevVp = vpSel.value;
+  const sh = p120SheetsCache.find(s => s.id === sid);
+  vpSel.textContent = '';
+  if (!sh || !Array.isArray(sh.viewports)) return;
+  for (const vp of sh.viewports) {
+    if (!vp.active) continue;
+    const opt = document.createElement('option');
+    opt.value = String(vp.viewport_id);
+    opt.textContent = '#' + vp.detail_number + ' ' + vp.title_on_sheet + ' (1:' + vp.scale + ')';
+    vpSel.appendChild(opt);
+  }
+  if (prevVp && sh.viewports.some(v => v.active && String(v.viewport_id) === prevVp)) {
+    vpSel.value = prevVp;
+  }
+  syncP120ViewportInputs();
+}
+
+async function refreshP120SvgPreview() {
+  const shSel = document.getElementById('p120-sheet-select');
+  const img = document.getElementById('p120-svg-preview');
+  const empty = document.getElementById('p120-svg-empty');
+  if (!shSel || !img || !empty) return;
+  const sid = Number(shSel.value);
+  if (!Number.isFinite(sid) || sid <= 0) {
+    img.style.display = 'none';
+    empty.style.display = 'inline';
+    return;
+  }
+  try {
+    const res = await fetch('/api/studio/sheets/' + sid + '/svg', { headers: authHeaders() });
+    if (res.status === 401) {
+      openAuthModal();
+      return;
+    }
+    if (!res.ok) {
+      setP120Status('Failed to load sheet SVG (' + res.status + ')', true);
+      return;
+    }
+    const svgText = await res.text();
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgText);
+    img.style.display = 'block';
+    empty.style.display = 'none';
+  } catch (err) {
+    setP120Status('SVG preview request failed: ' + (err && err.message ? err.message : String(err)), true);
+  }
+}
+
+async function refreshP120Sheets() {
+  try {
+    const res = await fetch('/api/studio/schedules/sheets', { headers: authHeaders() });
+    if (res.status === 401) {
+      openAuthModal();
+      return;
+    }
+    if (!res.ok) {
+      setP120Status('Failed to load sheets (' + res.status + ')', true);
+      return;
+    }
+    const data = await res.json();
+    p120SheetsCache = (data.sheets || []).filter(s => s.active);
+    const shSel = document.getElementById('p120-sheet-select');
+    if (!shSel) return;
+    const prev = shSel.value;
+    shSel.textContent = '';
+    for (const s of p120SheetsCache) {
+      const opt = document.createElement('option');
+      opt.value = String(s.id);
+      opt.textContent = s.sheet_number + ' — ' + s.sheet_name + ' (' + s.active_viewports + ' VPs)';
+      shSel.appendChild(opt);
+    }
+    if (prev && p120SheetsCache.some(s => String(s.id) === prev)) {
+      shSel.value = prev;
+    }
+    populateP120ViewportSelect();
+    await refreshP120SvgPreview();
+  } catch (err) {
+    setP120Status('Failed to refresh sheets: ' + (err && err.message ? err.message : String(err)), true);
+  }
+}
+
+function nextUniqueP120SheetNumber() {
+  const used = new Set(p120SheetsCache.map(s => String(s.sheet_number || '').toUpperCase()));
+  let n = 101;
+  while (used.has('A' + n) && n < 9999) n += 1;
+  return 'A' + n;
+}
+
+function bindPhase120Ui() {
+  const btnOpen = document.getElementById('btn-p120-open');
+  const modal = document.getElementById('modal-p120');
+  const btnClose = document.getElementById('btn-p120-close');
+  if (btnOpen && modal) {
+    btnOpen.addEventListener('click', openP120Modal);
+  }
+  if (modal) {
+    modal.addEventListener('click', e => { if (e.target === modal) closeP120Modal(); });
+  }
+  document.addEventListener('keydown', handleP120FocusTrap);
+  if (btnClose && modal) {
+    btnClose.addEventListener('click', closeP120Modal);
+  }
+  const shSel = document.getElementById('p120-sheet-select');
+  if (shSel) {
+    shSel.addEventListener('change', () => {
+      populateP120ViewportSelect();
+      refreshP120SvgPreview();
+    });
+  }
+  const vpSel = document.getElementById('p120-vp-select');
+  if (vpSel) {
+    vpSel.addEventListener('change', syncP120ViewportInputs);
+  }
+  const btnRefresh = document.getElementById('p120-refresh-svg');
+  if (btnRefresh) btnRefresh.addEventListener('click', () => refreshP120SvgPreview());
+
+  const btnCreate = document.getElementById('p120-create-default-sheet');
+  if (btnCreate) {
+    btnCreate.addEventListener('click', async () => {
+      try {
+        const sheetNum = nextUniqueP120SheetNumber();
+        const body = {
+          sheet_number: sheetNum,
+          sheet_name: 'CD Sheet ' + sheetNum,
+          paper_size: 'iso_a1',
+          discipline: 'architectural',
+          viewports: [{
+            view_name: 'Floor Plan L1',
+            kind: 'floor_plan',
+            scale: 100,
+            detail_number: '1',
+            title_on_sheet: 'FLOOR PLAN',
+            box_mm: [30, 30, 300, 230]
+          }]
+        };
+        const res = await fetch('/api/studio/sheets', {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+          body: JSON.stringify(body)
+        });
+        if (res.status === 401) { openAuthModal(); return; }
+        if (!res.ok) { setP120Status(await res.text(), true); return; }
+        setP120Status('Created sheet ' + body.sheet_number, false);
+        await refreshP120Sheets();
+      } catch (err) {
+        setP120Status('Create sheet failed: ' + (err && err.message ? err.message : String(err)), true);
+      }
+    });
+  }
+
+  const btnLayout = document.getElementById('p120-apply-layout');
+  if (btnLayout) {
+    btnLayout.addEventListener('click', async () => {
+      try {
+        const sid = Number(document.getElementById('p120-sheet-select')?.value);
+        const vid = Number(document.getElementById('p120-vp-select')?.value);
+        const x = Number(document.getElementById('p120-vp-x')?.value);
+        const y = Number(document.getElementById('p120-vp-y')?.value);
+        const w = Number(document.getElementById('p120-vp-w')?.value);
+        const h = Number(document.getElementById('p120-vp-h')?.value);
+        const sc = Number(document.getElementById('p120-vp-scale')?.value);
+        if (![sid, vid, x, y, w, h, sc].every(Number.isFinite)) {
+          setP120Status('Enter finite numeric viewport layout values.', true);
+          return;
+        }
+        const res = await fetch('/api/studio/sheets/' + sid + '/viewports/layout', {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+          body: JSON.stringify({ action: 'move_resize', viewport_id: vid, box_mm: [x, y, w, h], snap_grid_mm: 5.0, scale: Math.round(sc) })
+        });
+        if (res.status === 401) { openAuthModal(); return; }
+        if (!res.ok) { setP120Status(await res.text(), true); return; }
+        setP120Status('Viewport layout updated.', false);
+        await refreshP120Sheets();
+      } catch (err) {
+        setP120Status('Viewport layout failed: ' + (err && err.message ? err.message : String(err)), true);
+      }
+    });
+  }
+
+  const btnCrop = document.getElementById('p120-apply-crop');
+  if (btnCrop) {
+    btnCrop.addEventListener('click', async () => {
+      try {
+        const sid = Number(document.getElementById('p120-sheet-select')?.value);
+        const vid = Number(document.getElementById('p120-vp-select')?.value);
+        const u0 = Number(document.getElementById('p120-crop-u0')?.value);
+        const v0 = Number(document.getElementById('p120-crop-v0')?.value);
+        const u1 = Number(document.getElementById('p120-crop-u1')?.value);
+        const v1 = Number(document.getElementById('p120-crop-v1')?.value);
+        if (![sid, vid, u0, v0, u1, v1].every(Number.isFinite)) {
+          setP120Status('Enter finite numeric crop coordinates.', true);
+          return;
+        }
+        const res = await fetch('/api/studio/sheets/' + sid + '/viewports/layout', {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+          body: JSON.stringify({ action: 'set_crop', viewport_id: vid, crop_active: true, crop_min_m: [u0, v0], crop_max_m: [u1, v1] })
+        });
+        if (res.status === 401) { openAuthModal(); return; }
+        if (!res.ok) { setP120Status(await res.text(), true); return; }
+        const d = await res.json();
+        setP120Status('2D Crop applied (' + d.visible_element_count + ' visible, ' + d.clipped_element_count + ' clipped).', false);
+        await refreshP120Sheets();
+      } catch (err) {
+        setP120Status('Apply crop failed: ' + (err && err.message ? err.message : String(err)), true);
+      }
+    });
+  }
+
+  const btnDim = document.getElementById('p120-add-dim');
+  if (btnDim) {
+    btnDim.addEventListener('click', async () => {
+      try {
+        const sid = Number(document.getElementById('p120-sheet-select')?.value);
+        const vid = Number(document.getElementById('p120-vp-select')?.value);
+        const dimInp = document.getElementById('p120-dim-ids');
+        const rawIds = (dimInp?.value || '').split(',').map(s => Number(s.trim())).filter(n => Number.isInteger(n) && n > 0);
+        if (!Number.isFinite(sid) || !Number.isFinite(vid) || rawIds.length < 2) {
+          if (dimInp) dimInp.setAttribute('aria-invalid', 'true');
+          setP120Status('Select a sheet/viewport and enter at least 2 element IDs.', true);
+          return;
+        }
+        if (dimInp) dimInp.setAttribute('aria-invalid', 'false');
+        const res = await fetch('/api/studio/sheets/' + sid + '/dimensions', {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+          body: JSON.stringify({
+            viewport_id: vid,
+            element_ids: rawIds,
+            axis: document.getElementById('p120-dim-axis')?.value || 'horizontal',
+            unit: document.getElementById('p120-dim-unit')?.value || 'mm',
+            eq_mode: Boolean(document.getElementById('p120-dim-eq')?.checked),
+            apply_eq_to_model: Boolean(document.getElementById('p120-dim-apply-eq')?.checked)
+          })
+        });
+        if (res.status === 401) { openAuthModal(); return; }
+        if (!res.ok) { setP120Status(await res.text(), true); return; }
+        const d = await res.json();
+        setP120Status('Dimension chain added (span ' + d.dimension_chain.total_span_m + ' m, EQ=' + d.dimension_chain.is_equal + ').', false);
+        await refreshP120Sheets();
+      } catch (err) {
+        setP120Status('Add dimension chain failed: ' + (err && err.message ? err.message : String(err)), true);
+      }
+    });
+  }
+
+  const btnAnn = document.getElementById('p120-add-ann');
+  if (btnAnn) {
+    btnAnn.addEventListener('click', async () => {
+      try {
+        const sid = Number(document.getElementById('p120-sheet-select')?.value);
+        const vid = Number(document.getElementById('p120-vp-select')?.value);
+        const ax = Number(document.getElementById('p120-ann-x')?.value);
+        const ay = Number(document.getElementById('p120-ann-y')?.value);
+        const kind = document.getElementById('p120-ann-kind')?.value || 'detail_callout';
+        const label = (document.getElementById('p120-ann-label')?.value || '').trim();
+        if (![sid, ax, ay].every(Number.isFinite) || !label) {
+          setP120Status('Select a sheet and provide valid anchor coordinates and label.', true);
+          return;
+        }
+        const payload = {
+          viewport_id: Number.isFinite(vid) && vid > 0 ? vid : null,
+          kind,
+          label,
+          reference_detail: (document.getElementById('p120-ann-ref-det')?.value || '').trim() || null,
+          reference_sheet: (document.getElementById('p120-ann-ref-sh')?.value || '').trim() || null,
+          anchor_mm: [ax, ay]
+        };
+        const res = await fetch('/api/studio/sheets/' + sid + '/annotations', {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+          body: JSON.stringify(payload)
+        });
+        if (res.status === 401) { openAuthModal(); return; }
+        if (!res.ok) { setP120Status(await res.text(), true); return; }
+        setP120Status('Placed ' + kind + ' annotation.', false);
+        await refreshP120Sheets();
+      } catch (err) {
+        setP120Status('Place annotation failed: ' + (err && err.message ? err.message : String(err)), true);
+      }
+    });
+  }
+}
+
 initWebGl2();
 bindEvents();
+bindPhase120Ui();
 refreshAll().then(() => {
   if (state.token) {
     connectStudioWs();

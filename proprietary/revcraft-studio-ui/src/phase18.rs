@@ -27,13 +27,13 @@ const MAX_TOTAL_SHEET_RECORDS: usize = MAX_STUDIO_SHEETS * 4;
 pub const MAX_VIEWPORTS_PER_SHEET: usize = 8;
 const MIN_SHEET_DIM_MM: f64 = 200.0;
 const MAX_SHEET_DIM_MM: f64 = 2000.0;
-const MIN_VIEWPORT_SIZE_MM: f64 = 40.0;
-const SHEET_MARGIN_MM: f64 = 15.0;
+pub(crate) const MIN_VIEWPORT_SIZE_MM: f64 = 40.0;
+pub(crate) const SHEET_MARGIN_MM: f64 = 15.0;
 const TITLEBLOCK_WIDTH_MM: f64 = 110.0;
 const AUTO_TILE_GUTTER_MM: f64 = 12.0;
-const MAX_VIEW_SCALE: u32 = 5000;
+pub(crate) const MAX_VIEW_SCALE: u32 = 5000;
 const MAX_SHEET_NUM_LEN: usize = 32;
-const MAX_LABEL_LEN: usize = 64;
+pub(crate) const MAX_LABEL_LEN: usize = 64;
 const OVERLAP_EPS_MM: f64 = 1e-3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -217,6 +217,8 @@ pub struct SheetViewportDto {
     pub scale: u32,
     pub level_id: Option<u32>,
     pub box_mm: [f64; 4],
+    pub crop_active: bool,
+    pub crop_box_m: Option<[f64; 4]>,
     pub active: bool,
 }
 
@@ -235,6 +237,8 @@ pub struct SheetScheduleRowDto {
     pub drawn_by: String,
     pub viewport_count: usize,
     pub active_viewports: usize,
+    pub dimension_chain_count: usize,
+    pub annotation_count: usize,
     pub sheet_coverage_pct: f64,
     pub viewports: Vec<SheetViewportDto>,
     pub active: bool,
@@ -257,7 +261,7 @@ pub struct StudioSheetScheduleResponse {
     pub active_viewports: usize,
 }
 
-fn round2(v: f64) -> f64 {
+pub(crate) fn round2(v: f64) -> f64 {
     let r = (v * 100.0).round() / 100.0;
     if r == 0.0 { 0.0 } else { r }
 }
@@ -285,7 +289,7 @@ fn xml_escape(s: &str) -> String {
     out
 }
 
-fn drawable_area_mm(width_mm: f64, height_mm: f64) -> (f64, f64, f64, f64) {
+pub(crate) fn drawable_area_mm(width_mm: f64, height_mm: f64) -> (f64, f64, f64, f64) {
     let x0 = SHEET_MARGIN_MM;
     let y0 = SHEET_MARGIN_MM;
     let x1 = (width_mm - SHEET_MARGIN_MM - TITLEBLOCK_WIDTH_MM).max(x0 + MIN_VIEWPORT_SIZE_MM);
@@ -338,6 +342,10 @@ fn auto_tile_boxes(count: usize, width_mm: f64, height_mm: f64) -> Result<Vec<[f
     Ok(boxes)
 }
 
+pub(crate) fn rects_overlap_mm(a: [f64; 4], b: [f64; 4]) -> bool {
+    boxes_overlap(a, b)
+}
+
 fn boxes_overlap(a: [f64; 4], b: [f64; 4]) -> bool {
     let ax1 = a[0] + a[2];
     let ay1 = a[1] + a[3];
@@ -346,7 +354,7 @@ fn boxes_overlap(a: [f64; 4], b: [f64; 4]) -> bool {
     a[0] + OVERLAP_EPS_MM < bx1 && b[0] + OVERLAP_EPS_MM < ax1 && a[1] + OVERLAP_EPS_MM < by1 && b[1] + OVERLAP_EPS_MM < ay1
 }
 
-fn build_sheet_schedule_row(rec: &StudioSheetRecord, active_ids: &BTreeSet<u32>) -> SheetScheduleRowDto {
+pub(crate) fn build_sheet_schedule_row(rec: &StudioSheetRecord, active_ids: &BTreeSet<u32>) -> SheetScheduleRowDto {
     let sheet_active = active_ids.contains(&rec.sheet_element_id);
     let (x0, y0, x1, y1) = drawable_area_mm(rec.width_mm, rec.height_mm);
     let draw_area = ((x1 - x0) * (y1 - y0)).max(1.0);
@@ -369,6 +377,8 @@ fn build_sheet_schedule_row(rec: &StudioSheetRecord, active_ids: &BTreeSet<u32>)
             scale: vp.scale,
             level_id: vp.level_id,
             box_mm: vp.box_mm,
+            crop_active: vp.crop_active,
+            crop_box_m: vp.crop_box_m,
             active: vp_active,
         });
     }
@@ -387,6 +397,8 @@ fn build_sheet_schedule_row(rec: &StudioSheetRecord, active_ids: &BTreeSet<u32>)
         drawn_by: rec.drawn_by.clone(),
         viewport_count: rec.viewports.len(),
         active_viewports,
+        dimension_chain_count: rec.dimension_chains.len(),
+        annotation_count: rec.annotations.len(),
         sheet_coverage_pct: round2(coverage_pct),
         viewports: vps,
         active: sheet_active,
@@ -656,6 +668,8 @@ pub(crate) async fn create_studio_sheet_inner(
             scale: vp.scale,
             level_id,
             box_mm: vp.box_mm,
+            crop_active: false,
+            crop_box_m: None,
         });
         view_ids.push(view_id);
         viewport_ids.push(vp_id);
@@ -728,6 +742,8 @@ pub(crate) async fn create_studio_sheet_inner(
         revision,
         drawn_by,
         viewports: vp_records,
+        dimension_chains: Vec::new(),
+        annotations: Vec::new(),
     };
     cat.sheets.insert(record.id, record.clone());
 
@@ -787,7 +803,7 @@ pub(crate) fn get_studio_sheet_schedule_inner(state: &StudioState) -> Result<Stu
     Ok(StudioSheetScheduleResponse { total_sheets: rows.len(), sheets: rows, active_sheets, active_viewports })
 }
 
-fn project_element_2d(el: &ElementSpec, kind: &str) -> (f64, f64, f64, f64) {
+pub(crate) fn project_element_2d(el: &ElementSpec, kind: &str) -> (f64, f64, f64, f64) {
     const FT_TO_M: f64 = 0.3048;
     let x0 = el.bbox.min[0] * FT_TO_M;
     let y0 = el.bbox.min[1] * FT_TO_M;
@@ -962,13 +978,45 @@ pub(crate) async fn get_studio_sheet_svg(
                     projected.push((el.category, u0, v0, u1, v1));
                 }
             }
+            let crop_bounds = vp.crop_box_m.filter(|_| vp.crop_active);
+            let _ = writeln!(
+                svg,
+                "    <defs><clipPath id=\"clip-vp-{}\"><rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\"/></clipPath></defs>",
+                vp.viewport_id,
+                vx + pad,
+                vy + pad,
+                inner_w,
+                inner_h
+            );
+            if let Some([cu0, cv0, cu1, cv1]) = crop_bounds {
+                min_u = cu0;
+                min_v = cv0;
+                max_u = cu1;
+                max_v = cv1;
+                let _ = writeln!(
+                    svg,
+                    "    <rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"none\" stroke=\"#0284c7\" stroke-dasharray=\"3,2\" stroke-width=\"0.30\"/>",
+                    vx + pad,
+                    vy + pad,
+                    inner_w,
+                    inner_h
+                );
+            }
             if !projected.is_empty() && max_u > min_u && max_v > min_v {
                 let span_u = (max_u - min_u).max(1e-3);
                 let span_v = (max_v - min_v).max(1e-3);
                 let scale_mm_per_m = (inner_w / span_u).min(inner_h / span_v);
                 let ox = vx + pad + 0.5 * (inner_w - span_u * scale_mm_per_m);
                 let oy = vy + pad + 0.5 * (inner_h - span_v * scale_mm_per_m);
+                if crop_bounds.is_some() {
+                    let _ = writeln!(svg, "    <g clip-path=\"url(#clip-vp-{})\">", vp.viewport_id);
+                }
                 for (cat_id, u0, v0, u1, v1) in projected {
+                    if let Some([cu0, cv0, cu1, cv1]) = crop_bounds
+                        && (u1 < cu0 || u0 > cu1 || v1 < cv0 || v0 > cv1)
+                    {
+                        continue;
+                    }
                     let rx = ox + (u0 - min_u) * scale_mm_per_m;
                     let ry = oy + (max_v - v1) * scale_mm_per_m;
                     let rw = ((u1 - u0) * scale_mm_per_m).max(0.4);
@@ -982,6 +1030,150 @@ pub(crate) async fn get_studio_sheet_svg(
                         svg,
                         "    <rect x=\"{rx:.2}\" y=\"{ry:.2}\" width=\"{rw:.2}\" height=\"{rh:.2}\" fill=\"none\" stroke=\"{stroke}\" stroke-width=\"{sw}\"/>"
                     );
+                }
+                if crop_bounds.is_some() {
+                    let _ = writeln!(svg, "    </g>");
+                }
+
+                // Phase 120: ISO 128 Parametric Dimension Chains — live re-projected from active element_ids and clipped to viewport
+                for dc in rec.dimension_chains.iter().filter(|d| d.viewport_id == vp.viewport_id) {
+                    let mut live_pts: Vec<(f64, f64)> = Vec::with_capacity(dc.element_ids.len());
+                    for &eid in &dc.element_ids {
+                        if let Some(el) = w.elements.iter().find(|e| e.id == eid) {
+                            let (u0, v0, u1, v1) = project_element_2d(el, &vp.kind);
+                            if !u0.is_finite() || !v0.is_finite() || !u1.is_finite() || !v1.is_finite() {
+                                continue;
+                            }
+                            let (primary, cross) = if dc.axis == "horizontal" {
+                                let p = match dc.anchor_mode.as_str() {
+                                    "min" => u0,
+                                    "max" => u1,
+                                    _ => 0.5 * (u0 + u1),
+                                };
+                                (p, 0.5 * (v0 + v1))
+                            } else {
+                                let p = match dc.anchor_mode.as_str() {
+                                    "min" => v0,
+                                    "max" => v1,
+                                    _ => 0.5 * (v0 + v1),
+                                };
+                                (p, 0.5 * (u0 + u1))
+                            };
+                            live_pts.push((primary, cross));
+                        }
+                    }
+                    if live_pts.len() < 2 {
+                        continue;
+                    }
+                    live_pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                    let stations: Vec<f64> = live_pts.iter().map(|p| p.0).collect();
+                    let ref_cross = live_pts.iter().map(|p| p.1).sum::<f64>() / (live_pts.len() as f64);
+                    let raw_segs: Vec<f64> = stations.windows(2).map(|p| (p[1] - p[0]).abs()).collect();
+                    let live_is_equal = raw_segs.len() >= 2 && raw_segs.iter().all(|&s| (s - raw_segs[0]).abs() <= 1e-3);
+                    let live_labels: Vec<String> = raw_segs
+                        .iter()
+                        .map(|&s| crate::phase120::format_dim_label(s, &dc.unit, dc.eq_mode, live_is_equal, &dc.label_prefix))
+                        .collect();
+
+                    let _ = writeln!(
+                        svg,
+                        "    <g class=\"dimension-chain\" data-dim-id=\"{}\" clip-path=\"url(#clip-vp-{})\">",
+                        dc.id, vp.viewport_id
+                    );
+                    let vp_x0 = vx + pad;
+                    let vp_x1 = vx + pad + inner_w;
+                    let vp_y0 = vy + pad;
+                    let vp_y1 = vy + pad + inner_h;
+                    if dc.axis == "horizontal" {
+                        let base_y = (oy + (max_v - ref_cross) * scale_mm_per_m).clamp(vp_y0 + 1.0, vp_y1 - 1.0);
+                        let (dim_y, ext_dir, text_dy) = if base_y - dc.offset_mm >= vp_y0 + 4.0 {
+                            (base_y - dc.offset_mm, -1.0_f64, -1.8_f64)
+                        } else {
+                            ((base_y + dc.offset_mm).min(vp_y1 - 4.0), 1.0_f64, 4.5_f64)
+                        };
+                        let x_first = ox + (stations[0] - min_u) * scale_mm_per_m;
+                        let x_last = ox + (*stations.last().unwrap_or(&stations[0]) - min_u) * scale_mm_per_m;
+                        let _ = writeln!(
+                            svg,
+                            "      <line x1=\"{x_first:.2}\" y1=\"{dim_y:.2}\" x2=\"{x_last:.2}\" y2=\"{dim_y:.2}\" stroke=\"#0f172a\" stroke-width=\"0.20\"/>"
+                        );
+                        for &st in &stations {
+                            let sx = ox + (st - min_u) * scale_mm_per_m;
+                            let _ = writeln!(
+                                svg,
+                                "      <line x1=\"{sx:.2}\" y1=\"{base_y:.2}\" x2=\"{sx:.2}\" y2=\"{:.2}\" stroke=\"#64748b\" stroke-width=\"0.15\"/>",
+                                dim_y + ext_dir * 2.0
+                            );
+                            let _ = writeln!(
+                                svg,
+                                "      <line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"#0f172a\" stroke-width=\"0.35\"/>",
+                                sx - 1.4,
+                                dim_y + 1.4,
+                                sx + 1.4,
+                                dim_y - 1.4
+                            );
+                        }
+                        for (seg_idx, pair) in stations.windows(2).enumerate() {
+                            let x0 = ox + (pair[0] - min_u) * scale_mm_per_m;
+                            let x1 = ox + (pair[1] - min_u) * scale_mm_per_m;
+                            let mx = 0.5 * (x0 + x1);
+                            if mx < vp_x0 || mx > vp_x1 {
+                                continue;
+                            }
+                            let lbl = live_labels.get(seg_idx).map(String::as_str).unwrap_or("");
+                            let _ = writeln!(
+                                svg,
+                                "      <text x=\"{mx:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"4.5\" fill=\"#0f172a\">{}</text>",
+                                dim_y + text_dy,
+                                xml_escape(lbl)
+                            );
+                        }
+                    } else {
+                        let base_x = (ox + (ref_cross - min_u) * scale_mm_per_m).clamp(vp_x0 + 1.0, vp_x1 - 1.0);
+                        let (dim_x, ext_dir, text_dx, text_anchor) = if base_x + dc.offset_mm <= vp_x1 - 4.0 {
+                            (base_x + dc.offset_mm, 1.0_f64, 2.2_f64, "start")
+                        } else {
+                            ((base_x - dc.offset_mm).max(vp_x0 + 4.0), -1.0_f64, -2.2_f64, "end")
+                        };
+                        let y_first = oy + (max_v - stations[0]) * scale_mm_per_m;
+                        let y_last = oy + (max_v - *stations.last().unwrap_or(&stations[0])) * scale_mm_per_m;
+                        let _ = writeln!(
+                            svg,
+                            "      <line x1=\"{dim_x:.2}\" y1=\"{y_first:.2}\" x2=\"{dim_x:.2}\" y2=\"{y_last:.2}\" stroke=\"#0f172a\" stroke-width=\"0.20\"/>"
+                        );
+                        for &st in &stations {
+                            let sy = oy + (max_v - st) * scale_mm_per_m;
+                            let _ = writeln!(
+                                svg,
+                                "      <line x1=\"{base_x:.2}\" y1=\"{sy:.2}\" x2=\"{:.2}\" y2=\"{sy:.2}\" stroke=\"#64748b\" stroke-width=\"0.15\"/>",
+                                dim_x + ext_dir * 2.0
+                            );
+                            let _ = writeln!(
+                                svg,
+                                "      <line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"#0f172a\" stroke-width=\"0.35\"/>",
+                                dim_x - 1.4,
+                                sy + 1.4,
+                                dim_x + 1.4,
+                                sy - 1.4
+                            );
+                        }
+                        for (seg_idx, pair) in stations.windows(2).enumerate() {
+                            let y0 = oy + (max_v - pair[0]) * scale_mm_per_m;
+                            let y1 = oy + (max_v - pair[1]) * scale_mm_per_m;
+                            let my = 0.5 * (y0 + y1);
+                            if my < vp_y0 || my > vp_y1 {
+                                continue;
+                            }
+                            let lbl = live_labels.get(seg_idx).map(String::as_str).unwrap_or("");
+                            let _ = writeln!(
+                                svg,
+                                "      <text x=\"{:.2}\" y=\"{my:.2}\" text-anchor=\"{text_anchor}\" font-family=\"sans-serif\" font-size=\"4.5\" fill=\"#0f172a\">{}</text>",
+                                dim_x + text_dx,
+                                xml_escape(lbl)
+                            );
+                        }
+                    }
+                    let _ = writeln!(svg, "    </g>");
                 }
             }
         }
@@ -1009,6 +1201,129 @@ pub(crate) async fn get_studio_sheet_svg(
             xml_escape(&vp.title_on_sheet),
             vp.scale
         );
+        let _ = writeln!(svg, "  </g>");
+    }
+
+    // Phase 120: Sheet-level ISO 128 Annotations (Detail Callouts, Section Markers, Keynotes, Revision Clouds)
+    if !rec.annotations.is_empty() {
+        let _ = writeln!(svg, "  <g class=\"sheet-annotations\">");
+        for ann in &rec.annotations {
+            let [ax, ay] = ann.anchor_mm;
+            let ref_det = ann.reference_detail.as_deref().unwrap_or("-");
+            let ref_sh = ann.reference_sheet.as_deref().unwrap_or(&rec.sheet_number);
+            match ann.kind.as_str() {
+                "detail_callout" => {
+                    if let Some([bx, by, bw, bh]) = ann.box_mm {
+                        let _ = writeln!(
+                            svg,
+                            "    <rect x=\"{bx:.2}\" y=\"{by:.2}\" width=\"{bw:.2}\" height=\"{bh:.2}\" rx=\"3\" fill=\"none\" stroke=\"#0f172a\" stroke-dasharray=\"4,2\" stroke-width=\"0.35\"/>"
+                        );
+                    }
+                    let _ = writeln!(
+                        svg,
+                        "    <circle cx=\"{ax:.2}\" cy=\"{ay:.2}\" r=\"6.5\" fill=\"#ffffff\" stroke=\"#0f172a\" stroke-width=\"0.40\"/>"
+                    );
+                    let _ = writeln!(
+                        svg,
+                        "    <line x1=\"{:.2}\" y1=\"{ay:.2}\" x2=\"{:.2}\" y2=\"{ay:.2}\" stroke=\"#0f172a\" stroke-width=\"0.30\"/>",
+                        ax - 6.5,
+                        ax + 6.5
+                    );
+                    let _ = writeln!(
+                        svg,
+                        "    <text x=\"{ax:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"4.5\" font-weight=\"bold\" fill=\"#0f172a\">{}</text>",
+                        ay - 1.5,
+                        xml_escape(ref_det)
+                    );
+                    let _ = writeln!(
+                        svg,
+                        "    <text x=\"{ax:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"4.2\" fill=\"#334155\">{}</text>",
+                        ay + 4.2,
+                        xml_escape(ref_sh)
+                    );
+                }
+                "section_marker" => {
+                    let [ex, ey] = ann.end_mm.unwrap_or([(ax + 40.0).min(rec.width_mm - 6.0), ay]);
+                    let dx = ex - ax;
+                    let dy = ey - ay;
+                    let len = dx.hypot(dy);
+                    let (ux, uy) = if len > 1e-6 { (dx / len, dy / len) } else { (1.0, 0.0) };
+                    let (px, py) = (-uy, ux);
+                    let _ = writeln!(
+                        svg,
+                        "    <line x1=\"{ax:.2}\" y1=\"{ay:.2}\" x2=\"{ex:.2}\" y2=\"{ey:.2}\" stroke=\"#0f172a\" stroke-dasharray=\"6,2,1.5,2\" stroke-width=\"0.45\"/>"
+                    );
+                    let _ = writeln!(
+                        svg,
+                        "    <circle cx=\"{ax:.2}\" cy=\"{ay:.2}\" r=\"6.0\" fill=\"#ffffff\" stroke=\"#0f172a\" stroke-width=\"0.40\"/>"
+                    );
+                    let _ = writeln!(
+                        svg,
+                        "    <text x=\"{ax:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"4.2\" font-weight=\"bold\" fill=\"#0f172a\">{}/{}</text>",
+                        ay + 1.5,
+                        xml_escape(ref_det),
+                        xml_escape(ref_sh)
+                    );
+                    let _ = writeln!(
+                        svg,
+                        "    <polygon points=\"{:.2},{:.2} {:.2},{:.2} {:.2},{:.2}\" fill=\"#0f172a\"/>",
+                        ex + px * 4.0,
+                        ey + py * 4.0,
+                        ex + ux * 5.0,
+                        ey + uy * 5.0,
+                        ex - px * 4.0,
+                        ey - py * 4.0
+                    );
+                }
+                "keynote_tag" => {
+                    let [ex, ey] = ann.end_mm.unwrap_or([(ax + 24.0).min(rec.width_mm - 12.0), (ay - 10.0).max(6.0)]);
+                    let tail_x = (ex + 6.0).min(rec.width_mm - 2.0);
+                    let text_x = (tail_x + 2.0).min(rec.width_mm - 2.0);
+                    let _ = writeln!(
+                        svg,
+                        "    <polyline points=\"{ax:.2},{ay:.2} {ex:.2},{ey:.2} {tail_x:.2},{ey:.2}\" fill=\"none\" stroke=\"#0f172a\" stroke-width=\"0.30\"/>"
+                    );
+                    let _ = writeln!(
+                        svg,
+                        "    <text x=\"{text_x:.2}\" y=\"{:.2}\" font-family=\"sans-serif\" font-size=\"4.8\" font-weight=\"bold\" fill=\"#0f172a\">{}</text>",
+                        ey + 1.5,
+                        xml_escape(&ann.label)
+                    );
+                }
+                "revision_cloud" => {
+                    let [bx, by, bw, bh] = ann.box_mm.unwrap_or([
+                        (ax - 15.0).max(2.0).min((rec.width_mm - 32.0).max(2.0)),
+                        (ay - 10.0).max(8.0).min((rec.height_mm - 22.0).max(8.0)),
+                        30.0,
+                        20.0,
+                    ]);
+                    let rev = ann.revision_seq.as_deref().unwrap_or("1");
+                    let _ = writeln!(
+                        svg,
+                        "    <rect class=\"revision-cloud\" x=\"{bx:.2}\" y=\"{by:.2}\" width=\"{bw:.2}\" height=\"{bh:.2}\" rx=\"5\" fill=\"rgba(239,68,68,0.06)\" stroke=\"#dc2626\" stroke-dasharray=\"3,1.5\" stroke-width=\"0.45\"/>"
+                    );
+                    let tx = (bx + bw - 6.0).max(bx + 5.0).min(rec.width_mm - 6.0);
+                    let ty = by.max(6.0);
+                    let _ = writeln!(
+                        svg,
+                        "    <polygon points=\"{:.2},{:.2} {:.2},{:.2} {:.2},{:.2}\" fill=\"#ffffff\" stroke=\"#dc2626\" stroke-width=\"0.35\"/>",
+                        tx,
+                        ty - 6.0,
+                        tx + 5.0,
+                        ty + 2.0,
+                        tx - 5.0,
+                        ty + 2.0
+                    );
+                    let _ = writeln!(
+                        svg,
+                        "    <text x=\"{tx:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"4.2\" font-weight=\"bold\" fill=\"#dc2626\">{}</text>",
+                        ty + 0.8,
+                        xml_escape(rev)
+                    );
+                }
+                _ => {}
+            }
+        }
         let _ = writeln!(svg, "  </g>");
     }
 
