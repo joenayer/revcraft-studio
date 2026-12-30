@@ -643,6 +643,9 @@ pub(crate) struct StudioCatalog {
     pub(crate) model_groups: BTreeMap<u32, StudioModelGroup>,
     pub(crate) next_group_id: u32,
     pub(crate) next_family_id: u32,
+    pub(crate) parametric_families: BTreeMap<u32, crate::phase123::ParametricFamilyRecord>,
+    pub(crate) parametric_family_instances: BTreeMap<u32, (u32, String)>,
+    pub(crate) next_parametric_family_id: u32,
 }
 
 impl StudioCatalog {
@@ -1078,6 +1081,9 @@ pub(crate) fn seed_default_catalog(writer: &mut RvtWriter) -> StudioCatalog {
         model_groups: BTreeMap::new(),
         next_group_id: 1,
         next_family_id: 700,
+        parametric_families: BTreeMap::new(),
+        parametric_family_instances: BTreeMap::new(),
+        next_parametric_family_id: 1,
     };
     type SeedFamilyRow<'a> = (u32, &'a str, CategoryId, [f64; 3], f64, &'a str, &'a [(&'a str, &'a str)]);
     let defaults: Vec<SeedFamilyRow<'_>> = vec![

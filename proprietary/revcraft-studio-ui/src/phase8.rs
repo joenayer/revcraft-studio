@@ -1,7 +1,7 @@
 //! Phase 8: AI-Agent-Native MCP Server (`2025-03-26`, Streamable HTTP + stdio)
 //! and Structured BIM Tool/Resource Surface for RevCraft Studio.
 //!
-//! Exposes 369 typed, schema-validated BIM tools and 4 live JSON resources over
+//! Exposes 372 typed, schema-validated BIM tools and 4 live JSON resources over
 //! JSON-RPC 2.0, sharing the exact same `writer -> history -> catalog` lock
 //! order, discipline workset-lease enforcement, RBAC hierarchy, and live
 //! WebSocket event broadcast as the interactive 3D Studio REST API.
@@ -10965,6 +10965,79 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_family_brep_author",
+            description: "Author or update a parametric Revit-style family with base parameters, formulas, constraints, and solid/void B-rep forms (Extrusion, Revolve, Sweep, Blend) validated against IFC4 SweptSolid WHERE rules and exportable to clean-room .rfa (Editor+, workset-lease enforced).",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "category", "forms"],
+                "properties": {
+                    "id": { "type": "integer", "minimum": 1 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "category": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "parameters": { "type": "object" },
+                    "formulas": { "type": "array", "maxItems": 64 },
+                    "constraints": { "type": "array", "maxItems": 64 },
+                    "forms": { "type": "array", "minItems": 1, "maxItems": 32 },
+                    "types": { "type": "array", "maxItems": 64 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_family_flex_types",
+            description: "Flex a parametric family across one or more named type presets, evaluating formulas, constraints, and B-rep geometry (Viewer+ for dry_run:true; Editor+ for dry_run:false with optional propagate_to_instances + 1-step Undo/Redo).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["family_id", "types"],
+                "properties": {
+                    "family_id": { "type": "integer", "minimum": 1 },
+                    "dry_run": { "type": "boolean" },
+                    "propagate_to_instances": { "type": "boolean" },
+                    "types": { "type": "array", "minItems": 1, "maxItems": 64 }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_family_place_instance",
+            description: "Instantiate a parametric family type into the live 3D Studio model at a world origin and yaw rotation with atomic 1-step Undo/Redo and discipline workset-lease enforcement (Editor+).",
+            min_role: Role::Editor,
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: false,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["family_id", "origin_m"],
+                "properties": {
+                    "family_id": { "type": "integer", "minimum": 1 },
+                    "type_name": { "type": "string", "maxLength": 96 },
+                    "overrides": { "type": "object" },
+                    "origin_m": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                    "yaw_deg": { "type": "number", "minimum": -360.0, "maximum": 360.0 },
+                    "mark": { "type": "string", "maxLength": 64 },
+                    "level_name": { "type": "string", "maxLength": 64 }
+                }
+            }),
+        },
     ]
 }
 
@@ -21852,6 +21925,27 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             let structured = crate::phase122::mcp_sheet_reference_sync(state, actor, role, Value::Object(args_obj.clone()))
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "Cross-sheet callout and section references synchronized".to_string(), None))
+        })
+        .await,
+        "revcraft_family_brep_author" => (async {
+            let structured = crate::phase123::mcp_family_brep_author(state, actor, role, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Parametric B-rep family authored and evaluated".to_string(), None))
+        })
+        .await,
+        "revcraft_family_flex_types" => (async {
+            let structured = crate::phase123::mcp_family_flex_types(state, actor, role, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Parametric family types flexed and verified".to_string(), None))
+        })
+        .await,
+        "revcraft_family_place_instance" => (async {
+            let structured = crate::phase123::mcp_family_place_instance(state, actor, role, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            Ok((structured, "Parametric family instance placed in 3D Studio model".to_string(), None))
         })
         .await,
 

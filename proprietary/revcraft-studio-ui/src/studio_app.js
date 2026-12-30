@@ -13916,6 +13916,224 @@ function renderFamilies() {
   ng.appendChild(addBtn);
   newCard.appendChild(ng);
   box.appendChild(newCard);
+
+  // Phase 123: Parametric Family Editor (B-rep Solids/Voids, Formulas, Flex & .rfa Export)
+  const p123Card = document.createElement('div');
+  p123Card.className = 'card';
+  p123Card.id = 'p123-family-brep-card';
+  const p123H = document.createElement('h4');
+  p123H.textContent = 'Parametric Family Editor (B-rep & Formulas)';
+  p123Card.appendChild(p123H);
+
+  const p123Grid = document.createElement('div');
+  p123Grid.className = 'form-grid';
+
+  state.p123Draft = state.p123Draft || {
+    name: 'Parametric Glazed Door',
+    width: '1.20',
+    height: '2.20',
+    depth: '0.12',
+    flexWidth: '1.80',
+  };
+
+  const mkP123 = (label, id, type, draftKey, full) => {
+    const l = document.createElement('label');
+    if (full) l.className = 'full';
+    l.appendChild(document.createTextNode(label));
+    const inp = document.createElement('input');
+    inp.type = type;
+    inp.id = id;
+    if (type === 'number') inp.step = '0.05';
+    inp.value = String(state.p123Draft[draftKey]);
+    inp.addEventListener('input', () => {
+      state.p123Draft[draftKey] = inp.value;
+    });
+    l.appendChild(inp);
+    p123Grid.appendChild(l);
+    return inp;
+  };
+
+  const p123Name = mkP123('Family Name', 'p123-name', 'text', 'name', true);
+  const p123W = mkP123('Width (m)', 'p123-width', 'number', 'width', false);
+  const p123Hgt = mkP123('Height (m)', 'p123-height', 'number', 'height', false);
+  const p123D = mkP123('Depth (m)', 'p123-depth', 'number', 'depth', false);
+  const p123FlexW = mkP123('Flex Width (m)', 'p123-flex-width', 'number', 'flexWidth', false);
+
+  const p123Status = document.createElement('div');
+  p123Status.id = 'p123-status';
+  p123Status.className = 'muted full';
+  p123Status.setAttribute('role', 'status');
+  p123Status.setAttribute('aria-live', 'polite');
+  if (state.p123LastMsg) {
+    p123Status.textContent = state.p123LastMsg;
+    p123Status.className = state.p123LastErr ? 'p123-err full' : 'muted full';
+    p123Status.setAttribute('role', state.p123LastErr ? 'alert' : 'status');
+    p123Status.setAttribute('aria-live', state.p123LastErr ? 'assertive' : 'polite');
+  }
+
+  const setP123Status = (msg, isErr) => {
+    const text = String(msg || '').slice(0, 240);
+    state.p123LastMsg = text;
+    state.p123LastErr = !!isErr;
+    const target = document.getElementById('p123-status') || p123Status;
+    target.textContent = text;
+    target.className = isErr ? 'p123-err full' : 'muted full';
+    target.setAttribute('role', isErr ? 'alert' : 'status');
+    target.setAttribute('aria-live', isErr ? 'assertive' : 'polite');
+  };
+
+  const parsePositiveFinite = (raw, label) => {
+    const v = Number(String(raw || '').trim());
+    if (!Number.isFinite(v) || v <= 0) {
+      throw new Error(label + ' must be a positive number');
+    }
+    return v;
+  };
+
+  const authorBtn = document.createElement('button');
+  authorBtn.type = 'button';
+  authorBtn.id = 'p123-author-btn';
+  authorBtn.textContent = 'Author B-rep Family';
+  authorBtn.addEventListener('click', async () => {
+    try {
+      const famName = p123Name.value.trim();
+      if (!famName) throw new Error('Family Name must not be empty');
+      const wVal = parsePositiveFinite(p123W.value, 'Width');
+      const hVal = parsePositiveFinite(p123Hgt.value, 'Height');
+      const dVal = parsePositiveFinite(p123D.value, 'Depth');
+      const payload = {
+        name: famName,
+        category: 'Door',
+        parameters: { Width: wVal, Height: hVal, Depth: dVal, FrameThick: 0.08 },
+        formulas: [
+          { parameter_name: 'ClearWidth', expression: 'Width - 2 * FrameThick', unit_label: 'm' },
+          { parameter_name: 'ClearHeight', expression: 'Height - 2 * FrameThick', unit_label: 'm' },
+          { parameter_name: 'Area', expression: 'Width * Height', unit_label: 'm2' },
+        ],
+        constraints: [
+          { name: 'Width Range', kind: 'min_max_bound', parameter_name: 'Width', min_value: 0.6, max_value: 3.6 },
+        ],
+        forms: [
+          { id: 'frame-solid', kind: 'extrusion', is_void: false, width_param: 'Width', depth_param: 'Depth', height_param: 'Height', origin_m: [0, 0, 0] },
+          { id: 'glazing-void', kind: 'extrusion', is_void: true, width_param: 'ClearWidth', depth_param: 'Depth', height_param: 'ClearHeight', origin_m: [0.08, 0, 0.08] },
+        ],
+      };
+      const res = await apiJson('/api/studio/families/parametric', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      state.p123FamilyId = res.id;
+      state.p123LastFlexedType = 'Default';
+      const b = res.brep_summary || {};
+      setP123Status(
+        'Authored #' + res.id + ' (' + (b.triangle_count || 0) + ' tris, net ' + (b.net_solid_volume_m3 || 0).toFixed(3) + ' m3, ' + (b.ifc_representation_type || 'SweptSolid') + ')',
+        false
+      );
+    } catch (e) {
+      setP123Status('Author failed: ' + (e.message || e), true);
+    }
+  });
+
+  const flexBtn = document.createElement('button');
+  flexBtn.type = 'button';
+  flexBtn.id = 'p123-flex-btn';
+  flexBtn.textContent = 'Flex Type';
+  flexBtn.addEventListener('click', async () => {
+    if (!state.p123FamilyId) {
+      setP123Status('Author a parametric family first.', true);
+      return;
+    }
+    try {
+      const fw = parsePositiveFinite(p123FlexW.value, 'Flex Width');
+      const res = await apiJson('/api/studio/families/parametric/' + state.p123FamilyId + '/flex', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dry_run: false,
+          propagate_to_instances: true,
+          types: [{ name: 'Flexed Type', overrides: { Width: fw } }],
+        }),
+      });
+      state.p123LastFlexedType = 'Flexed Type';
+      const r0 = (res.results && res.results[0]) || {};
+      const cw = r0.evaluated_parameters && typeof r0.evaluated_parameters.ClearWidth === 'number' ? r0.evaluated_parameters.ClearWidth.toFixed(2) : '-';
+      await refreshAll();
+      setP123Status('Flexed #' + state.p123FamilyId + ': ClearWidth=' + cw + 'm, propagated ' + (res.propagated_instance_ids || []).length + ' inst', false);
+    } catch (e) {
+      setP123Status('Flex failed: ' + (e.message || e), true);
+    }
+  });
+
+  const placeBtn = document.createElement('button');
+  placeBtn.type = 'button';
+  placeBtn.id = 'p123-place-btn';
+  placeBtn.textContent = 'Place in 3D';
+  placeBtn.addEventListener('click', async () => {
+    if (!state.p123FamilyId) {
+      setP123Status('Author a parametric family first.', true);
+      return;
+    }
+    try {
+      const res = await apiJson('/api/studio/families/parametric/' + state.p123FamilyId + '/place', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type_name: state.p123LastFlexedType || 'Default',
+          origin_m: [2.0, 2.0, 0.0],
+          yaw_deg: 0.0,
+          mark: 'PF-' + state.p123FamilyId,
+          level_name: 'Level 1',
+        }),
+      });
+      await refreshAll();
+      setP123Status('Placed Element #' + res.element_id + ' (' + res.mark + ')', false);
+    } catch (e) {
+      setP123Status('Place failed: ' + (e.message || e), true);
+    }
+  });
+
+  const rfaBtn = document.createElement('button');
+  rfaBtn.type = 'button';
+  rfaBtn.id = 'p123-rfa-btn';
+  rfaBtn.textContent = 'Download .rfa';
+  rfaBtn.addEventListener('click', async () => {
+    if (!state.p123FamilyId) {
+      setP123Status('Author a parametric family first.', true);
+      return;
+    }
+    try {
+      const resp = await fetch('/api/studio/families/parametric/' + state.p123FamilyId + '/rfa', { headers: authHeaders() });
+      if (resp.status === 401) {
+        openAuthModal();
+        throw new Error('Authentication required (HTTP 401)');
+      }
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const cd = resp.headers.get('Content-Disposition') || '';
+      const fnMatch = cd.match(/filename="([^"]+)"/);
+      const dlName = (fnMatch && fnMatch[1]) || ('parametric_family_' + state.p123FamilyId + '.rfa');
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = dlName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setP123Status('Downloaded ' + dlName + ' (' + blob.size + ' B)', false);
+    } catch (e) {
+      setP123Status('RFA export failed: ' + (e.message || e), true);
+    }
+  });
+
+  p123Grid.appendChild(authorBtn);
+  p123Grid.appendChild(flexBtn);
+  p123Grid.appendChild(placeBtn);
+  p123Grid.appendChild(rfaBtn);
+  p123Grid.appendChild(p123Status);
+  p123Card.appendChild(p123Grid);
+  box.appendChild(p123Card);
 }
 
 function renderAnalytics() {

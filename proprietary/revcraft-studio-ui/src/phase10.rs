@@ -672,7 +672,13 @@ pub(crate) fn create_studio_hosted_opening_inner(
     cat.element_meta.insert(next_id, meta.clone());
 
     let dto = scene_element_dto_from_writer(&w, &cat, &spec);
-    hist.push_undo(StudioCommand::Created { element: spec, phase: assigned_phase, meta: Some(meta), transform: None });
+    hist.push_undo(StudioCommand::Created {
+        element: spec,
+        phase: assigned_phase,
+        meta: Some(meta),
+        transform: None,
+        parametric_instance: None,
+    });
     let (undo_depth, redo_depth) = (hist.undo_stack.len(), hist.redo_stack.len());
     drop(cat);
     drop(hist);
