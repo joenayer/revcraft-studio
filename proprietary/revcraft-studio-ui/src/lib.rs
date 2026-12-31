@@ -3461,10 +3461,27 @@ pub(crate) fn create_studio_element_inner(
             ));
         }
     }
-    let level_id = req.level_id.unwrap_or(1001);
-    if !w.levels.iter().any(|l| l.id == level_id) {
-        return Err((StatusCode::BAD_REQUEST, format!("level_id {level_id} not found")));
-    }
+    let (level_id, resolved_level_name) = match req.level_id {
+        Some(id) => {
+            let lvl = w.levels.iter().find(|l| l.id == id).ok_or_else(|| (StatusCode::BAD_REQUEST, format!("level_id {id} not found")))?;
+            (lvl.id, lvl.name.clone())
+        }
+        None => {
+            let ref_z = if category == CategoryId::Floor { req.z_m + req.height_z_m } else { req.z_m };
+            let lvl = w
+                .levels
+                .iter()
+                .min_by(|a, b| {
+                    (ft_to_m(a.elevation_feet) - ref_z)
+                        .abs()
+                        .total_cmp(&(ft_to_m(b.elevation_feet) - ref_z).abs())
+                        .then_with(|| a.elevation_feet.total_cmp(&b.elevation_feet))
+                        .then_with(|| a.id.cmp(&b.id))
+                })
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, "level_id 1001 not found".to_string()))?;
+            (lvl.id, lvl.name.clone())
+        }
+    };
     let new_id = match req.id {
         Some(0) => return Err((StatusCode::BAD_REQUEST, "id must be non-zero".to_string())),
         Some(id) => {
@@ -3492,22 +3509,17 @@ pub(crate) fn create_studio_element_inner(
     let _ = w.assign_element_phase(new_id, DEFAULT_PHASE_ID, None);
     let assigned_phase = w.element_phases.iter().find(|ep| ep.element_id == new_id).cloned();
     let phase_created = w.phases.iter().find(|p| p.id == DEFAULT_PHASE_ID).map(|p| p.name.clone());
-    let created_meta = if req.type_id.is_some() || yaw_rad_opt.is_some() {
-        let level_name = w.levels.iter().find(|l| l.id == level_id).map(|l| l.name.clone()).unwrap_or_else(|| "Level 1".to_string());
-        let m = StudioElementMetadata {
-            type_id: req.type_id,
-            mark: default_mark_for_element(category, new_id),
-            level_name,
-            comments: String::new(),
-            unit_cost_override_usd: None,
-            yaw_rad: yaw_rad_opt,
-            host_wall_id: None,
-        };
-        cat.element_meta.insert(new_id, m.clone());
-        Some(m)
-    } else {
-        None
+    let m = StudioElementMetadata {
+        type_id: req.type_id,
+        mark: default_mark_for_element(category, new_id),
+        level_name: resolved_level_name,
+        comments: String::new(),
+        unit_cost_override_usd: None,
+        yaw_rad: yaw_rad_opt,
+        host_wall_id: None,
     };
+    cat.element_meta.insert(new_id, m.clone());
+    let created_meta = Some(m);
     let (mark, type_id, type_name, level_name, comments) = resolve_element_display_meta(&cat, &spec);
     let resolved_yaw_rad = resolve_element_yaw_rad(&w, &cat, new_id);
     let slope_deg = req.slope_deg.unwrap_or(0.0);

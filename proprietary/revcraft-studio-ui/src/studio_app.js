@@ -423,6 +423,7 @@ async function refreshAll() {
     renderAnalytics();
     renderCloud();
     render3d();
+    if (window._syncRevCraftLevelsDropdown) window._syncRevCraftLevelsDropdown();
     setStatus('Live dual-engine sync ready (' + scene.elements.length + ' elements)');
   } catch (e) {
     if (seq !== refreshSeq) return;
@@ -15534,6 +15535,13 @@ async function addElement() {
       cantilever_m: document.getElementById('add-cantilever') ? parseFiniteInput('add-cantilever', 'Cantilever', 0, 25) : 0,
       material_name: parseMaterialInput('add-material'),
     };
+    const lvlSel = document.getElementById('add-level-id');
+    if (lvlSel && lvlSel.value) {
+      const parsedLvl = Number(lvlSel.value);
+      if (Number.isInteger(parsedLvl) && parsedLvl > 0) {
+        payload.level_id = parsedLvl;
+      }
+    }
     const created = await apiJson('/api/studio/elements', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -21261,9 +21269,343 @@ function bindPhase120Ui() {
   }
 }
 
+function bindRibbonAndAuthoringUi() {
+  const tabs = Array.from(document.querySelectorAll('.ribbon-tab[data-ribbon-tab]'));
+  const drawers = Array.from(document.querySelectorAll('.ribbon-drawer[data-ribbon-panel]'));
+  function closeAllDrawers() {
+    tabs.forEach(t => {
+      t.classList.remove('active');
+      t.setAttribute('aria-expanded', 'false');
+    });
+    drawers.forEach(d => d.classList.remove('open'));
+  }
+  tabs.forEach(tab => {
+    tab.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const target = tab.getAttribute('data-ribbon-tab');
+      const wasOpen = tab.classList.contains('active');
+      closeAllDrawers();
+      if (!wasOpen) {
+        tab.classList.add('active');
+        tab.setAttribute('aria-expanded', 'true');
+        const panel = drawers.find(d => d.getAttribute('data-ribbon-panel') === target);
+        if (panel) panel.classList.add('open');
+      }
+    });
+  });
+  drawers.forEach(d => {
+    d.addEventListener('click', (ev) => {
+      if (ev.target && ev.target.closest('button')) {
+        closeAllDrawers();
+      }
+    });
+  });
+  document.addEventListener('click', (ev) => {
+    if (!ev.target || !ev.target.closest('header')) {
+      closeAllDrawers();
+    }
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') closeAllDrawers();
+  });
+
+  function setAcMsg(msg, isErr) {
+    const st = document.getElementById('ac-status');
+    const er = document.getElementById('ac-err');
+    if (st) st.textContent = isErr ? '' : msg;
+    if (er) {
+      er.textContent = isErr ? msg : '';
+      er.style.display = isErr ? 'block' : 'none';
+    }
+  }
+
+  async function syncLevelDropdownAndAuthoringLists() {
+    try {
+      const datums = await apiJson('/api/studio/datums');
+      const levels = Array.isArray(datums.levels) ? datums.levels : [];
+      const grids = Array.isArray(datums.grids) ? datums.grids : [];
+
+      const addSel = document.getElementById('add-level-id');
+      if (addSel) {
+        const prev = addSel.value;
+        while (addSel.firstChild) addSel.removeChild(addSel.firstChild);
+        const autoOpt = document.createElement('option');
+        autoOpt.value = '';
+        autoOpt.textContent = 'Auto (nearest by Z)';
+        addSel.appendChild(autoOpt);
+        for (const lvl of levels) {
+          const opt = document.createElement('option');
+          opt.value = String(lvl.id);
+          opt.textContent = lvl.name + ' (' + Number(lvl.elevation_m).toFixed(2) + ' m)';
+          addSel.appendChild(opt);
+        }
+        if (prev && Array.from(addSel.options).some(o => o.value === prev)) {
+          addSel.value = prev;
+        }
+      }
+
+      const lvlList = document.getElementById('ac-levels-list');
+      if (lvlList) {
+        while (lvlList.firstChild) lvlList.removeChild(lvlList.firstChild);
+        for (const lvl of levels) {
+          const row = document.createElement('div');
+          row.className = 'p111-list-row';
+          const info = document.createElement('span');
+          info.textContent = '#' + lvl.id + ' · ' + lvl.name + ' @ ' + Number(lvl.elevation_m).toFixed(2) + ' m';
+          const editWrap = document.createElement('span');
+          editWrap.style.display = 'inline-flex';
+          editWrap.style.gap = '4px';
+          const elevInp = document.createElement('input');
+          elevInp.type = 'number';
+          elevInp.step = '0.1';
+          elevInp.value = String(Number(lvl.elevation_m).toFixed(2));
+          elevInp.style.width = '74px';
+          elevInp.style.margin = '0';
+          const saveBtn = document.createElement('button');
+          saveBtn.type = 'button';
+          saveBtn.textContent = 'Update Z';
+          saveBtn.addEventListener('click', async () => {
+            try {
+              const newZ = Number(elevInp.value);
+              if (!Number.isFinite(newZ)) throw new Error('Elevation must be finite');
+              await apiJson('/api/studio/levels/' + lvl.id, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ elevation_m: newZ, propagate_elements: true }),
+              });
+              setAcMsg('Updated ' + lvl.name + ' to ' + newZ.toFixed(2) + ' m', false);
+              await refreshAll();
+              await syncLevelDropdownAndAuthoringLists();
+            } catch (e) {
+              setAcMsg('Update level failed: ' + e.message, true);
+            }
+          });
+          editWrap.appendChild(elevInp);
+          editWrap.appendChild(saveBtn);
+          row.appendChild(info);
+          row.appendChild(editWrap);
+          lvlList.appendChild(row);
+        }
+      }
+
+      const gridList = document.getElementById('ac-grids-list');
+      if (gridList) {
+        while (gridList.firstChild) gridList.removeChild(gridList.firstChild);
+        if (grids.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'muted';
+          empty.textContent = 'No structural grids yet.';
+          gridList.appendChild(empty);
+        } else {
+          for (const g of grids) {
+            const row = document.createElement('div');
+            row.className = 'p111-list-row';
+            row.textContent = 'Grid ' + g.label + ' (#' + g.id + '): (' +
+              Number(g.start_m[0]).toFixed(1) + ', ' + Number(g.start_m[1]).toFixed(1) + ') → (' +
+              Number(g.end_m[0]).toFixed(1) + ', ' + Number(g.end_m[1]).toFixed(1) + ') m';
+            gridList.appendChild(row);
+          }
+        }
+      }
+
+      const wallSel = document.getElementById('ac-open-wall');
+      if (wallSel) {
+        const prevWall = wallSel.value;
+        while (wallSel.firstChild) wallSel.removeChild(wallSel.firstChild);
+        const walls = (state.scene && Array.isArray(state.scene.elements))
+          ? state.scene.elements.filter(e => e.category === 'Wall')
+          : [];
+        if (walls.length === 0) {
+          const opt = document.createElement('option');
+          opt.value = '';
+          opt.textContent = 'No walls in model yet';
+          wallSel.appendChild(opt);
+        } else {
+          for (const w of walls) {
+            const opt = document.createElement('option');
+            opt.value = String(w.id);
+            opt.textContent = '#' + w.id + ' ' + (w.mark || 'Wall') + ' (' + (w.level_name || 'Level') + ')';
+            wallSel.appendChild(opt);
+          }
+          if (prevWall && Array.from(wallSel.options).some(o => o.value === prevWall)) {
+            wallSel.value = prevWall;
+          }
+        }
+      }
+    } catch (_) {
+      // Non-fatal if unauthenticated before login
+    }
+  }
+
+  async function refreshRoomScheduleUi() {
+    const box = document.getElementById('ac-rooms-schedule');
+    if (!box) return;
+    while (box.firstChild) box.removeChild(box.firstChild);
+    try {
+      const sched = await apiJson('/api/studio/schedules/rooms');
+      const rooms = Array.isArray(sched.rooms) ? sched.rooms : [];
+      if (rooms.length === 0) {
+        const p = document.createElement('div');
+        p.className = 'muted';
+        p.textContent = 'No committed rooms yet. Click "Detect & Commit Rooms".';
+        box.appendChild(p);
+        return;
+      }
+      const tbl = document.createElement('table');
+      tbl.className = 'sched-table';
+      const thead = document.createElement('thead');
+      const hr = document.createElement('tr');
+      ['Mark', 'Name', 'Level', 'Area (m²)', 'Vol (m³)'].forEach(h => {
+        const th = document.createElement('th');
+        th.textContent = h;
+        hr.appendChild(th);
+      });
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+      const tbody = document.createElement('tbody');
+      for (const r of rooms) {
+        const tr = document.createElement('tr');
+        [r.mark || ('#' + r.element_id), r.name || 'Room', r.level_name || '-', Number(r.area_m2 || 0).toFixed(2), Number(r.volume_m3 || 0).toFixed(2)].forEach(val => {
+          const td = document.createElement('td');
+          td.textContent = String(val);
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      }
+      tbl.appendChild(tbody);
+      box.appendChild(tbl);
+    } catch (e) {
+      const p = document.createElement('div');
+      p.className = 'form-err';
+      p.style.display = 'block';
+      p.textContent = 'Room schedule error: ' + e.message;
+      box.appendChild(p);
+    }
+  }
+
+  const openBtn = document.getElementById('btn-authoring-core');
+  const closeBtn = document.getElementById('btn-ac-close');
+  const modal = document.getElementById('authoring-core-modal');
+  if (openBtn && modal) {
+    openBtn.addEventListener('click', async () => {
+      setAcMsg('', false);
+      modal.classList.add('open');
+      await syncLevelDropdownAndAuthoringLists();
+      await refreshRoomScheduleUi();
+    });
+  }
+  if (closeBtn && modal) {
+    closeBtn.addEventListener('click', () => modal.classList.remove('open'));
+  }
+
+  const btnCreateLvl = document.getElementById('btn-ac-create-level');
+  if (btnCreateLvl) {
+    btnCreateLvl.addEventListener('click', async () => {
+      try {
+        const name = (document.getElementById('ac-lvl-name')?.value || '').trim();
+        const elev = Number(document.getElementById('ac-lvl-elev')?.value);
+        if (!name || !Number.isFinite(elev)) throw new Error('Enter a level name and finite elevation');
+        const res = await apiJson('/api/studio/levels', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, elevation_m: elev, building_story: true }),
+        });
+        setAcMsg('Created level ' + res.level.name + ' (#' + res.level.id + ') @ ' + Number(res.level.elevation_m).toFixed(2) + ' m', false);
+        await refreshAll();
+        await syncLevelDropdownAndAuthoringLists();
+      } catch (e) {
+        setAcMsg('Create level failed: ' + e.message, true);
+      }
+    });
+  }
+
+  const btnCreateGrid = document.getElementById('btn-ac-create-grid');
+  if (btnCreateGrid) {
+    btnCreateGrid.addEventListener('click', async () => {
+      try {
+        const label = (document.getElementById('ac-grid-label')?.value || '').trim();
+        const x1 = Number(document.getElementById('ac-grid-x1')?.value);
+        const y1 = Number(document.getElementById('ac-grid-y1')?.value);
+        const x2 = Number(document.getElementById('ac-grid-x2')?.value);
+        const y2 = Number(document.getElementById('ac-grid-y2')?.value);
+        if (!label || ![x1, y1, x2, y2].every(Number.isFinite)) throw new Error('Enter a grid label and finite coordinates');
+        const res = await apiJson('/api/studio/grids', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ label, start_m: [x1, y1], end_m: [x2, y2] }),
+        });
+        setAcMsg('Created grid ' + res.grid.label + ' (#' + res.grid.id + ')', false);
+        await refreshAll();
+        await syncLevelDropdownAndAuthoringLists();
+      } catch (e) {
+        setAcMsg('Create grid failed: ' + e.message, true);
+      }
+    });
+  }
+
+  const btnCreateOpening = document.getElementById('btn-ac-create-opening');
+  if (btnCreateOpening) {
+    btnCreateOpening.addEventListener('click', async () => {
+      try {
+        const hostWallId = Number(document.getElementById('ac-open-wall')?.value);
+        const category = document.getElementById('ac-open-cat')?.value || 'Door';
+        const offset = Number(document.getElementById('ac-open-offset')?.value);
+        const width = Number(document.getElementById('ac-open-width')?.value);
+        const height = Number(document.getElementById('ac-open-height')?.value);
+        const sill = Number(document.getElementById('ac-open-sill')?.value);
+        const markRaw = (document.getElementById('ac-open-mark')?.value || '').trim();
+        if (!Number.isInteger(hostWallId) || hostWallId <= 0) throw new Error('Select a valid host wall');
+        if (![offset, width, height, sill].every(Number.isFinite)) throw new Error('Enter finite opening dimensions');
+        const payload = {
+          host_wall_id: hostWallId,
+          category,
+          offset_along_wall_m: offset,
+          sill_height_m: sill,
+          width_m: width,
+          height_m: height,
+        };
+        if (markRaw) payload.mark = markRaw;
+        const res = await apiJson('/api/studio/openings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        setAcMsg('Placed hosted ' + category + ' #' + res.element.id + ' in Wall #' + res.host_wall_id, false);
+        await refreshAll();
+      } catch (e) {
+        setAcMsg('Place opening failed: ' + e.message, true);
+      }
+    });
+  }
+
+  async function runRoomDetect(apply) {
+    try {
+      const res = await apiJson('/api/studio/rooms/detect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apply, auto_tag: true }),
+      });
+      setAcMsg((apply ? 'Committed ' : 'Detected ') + res.detected_rooms.length + ' room(s), total ' + Number(res.total_area_m2 || 0).toFixed(2) + ' m²', false);
+      if (apply) await refreshAll();
+      await refreshRoomScheduleUi();
+    } catch (e) {
+      setAcMsg('Room detection failed: ' + e.message, true);
+    }
+  }
+  const btnDry = document.getElementById('btn-ac-rooms-dry');
+  const btnApply = document.getElementById('btn-ac-rooms-apply');
+  const btnRef = document.getElementById('btn-ac-rooms-refresh');
+  if (btnDry) btnDry.addEventListener('click', () => runRoomDetect(false));
+  if (btnApply) btnApply.addEventListener('click', () => runRoomDetect(true));
+  if (btnRef) btnRef.addEventListener('click', refreshRoomScheduleUi);
+
+  window._syncRevCraftLevelsDropdown = syncLevelDropdownAndAuthoringLists;
+}
+
 initWebGl2();
 bindEvents();
 bindPhase120Ui();
+bindRibbonAndAuthoringUi();
 refreshAll().then(() => {
   if (state.token) {
     connectStudioWs();

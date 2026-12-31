@@ -779,6 +779,7 @@ pub(crate) fn canonical_category_name(cat: CategoryId) -> &'static str {
         CategoryId::StructuralFoundation => "Foundation",
         CategoryId::CurtainWallMullion => "CurtainWallMullion",
         CategoryId::CurtainPanel => "CurtainPanel",
+        CategoryId::Room => "Room",
         _ => "Element",
     }
 }
@@ -1299,7 +1300,7 @@ pub(crate) fn build_schedule_response(writer: &RvtWriter, catalog: &StudioCatalo
     let mut grand_total_cost_usd = 0.0;
 
     for el in &writer.elements {
-        if !el.placed || !is_3d_model_category(el.category) {
+        if !el.placed || !is_3d_model_category(el.category) || el.category == CategoryId::Room {
             continue;
         }
         let min_x = ft_to_m(el.bbox.min[0]);

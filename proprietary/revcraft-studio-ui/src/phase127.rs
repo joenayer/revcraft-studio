@@ -11317,6 +11317,7 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                     let mut first_sketch_id: Option<u32> = None;
                     let rel_pl_tok_w16 = default_storey_pl_id.or(bldg_pl_id).map(|id| format!("#{id}")).unwrap_or_else(|| "$".to_string());
                     let mut w16_shared_annot_pl_sid: Option<u64> = None;
+                    let mut w16_annot_subctx_sid: Option<u64> = None;
                     let mut ensure_w16_annot_pl = |alloc: &mut dyn FnMut() -> u64, extra_lines: &mut Vec<String>| -> u64 {
                         if let Some(pl) = w16_shared_annot_pl_sid {
                             return pl;
@@ -11329,6 +11330,17 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                         extra_lines.push(format!("#{pl}=IFCLOCALPLACEMENT({rel_pl_tok_w16},#{ax3});"));
                         w16_shared_annot_pl_sid = Some(pl);
                         pl
+                    };
+                    let mut ensure_w16_annot_subctx = |alloc: &mut dyn FnMut() -> u64, extra_lines: &mut Vec<String>, ctx_id: u64| -> u64 {
+                        if let Some(sc) = w16_annot_subctx_sid {
+                            return sc;
+                        }
+                        let sc = alloc();
+                        extra_lines.push(format!(
+                            "#{sc}=IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Annotation','Model',*,*,*,*,#{ctx_id},$,.PLAN_VIEW.,$);"
+                        ));
+                        w16_annot_subctx_sid = Some(sc);
+                        sc
                     };
 
                     for sl in &writer.sketch_lines {
@@ -11409,10 +11421,11 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                             let csv = cp_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
                             let poly = alloc();
                             let pl = ensure_w16_annot_pl(&mut alloc, &mut extra_lines);
+                            let subctx = ensure_w16_annot_subctx(&mut alloc, &mut extra_lines, ctx_id);
                             let rep = alloc();
                             let pds = alloc();
                             extra_lines.push(format!("#{poly}=IFCPOLYLINE(({csv}));"));
-                            extra_lines.push(format!("#{rep}=IFCSHAPEREPRESENTATION(#{ctx_id},'FootPrint','Curve2D',(#{poly}));"));
+                            extra_lines.push(format!("#{rep}=IFCSHAPEREPRESENTATION(#{subctx},'Annotation','Curve2D',(#{poly}));"));
                             extra_lines.push(format!("#{pds}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{rep}));"));
                             (format!("#{pl}"), format!("#{pds}"))
                         } else {

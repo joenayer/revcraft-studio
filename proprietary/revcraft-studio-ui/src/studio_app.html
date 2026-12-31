@@ -20,10 +20,24 @@
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
-  .app { display: grid; grid-template-rows: 46px 1fr 26px; height: 100vh; }
-  header { display: flex; align-items: center; justify-content: space-between; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--border); gap: 8px; }
-  .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; letter-spacing: 0.2px; }
-  .badge { font-size: 11px; padding: 2px 6px; border-radius: 4px; background: #1e3a5f; color: #93c5fd; font-weight: 500; }
+  .app { display: grid; grid-template-rows: auto 1fr 26px; height: 100vh; }
+  header { position: relative; z-index: 15; display: flex; flex-direction: column; align-items: stretch; padding: 5px 10px 4px; background: var(--panel); border-bottom: 1px solid var(--border); gap: 4px; }
+  .header-primary { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; min-height: 34px; }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; letter-spacing: 0.2px; flex-shrink: 0; }
+  .badge { font-size: 11px; padding: 2px 6px; border-radius: 4px; background: #1e3a5f; color: #93c5fd; font-weight: 500; white-space: nowrap; }
+  .toolbar-core { display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; }
+  .toolbar-core > * { flex-shrink: 0; }
+  .ribbon-bar { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; overflow-x: auto; border-top: 1px solid rgba(42,52,68,0.65); padding-top: 4px; }
+  .ribbon-tab { background: transparent; border: 1px solid transparent; color: var(--muted); padding: 3px 9px; font-size: 12px; font-weight: 500; border-radius: 4px; white-space: nowrap; flex-shrink: 0; }
+  .ribbon-tab:hover { color: var(--text); border-color: var(--border); }
+  .ribbon-tab.active { background: rgba(59,130,246,0.16); color: #93c5fd; border-color: var(--accent); }
+  .ribbon-drawer { display: none; position: absolute; top: 100%; left: 0; right: 0; z-index: 16; background: var(--panel); border-bottom: 1px solid var(--border); padding: 8px 12px; flex-wrap: wrap; align-items: center; gap: 6px; max-height: 52vh; overflow-y: auto; box-shadow: 0 10px 28px rgba(0,0,0,0.5); }
+  .ribbon-drawer.open { display: flex; }
+  .modal-ac { max-height: 90vh; overflow: auto; }
+  .ac-list { margin-top: 8px; font-size: 12px; }
+  .ac-btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  .ac-schedule { font-size: 12px; }
+  .ac-status { margin-top: 6px; }
   .toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   button, select, input { background: var(--panel-alt); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 5px 9px; font: inherit; }
   button { cursor: pointer; }
@@ -147,20 +161,43 @@
 <body>
 <div class="app">
   <header>
-    <div class="brand">
-      <span>RevCraft Studio</span>
-      <span class="badge" id="project-badge">Connecting...</span>
-      <span class="badge" id="ws-status" aria-live="polite">WS: Offline</span>
-      <div class="presence-bar" id="collab-presence-bar" role="group" aria-label="Online Collaborators"></div>
+    <div class="header-primary">
+      <div class="brand">
+        <span>RevCraft Studio</span>
+        <span class="badge" id="project-badge">Connecting...</span>
+        <span class="badge" id="ws-status" aria-live="polite">WS: Offline</span>
+        <div class="presence-bar" id="collab-presence-bar" role="group" aria-label="Online Collaborators"></div>
+      </div>
+      <div class="toolbar-core">
+        <select id="import-mode" title="Import Mode">
+          <option value="merge">Import: Merge</option>
+          <option value="replace">Import: Replace</option>
+        </select>
+        <button type="button" id="btn-import-file" title="Open local .ifc or .rvt file">Open .IFC / .RVT</button>
+        <input type="file" id="import-file-input" accept=".ifc,.rvt" style="display:none" />
+        <button type="button" id="btn-new-project" title="Reset scene to a clean empty project">New Project</button>
+        <button type="button" id="btn-authoring-core" title="Create Levels, Structural Grids, Hosted Openings, and Detect Rooms">Levels / Grids / Openings / Rooms</button>
+        <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
+        <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
+        <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
+        <button type="button" id="btn-p119-open" title="Interactive 3D Direct Manipulation: Multi-Select Gizmo Translate/Rotate, 3D Raycast/Marquee Pick &amp; 6-Face Section Box">3D Direct Manip</button>
+        <button type="button" id="btn-p120-open" title="Interactive 2D Construction Document Sheets: Viewport Layout/Crop, Parametric EQ Dimension Chains &amp; ISO 128 Callouts">2D CD Sheets</button>
+        <button type="button" id="btn-toggle-section-box" title="Toggle 3D Section Box clipping" aria-pressed="false">Section Box: Off</button>
+        <button type="button" data-export-kind="rvt" data-export-filename="revcraft-studio.rvt">Export .RVT</button>
+        <button type="button" data-export-kind="ifc4" data-export-filename="revcraft-studio.ifc">IFC4</button>
+        <button type="button" class="primary" id="btn-sync-cloud">Sync to Cloud</button>
+        <button type="button" id="btn-open-auth">Auth Token</button>
+      </div>
     </div>
-    <div class="toolbar">
-      <select id="import-mode" title="Import Mode">
-        <option value="merge">Import: Merge</option>
-        <option value="replace">Import: Replace</option>
-      </select>
-      <button type="button" id="btn-import-file" title="Open local .ifc or .rvt file">Open .IFC / .RVT</button>
-      <input type="file" id="import-file-input" accept=".ifc,.rvt" style="display:none" />
-      <button type="button" id="btn-new-project" title="Reset scene to a clean empty project">New Project</button>
+    <div class="ribbon-bar" role="tablist" aria-label="RevCraft Discipline Ribbon">
+      <button type="button" class="ribbon-tab" data-ribbon-tab="modify" role="tab" aria-expanded="false">Modify &amp; View</button>
+      <button type="button" class="ribbon-tab" data-ribbon-tab="arch" role="tab" aria-expanded="false">Architecture &amp; Docs</button>
+      <button type="button" class="ribbon-tab" data-ribbon-tab="struct" role="tab" aria-expanded="false">Structure &amp; Civil</button>
+      <button type="button" class="ribbon-tab" data-ribbon-tab="mep" role="tab" aria-expanded="false">MEP &amp; Systems</button>
+      <button type="button" class="ribbon-tab" data-ribbon-tab="specialized" role="tab" aria-expanded="false">Specialized Industrial</button>
+      <button type="button" class="ribbon-tab" data-ribbon-tab="export" role="tab" aria-expanded="false">More Exports &amp; Interop</button>
+    </div>
+    <div class="ribbon-drawer" id="ribbon-drawer-modify" data-ribbon-panel="modify">
       <button type="button" id="btn-duplicate-selected" title="Duplicate or linear array selected element(s)" disabled>Duplicate / Array</button>
       <button type="button" id="btn-mirror-selected" title="Mirror selected element(s) across X/Y plane or 2D line" disabled>Mirror</button>
       <button type="button" id="btn-transform-selected" title="Batch move and/or rotate selected element(s)" disabled>Move / Rotate</button>
@@ -189,6 +226,8 @@
       <button type="button" id="btn-linear-array" title="Linear Array selected element(s) (AR)" disabled>Linear Array</button>
       <button type="button" id="btn-tag-all" title="Tag All Not Tagged elements (TG)">Tag All</button>
       <button type="button" id="btn-measure-di" title="Measure distance between selected elements (DI)" disabled>Measure (DI)</button>
+    </div>
+    <div class="ribbon-drawer" id="ribbon-drawer-arch" data-ribbon-panel="arch">
       <button type="button" id="btn-doc-tools" title="Spot Elevation/Slope (EL/SL), Revision Clouds, and Callout Views">Docs (EL/Rev/Callout)</button>
       <button type="button" id="btn-datum-notes" title="Reference Planes (RP), Text Notes (TX), and Matchlines (ML)">Datum/Notes (RP/TX/ML)</button>
       <button type="button" id="btn-detail-tools" title="Filled Regions (FR/MR), Detail/Model Lines (DL/LI), and Keynotes (KN)">Detail/Keynotes (FR/DL/KN)</button>
@@ -197,19 +236,32 @@
       <button type="button" id="btn-facade-tools" title="Curtain Grids (CG), Curtain Mullions (CM), and Wall Sweeps/Reveals (WS)">Facade (CG/CM/WS)</button>
       <button type="button" id="btn-circulation-tools" title="Stairs (ST), Accessibility Ramps (RP), and Railings (RL)">Circulation (ST/RP/RL)</button>
       <button type="button" id="btn-envelope-tools" title="Ceilings (CL), Roof Soffits &amp; Gutters (SO), and Skylights (SK)">Envelope (CL/SO/SK)</button>
+      <button type="button" id="btn-life-safety-tools" title="Acoustic RT60 &amp; STC/IIC (AC), Smoke Control &amp; Fire Compartmentation (FS), and Egress &amp; Evacuation (EG)">Life Safety (AC/FS/EG)</button>
+      <button type="button" id="btn-sustainability-tools" title="Embodied Carbon LCA (EC), Building Energy &amp; EUI (BE), and Water/Waste/Circularity (WD)">Sustainability (EC/BE/WD)</button>
+      <button type="button" id="btn-fm-tools" title="Commissioning/FPT (CX), COBie Handover &amp; O&amp;M (OM), and Preventive Maintenance/Lifecycle (PM)">FM &amp; Cx (CX/OM/PM)</button>
+    </div>
+    <div class="ribbon-drawer" id="ribbon-drawer-struct" data-ribbon-panel="struct">
       <button type="button" id="btn-foundations-tools" title="Structural Footings (FT), Deep Foundation Piles (PL), and Geotechnical Retaining Walls (RW)">Foundations (FT/PL/RW)</button>
       <button type="button" id="btn-framing-tools" title="Structural Beams/Joists (BM), Lateral Bracing (BR), and Structural Trusses (TR)">Framing (BM/BR/TR)</button>
       <button type="button" id="btn-reinforcement-tools" title="Rebar Sets (RB), Steel Connections (SC), and Post-Tensioned Tendons (PT)">Rebar/Conn/PT</button>
+      <button type="button" id="btn-structural-loads-tools" title="Seismic ELF &amp; Drift (SM), MWFRS &amp; Cladding Wind Loads (WL), and Shallow/Deep Foundations (FN)">Seismic/Wind/Fdn (SM/WL/FN)</button>
+      <button type="button" id="btn-site-civil-tools" title="Site Grading/Earthworks (SG), Stormwater Drainage/Detention (SW), and Parking/ADA (PK)">Site/Civil (SG/SW/PK)</button>
+      <button type="button" id="btn-construction-tools" title="Tower Cranes/Hoists (TC), Shoring/Scaffolding/Formwork (SF), and Site Logistics/Haul Routes (SL)">Construction (TC/SF/SL)</button>
+    </div>
+    <div class="ribbon-drawer" id="ribbon-drawer-mep" data-ribbon-panel="mep">
       <button type="button" id="btn-mep-hvac-tools" title="MEP Duct Runs (DT), Air Terminals (AT), and Mechanical Equipment/AHUs (ME)">HVAC (DT/AT/ME)</button>
       <button type="button" id="btn-mep-plumbing-tools" title="MEP Pipe Runs (PP), Plumbing Fixtures (PF), and Fire Sprinklers (FS)">Plumbing/Fire (PP/PF/FS)</button>
       <button type="button" id="btn-mep-electrical-tools" title="MEP Panelboards (EP), Lighting Circuits (LT), and Conduits/Trays (CT)">Electrical (EP/LT/CT)</button>
       <button type="button" id="btn-mep-coordination-tools" title="MEP Hangers/Seismic Supports (HS), Insulation/Acoustic Liners (IN), and BMS Controls (BM)">MEP Controls (HS/IN/BM)</button>
-      <button type="button" id="btn-site-civil-tools" title="Site Grading/Earthworks (SG), Stormwater Drainage/Detention (SW), and Parking/ADA (PK)">Site/Civil (SG/SW/PK)</button>
-      <button type="button" id="btn-construction-tools" title="Tower Cranes/Hoists (TC), Shoring/Scaffolding/Formwork (SF), and Site Logistics/Haul Routes (SL)">Construction (TC/SF/SL)</button>
-      <button type="button" id="btn-fm-tools" title="Commissioning/FPT (CX), COBie Handover &amp; O&amp;M (OM), and Preventive Maintenance/Lifecycle (PM)">FM &amp; Cx (CX/OM/PM)</button>
-      <button type="button" id="btn-sustainability-tools" title="Embodied Carbon LCA (EC), Building Energy &amp; EUI (BE), and Water/Waste/Circularity (WD)">Sustainability (EC/BE/WD)</button>
-      <button type="button" id="btn-life-safety-tools" title="Acoustic RT60 &amp; STC/IIC (AC), Smoke Control &amp; Fire Compartmentation (FS), and Egress &amp; Evacuation (EG)">Life Safety (AC/FS/EG)</button>
-      <button type="button" id="btn-structural-loads-tools" title="Seismic ELF &amp; Drift (SM), MWFRS &amp; Cladding Wind Loads (WL), and Shallow/Deep Foundations (FN)">Seismic/Wind/Fdn (SM/WL/FN)</button>
+      <button type="button" id="btn-p111-open" title="Commercial Kitchen Exhaust Hood ASHRAE 154/NFPA 96 (KH), Grease Interceptor PDI-G101/IPC (GI), and UL 300 Wet-Chemical Fire Suppression (KF)">Commercial Kitchen (KH/GI/KF)</button>
+      <button type="button" id="btn-p112-open" title="Elevator Traffic &amp; Traction Bank CIBSE D / ISO 8100-32 (EL), Escalator &amp; Moving Walkway EN 115-1 (ES), and Fire-Service Hoistway Pressurization IBC §3007-3008 / NFPA 92 (FS)">Vertical Transport (EL/ES/FS)</button>
+      <button type="button" id="btn-p113-open" title="Enclosed Parking Garage Ventilation IMC §404 / ASHRAE 62.1 (PG), EV Charging Load Management NEC Art. 625 (EV), and EV Fire Protection NFPA 88A / NFPA 13 (EF)">Parking &amp; EV MEP (PG/EV/EF)</button>
+      <button type="button" id="btn-p114-open" title="Steam Boiler Plant ASME BPVC (SB), Condensate Return & Deaerator (CR), and Steam Piping & Traps ASME B31.1 (ST)">Steam Boiler MEP (SB/CR/ST)</button>
+      <button type="button" id="btn-p115-open" title="Chilled Water Central Plant AHRI 550/590 (CW), Cooling Towers CTI STD-201 (CT), and Hydronic Pumping & Piping Distribution (HP)">Chiller Plant MEP (CW/CT/HP)</button>
+      <button type="button" id="btn-p116-open" title="Central AHU/DOAS Energy Recovery AHRI 1060 (AHU), VAV Terminal & Duct Static SMACNA (VAV), and Air-Side Economizer ASHRAE 90.1 (ECO)">Air Handling MEP (AHU/VAV/ECO)</button>
+      <button type="button" id="btn-p117-open" title="VRF Heat Recovery AHRI 1230/ASHRAE 15 (VRF), Ground-Source Heat Pump Borefield IGSHPA (GSHP), and Radiant Slab / Chilled Beam ISO 11855/EN 14240 (RAD)">Heat Pump &amp; Radiant MEP (VRF/GSHP/RAD)</button>
+    </div>
+    <div class="ribbon-drawer" id="ribbon-drawer-specialized" data-ribbon-panel="specialized">
       <button type="button" id="btn-healthcare-tools" title="Medical Gas &amp; Vacuum (MG), ISO 14644 Cleanrooms (CR), and Lab Fume Hoods (FH)">Healthcare/Lab (MG/CR/FH)</button>
       <button type="button" id="btn-mission-critical-tools" title="Data Center Cooling/PUE (DC), Compressed Air/Vacuum (CA), and UPS/Generator Redundancy (UP)">Mission-Critical (DC/CA/UP)</button>
       <button type="button" id="btn-transit-infra-tools" title="Airport Terminal Flow (AT), Tunnel Ventilation &amp; NFPA 130 Egress (TV), and Pedestrian Skybridge Vibration (PB)">Transit Infra (AT/TV/PB)</button>
@@ -234,27 +286,12 @@
       <button type="button" id="btn-p108-open" title="Vertical Farm Grow Rack ASABE S640 (VF), Greenhouse Envelope &amp; Pad-and-Fan HVAC ASABE EP406.4 (GH), and Hydroponic Fertigation UV-C/DO Loop (HF)">Controlled Ag &amp; CEA (VF/GH/HF)</button>
       <button type="button" id="btn-p109-open" title="Natatorium Dehumidification ASHRAE Ch. 6/62.1 (NH), Pool Filtration &amp; VGB Hydraulics MAHC/NSF-50 (PF), and Pool Heating &amp; LSI Water Chemistry (PH)">Aquatic &amp; Natatorium (NH/PF/PH)</button>
       <button type="button" id="btn-p110-open" title="Ice Rink Slab &amp; Brine Piping ASHRAE Ch. 44 (IS), Arena Desiccant Dehumidification &amp; Fog Control (ID), and Sub-Floor Frost-Heave &amp; Heat Recovery (FH)">Ice Rink &amp; Arena (IS/ID/FH)</button>
-      <button type="button" id="btn-p111-open" title="Commercial Kitchen Exhaust Hood ASHRAE 154/NFPA 96 (KH), Grease Interceptor PDI-G101/IPC (GI), and UL 300 Wet-Chemical Fire Suppression (KF)">Commercial Kitchen (KH/GI/KF)</button>
-      <button type="button" id="btn-p112-open" title="Elevator Traffic &amp; Traction Bank CIBSE D / ISO 8100-32 (EL), Escalator &amp; Moving Walkway EN 115-1 (ES), and Fire-Service Hoistway Pressurization IBC §3007-3008 / NFPA 92 (FS)">Vertical Transport (EL/ES/FS)</button>
-      <button type="button" id="btn-p113-open" title="Enclosed Parking Garage Ventilation IMC §404 / ASHRAE 62.1 (PG), EV Charging Load Management NEC Art. 625 (EV), and EV Fire Protection NFPA 88A / NFPA 13 (EF)">Parking &amp; EV MEP (PG/EV/EF)</button>
-      <button type="button" id="btn-p114-open" title="Steam Boiler Plant ASME BPVC (SB), Condensate Return & Deaerator (CR), and Steam Piping & Traps ASME B31.1 (ST)">Steam Boiler MEP (SB/CR/ST)</button>
-      <button type="button" id="btn-p115-open" title="Chilled Water Central Plant AHRI 550/590 (CW), Cooling Towers CTI STD-201 (CT), and Hydronic Pumping & Piping Distribution (HP)">Chiller Plant MEP (CW/CT/HP)</button>
-      <button type="button" id="btn-p116-open" title="Central AHU/DOAS Energy Recovery AHRI 1060 (AHU), VAV Terminal & Duct Static SMACNA (VAV), and Air-Side Economizer ASHRAE 90.1 (ECO)">Air Handling MEP (AHU/VAV/ECO)</button>
-      <button type="button" id="btn-p117-open" title="VRF Heat Recovery AHRI 1230/ASHRAE 15 (VRF), Ground-Source Heat Pump Borefield IGSHPA (GSHP), and Radiant Slab / Chilled Beam ISO 11855/EN 14240 (RAD)">Heat Pump &amp; Radiant MEP (VRF/GSHP/RAD)</button>
+    </div>
+    <div class="ribbon-drawer" id="ribbon-drawer-export" data-ribbon-panel="export">
       <button type="button" id="btn-p118-open" title="Bidirectional .rvt/.ifc4 Round-Trip Fidelity Audit, Pre-Flight IFC4 Inspector, and Chunked Streaming Import (up to 256 MiB)">Interop Round-Trip &amp; 256 MiB Stream</button>
-      <button type="button" id="btn-p119-open" title="Interactive 3D Direct Manipulation: Multi-Select Gizmo Translate/Rotate, 3D Raycast/Marquee Pick &amp; 6-Face Section Box">3D Direct Manip</button>
-      <button type="button" id="btn-p120-open" title="Interactive 2D Construction Document Sheets: Viewport Layout/Crop, Parametric EQ Dimension Chains &amp; ISO 128 Callouts">2D CD Sheets</button>
-      <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
-      <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
-      <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
-      <button type="button" id="btn-toggle-section-box" title="Toggle 3D Section Box clipping" aria-pressed="false">Section Box: Off</button>
-      <button type="button" data-export-kind="rvt" data-export-filename="revcraft-studio.rvt">Export .RVT</button>
-      <button type="button" data-export-kind="ifc4" data-export-filename="revcraft-studio.ifc">IFC4</button>
       <button type="button" data-export-kind="dxf" data-export-filename="revcraft-plan.dxf">DXF R12</button>
       <button type="button" data-export-kind="svg" data-export-filename="revcraft-sheet.svg">SVG Sheet</button>
       <button type="button" data-export-kind="cobie" data-export-filename="revcraft-cobie24.json">COBie 2.4</button>
-      <button type="button" class="primary" id="btn-sync-cloud">Sync to Cloud</button>
-      <button type="button" id="btn-open-auth">Auth Token</button>
     </div>
   </header>
 
@@ -317,6 +354,11 @@
           <label>Slope (&deg;)<input type="number" id="add-slope" value="0.0" step="1" min="-60" max="60" /></label>
           <label>Arc Sagitta (m)<input type="number" id="add-arc" value="0.0" step="0.1" min="-25" max="25" /></label>
           <label>Cantilever (m)<input type="number" id="add-cantilever" value="0.0" step="0.25" min="0" max="25" /></label>
+          <label class="full">Level
+            <select id="add-level-id">
+              <option value="">Auto (nearest by Z)</option>
+            </select>
+          </label>
           <label class="full">Material<input type="text" id="add-material" placeholder="e.g. Cast-in-Place Concrete" maxlength="128" /></label>
           <div class="form-err full" id="add-form-err" role="alert"></div>
           <button type="button" class="primary full" id="btn-place-elem">Place Element</button>
@@ -4721,6 +4763,66 @@
     </div>
     <div class="modal-actions">
       <button type="button" id="btn-p120-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="authoring-core-modal" role="dialog" aria-modal="true" aria-labelledby="authoring-core-title">
+  <div class="modal modal-wide modal-ac">
+    <h3 id="authoring-core-title">Levels, Structural Grids, Hosted Openings &amp; Rooms</h3>
+    <p class="modal-desc">Author multi-story datums, wall-hosted doors/windows, and spatial room detection directly from the Web UI.</p>
+    <div class="card">
+      <h4>1. Levels (POST /api/studio/levels &amp; PATCH)</h4>
+      <div class="form-grid">
+        <label>Level Name<input type="text" id="ac-lvl-name" placeholder="e.g. Level 2" maxlength="64" /></label>
+        <label>Elevation (m)<input type="number" id="ac-lvl-elev" value="3.6" step="0.1" min="-500" max="2000" /></label>
+        <button type="button" class="primary full" id="btn-ac-create-level">Create Level</button>
+      </div>
+      <div id="ac-levels-list" class="ac-list"></div>
+    </div>
+    <div class="card">
+      <h4>2. Structural Grids (POST /api/studio/grids)</h4>
+      <div class="form-grid">
+        <label>Grid Label<input type="text" id="ac-grid-label" placeholder="e.g. A or 1" maxlength="16" /></label>
+        <label>Start X (m)<input type="number" id="ac-grid-x1" value="0" step="0.5" /></label>
+        <label>Start Y (m)<input type="number" id="ac-grid-y1" value="0" step="0.5" /></label>
+        <label>End X (m)<input type="number" id="ac-grid-x2" value="0" step="0.5" /></label>
+        <label>End Y (m)<input type="number" id="ac-grid-y2" value="12" step="0.5" /></label>
+        <button type="button" class="primary full" id="btn-ac-create-grid">Create Structural Grid</button>
+      </div>
+      <div id="ac-grids-list" class="ac-list"></div>
+    </div>
+    <div class="card">
+      <h4>3. Hosted Door / Window Opening (POST /api/studio/openings)</h4>
+      <div class="form-grid">
+        <label class="full">Host Wall<select id="ac-open-wall"></select></label>
+        <label>Category
+          <select id="ac-open-cat">
+            <option value="Door">Door</option>
+            <option value="Window">Window</option>
+          </select>
+        </label>
+        <label>Offset Along Wall (m)<input type="number" id="ac-open-offset" value="1.5" step="0.1" min="0" max="500" /></label>
+        <label>Width (m)<input type="number" id="ac-open-width" value="1.0" step="0.1" min="0.2" max="50" /></label>
+        <label>Height (m)<input type="number" id="ac-open-height" value="2.1" step="0.1" min="0.2" max="50" /></label>
+        <label>Sill Height (m)<input type="number" id="ac-open-sill" value="0.0" step="0.1" min="0" max="50" /></label>
+        <label>Mark (optional)<input type="text" id="ac-open-mark" placeholder="e.g. D-101" maxlength="32" /></label>
+        <button type="button" class="primary full" id="btn-ac-create-opening">Place Hosted Opening</button>
+      </div>
+    </div>
+    <div class="card">
+      <h4>4. Room Detection &amp; Room Schedule (POST /api/studio/rooms/detect)</h4>
+      <div class="ac-btn-row">
+        <button type="button" id="btn-ac-rooms-dry">Detect Rooms (Dry Run)</button>
+        <button type="button" class="primary" id="btn-ac-rooms-apply">Detect &amp; Commit Rooms</button>
+        <button type="button" id="btn-ac-rooms-refresh">Refresh Room Schedule</button>
+      </div>
+      <div id="ac-rooms-schedule" class="ac-schedule"></div>
+    </div>
+    <div class="muted ac-status" id="ac-status" role="status" aria-live="polite"></div>
+    <div class="form-err" id="ac-err" role="alert"></div>
+    <div class="modal-actions">
+      <button type="button" id="btn-ac-close">Close</button>
     </div>
   </div>
 </div>

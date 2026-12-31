@@ -420,11 +420,12 @@ fn obb_xy_overlap_area_and_centroid(
     Some((area, [cx_acc * inv, cy_acc * inv]))
 }
 
+/// Snapshot placed physical 3D elements for clash detection only (spatial Rooms excluded).
 fn snapshot_3d_elements(writer: &RvtWriter, catalog: &StudioCatalog) -> (String, Vec<ElementBoxSnapshot>) {
     let mut out = Vec::with_capacity(writer.elements.len());
     let native_yaws = build_native_yaw_map(writer);
     for el in &writer.elements {
-        if !el.placed || !is_3d_model_category(el.category) {
+        if !el.placed || !is_3d_model_category(el.category) || el.category == CategoryId::Room {
             continue;
         }
         let min_m = [ft_to_m(el.bbox.min[0]), ft_to_m(el.bbox.min[1]), ft_to_m(el.bbox.min[2])];
