@@ -1416,6 +1416,7 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
     let mut existing_wave15_panel_tags: BTreeSet<String> = BTreeSet::new();
     let mut existing_dist_sys_names_lc: BTreeSet<String> = BTreeSet::new();
     let mut existing_metric_names_lc: BTreeSet<String> = BTreeSet::new();
+    let mut existing_connects_ports_names_lc: BTreeSet<String> = BTreeSet::new();
 
     let mut in_data = false;
     for raw_line in base.lines() {
@@ -1460,6 +1461,12 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             && let Some(mname) = args.first().and_then(|a| unquote_step_simple_str(a))
         {
             existing_metric_names_lc.insert(mname.to_ascii_lowercase());
+        }
+        if etype.eq_ignore_ascii_case("IFCRELCONNECTSPORTS")
+            && let Some(args) = split_step_top_level_args(rhs)
+            && let Some(ename) = args.get(2).and_then(|a| unquote_step_str_unescaped(a))
+        {
+            existing_connects_ports_names_lc.insert(ename.trim().to_ascii_lowercase());
         }
         if etype.eq_ignore_ascii_case("IFCLOCALPLACEMENT") {
             local_placement_ids.insert(sid);
@@ -1905,8 +1912,8 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         } else if etype.eq_ignore_ascii_case("IFCDISTRIBUTIONSYSTEM") {
             existing_dist_sys_ids.insert(sid);
             if let Some(args) = split_step_top_level_args(rhs) {
-                if let Some(dname) = args.get(2).and_then(|a| unquote_step_simple_str(a)) {
-                    existing_dist_sys_names_lc.insert(dname.to_ascii_lowercase());
+                if let Some(dname) = args.get(2).and_then(|a| unquote_step_str_unescaped(a)) {
+                    existing_dist_sys_names_lc.insert(dname.trim().to_ascii_lowercase());
                 }
                 if let Some(penum) = args.get(6) {
                     dist_sys_sid_by_enum.entry(penum.trim().to_string()).or_insert(sid);
@@ -10820,6 +10827,678 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                     }
                 }
             }
+
+            // 24. Wave 16 (~95% -> ~97% Revit parity):
+            //     24a MEP Network Port Topology & System Metadata (IfcDistributionPort + IfcRelNests + IfcRelConnectsPorts + IfcDistributionSystem),
+            //     24b Worksharing, Worksets & Collaboration History (IfcGroup Worksets + IfcRelAssignsToGroup + RevCraft_WorksharingHistory),
+            //     24c Shared & Custom Instance Parameters + Room Identities (RevCraft_SharedParameters / RevCraft_CustomParameters / RevCraft_RoomIdentity),
+            //     24d 2D Sketch Lines (IfcAnnotation + Curve2D FootPrint Line/Arc + RevCraft_SketchLine),
+            //     24e Parametric Family Type Catalog (IfcGroup + RevCraft_FamilyTypeCatalog).
+            let has_w16_worksharing = !writer.worksets.is_empty()
+                || !writer.history_episodes.is_empty()
+                || !writer.info.worksharing.trim().is_empty()
+                || !writer.info.central_model_path.trim().is_empty();
+            let has_w16_type_catalog = writer.family_type_catalog.as_ref().is_some_and(|tc| !tc.columns.is_empty() || !tc.rows.is_empty());
+            if !writer.mep_system_edges.is_empty()
+                || !writer.mep_systems.is_empty()
+                || has_w16_worksharing
+                || !writer.parameters.is_empty()
+                || !writer.room_identities.is_empty()
+                || !writer.sketch_lines.is_empty()
+                || has_w16_type_catalog
+            {
+                let len_scale_from_m = match existing_si_unit_by_type.get(".LENGTHUNIT.") {
+                    Some((_, pre, nm)) if nm.eq_ignore_ascii_case(".METRE.") => {
+                        let s = 1.0 / si_prefix_factor(pre);
+                        if s.is_finite() && s > 0.0 { s } else { 1.0 }
+                    }
+                    _ => 1.0,
+                };
+                let area_scale_from_m2 = match existing_si_unit_by_type.get(".AREAUNIT.") {
+                    Some((_, pre, nm)) if nm.eq_ignore_ascii_case(".SQUARE_METRE.") => {
+                        let pf = si_prefix_factor(pre);
+                        let s = 1.0 / (pf * pf);
+                        if s.is_finite() && s > 0.0 { s } else { 1.0 }
+                    }
+                    _ => {
+                        let s = len_scale_from_m * len_scale_from_m;
+                        if s.is_finite() && s > 0.0 { s } else { 1.0 }
+                    }
+                };
+                let vol_scale_from_m3 = match existing_si_unit_by_type.get(".VOLUMEUNIT.") {
+                    Some((_, pre, nm)) if nm.eq_ignore_ascii_case(".CUBIC_METRE.") => {
+                        let pf = si_prefix_factor(pre);
+                        let s = 1.0 / (pf * pf * pf);
+                        if s.is_finite() && s > 0.0 { s } else { 1.0 }
+                    }
+                    _ => {
+                        let s = len_scale_from_m * len_scale_from_m * len_scale_from_m;
+                        if s.is_finite() && s > 0.0 { s } else { 1.0 }
+                    }
+                };
+                let fnv1a_u32 = |s: &str| -> u32 {
+                    let mut h: u32 = 0x811c_9dc5;
+                    for b in s.as_bytes() {
+                        h ^= *b as u32;
+                        h = h.wrapping_mul(0x0100_0193);
+                    }
+                    h.max(1)
+                };
+                let scale_finite = |val: f64, factor: f64| -> f64 {
+                    if !val.is_finite() {
+                        return 0.0;
+                    }
+                    let v = val * factor;
+                    if v.is_finite() { v } else { 0.0 }
+                };
+
+                // 24a. MEP Network Port Topology & System Metadata
+                if !writer.mep_system_edges.is_empty() || !writer.mep_systems.is_empty() {
+                    let sys_type_by_id: BTreeMap<u32, &revcraft_rvt_writer::MepSystemTypeSpec> =
+                        writer.mep_system_types.iter().map(|t| (t.id, t)).collect();
+                    let sys_by_id: BTreeMap<u32, &revcraft_rvt_writer::MepSystemSpec> =
+                        writer.mep_systems.iter().map(|s| (s.id, s)).collect();
+                    let map_mep_cls = |cls: revcraft_rvt_writer::MepSystemClassification| -> (&'static str, &'static str) {
+                        use revcraft_rvt_writer::MepSystemClassification as C;
+                        match cls {
+                            C::SupplyAir | C::ReturnAir | C::OtherAir => (".DUCT.", ".VENTILATION."),
+                            C::ExhaustAir => (".DUCT.", ".EXHAUST."),
+                            C::DomesticColdWater => (".PIPE.", ".DOMESTICCOLDWATER."),
+                            C::DomesticHotWater => (".PIPE.", ".DOMESTICHOTWATER."),
+                            C::Sanitary => (".PIPE.", ".DRAINAGE."),
+                            C::HydronicSupply | C::HydronicReturn => (".PIPE.", ".HEATING."),
+                            C::FireProtection => (".PIPE.", ".FIREPROTECTION."),
+                            C::Power => (".CABLE.", ".ELECTRICAL."),
+                            C::Lighting => (".CABLE.", ".LIGHTING."),
+                            C::Data => (".CABLE.", ".DATA."),
+                            C::FireAlarm => (".CABLE.", ".SIGNAL."),
+                        }
+                    };
+
+                    let mut ports_by_host: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+                    for e in &writer.mep_system_edges {
+                        let (Some(&from_sid), Some(&to_sid)) =
+                            (elem_step_by_rvt_id.get(&e.from_element_id), elem_step_by_rvt_id.get(&e.to_element_id))
+                        else {
+                            continue;
+                        };
+                        if from_sid == to_sid && e.from_port == e.to_port {
+                            continue;
+                        }
+                        let ename =
+                            format!("MepEdge:{}:{}:{}->{}:{}", e.system_id, e.from_element_id, e.from_port, e.to_element_id, e.to_port);
+                        let ename_lc = ename.to_ascii_lowercase();
+                        if existing_connects_ports_names_lc.contains(&ename_lc) {
+                            continue;
+                        }
+                        let (port_predef, sys_enum) = sys_by_id
+                            .get(&e.system_id)
+                            .and_then(|s| sys_type_by_id.get(&s.type_id))
+                            .map(|st| map_mep_cls(st.classification))
+                            .unwrap_or((".NOTDEFINED.", ".NOTDEFINED."));
+                        let edge_seed = fnv1a_u32(&ename_lc);
+
+                        let src_port = alloc();
+                        let src_guid = alloc_unique_guid(edge_seed, "revcraft-w16-mep-srcport");
+                        let snk_port = alloc();
+                        let snk_guid = alloc_unique_guid(edge_seed, "revcraft-w16-mep-snkport");
+                        extra_lines.push(format!(
+                            "#{src_port}=IFCDISTRIBUTIONPORT('{src_guid}',$,'Port {}:{}','MEP Source Port','MepConnector',$,$,.SOURCE.,{port_predef},{sys_enum});",
+                            e.from_element_id, e.from_port
+                        ));
+                        extra_lines.push(format!(
+                            "#{snk_port}=IFCDISTRIBUTIONPORT('{snk_guid}',$,'Port {}:{}','MEP Sink Port','MepConnector',$,$,.SINK.,{port_predef},{sys_enum});",
+                            e.to_element_id, e.to_port
+                        ));
+                        ports_by_host.entry(from_sid).or_default().push(src_port);
+                        ports_by_host.entry(to_sid).or_default().push(snk_port);
+
+                        let safe_ename = escape_step_string(&ename);
+                        let conn_sid = alloc();
+                        let cguid = alloc_unique_guid(edge_seed, "revcraft-w16-mep-conn");
+                        extra_lines.push(format!(
+                            "#{conn_sid}=IFCRELCONNECTSPORTS('{cguid}',$,'{safe_ename}','MEP Network Edge',#{src_port},#{snk_port},$);"
+                        ));
+                        existing_connects_ports_names_lc.insert(ename_lc);
+
+                        if let Some(fl) = e.flow_l_s
+                            && fl.is_finite()
+                            && fl >= 0.0
+                        {
+                            let p1 = alloc();
+                            let p2 = alloc();
+                            let p3 = alloc();
+                            let p4 = alloc();
+                            let psid = alloc();
+                            let pguid = alloc_unique_guid(edge_seed, "revcraft-w16-port-pset");
+                            let prel = alloc();
+                            let prguid = alloc_unique_guid(edge_seed, "revcraft-w16-port-relpset");
+                            extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('SystemId',$,IFCINTEGER({}),$);", e.system_id));
+                            extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('FromPort',$,IFCINTEGER({}),$);", e.from_port));
+                            extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('ToPort',$,IFCINTEGER({}),$);", e.to_port));
+                            extra_lines.push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('FlowLS',$,IFCREAL({fl:.4}),$);"));
+                            extra_lines
+                                .push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_MepPortFlow',$,(#{p1},#{p2},#{p3},#{p4}));"));
+                            extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{src_port}),#{psid});"));
+                        }
+                    }
+
+                    for (host_sid, ports) in ports_by_host {
+                        let ports_csv = ports.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                        let nest_sid = alloc();
+                        let nguid = alloc_unique_guid(host_sid as u32, "revcraft-w16-mep-nests");
+                        extra_lines.push(format!(
+                            "#{nest_sid}=IFCRELNESTS('{nguid}',$,'MepPorts','Nested MEP Distribution Ports',#{host_sid},({ports_csv}));"
+                        ));
+                    }
+
+                    let need_power_unit = writer.mep_systems.iter().any(|s| s.design_load_va.is_some_and(|v| v.is_finite() && v >= 0.0));
+                    let need_volt_unit = writer.mep_systems.iter().any(|s| s.voltage_v.is_some_and(|v| v.is_finite() && v > 0.0));
+                    if need_power_unit {
+                        ensure_si_unit_prefixed(
+                            ".POWERUNIT.",
+                            "$",
+                            ".WATT.",
+                            &mut alloc,
+                            &mut extra_lines,
+                            &mut line_replacements,
+                            &mut existing_si_unit_by_type,
+                        );
+                    }
+                    if need_volt_unit {
+                        ensure_si_unit_prefixed(
+                            ".ELECTRICVOLTAGEUNIT.",
+                            "$",
+                            ".VOLT.",
+                            &mut alloc,
+                            &mut extra_lines,
+                            &mut line_replacements,
+                            &mut existing_si_unit_by_type,
+                        );
+                    }
+                    let power_scale_from_w = match existing_si_unit_by_type.get(".POWERUNIT.") {
+                        Some((_, pre, nm)) if nm.eq_ignore_ascii_case(".WATT.") => {
+                            let s = 1.0 / si_prefix_factor(pre);
+                            if s.is_finite() && s > 0.0 { s } else { 1.0 }
+                        }
+                        _ => 1.0,
+                    };
+                    let voltage_scale_from_v = match existing_si_unit_by_type.get(".ELECTRICVOLTAGEUNIT.") {
+                        Some((_, pre, nm)) if nm.eq_ignore_ascii_case(".VOLT.") => {
+                            let s = 1.0 / si_prefix_factor(pre);
+                            if s.is_finite() && s > 0.0 { s } else { 1.0 }
+                        }
+                        _ => 1.0,
+                    };
+
+                    for sys in &writer.mep_systems {
+                        let dname = format!("MEP System {} - {}", sys.id, sys.name.trim());
+                        let dname_lc = dname.to_ascii_lowercase();
+                        if existing_dist_sys_names_lc.contains(&dname_lc) {
+                            continue;
+                        }
+                        let stype = sys_type_by_id.get(&sys.type_id).copied();
+                        let (_, sys_enum) = stype.map(|t| map_mep_cls(t.classification)).unwrap_or((".NOTDEFINED.", ".NOTDEFINED."));
+                        let safe_dname = escape_step_string(&dname);
+                        let safe_sname = escape_step_string(sys.name.trim());
+                        let abbr = stype.map(|t| escape_step_string(t.abbreviation.trim())).unwrap_or_default();
+                        let cls_str = stype.map(|t| format!("{:?}", t.classification)).unwrap_or_else(|| "Unknown".to_string());
+
+                        let sys_sid = alloc();
+                        let sguid = alloc_unique_guid(sys.id, "revcraft-w16-mep-sys");
+                        extra_lines.push(format!(
+                            "#{sys_sid}=IFCDISTRIBUTIONSYSTEM('{sguid}',$,'{safe_dname}','{cls_str} MEP System',$,'{safe_sname}',{sys_enum});"
+                        ));
+                        existing_dist_sys_names_lc.insert(dname_lc);
+
+                        let mut members: Vec<u64> = sys.member_ids.iter().filter_map(|mid| elem_step_by_rvt_id.get(mid).copied()).collect();
+                        members.sort_unstable();
+                        members.dedup();
+                        if !members.is_empty() {
+                            let mcsv = members.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                            let rel = alloc();
+                            let rguid = alloc_unique_guid(sys.id, "revcraft-w16-mep-sys-assign");
+                            extra_lines
+                                .push(format!("#{rel}=IFCRELASSIGNSTOGROUP('{rguid}',$,'MepSystemMembers',$,({mcsv}),$,#{sys_sid});"));
+                        }
+
+                        let p1 = alloc();
+                        let p2 = alloc();
+                        let p3 = alloc();
+                        let p4 = alloc();
+                        let mut plist = vec![p1, p2, p3, p4];
+                        extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('SystemId',$,IFCINTEGER({}),$);", sys.id));
+                        extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('SystemName',$,IFCLABEL('{safe_sname}'),$);"));
+                        extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('Abbreviation',$,IFCIDENTIFIER('{abbr}'),$);"));
+                        extra_lines.push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('Classification',$,IFCLABEL('{cls_str}'),$);"));
+                        if let Some(tk) = stype.and_then(|t| t.fluid_temp_k)
+                            && tk.is_finite()
+                            && tk > 0.0
+                        {
+                            let pt = alloc();
+                            extra_lines.push(format!("#{pt}=IFCPROPERTYSINGLEVALUE('FluidTempK',$,IFCREAL({tk:.2}),$);"));
+                            plist.push(pt);
+                        }
+                        if let Some(df) = sys.design_flow_l_s
+                            && df.is_finite()
+                            && df >= 0.0
+                        {
+                            let pf = alloc();
+                            extra_lines.push(format!("#{pf}=IFCPROPERTYSINGLEVALUE('DesignFlowLS',$,IFCREAL({df:.4}),$);"));
+                            plist.push(pf);
+                        }
+                        if let Some(dl) = sys.design_load_va
+                            && dl.is_finite()
+                            && dl >= 0.0
+                        {
+                            let pl = alloc();
+                            let dl_out = scale_finite(dl, power_scale_from_w);
+                            extra_lines.push(format!("#{pl}=IFCPROPERTYSINGLEVALUE('DesignLoadVA',$,IFCPOWERMEASURE({dl_out:.2}),$);"));
+                            plist.push(pl);
+                        }
+                        if let Some(vv) = sys.voltage_v
+                            && vv.is_finite()
+                            && vv > 0.0
+                        {
+                            let pv = alloc();
+                            let vv_out = scale_finite(vv, voltage_scale_from_v);
+                            extra_lines
+                                .push(format!("#{pv}=IFCPROPERTYSINGLEVALUE('VoltageV',$,IFCELECTRICVOLTAGEMEASURE({vv_out:.2}),$);"));
+                            plist.push(pv);
+                        }
+                        let pcsv = plist.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                        let psid = alloc();
+                        let pguid = alloc_unique_guid(sys.id, "revcraft-w16-mep-sys-pset");
+                        let prel = alloc();
+                        let prguid = alloc_unique_guid(sys.id, "revcraft-w16-mep-sys-relpset");
+                        extra_lines.push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_MepSystemMetadata',$,({pcsv}));"));
+                        extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{sys_sid}),#{psid});"));
+                    }
+                }
+
+                // 24b. Worksharing, Worksets & Collaboration History
+                if has_w16_worksharing {
+                    let mut members_by_ws: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
+                    for &(elem_id, ws_idx) in &writer.partition_assignments {
+                        if let Some(&esid) = elem_step_by_rvt_id.get(&elem_id) {
+                            members_by_ws.entry(ws_idx as usize).or_default().push(esid);
+                        }
+                    }
+                    let safe_ws_mode = escape_step_string(writer.info.worksharing.trim());
+                    let safe_central = escape_step_string(writer.info.central_model_path.trim());
+
+                    for (ws_idx, ws_name) in writer.worksets.iter().enumerate() {
+                        let gname = format!("Workset {} - {}", ws_idx, ws_name.trim());
+                        let gname_lc = gname.to_ascii_lowercase();
+                        if existing_group_names_lc.contains(&gname_lc) {
+                            continue;
+                        }
+                        let safe_gname = escape_step_string(&gname);
+                        let safe_wname = escape_step_string(ws_name.trim());
+                        let gsid = alloc();
+                        let gguid = alloc_unique_guid((ws_idx as u32).saturating_add(1), "revcraft-w16-workset-grp");
+                        extra_lines.push(format!("#{gsid}=IFCGROUP('{gguid}',$,'{safe_gname}','Revit Workset','Workset');"));
+                        existing_group_names_lc.insert(gname_lc);
+
+                        let mut mems = members_by_ws.remove(&ws_idx).unwrap_or_default();
+                        mems.sort_unstable();
+                        mems.dedup();
+                        if !mems.is_empty() {
+                            let mcsv = mems.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                            let rel = alloc();
+                            let rguid = alloc_unique_guid((ws_idx as u32).saturating_add(1), "revcraft-w16-workset-assign");
+                            extra_lines.push(format!("#{rel}=IFCRELASSIGNSTOGROUP('{rguid}',$,'WorksetMembers',$,({mcsv}),$,#{gsid});"));
+                        }
+
+                        let p1 = alloc();
+                        let p2 = alloc();
+                        let p3 = alloc();
+                        let p4 = alloc();
+                        let p5 = alloc();
+                        let psid = alloc();
+                        let pguid = alloc_unique_guid((ws_idx as u32).saturating_add(1), "revcraft-w16-workset-pset");
+                        let prel = alloc();
+                        let prguid = alloc_unique_guid((ws_idx as u32).saturating_add(1), "revcraft-w16-workset-relpset");
+                        extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('WorksetIndex',$,IFCINTEGER({ws_idx}),$);"));
+                        extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('WorksetName',$,IFCLABEL('{safe_wname}'),$);"));
+                        extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('MemberCount',$,IFCCOUNTMEASURE({}),$);", mems.len()));
+                        extra_lines.push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('WorksharingMode',$,IFCLABEL('{safe_ws_mode}'),$);"));
+                        extra_lines.push(format!("#{p5}=IFCPROPERTYSINGLEVALUE('CentralModelPath',$,IFCTEXT('{safe_central}'),$);"));
+                        extra_lines
+                            .push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_Workset',$,(#{p1},#{p2},#{p3},#{p4},#{p5}));"));
+                        extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{gsid}),#{psid});"));
+                    }
+
+                    let hist_key = "worksharing history".to_string();
+                    if (!writer.history_episodes.is_empty()
+                        || !writer.info.worksharing.trim().is_empty()
+                        || !writer.info.central_model_path.trim().is_empty())
+                        && !existing_group_names_lc.contains(&hist_key)
+                    {
+                        let gsid = alloc();
+                        let gguid = alloc_unique_guid(1, "revcraft-w16-wshist-grp");
+                        extra_lines.push(format!(
+                            "#{gsid}=IFCGROUP('{gguid}',$,'Worksharing History','Revit Central Model & Episode History','WorksharingHistory');"
+                        ));
+                        existing_group_names_lc.insert(hist_key);
+
+                        let safe_user = escape_step_string(writer.info.username.trim());
+                        let safe_author = escape_step_string(writer.info.author.trim());
+                        let safe_app = escape_step_string(writer.info.client_app.trim());
+                        let latest_ep = writer.history_episodes.last().map(|s| escape_step_string(s.trim())).unwrap_or_default();
+
+                        let p1 = alloc();
+                        let p2 = alloc();
+                        let p3 = alloc();
+                        let p4 = alloc();
+                        let p5 = alloc();
+                        let p6 = alloc();
+                        let p7 = alloc();
+                        let p8 = alloc();
+                        let psid = alloc();
+                        let pguid = alloc_unique_guid(1, "revcraft-w16-wshist-pset");
+                        let prel = alloc();
+                        let prguid = alloc_unique_guid(1, "revcraft-w16-wshist-relpset");
+                        extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('WorksharingMode',$,IFCLABEL('{safe_ws_mode}'),$);"));
+                        extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('CentralModelPath',$,IFCTEXT('{safe_central}'),$);"));
+                        extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('Username',$,IFCLABEL('{safe_user}'),$);"));
+                        extra_lines.push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('Author',$,IFCLABEL('{safe_author}'),$);"));
+                        extra_lines.push(format!("#{p5}=IFCPROPERTYSINGLEVALUE('ClientApp',$,IFCLABEL('{safe_app}'),$);"));
+                        extra_lines.push(format!("#{p6}=IFCPROPERTYSINGLEVALUE('Increments',$,IFCINTEGER({}),$);", writer.info.increments));
+                        extra_lines.push(format!(
+                            "#{p7}=IFCPROPERTYSINGLEVALUE('EpisodeCount',$,IFCCOUNTMEASURE({}),$);",
+                            writer.history_episodes.len()
+                        ));
+                        extra_lines.push(format!("#{p8}=IFCPROPERTYSINGLEVALUE('LatestEpisode',$,IFCTEXT('{latest_ep}'),$);"));
+                        extra_lines.push(format!(
+                            "#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_WorksharingHistory',$,(#{p1},#{p2},#{p3},#{p4},#{p5},#{p6},#{p7},#{p8}));"
+                        ));
+                        extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{gsid}),#{psid});"));
+                    }
+                }
+
+                // 24c. Shared & Custom Instance Parameters + Room Identities
+                if !writer.parameters.is_empty() {
+                    let mut params_by_target: BTreeMap<(u64, bool), Vec<&revcraft_rvt_writer::ParameterEntry>> = BTreeMap::new();
+                    for p in &writer.parameters {
+                        if let Some(&esid) = elem_step_by_rvt_id.get(&p.element_id) {
+                            params_by_target.entry((esid, p.is_shared)).or_default().push(p);
+                        }
+                    }
+                    for ((esid, is_shared), plist_in) in params_by_target {
+                        let pset_name = if is_shared { "RevCraft_SharedParameters" } else { "RevCraft_CustomParameters" };
+                        if existing_elem_psets.get(&esid).is_some_and(|s| s.contains(pset_name)) {
+                            continue;
+                        }
+                        let mut seen_names_lc: BTreeSet<String> = BTreeSet::new();
+                        let mut prop_sids: Vec<u64> = Vec::new();
+                        for p in plist_in {
+                            let pname = p.name.trim();
+                            if pname.is_empty() {
+                                continue;
+                            }
+                            let pname_lc = pname.to_ascii_lowercase();
+                            if !seen_names_lc.insert(pname_lc) {
+                                continue;
+                            }
+                            let safe_pname = escape_step_string(pname);
+                            let desc_tok = match &p.shared_guid {
+                                Some(g) if !g.trim().is_empty() => format!("'{}'", escape_step_string(g.trim())),
+                                _ => "$".to_string(),
+                            };
+                            use revcraft_rvt_writer::ParameterValue as PV;
+                            let val_tok = match &p.value {
+                                PV::Text(s) => format!("IFCTEXT('{}')", escape_step_string(s.trim())),
+                                PV::Integer(v) => format!("IFCINTEGER({v})"),
+                                PV::Number(v) => {
+                                    let fv = if v.is_finite() { *v } else { 0.0 };
+                                    format!("IFCREAL({fv:.4})")
+                                }
+                                PV::LengthMeters(v) => {
+                                    let lv = scale_finite(*v, len_scale_from_m);
+                                    format!("IFCLENGTHMEASURE({lv:.4})")
+                                }
+                                PV::AreaSqMeters(v) => {
+                                    let av = scale_finite(*v, area_scale_from_m2);
+                                    format!("IFCAREAMEASURE({av:.4})")
+                                }
+                                PV::VolumeCuMeters(v) => {
+                                    let vv = scale_finite(*v, vol_scale_from_m3);
+                                    format!("IFCVOLUMEMEASURE({vv:.4})")
+                                }
+                                PV::YesNo(b) => format!("IFCBOOLEAN({})", if *b { ".T." } else { ".F." }),
+                                PV::ElementRef(id) => format!("IFCINTEGER({id})"),
+                            };
+                            let pid = alloc();
+                            extra_lines.push(format!("#{pid}=IFCPROPERTYSINGLEVALUE('{safe_pname}',{desc_tok},{val_tok},$);"));
+                            prop_sids.push(pid);
+                        }
+                        if !prop_sids.is_empty() {
+                            let pcsv = prop_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                            let psid = alloc();
+                            let tag = if is_shared { "revcraft-w16-shared-pset" } else { "revcraft-w16-custom-pset" };
+                            let pguid = alloc_unique_guid(esid as u32, tag);
+                            let prel = alloc();
+                            let rtag = if is_shared { "revcraft-w16-shared-rel" } else { "revcraft-w16-custom-rel" };
+                            let prguid = alloc_unique_guid(esid as u32, rtag);
+                            extra_lines.push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'{pset_name}',$,({pcsv}));"));
+                            extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{esid}),#{psid});"));
+                            existing_elem_psets.entry(esid).or_default().insert(pset_name.to_string());
+                        }
+                    }
+                }
+
+                for ri in &writer.room_identities {
+                    let Some(&esid) = elem_step_by_rvt_id.get(&ri.element_id) else {
+                        continue;
+                    };
+                    if existing_elem_psets.get(&esid).is_some_and(|s| s.contains("RevCraft_RoomIdentity")) {
+                        continue;
+                    }
+                    let safe_num = escape_step_string(ri.number.trim());
+                    let safe_name = escape_step_string(ri.name.trim());
+                    let p1 = alloc();
+                    let p2 = alloc();
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(ri.element_id, "revcraft-w16-roomid-pset");
+                    let prel = alloc();
+                    let prguid = alloc_unique_guid(ri.element_id, "revcraft-w16-roomid-rel");
+                    extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('RoomNumber',$,IFCIDENTIFIER('{safe_num}'),$);"));
+                    extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('RoomName',$,IFCLABEL('{safe_name}'),$);"));
+                    extra_lines.push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_RoomIdentity',$,(#{p1},#{p2}));"));
+                    extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{esid}),#{psid});"));
+                    existing_elem_psets.entry(esid).or_default().insert("RevCraft_RoomIdentity".to_string());
+                }
+
+                // 24d. 2D Sketch Lines (IfcAnnotation + Curve2D FootPrint Line/Arc)
+                if !writer.sketch_lines.is_empty() {
+                    let sketch_container_sid = default_storey_sid.or(bldg_sid).or(site_sid);
+                    let mut new_sketch_sids: Vec<u64> = Vec::new();
+                    let mut first_sketch_id: Option<u32> = None;
+                    let rel_pl_tok_w16 = default_storey_pl_id.or(bldg_pl_id).map(|id| format!("#{id}")).unwrap_or_else(|| "$".to_string());
+                    let mut w16_shared_annot_pl_sid: Option<u64> = None;
+                    let mut ensure_w16_annot_pl = |alloc: &mut dyn FnMut() -> u64, extra_lines: &mut Vec<String>| -> u64 {
+                        if let Some(pl) = w16_shared_annot_pl_sid {
+                            return pl;
+                        }
+                        let orig = alloc();
+                        let ax3 = alloc();
+                        let pl = alloc();
+                        extra_lines.push(format!("#{orig}=IFCCARTESIANPOINT((0.,0.,0.));"));
+                        extra_lines.push(format!("#{ax3}=IFCAXIS2PLACEMENT3D(#{orig},$,$);"));
+                        extra_lines.push(format!("#{pl}=IFCLOCALPLACEMENT({rel_pl_tok_w16},#{ax3});"));
+                        w16_shared_annot_pl_sid = Some(pl);
+                        pl
+                    };
+
+                    for sl in &writer.sketch_lines {
+                        let aname = format!("Sketch Line {}", sl.id);
+                        let aname_lc = aname.to_ascii_lowercase();
+                        if existing_annotation_names_lc.contains(&aname_lc) {
+                            continue;
+                        }
+                        let (curve_kind, raw_len_m, scaled_pts): (&str, f64, Vec<[f64; 2]>) = match sl.curve {
+                            revcraft_rvt_writer::WallCurve::Line { start_m, end_m } => {
+                                if start_m[0].is_finite() && start_m[1].is_finite() && end_m[0].is_finite() && end_m[1].is_finite() {
+                                    let len_m = (end_m[0] - start_m[0]).hypot(end_m[1] - start_m[1]);
+                                    let s0 = [start_m[0] * len_scale_from_m, start_m[1] * len_scale_from_m];
+                                    let s1 = [end_m[0] * len_scale_from_m, end_m[1] * len_scale_from_m];
+                                    let pts = if len_m.is_finite()
+                                        && len_m > 1e-9
+                                        && s0[0].is_finite()
+                                        && s0[1].is_finite()
+                                        && s1[0].is_finite()
+                                        && s1[1].is_finite()
+                                    {
+                                        vec![s0, s1]
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    ("Line", if len_m.is_finite() { len_m } else { 0.0 }, pts)
+                                } else {
+                                    ("Line", 0.0, Vec::new())
+                                }
+                            }
+                            revcraft_rvt_writer::WallCurve::Arc { centre_m, radius_m, start_angle_rad, end_angle_rad, ccw } => {
+                                if centre_m[0].is_finite()
+                                    && centre_m[1].is_finite()
+                                    && radius_m.is_finite()
+                                    && radius_m > 1e-9
+                                    && start_angle_rad.is_finite()
+                                    && end_angle_rad.is_finite()
+                                {
+                                    let mut sweep = end_angle_rad - start_angle_rad;
+                                    if ccw && sweep < 0.0 {
+                                        sweep += std::f64::consts::TAU;
+                                    } else if !ccw && sweep > 0.0 {
+                                        sweep -= std::f64::consts::TAU;
+                                    }
+                                    let arc_len_m = radius_m * sweep.abs();
+                                    let mut buf: Vec<[f64; 2]> = Vec::new();
+                                    if sweep.abs() > 1e-9 && arc_len_m.is_finite() && arc_len_m > 1e-9 {
+                                        let segs: usize = 16;
+                                        buf.reserve(segs + 1);
+                                        for i in 0..=segs {
+                                            let t = (i as f64) / (segs as f64);
+                                            let ang = start_angle_rad + sweep * t;
+                                            let gx = (centre_m[0] + radius_m * ang.cos()) * len_scale_from_m;
+                                            let gy = (centre_m[1] + radius_m * ang.sin()) * len_scale_from_m;
+                                            if !gx.is_finite() || !gy.is_finite() {
+                                                buf.clear();
+                                                break;
+                                            }
+                                            buf.push([gx, gy]);
+                                        }
+                                    }
+                                    ("Arc", if arc_len_m.is_finite() { arc_len_m } else { 0.0 }, buf)
+                                } else {
+                                    ("Arc", 0.0, Vec::new())
+                                }
+                            }
+                        };
+
+                        let (pl_arg, pds_arg) = if scaled_pts.len() >= 2
+                            && let Some(ctx_id) = geom_ctx_id
+                        {
+                            let mut cp_sids: Vec<u64> = Vec::with_capacity(scaled_pts.len());
+                            for [sx, sy] in scaled_pts {
+                                let cid = alloc();
+                                extra_lines.push(format!("#{cid}=IFCCARTESIANPOINT(({sx:.4},{sy:.4}));"));
+                                cp_sids.push(cid);
+                            }
+                            let csv = cp_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                            let poly = alloc();
+                            let pl = ensure_w16_annot_pl(&mut alloc, &mut extra_lines);
+                            let rep = alloc();
+                            let pds = alloc();
+                            extra_lines.push(format!("#{poly}=IFCPOLYLINE(({csv}));"));
+                            extra_lines.push(format!("#{rep}=IFCSHAPEREPRESENTATION(#{ctx_id},'FootPrint','Curve2D',(#{poly}));"));
+                            extra_lines.push(format!("#{pds}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{rep}));"));
+                            (format!("#{pl}"), format!("#{pds}"))
+                        } else {
+                            ("$".to_string(), "$".to_string())
+                        };
+
+                        let safe_aname = escape_step_string(&aname);
+                        let asid = alloc();
+                        let aguid = alloc_unique_guid(sl.id, "revcraft-w16-sketch-line");
+                        extra_lines.push(format!(
+                            "#{asid}=IFCANNOTATION('{aguid}',$,'{safe_aname}','Owner {} Sketch','SketchLine',{pl_arg},{pds_arg});",
+                            sl.owner_id
+                        ));
+                        existing_annotation_names_lc.insert(aname_lc);
+                        new_sketch_sids.push(asid);
+                        if first_sketch_id.is_none() {
+                            first_sketch_id = Some(sl.id);
+                        }
+
+                        let len_scaled = scale_finite(raw_len_m, len_scale_from_m);
+                        let p1 = alloc();
+                        let p2 = alloc();
+                        let p3 = alloc();
+                        let p4 = alloc();
+                        let p5 = alloc();
+                        let psid = alloc();
+                        let pguid = alloc_unique_guid(sl.id, "revcraft-w16-sketch-pset");
+                        let prel = alloc();
+                        let prguid = alloc_unique_guid(sl.id, "revcraft-w16-sketch-rel");
+                        extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('SketchLineId',$,IFCINTEGER({}),$);", sl.id));
+                        extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('OwnerElementId',$,IFCINTEGER({}),$);", sl.owner_id));
+                        extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('LevelId',$,IFCINTEGER({}),$);", sl.level_id));
+                        extra_lines.push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('CurveKind',$,IFCLABEL('{curve_kind}'),$);"));
+                        extra_lines.push(format!("#{p5}=IFCPROPERTYSINGLEVALUE('Length',$,IFCLENGTHMEASURE({len_scaled:.4}),$);"));
+                        extra_lines
+                            .push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_SketchLine',$,(#{p1},#{p2},#{p3},#{p4},#{p5}));"));
+                        extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{asid}),#{psid});"));
+                    }
+
+                    if !new_sketch_sids.is_empty()
+                        && let Some(c_sid) = sketch_container_sid
+                    {
+                        let csv = new_sketch_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                        let rel = alloc();
+                        let rguid = alloc_unique_guid(first_sketch_id.unwrap_or(1), "revcraft-w16-sketch-contain");
+                        extra_lines
+                            .push(format!("#{rel}=IFCRELCONTAINEDINSPATIALSTRUCTURE('{rguid}',$,'SketchLines',$,({csv}),#{c_sid});"));
+                    }
+                }
+
+                // 24e. Parametric Family Type Catalog
+                if let Some(ref tc) = writer.family_type_catalog
+                    && (!tc.columns.is_empty() || !tc.rows.is_empty())
+                {
+                    let tc_key = "family type catalog".to_string();
+                    if !existing_group_names_lc.contains(&tc_key) {
+                        let gsid = alloc();
+                        let gguid = alloc_unique_guid(1, "revcraft-w16-typecat-grp");
+                        extra_lines.push(format!(
+                            "#{gsid}=IFCGROUP('{gguid}',$,'Family Type Catalog','Revit Family Type Catalog','FamilyTypeCatalog');"
+                        ));
+                        existing_group_names_lc.insert(tc_key);
+
+                        let col_names = tc.columns.iter().map(|c| c.name.trim()).collect::<Vec<_>>().join(", ");
+                        let type_names = tc.rows.iter().map(|r| r.type_name.trim()).collect::<Vec<_>>().join(", ");
+                        let safe_cols = escape_step_string(&col_names);
+                        let safe_types = escape_step_string(&type_names);
+
+                        let p1 = alloc();
+                        let p2 = alloc();
+                        let p3 = alloc();
+                        let p4 = alloc();
+                        let psid = alloc();
+                        let pguid = alloc_unique_guid(1, "revcraft-w16-typecat-pset");
+                        let prel = alloc();
+                        let prguid = alloc_unique_guid(1, "revcraft-w16-typecat-rel");
+                        extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('ColumnCount',$,IFCCOUNTMEASURE({}),$);", tc.columns.len()));
+                        extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('RowCount',$,IFCCOUNTMEASURE({}),$);", tc.rows.len()));
+                        extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('ColumnNames',$,IFCTEXT('{safe_cols}'),$);"));
+                        extra_lines.push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('TypeNames',$,IFCTEXT('{safe_types}'),$);"));
+                        extra_lines
+                            .push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_FamilyTypeCatalog',$,(#{p1},#{p2},#{p3},#{p4}));"));
+                        extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{gsid}),#{psid});"));
+                    }
+                }
+            }
         }
     }
 
@@ -13125,5 +13804,299 @@ END-ISO-10303-21;"#;
             p1.contains("IFCMETRIC('Constraint:708:DualBound:Max',") && p1.contains(".LESSTHANOREQUALTO.,'Thickness',IFCREAL(0.4500)"),
             "MinMaxBound with both bounds must emit :Max metric"
         );
+    }
+
+    #[test]
+    fn wave16_mep_ports_worksets_params_sketches_catalog_and_idempotency() {
+        use revcraft_rvt_writer::{
+            CategoryId, DuctSpec, ElementSpec, FamilyTypeCatalog, FeetBox, LevelSpec, MepSystemClassification, MepSystemEdgeSpec,
+            MepSystemSpec, MepSystemTypeSpec, ParameterEntry, ParameterGroup, ParameterValue, RoomIdentitySpec, RvtWriter, SketchLineSpec,
+            TypeCatalogColumn, TypeCatalogParamType, TypeCatalogRow, WallCurve,
+        };
+        let mut writer = RvtWriter::new_project(2024, "wave16_unit.rvt");
+        writer.add_level(LevelSpec::from_meters(1, "Level 1", 0.0).unwrap());
+        writer.add_element(ElementSpec {
+            id: 811,
+            category: CategoryId::Duct,
+            placed: true,
+            bbox: FeetBox { min: [0.0, 2.5, 8.0], max: [13.0, 4.0, 9.5] },
+            refs: vec![1],
+        });
+        writer.add_element(ElementSpec {
+            id: 812,
+            category: CategoryId::Duct,
+            placed: true,
+            bbox: FeetBox { min: [13.0, 2.5, 8.0], max: [26.0, 4.0, 9.5] },
+            refs: vec![1],
+        });
+        writer.info.worksharing = "Central".to_string();
+        writer.info.central_model_path = "\\\\bim-srv\\proj\\tower_central.rvt".to_string();
+        writer.info.username = "bim_lead".to_string();
+        writer.info.author = "RevCraft Studio".to_string();
+        writer.info.client_app = "RevCraft 2026".to_string();
+        writer.info.increments = 42;
+        writer.worksets = vec!["Shared Levels and Grids".to_string(), "MEP HVAC".to_string()];
+        writer.history_episodes = vec!["Initial central creation".to_string(), "Sync #42 HVAC risers".to_string()];
+
+        writer.ducts.push(DuctSpec {
+            id: 811,
+            level_id: 1,
+            cable_tray: false,
+            round: false,
+            start_m: [0.0, 1.0, 2.7],
+            end_m: [4.0, 1.0, 2.7],
+            width_m: 0.4,
+            height_m: 0.25,
+        });
+        writer.ducts.push(DuctSpec {
+            id: 812,
+            level_id: 1,
+            cable_tray: false,
+            round: false,
+            start_m: [4.0, 1.0, 2.7],
+            end_m: [8.0, 1.0, 2.7],
+            width_m: 0.35,
+            height_m: 0.25,
+        });
+        writer.mep_system_types.push(MepSystemTypeSpec {
+            id: 820,
+            name: "Supply Air".to_string(),
+            abbreviation: "SA".to_string(),
+            classification: MepSystemClassification::SupplyAir,
+            color_rgb: Some([0, 160, 255]),
+            material_id: None,
+            fluid_temp_k: Some(286.15),
+        });
+        writer.mep_systems.push(MepSystemSpec {
+            id: 821,
+            name: "AHU-1 Supply".to_string(),
+            type_id: 820,
+            member_ids: vec![811, 812],
+            design_flow_l_s: Some(350.0),
+            design_load_va: Some(4500.0),
+            voltage_v: Some(480.0),
+        });
+        writer.mep_system_edges.push(MepSystemEdgeSpec {
+            system_id: 821,
+            from_element_id: 811,
+            from_port: 2,
+            to_element_id: 812,
+            to_port: 1,
+            flow_l_s: Some(250.0),
+        });
+        writer.partition_assignments.push((811, 0));
+        writer.partition_assignments.push((812, 1));
+
+        writer.parameters.push(ParameterEntry {
+            element_id: 811,
+            name: "AcousticSTC".to_string(),
+            group: ParameterGroup::IdentityData,
+            value: ParameterValue::Integer(55),
+            is_shared: true,
+            shared_guid: Some("11111111-2222-3333-4444-555555555555".to_string()),
+        });
+        writer.parameters.push(ParameterEntry {
+            element_id: 811,
+            name: "CustomLength".to_string(),
+            group: ParameterGroup::Dimensions,
+            value: ParameterValue::LengthMeters(2.5),
+            is_shared: false,
+            shared_guid: None,
+        });
+        writer.room_identities.push(RoomIdentitySpec { element_id: 811, number: "101".to_string(), name: "Lobby".to_string() });
+
+        writer.sketch_lines.push(SketchLineSpec {
+            id: 831,
+            owner_id: 811,
+            level_id: 1,
+            bbox: FeetBox { min: [0.0, 0.0, 0.0], max: [10.0, 0.0, 0.0] },
+            curve: WallCurve::Line { start_m: [0.0, 0.0, 0.0], end_m: [3.0, 4.0, 0.0] },
+        });
+        writer.sketch_lines.push(SketchLineSpec {
+            id: 832,
+            owner_id: 811,
+            level_id: 1,
+            bbox: FeetBox { min: [0.0, 0.0, 0.0], max: [6.0, 6.0, 0.0] },
+            curve: WallCurve::Arc {
+                centre_m: [0.0, 0.0, 0.0],
+                radius_m: 2.0,
+                start_angle_rad: 0.0,
+                end_angle_rad: std::f64::consts::FRAC_PI_2,
+                ccw: true,
+            },
+        });
+        writer.family_type_catalog = Some(FamilyTypeCatalog {
+            columns: vec![
+                TypeCatalogColumn {
+                    name: "Width".to_string(),
+                    param_type: TypeCatalogParamType::Length,
+                    units: Some("MILLIMETERS".to_string()),
+                },
+                TypeCatalogColumn {
+                    name: "Height".to_string(),
+                    param_type: TypeCatalogParamType::Length,
+                    units: Some("MILLIMETERS".to_string()),
+                },
+            ],
+            rows: vec![
+                TypeCatalogRow { type_name: "900x2100".to_string(), values: vec!["900".to_string(), "2100".to_string()] },
+                TypeCatalogRow { type_name: "1000x2100".to_string(), values: vec!["1000".to_string(), "2100".to_string()] },
+            ],
+        });
+
+        let base_ifc = writer.export_ifc4().expect("base ifc4").step_text;
+        let cat = StudioCatalog::default();
+        let p1 = enrich_ifc4_with_studio_semantics(&base_ifc, &writer, &cat);
+        let p2 = enrich_ifc4_with_studio_semantics(&p1, &writer, &cat);
+        assert_eq!(p1, p2, "Wave 16 double enrichment must be byte-identical");
+        assert!(p1.contains("=IFCDISTRIBUTIONPORT("), "missing IfcDistributionPort");
+        assert!(p1.contains("=IFCRELNESTS("), "missing IfcRelNests for ports");
+        assert!(p1.contains("=IFCRELCONNECTSPORTS("), "missing IfcRelConnectsPorts");
+        assert!(p1.contains("'RevCraft_MepPortFlow'"), "missing RevCraft_MepPortFlow");
+        assert!(p1.contains("'RevCraft_MepSystemMetadata'"), "missing RevCraft_MepSystemMetadata");
+        assert!(p1.contains("'RevCraft_Workset'"), "missing RevCraft_Workset");
+        assert!(p1.contains("'RevCraft_WorksharingHistory'"), "missing RevCraft_WorksharingHistory");
+        assert!(p1.contains("'RevCraft_SharedParameters'"), "missing RevCraft_SharedParameters");
+        assert!(p1.contains("'RevCraft_CustomParameters'"), "missing RevCraft_CustomParameters");
+        assert!(p1.contains("'RevCraft_RoomIdentity'"), "missing RevCraft_RoomIdentity");
+        assert!(p1.contains("'RevCraft_SketchLine'"), "missing RevCraft_SketchLine");
+        assert!(p1.contains("'CurveKind',$,IFCLABEL('Arc')"), "missing Arc sketch line");
+        assert!(p1.contains("'RevCraft_FamilyTypeCatalog'"), "missing RevCraft_FamilyTypeCatalog");
+        assert!(!p1.contains("=IFCBUILDINGELEMENTPROXY("), "zero IFCBUILDINGELEMENTPROXY fallback");
+    }
+
+    #[test]
+    fn wave16_unit_scaling_and_degenerate_edge_cases() {
+        use revcraft_rvt_writer::{
+            CategoryId, DuctSpec, ElementSpec, FeetBox, LevelSpec, MepSystemEdgeSpec, MepSystemSpec, ParameterEntry, ParameterGroup,
+            ParameterValue, RvtWriter, SketchLineSpec, WallCurve,
+        };
+        let mut writer = RvtWriter::new_project(2024, "wave16_edge.rvt");
+        writer.add_level(LevelSpec::from_meters(1, "Level 1", 0.0).unwrap());
+        writer.worksets = vec!["Mike's MEP".to_string()];
+        writer.mep_systems.push(MepSystemSpec {
+            id: 921,
+            name: "Owner's HVAC".to_string(),
+            type_id: 0,
+            member_ids: vec![901],
+            design_flow_l_s: None,
+            design_load_va: None,
+            voltage_v: None,
+        });
+        writer.add_element(ElementSpec {
+            id: 901,
+            category: CategoryId::Duct,
+            placed: true,
+            bbox: FeetBox { min: [0.0, 0.0, 8.0], max: [13.0, 1.5, 9.5] },
+            refs: vec![1],
+        });
+        writer.ducts.push(DuctSpec {
+            id: 901,
+            level_id: 1,
+            cable_tray: false,
+            round: false,
+            start_m: [0.0, 0.0, 2.7],
+            end_m: [4.0, 0.0, 2.7],
+            width_m: 0.4,
+            height_m: 0.25,
+        });
+        // Self-port loop (must be skipped cleanly)
+        writer.mep_system_edges.push(MepSystemEdgeSpec {
+            system_id: 1,
+            from_element_id: 901,
+            from_port: 1,
+            to_element_id: 901,
+            to_port: 1,
+            flow_l_s: Some(f64::NAN),
+        });
+        // Duplicate case-variant param + mm/mm2/mm3 scaling + NaN number
+        writer.parameters.push(ParameterEntry {
+            element_id: 901,
+            name: "SpanLen".to_string(),
+            group: ParameterGroup::Dimensions,
+            value: ParameterValue::LengthMeters(1.5),
+            is_shared: true,
+            shared_guid: None,
+        });
+        writer.parameters.push(ParameterEntry {
+            element_id: 901,
+            name: "spanlen".to_string(),
+            group: ParameterGroup::Dimensions,
+            value: ParameterValue::LengthMeters(9.9),
+            is_shared: true,
+            shared_guid: None,
+        });
+        writer.parameters.push(ParameterEntry {
+            element_id: 901,
+            name: "PanelArea".to_string(),
+            group: ParameterGroup::Dimensions,
+            value: ParameterValue::AreaSqMeters(2.0),
+            is_shared: true,
+            shared_guid: None,
+        });
+        writer.parameters.push(ParameterEntry {
+            element_id: 901,
+            name: "CoreVol".to_string(),
+            group: ParameterGroup::Dimensions,
+            value: ParameterValue::VolumeCuMeters(1.0),
+            is_shared: true,
+            shared_guid: None,
+        });
+        writer.parameters.push(ParameterEntry {
+            element_id: 901,
+            name: "BadNum".to_string(),
+            group: ParameterGroup::Other,
+            value: ParameterValue::Number(f64::NAN),
+            is_shared: true,
+            shared_guid: None,
+        });
+        // Degenerate NaN sketch line + zero-sweep Arc (must emit non-geometric IfcAnnotation without orphan/coincident points)
+        writer.sketch_lines.push(SketchLineSpec {
+            id: 931,
+            owner_id: 901,
+            level_id: 1,
+            bbox: FeetBox { min: [0.0, 0.0, 0.0], max: [0.0, 0.0, 0.0] },
+            curve: WallCurve::Line { start_m: [0.0, 0.0, 0.0], end_m: [f64::NAN, 1.0, 0.0] },
+        });
+        writer.sketch_lines.push(SketchLineSpec {
+            id: 932,
+            owner_id: 901,
+            level_id: 1,
+            bbox: FeetBox { min: [0.0, 0.0, 0.0], max: [0.0, 0.0, 0.0] },
+            curve: WallCurve::Arc { centre_m: [0.0, 0.0, 0.0], radius_m: 2.0, start_angle_rad: 0.5, end_angle_rad: 0.5, ccw: true },
+        });
+
+        let base_ifc = writer.export_ifc4().expect("base ifc4").step_text;
+        let with_mm = base_ifc
+            .replace("IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);", "IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);")
+            .replace("IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.);", "IFCSIUNIT(*,.AREAUNIT.,.MILLI.,.SQUARE_METRE.);")
+            .replace("IFCSIUNIT(*,.VOLUMEUNIT.,$,.CUBIC_METRE.);", "IFCSIUNIT(*,.VOLUMEUNIT.,.MILLI.,.CUBIC_METRE.);");
+        let cat = StudioCatalog::default();
+        let p1 = enrich_ifc4_with_studio_semantics(&with_mm, &writer, &cat);
+        let p2 = enrich_ifc4_with_studio_semantics(&p1, &writer, &cat);
+        assert_eq!(p1, p2, "Wave 16 mm/edge-case double enrichment must be byte-identical");
+        assert!(
+            !p1.contains("NaN") && !p1.contains("(inf)") && !p1.contains("(-inf)") && !p1.contains(",inf,") && !p1.contains(",-inf,"),
+            "no NaN/inf in STEP"
+        );
+        assert!(!p1.contains("=IFCRELCONNECTSPORTS("), "self-port loop must be skipped");
+        assert!(p1.contains("'SpanLen',$,IFCLENGTHMEASURE(1500.0000)"), "1.5m must scale to 1500mm");
+        assert!(
+            !p1.contains("'spanlen',$,IFCLENGTHMEASURE(9900.0000)"),
+            "case-variant duplicate parameter name must be deduplicated in RevCraft_SharedParameters"
+        );
+        assert!(p1.contains("'PanelArea',$,IFCAREAMEASURE(2000000.0000)"), "2m2 must scale to 2000000mm2");
+        assert!(p1.contains("'CoreVol',$,IFCVOLUMEMEASURE(1000000000.0000)"), "1m3 must scale to 1e9 mm3");
+        assert!(p1.contains("'BadNum',$,IFCREAL(0.0000)"), "NaN parameter number must clamp to 0");
+        assert!(
+            p1.contains("'Sketch Line 931','Owner 901 Sketch','SketchLine',$,$)"),
+            "degenerate sketch line must emit clean non-geometric annotation"
+        );
+        assert!(
+            p1.contains("'Sketch Line 932','Owner 901 Sketch','SketchLine',$,$)"),
+            "zero-sweep arc sketch line must emit clean non-geometric annotation without coincident polyline"
+        );
+        assert!(p1.matches("'MEP System 921 - Owner''s HVAC'").count() == 1, "single-quoted MEP system name must not duplicate on pass 2");
+        assert!(p1.matches("'Workset 0 - Mike''s MEP'").count() == 1, "single-quoted workset name must not duplicate on pass 2");
     }
 }

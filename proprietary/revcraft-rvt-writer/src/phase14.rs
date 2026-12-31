@@ -1261,10 +1261,10 @@ impl RvtWriter {
                 let nominal = match &p.value {
                     ParameterValue::Text(s) => format!("IFCTEXT('{}')", escape_step_str(s)),
                     ParameterValue::Integer(i) => format!("IFCINTEGER({i})"),
-                    ParameterValue::Number(n) => format!("IFCREAL({n:.6})"),
-                    ParameterValue::LengthMeters(v) => format!("IFCLENGTHMEASURE({v:.6})"),
-                    ParameterValue::AreaSqMeters(v) => format!("IFCAREAMEASURE({v:.6})"),
-                    ParameterValue::VolumeCuMeters(v) => format!("IFCVOLUMEMEASURE({v:.6})"),
+                    ParameterValue::Number(n) => format!("IFCREAL({:.6})", if n.is_finite() { *n } else { 0.0 }),
+                    ParameterValue::LengthMeters(v) => format!("IFCLENGTHMEASURE({:.6})", if v.is_finite() { *v } else { 0.0 }),
+                    ParameterValue::AreaSqMeters(v) => format!("IFCAREAMEASURE({:.6})", if v.is_finite() { *v } else { 0.0 }),
+                    ParameterValue::VolumeCuMeters(v) => format!("IFCVOLUMEMEASURE({:.6})", if v.is_finite() { *v } else { 0.0 }),
                     ParameterValue::YesNo(b) => format!("IFCBOOLEAN({})", if *b { ".T." } else { ".F." }),
                     ParameterValue::ElementRef(r) => format!("IFCINTEGER({r})"),
                 };
