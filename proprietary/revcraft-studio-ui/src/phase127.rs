@@ -1286,6 +1286,10 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
     let mut existing_pset_names_by_sid: BTreeMap<u64, String> = BTreeMap::new();
     let mut existing_qto_names_by_sid: BTreeMap<u64, String> = BTreeMap::new();
     let mut existing_typed_occurrences: BTreeSet<u64> = BTreeSet::new();
+    let mut existing_agg_children_by_parent: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+    let mut raw_stair_rhs_by_sid: BTreeMap<u64, String> = BTreeMap::new();
+    let mut qto_col_beam_ids: BTreeSet<u64> = BTreeSet::new();
+    let mut pds_rep_refs_by_sid: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
 
     let mut in_data = false;
     for raw_line in base.lines() {
@@ -1332,6 +1336,10 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                     qto_wall_ids.insert(sid);
                     let qty_refs = args.get(5).map(|a| extract_step_refs_quote_comment_aware(a)).unwrap_or_default();
                     qto_existing_qty_refs.insert(sid, qty_refs);
+                } else if qname == "Qto_ColumnBaseQuantities" || qname == "Qto_BeamBaseQuantities" {
+                    qto_col_beam_ids.insert(sid);
+                    let qty_refs = args.get(5).map(|a| extract_step_refs_quote_comment_aware(a)).unwrap_or_default();
+                    qto_existing_qty_refs.insert(sid, qty_refs);
                 }
             }
         } else if etype.eq_ignore_ascii_case("IFCPROPERTYSET") {
@@ -1348,6 +1356,24 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                     existing_typed_occurrences.insert(r);
                 }
             }
+        } else if etype.eq_ignore_ascii_case("IFCRELAGGREGATES") {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(parent_arg) = args.get(4)
+                && let Some(parent_sid) = parse_single_step_ref(parent_arg)
+            {
+                let entry = existing_agg_children_by_parent.entry(parent_sid).or_default();
+                if let Some(children_arg) = args.get(5) {
+                    entry.extend(extract_step_refs_quote_comment_aware(children_arg));
+                }
+            }
+        } else if etype.eq_ignore_ascii_case("IFCSTAIR") || etype.eq_ignore_ascii_case("IFCSTAIRFLIGHT") {
+            raw_stair_rhs_by_sid.insert(sid, rhs.to_string());
+        } else if etype.eq_ignore_ascii_case("IFCPRODUCTDEFINITIONSHAPE") {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(reps_arg) = args.get(2)
+            {
+                pds_rep_refs_by_sid.insert(sid, extract_step_refs_quote_comment_aware(reps_arg));
+            }
         } else if etype.eq_ignore_ascii_case("IFCSPACE") {
             // IFCSPACE(GlobalId, OwnerHistory, Name='Room <id>', ...)
             if let Some(args) = split_step_top_level_args(rhs)
@@ -1357,7 +1383,10 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             {
                 elem_step_by_rvt_id.entry(eid).or_insert(sid);
             }
-        } else if etype.eq_ignore_ascii_case("IFCQUANTITYAREA") || etype.eq_ignore_ascii_case("IFCQUANTITYVOLUME") {
+        } else if etype.eq_ignore_ascii_case("IFCQUANTITYAREA")
+            || etype.eq_ignore_ascii_case("IFCQUANTITYVOLUME")
+            || etype.eq_ignore_ascii_case("IFCQUANTITYLENGTH")
+        {
             if let Some(args) = split_step_top_level_args(rhs)
                 && let Some(name) = args.first().and_then(|a| unquote_step_simple_str(a))
             {
@@ -1430,6 +1459,17 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
     let mut extra_lines: Vec<String> = Vec::new();
     let mut qto_additions: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     let mut rel_removals: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+    let mut line_replacements: BTreeMap<u64, String> = BTreeMap::new();
+    let mut spatial_containment_removals: BTreeSet<u64> = BTreeSet::new();
+    let mut candidate_superseded_pds: BTreeSet<u64> = BTreeSet::new();
+
+    // Map single-owner Qto_ColumnBaseQuantities / Qto_BeamBaseQuantities to their element step ID
+    let mut col_beam_qto_by_elem: BTreeMap<u64, u64> = BTreeMap::new();
+    for (_rel_sid, rel_objs, qto_id) in &rel_defines_qto_rows {
+        if qto_col_beam_ids.contains(qto_id) && rel_objs.len() == 1 {
+            col_beam_qto_by_elem.entry(rel_objs[0]).or_insert(*qto_id);
+        }
+    }
 
     // Shared local axes for opening extrusions (allocated lazily only if >= 1 opening is emitted)
     let mut shared_geom: Option<(u64, u64, u64)> = None; // (dir_z, dir_x, world_cs)
@@ -1725,7 +1765,75 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
     let wall_external_map: BTreeMap<u32, bool> =
         elem_by_id.iter().filter(|(_, e)| e.category == CategoryId::Wall).map(|(&id, e)| (id, infer_wall_is_external(e))).collect();
 
-    // 4. Emit standard ISO 16739-1 Pset_*Common property sets for Wall, Floor, Roof, Door, Window, Room
+    // Helper: lookup stair record for stair container or flight element
+    let stair_rec_by_elem: BTreeMap<u32, &crate::phase5::StudioStairRecord> = cat
+        .stairs
+        .values()
+        .flat_map(|s| std::iter::once((s.stair_element_id, s)).chain(s.run_ids.iter().map(move |&rid| (rid, s))))
+        .collect();
+
+    // Helper: unified, finite-guarded, bounded stair flight step dimensions used identically by
+    // Pset_StairFlightCommon, Qto_StairFlightBaseQuantities, and stepped 3D IFCSTAIRFLIGHT export.
+    // Returns (flight_len, extrude_w, n_risers, n_treads, riser_m, tread_m).
+    let compute_flight_steps =
+        |dx: f64, dy: f64, dz: f64, srec: Option<&crate::phase5::StudioStairRecord>| -> Option<(f64, f64, u32, u32, f64, f64)> {
+            if !dx.is_finite() || !dy.is_finite() || !dz.is_finite() || dx <= 1e-3 || dy <= 1e-3 || dz <= 1e-3 {
+                return None;
+            }
+            let (flight_len, extrude_w) = if let Some(s) = srec {
+                let is_y = s.direction.eq_ignore_ascii_case("PosY") || s.direction.eq_ignore_ascii_case("NegY");
+                if is_y { (dy, dx) } else { (dx, dy) }
+            } else {
+                (dx.max(dy), dx.min(dy))
+            };
+            let target_riser = srec.map(|s| s.actual_riser_m).filter(|v| v.is_finite() && *v >= 0.05).unwrap_or(0.175);
+            let n_risers = (dz / target_riser).round().clamp(2.0, 200.0) as u32;
+            let n_treads = n_risers.saturating_sub(1).max(1);
+            let riser_m = dz / (n_risers as f64);
+            let tread_m = (flight_len / (n_treads as f64)).max(0.05);
+            Some((flight_len, extrude_w, n_risers, n_treads, riser_m, tread_m))
+        };
+
+    // Helper: CCW stepped flight profile polygon (non-self-intersecting, waist = 0.20 m), exact
+    // cross-section area, and top tread elevation `top_y = n_treads * riser_m` (the final
+    // `n_risers`-th riser steps from `top_y` up onto the upper landing/floor slab at `dz`).
+    let build_stepped_flight_profile = |flight_len: f64, n_treads: u32, riser_m: f64, tread_m: f64| -> (Vec<[f64; 2]>, f64, f64) {
+        let mut pts: Vec<[f64; 2]> = Vec::with_capacity((n_treads as usize) * 2 + 4);
+        pts.push([0.0, 0.0]);
+        for k in 0..n_treads {
+            let x0 = (k as f64) * tread_m;
+            let x1 = ((k + 1) as f64) * tread_m;
+            let y1 = ((k + 1) as f64) * riser_m;
+            pts.push([x0, y1]);
+            pts.push([x1, y1]);
+        }
+        let top_y = (n_treads as f64) * riser_m;
+        let theta = riser_m.atan2(tread_m.max(1e-4));
+        let waist_m = 0.20_f64;
+        let w_v = (waist_m / theta.cos().max(0.2)).min(top_y * 0.90);
+        let x_heel = w_v * (tread_m / riser_m.max(1e-4));
+        if x_heel > 1e-4 && x_heel < flight_len - 1e-4 && top_y - w_v > 1e-4 {
+            pts.push([flight_len, top_y - w_v]);
+            pts.push([x_heel, 0.0]);
+        } else {
+            pts.push([flight_len, 0.0]);
+        }
+        // Reverse tail to orient counter-clockwise (CCW) in 2D profile coordinates
+        if pts.len() > 2 {
+            pts[1..].reverse();
+        }
+        // Shoelace area
+        let mut area2 = 0.0_f64;
+        for i in 0..pts.len() {
+            let p = pts[i];
+            let q = pts[(i + 1) % pts.len()];
+            area2 += p[0] * q[1] - q[0] * p[1];
+        }
+        (pts, 0.5 * area2.abs(), top_y)
+    };
+
+    // 4. Emit standard ISO 16739-1 Pset_*Common property sets for Wall, Floor, Roof, Door, Window,
+    //    Room, Column, Beam, Stair, and StairFlight.
     for (&eid, el) in &elem_by_id {
         let Some(&elem_step) = elem_step_by_rvt_id.get(&eid) else {
             continue;
@@ -1737,6 +1845,10 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             CategoryId::Door => "Pset_DoorCommon",
             CategoryId::Window => "Pset_WindowCommon",
             CategoryId::Room => "Pset_SpaceCommon",
+            CategoryId::Column | CategoryId::StructuralColumn => "Pset_ColumnCommon",
+            CategoryId::Beam => "Pset_BeamCommon",
+            CategoryId::Stair => "Pset_StairCommon",
+            CategoryId::StairRun => "Pset_StairFlightCommon",
             _ => continue,
         };
         if existing_elem_psets.get(&elem_step).is_some_and(|s| s.contains(pset_name)) {
@@ -1785,10 +1897,20 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 let hint = meta.map(|m| format!("{} {}", m.mark, m.comments).to_ascii_lowercase()).unwrap_or_default();
                 hint.contains("courtyard") || hint.contains("terrace") || hint.contains("balcony") || hint.contains("outdoor")
             }
+            CategoryId::Column | CategoryId::StructuralColumn | CategoryId::Beam | CategoryId::Stair => {
+                let hint = meta.map(|m| format!("{} {}", m.mark, m.comments)).unwrap_or_default();
+                has_any_word(&hint, &["ext", "exterior", "external", "facade", "perimeter", "stoop", "outdoor"])
+            }
             _ => false,
         };
 
-        let load_bearing = asm.map(|a| a.layers.iter().any(|l| l.structural)).unwrap_or_else(|| matches!(el.category, CategoryId::Floor));
+        let load_bearing = asm.map(|a| a.layers.iter().any(|l| l.structural)).unwrap_or_else(|| match el.category {
+            CategoryId::Floor | CategoryId::Column | CategoryId::StructuralColumn | CategoryId::Beam => {
+                let hint = meta.map(|m| format!("{} {}", m.mark, m.comments)).unwrap_or_default();
+                !has_any_word(&hint, &["nonstructural", "decorative", "ornamental"])
+            }
+            _ => false,
+        });
 
         let mut prop_ids: Vec<u64> = Vec::new();
         let p_ref = alloc();
@@ -1796,18 +1918,98 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             .push(format!("#{p_ref}=IFCPROPERTYSINGLEVALUE('Reference',$,IFCIDENTIFIER('{}'),$);", escape_step_string(&reference_str)));
         prop_ids.push(p_ref);
 
-        let p_ext = alloc();
-        extra_lines
-            .push(format!("#{p_ext}=IFCPROPERTYSINGLEVALUE('IsExternal',$,IFCBOOLEAN({}),$);", if is_external { ".T." } else { ".F." }));
-        prop_ids.push(p_ext);
+        if el.category != CategoryId::StairRun {
+            let p_ext = alloc();
+            extra_lines.push(format!(
+                "#{p_ext}=IFCPROPERTYSINGLEVALUE('IsExternal',$,IFCBOOLEAN({}),$);",
+                if is_external { ".T." } else { ".F." }
+            ));
+            prop_ids.push(p_ext);
+        }
 
-        if matches!(el.category, CategoryId::Wall | CategoryId::Floor) {
+        if matches!(
+            el.category,
+            CategoryId::Wall | CategoryId::Floor | CategoryId::Column | CategoryId::StructuralColumn | CategoryId::Beam
+        ) {
             let p_lb = alloc();
             extra_lines.push(format!(
                 "#{p_lb}=IFCPROPERTYSINGLEVALUE('LoadBearing',$,IFCBOOLEAN({}),$);",
                 if load_bearing { ".T." } else { ".F." }
             ));
             prop_ids.push(p_lb);
+        }
+
+        if el.category == CategoryId::Beam {
+            let dx = ft_to_m((el.bbox.max[0] - el.bbox.min[0]).abs());
+            let dy = ft_to_m((el.bbox.max[1] - el.bbox.min[1]).abs());
+            let span_m = dx.max(dy);
+            if span_m.is_finite() && span_m > 1e-4 {
+                let p_span = alloc();
+                extra_lines.push(format!("#{p_span}=IFCPROPERTYSINGLEVALUE('Span',$,IFCPOSITIVELENGTHMEASURE({span_m:.4}),$);"));
+                prop_ids.push(p_span);
+            }
+        }
+
+        if el.category == CategoryId::Stair
+            && let Some(srec) = stair_rec_by_elem.get(&eid)
+        {
+            let total_treads = srec.total_risers.saturating_sub(srec.run_ids.len().max(1)).max(1);
+            let p_nr = alloc();
+            extra_lines.push(format!("#{p_nr}=IFCPROPERTYSINGLEVALUE('NumberOfRiser',$,IFCCOUNTMEASURE({}),$);", srec.total_risers));
+            prop_ids.push(p_nr);
+            let p_nt = alloc();
+            extra_lines.push(format!("#{p_nt}=IFCPROPERTYSINGLEVALUE('NumberOfTreads',$,IFCCOUNTMEASURE({total_treads}),$);"));
+            prop_ids.push(p_nt);
+            if srec.actual_riser_m.is_finite() && srec.actual_riser_m > 1e-4 {
+                let p_rh = alloc();
+                extra_lines.push(format!(
+                    "#{p_rh}=IFCPROPERTYSINGLEVALUE('RiserHeight',$,IFCPOSITIVELENGTHMEASURE({:.4}),$);",
+                    srec.actual_riser_m
+                ));
+                prop_ids.push(p_rh);
+            }
+            if srec.tread_depth_m.is_finite() && srec.tread_depth_m > 1e-4 {
+                let p_tl = alloc();
+                extra_lines.push(format!(
+                    "#{p_tl}=IFCPROPERTYSINGLEVALUE('TreadLength',$,IFCPOSITIVELENGTHMEASURE({:.4}),$);",
+                    srec.tread_depth_m
+                ));
+                prop_ids.push(p_tl);
+            }
+            let p_wt = alloc();
+            extra_lines.push(format!("#{p_wt}=IFCPROPERTYSINGLEVALUE('WaistThickness',$,IFCPOSITIVELENGTHMEASURE(0.2000),$);"));
+            prop_ids.push(p_wt);
+            let p_fe = alloc();
+            extra_lines.push(format!(
+                "#{p_fe}=IFCPROPERTYSINGLEVALUE('FireExit',$,IFCBOOLEAN({}),$);",
+                if srec.code_compliant { ".T." } else { ".F." }
+            ));
+            prop_ids.push(p_fe);
+        }
+
+        if el.category == CategoryId::StairRun {
+            let dx = ft_to_m((el.bbox.max[0] - el.bbox.min[0]).abs());
+            let dy = ft_to_m((el.bbox.max[1] - el.bbox.min[1]).abs());
+            let dz = ft_to_m((el.bbox.max[2] - el.bbox.min[2]).abs());
+            if let Some((_, _, n_risers, n_treads, riser_m, tread_m)) =
+                compute_flight_steps(dx, dy, dz, stair_rec_by_elem.get(&eid).copied())
+            {
+                let p_nr = alloc();
+                extra_lines.push(format!("#{p_nr}=IFCPROPERTYSINGLEVALUE('NumberOfRiser',$,IFCCOUNTMEASURE({n_risers}),$);"));
+                prop_ids.push(p_nr);
+                let p_nt = alloc();
+                extra_lines.push(format!("#{p_nt}=IFCPROPERTYSINGLEVALUE('NumberOfTreads',$,IFCCOUNTMEASURE({n_treads}),$);"));
+                prop_ids.push(p_nt);
+                let p_rh = alloc();
+                extra_lines.push(format!("#{p_rh}=IFCPROPERTYSINGLEVALUE('RiserHeight',$,IFCPOSITIVELENGTHMEASURE({riser_m:.4}),$);"));
+                prop_ids.push(p_rh);
+                let p_tl = alloc();
+                extra_lines.push(format!("#{p_tl}=IFCPROPERTYSINGLEVALUE('TreadLength',$,IFCPOSITIVELENGTHMEASURE({tread_m:.4}),$);"));
+                prop_ids.push(p_tl);
+                let p_wt = alloc();
+                extra_lines.push(format!("#{p_wt}=IFCPROPERTYSINGLEVALUE('WaistThickness',$,IFCPOSITIVELENGTHMEASURE(0.2000),$);"));
+                prop_ids.push(p_wt);
+            }
         }
 
         if matches!(el.category, CategoryId::Wall | CategoryId::Floor | CategoryId::Roof)
@@ -1823,7 +2025,7 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             prop_ids.push(p_u);
         }
 
-        if !fire_rating.is_empty() && !matches!(el.category, CategoryId::Room) {
+        if !fire_rating.is_empty() && !matches!(el.category, CategoryId::Room | CategoryId::StairRun) {
             let p_fr = alloc();
             extra_lines.push(format!("#{p_fr}=IFCPROPERTYSINGLEVALUE('FireRating',$,IFCLABEL('{}'),$);", escape_step_string(&fire_rating)));
             prop_ids.push(p_fr);
@@ -1851,7 +2053,8 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{elem_step}),#{pset_sid});"));
     }
 
-    // 5. Emit ISO 16739-1 Type Objects (IFCWALLTYPE / IFCSLABTYPE / IFCROOFTYPE / IFCDOORTYPE / IFCWINDOWTYPE)
+    // 5. Emit ISO 16739-1 Type Objects (IFCWALLTYPE / IFCSLABTYPE / IFCROOFTYPE / IFCDOORTYPE /
+    //    IFCWINDOWTYPE / IFCCOLUMNTYPE / IFCBEAMTYPE / IFCSTAIRTYPE / IFCSTAIRFLIGHTTYPE / IFCRAILINGTYPE)
     //    with type-level HasPropertySets (NEVER via IFCRELDEFINESBYPROPERTIES) + IFCRELDEFINESBYTYPE.
     #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
     struct TypeGroupKey {
@@ -1861,6 +2064,7 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
     struct TypeGroupInfo {
         category: CategoryId,
         type_name: String,
+        stair_predefined: &'static str,
         assembly_id: Option<u32>,
         family_id: Option<u32>,
         occ_steps: Vec<u64>,
@@ -1873,6 +2077,11 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             CategoryId::Roof => 2,
             CategoryId::Door => 3,
             CategoryId::Window => 4,
+            CategoryId::Column | CategoryId::StructuralColumn => 5,
+            CategoryId::Beam => 6,
+            CategoryId::Stair => 7,
+            CategoryId::StairRun => 8,
+            CategoryId::Railing => 9,
             _ => continue,
         };
         let Some(&elem_step) = elem_step_by_rvt_id.get(&eid) else {
@@ -1881,6 +2090,19 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         if existing_typed_occurrences.contains(&elem_step) {
             continue;
         }
+        let stair_predefined = if el.category == CategoryId::Stair
+            && let Some(srec) = stair_rec_by_elem.get(&eid)
+        {
+            if srec.layout.eq_ignore_ascii_case("Switchback") {
+                ".HALF_TURN_STAIR."
+            } else if srec.run_ids.len() >= 2 {
+                ".TWO_STRAIGHT_RUN_STAIR."
+            } else {
+                ".STRAIGHT_RUN_STAIR."
+            }
+        } else {
+            ".NOTDEFINED."
+        };
         let (source_key, type_name, assembly_id, family_id) = if let Some(&aid) = cat.element_compound_assignments.get(&eid)
             && let Some(asm) = cat.compound_assemblies.get(&aid)
         {
@@ -1889,12 +2111,21 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             && let Some(fam) = cat.families.get(&tid)
         {
             (format!("fam:{tid}"), fam.name.clone(), None, Some(tid))
+        } else if el.category == CategoryId::Stair
+            && let Some(srec) = stair_rec_by_elem.get(&eid)
+        {
+            (format!("stair:{}:{:.2}", srec.layout, srec.run_width_m), format!("Assembled Stair - {:.2}m", srec.run_width_m), None, None)
+        } else if el.category == CategoryId::StairRun
+            && let Some(srec) = stair_rec_by_elem.get(&eid)
+        {
+            (format!("flight:{:.2}", srec.run_width_m), format!("Straight Flight - {:.2}m", srec.run_width_m), None, None)
         } else {
             (format!("cat:{cat_ord}"), format!("RevCraft {:?} Type", el.category), None, None)
         };
         let entry = type_groups.entry(TypeGroupKey { cat_ord, source_key }).or_insert_with(|| TypeGroupInfo {
             category: el.category,
             type_name,
+            stair_predefined,
             assembly_id,
             family_id,
             occ_steps: Vec::new(),
@@ -1985,6 +2216,24 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             CategoryId::Window => format!(
                 "#{type_sid}=IFCWINDOWTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.WINDOW.,.SINGLE_PANEL.,.F.,$);"
             ),
+            CategoryId::Column | CategoryId::StructuralColumn => {
+                format!("#{type_sid}=IFCCOLUMNTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.COLUMN.);")
+            }
+            CategoryId::Beam => {
+                format!("#{type_sid}=IFCBEAMTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.BEAM.);")
+            }
+            CategoryId::Stair => {
+                format!(
+                    "#{type_sid}=IFCSTAIRTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,{});",
+                    group.stair_predefined
+                )
+            }
+            CategoryId::StairRun => {
+                format!("#{type_sid}=IFCSTAIRFLIGHTTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.STRAIGHT.);")
+            }
+            CategoryId::Railing => {
+                format!("#{type_sid}=IFCRAILINGTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.GUARDRAIL.);")
+            }
             _ => continue,
         };
         extra_lines.push(type_line);
@@ -2092,11 +2341,400 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-qto-{qto_name}-e{eid}"));
                 extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{elem_step}),#{qto_sid});"));
             }
+            CategoryId::Column | CategoryId::StructuralColumn => {
+                let qto_name = "Qto_ColumnBaseQuantities";
+                let length = dz.max(0.0);
+                let xs_area = (dx * dy).max(0.0);
+                let outer_surf = (2.0 * (dx + dy) * length).max(0.0);
+                let gross_surf = (outer_surf + 2.0 * xs_area).max(0.0);
+                let gross_vol = (xs_area * length).max(0.0);
+                if let Some(&qto_sid) = col_beam_qto_by_elem.get(&elem_step) {
+                    let existing_names: BTreeSet<&str> = qto_existing_qty_refs
+                        .get(&qto_sid)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|qid| qty_entity_names.get(qid).map(String::as_str))
+                        .collect();
+                    let mut added = Vec::new();
+                    for (name, kind, val) in [
+                        ("Length", "IFCQUANTITYLENGTH", length),
+                        ("CrossSectionArea", "IFCQUANTITYAREA", xs_area),
+                        ("OuterSurfaceArea", "IFCQUANTITYAREA", outer_surf),
+                        ("GrossSurfaceArea", "IFCQUANTITYAREA", gross_surf),
+                        ("NetSurfaceArea", "IFCQUANTITYAREA", gross_surf),
+                        ("GrossVolume", "IFCQUANTITYVOLUME", gross_vol),
+                        ("NetVolume", "IFCQUANTITYVOLUME", gross_vol),
+                    ] {
+                        if !existing_names.contains(name) {
+                            let qid = alloc();
+                            extra_lines.push(format!("#{qid}={kind}('{name}',$,$,{val:.4},$);"));
+                            added.push(qid);
+                        }
+                    }
+                    if !added.is_empty() {
+                        qto_additions.entry(qto_sid).or_default().extend(added);
+                    }
+                } else if !existing_elem_qtos.get(&elem_step).is_some_and(|s| s.contains(qto_name)) {
+                    let mut qids = Vec::new();
+                    for (name, kind, val) in [
+                        ("Length", "IFCQUANTITYLENGTH", length),
+                        ("CrossSectionArea", "IFCQUANTITYAREA", xs_area),
+                        ("OuterSurfaceArea", "IFCQUANTITYAREA", outer_surf),
+                        ("GrossSurfaceArea", "IFCQUANTITYAREA", gross_surf),
+                        ("NetSurfaceArea", "IFCQUANTITYAREA", gross_surf),
+                        ("GrossVolume", "IFCQUANTITYVOLUME", gross_vol),
+                        ("NetVolume", "IFCQUANTITYVOLUME", gross_vol),
+                    ] {
+                        let qid = alloc();
+                        extra_lines.push(format!("#{qid}={kind}('{name}',$,$,{val:.4},$);"));
+                        qids.push(format!("#{qid}"));
+                    }
+                    let qto_sid = alloc();
+                    let qto_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-qto-{qto_name}-e{eid}"));
+                    extra_lines.push(format!(
+                        "#{qto_sid}=IFCELEMENTQUANTITY('{qto_guid}',$,'{qto_name}',$,'RevCraft Studio',({}));",
+                        qids.join(",")
+                    ));
+                    let rel_sid = alloc();
+                    let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-qto-{qto_name}-e{eid}"));
+                    extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{elem_step}),#{qto_sid});"));
+                }
+            }
+            CategoryId::Beam => {
+                let qto_name = "Qto_BeamBaseQuantities";
+                let length = dx.max(dy).max(0.0);
+                let width = dx.min(dy).max(0.0);
+                let xs_area = (width * dz).max(0.0);
+                let outer_surf = (2.0 * (width + dz) * length).max(0.0);
+                let gross_surf = (outer_surf + 2.0 * xs_area).max(0.0);
+                let gross_vol = (xs_area * length).max(0.0);
+                if let Some(&qto_sid) = col_beam_qto_by_elem.get(&elem_step) {
+                    let existing_names: BTreeSet<&str> = qto_existing_qty_refs
+                        .get(&qto_sid)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|qid| qty_entity_names.get(qid).map(String::as_str))
+                        .collect();
+                    let mut added = Vec::new();
+                    for (name, kind, val) in [
+                        ("Length", "IFCQUANTITYLENGTH", length),
+                        ("CrossSectionArea", "IFCQUANTITYAREA", xs_area),
+                        ("OuterSurfaceArea", "IFCQUANTITYAREA", outer_surf),
+                        ("GrossSurfaceArea", "IFCQUANTITYAREA", gross_surf),
+                        ("NetSurfaceArea", "IFCQUANTITYAREA", gross_surf),
+                        ("GrossVolume", "IFCQUANTITYVOLUME", gross_vol),
+                        ("NetVolume", "IFCQUANTITYVOLUME", gross_vol),
+                    ] {
+                        if !existing_names.contains(name) {
+                            let qid = alloc();
+                            extra_lines.push(format!("#{qid}={kind}('{name}',$,$,{val:.4},$);"));
+                            added.push(qid);
+                        }
+                    }
+                    if !added.is_empty() {
+                        qto_additions.entry(qto_sid).or_default().extend(added);
+                    }
+                } else if !existing_elem_qtos.get(&elem_step).is_some_and(|s| s.contains(qto_name)) {
+                    let mut qids = Vec::new();
+                    for (name, kind, val) in [
+                        ("Length", "IFCQUANTITYLENGTH", length),
+                        ("CrossSectionArea", "IFCQUANTITYAREA", xs_area),
+                        ("OuterSurfaceArea", "IFCQUANTITYAREA", outer_surf),
+                        ("GrossSurfaceArea", "IFCQUANTITYAREA", gross_surf),
+                        ("NetSurfaceArea", "IFCQUANTITYAREA", gross_surf),
+                        ("GrossVolume", "IFCQUANTITYVOLUME", gross_vol),
+                        ("NetVolume", "IFCQUANTITYVOLUME", gross_vol),
+                    ] {
+                        let qid = alloc();
+                        extra_lines.push(format!("#{qid}={kind}('{name}',$,$,{val:.4},$);"));
+                        qids.push(format!("#{qid}"));
+                    }
+                    let qto_sid = alloc();
+                    let qto_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-qto-{qto_name}-e{eid}"));
+                    extra_lines.push(format!(
+                        "#{qto_sid}=IFCELEMENTQUANTITY('{qto_guid}',$,'{qto_name}',$,'RevCraft Studio',({}));",
+                        qids.join(",")
+                    ));
+                    let rel_sid = alloc();
+                    let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-qto-{qto_name}-e{eid}"));
+                    extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{elem_step}),#{qto_sid});"));
+                }
+            }
+            CategoryId::StairRun => {
+                let qto_name = "Qto_StairFlightBaseQuantities";
+                if existing_elem_qtos.get(&elem_step).is_some_and(|s| s.contains(qto_name)) {
+                    continue;
+                }
+                let Some((flight_len, extrude_w, _, n_treads, riser_m, tread_m)) =
+                    compute_flight_steps(dx, dy, dz, stair_rec_by_elem.get(&eid).copied())
+                else {
+                    continue;
+                };
+                let (_, prof_area, top_y) = build_stepped_flight_profile(flight_len, n_treads, riser_m, tread_m);
+                let sloped_len = flight_len.hypot(top_y).max(0.0);
+                let gross_vol = (prof_area * extrude_w).max(0.0);
+                let ql = alloc();
+                let qgv = alloc();
+                let qnv = alloc();
+                extra_lines.push(format!("#{ql}=IFCQUANTITYLENGTH('Length',$,$,{sloped_len:.4},$);"));
+                extra_lines.push(format!("#{qgv}=IFCQUANTITYVOLUME('GrossVolume',$,$,{gross_vol:.4},$);"));
+                extra_lines.push(format!("#{qnv}=IFCQUANTITYVOLUME('NetVolume',$,$,{gross_vol:.4},$);"));
+                let qto_sid = alloc();
+                let qto_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-qto-{qto_name}-e{eid}"));
+                extra_lines
+                    .push(format!("#{qto_sid}=IFCELEMENTQUANTITY('{qto_guid}',$,'{qto_name}',$,'RevCraft Studio',(#{ql},#{qgv},#{qnv}));"));
+                let rel_sid = alloc();
+                let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-qto-{qto_name}-e{eid}"));
+                extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{elem_step}),#{qto_sid});"));
+            }
             _ => {}
         }
     }
 
-    if extra_lines.is_empty() && qto_additions.is_empty() && rel_removals.is_empty() {
+    // 7. Wave 5: Multi-Story IFCSTAIR Decomposition (IFCRELAGGREGATES) + Real Stepped 3D
+    //    IFCSTAIRFLIGHT SweptSolid Geometry + Populated NumberOfRisers / NumberOfTreads /
+    //    RiserHeight / TreadLength.
+    for srec in cat.stairs.values() {
+        let Some(&stair_step) = elem_step_by_rvt_id.get(&srec.stair_element_id) else {
+            continue;
+        };
+        let mut child_steps: Vec<u64> = Vec::new();
+        for &cid in srec.run_ids.iter().chain(srec.landing_ids.iter()).chain(srec.railing_ids.iter()) {
+            if let Some(&cstep) = elem_step_by_rvt_id.get(&cid) {
+                child_steps.push(cstep);
+            }
+        }
+        child_steps.sort_unstable();
+        child_steps.dedup();
+
+        // 7a. Rewrite IFCSTAIR with semantic PredefinedType, Name, and Representation=$ when decomposed
+        if let Some(raw_rhs) = raw_stair_rhs_by_sid.get(&stair_step)
+            && let Some(args) = split_step_top_level_args(raw_rhs)
+            && args.len() >= 9
+        {
+            let stair_predefined = if srec.layout.eq_ignore_ascii_case("Switchback") {
+                ".HALF_TURN_STAIR."
+            } else if srec.run_ids.len() >= 2 {
+                ".TWO_STRAIGHT_RUN_STAIR."
+            } else {
+                ".STRAIGHT_RUN_STAIR."
+            };
+            let rep_str = if child_steps.is_empty() {
+                args[6]
+            } else {
+                if let Some(old_pds) = parse_single_step_ref(args[6]) {
+                    candidate_superseded_pds.insert(old_pds);
+                }
+                "$"
+            };
+            let name_arg = if srec.name.trim().is_empty() { args[2].to_string() } else { format!("'{}'", escape_step_string(&srec.name)) };
+            let new_line = format!(
+                "#{stair_step}=IFCSTAIR({},{},{name_arg},{},{},{},{rep_str},{},{stair_predefined});",
+                args[0], args[1], args[3], args[4], args[5], args[7]
+            );
+            if new_line != format!("#{stair_step}={raw_rhs}") {
+                line_replacements.insert(stair_step, new_line);
+            }
+        }
+
+        // 7b. Emit IFCRELAGGREGATES (IfcStair -> flights + landings + railings) & strip ONLY
+        //     actually-aggregated children from IFCRELCONTAINEDINSPATIALSTRUCTURE (ISO 16739-1).
+        if !child_steps.is_empty() {
+            if let Some(existing_children) = existing_agg_children_by_parent.get(&stair_step) {
+                for &cstep in &child_steps {
+                    if existing_children.contains(&cstep) {
+                        spatial_containment_removals.insert(cstep);
+                    }
+                }
+            } else {
+                let agg_sid = alloc();
+                let agg_guid = deterministic_compound_ifc_guid(srec.stair_element_id, &format!("revcraft-stair-agg-{}", srec.id));
+                let children_csv = child_steps.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                extra_lines.push(format!("#{agg_sid}=IFCRELAGGREGATES('{agg_guid}',$,'StairAssembly',$,#{stair_step},({children_csv}));"));
+                for &cstep in &child_steps {
+                    spatial_containment_removals.insert(cstep);
+                }
+            }
+        }
+
+        // 7c. Rewrite each IFCSTAIRFLIGHT with real stepped 3D IfcExtrudedAreaSolid + riser/tread attributes
+        if let (Some(geom_ctx), Some(bldg_pl)) = (geom_ctx_id, bldg_pl_id) {
+            let (dir_z, _dir_x, world_cs) = match shared_geom {
+                Some(ids) => ids,
+                None => {
+                    let dz_id = alloc();
+                    extra_lines.push(format!("#{dz_id}=IFCDIRECTION((0.,0.,1.));"));
+                    let dx_id = alloc();
+                    extra_lines.push(format!("#{dx_id}=IFCDIRECTION((1.,0.,0.));"));
+                    let orig = alloc();
+                    extra_lines.push(format!("#{orig}=IFCCARTESIANPOINT((0.,0.,0.));"));
+                    let wcs = alloc();
+                    extra_lines.push(format!("#{wcs}=IFCAXIS2PLACEMENT3D(#{orig},#{dz_id},#{dx_id});"));
+                    shared_geom = Some((dz_id, dx_id, wcs));
+                    (dz_id, dx_id, wcs)
+                }
+            };
+            let is_switchback = srec.layout.eq_ignore_ascii_case("Switchback");
+            for (run_idx, &rid) in srec.run_ids.iter().enumerate() {
+                let (Some(&fstep), Some(fel)) = (elem_step_by_rvt_id.get(&rid), elem_by_id.get(&rid)) else {
+                    continue;
+                };
+                let Some(raw_rhs) = raw_stair_rhs_by_sid.get(&fstep) else {
+                    continue;
+                };
+                let Some(args) = split_step_top_level_args(raw_rhs) else {
+                    continue;
+                };
+                // Idempotency: skip if NumberOfRisers (arg 8) is already populated
+                if args.len() < 13 || args[8].trim() != "$" {
+                    continue;
+                }
+                let x_min = ft_to_m(fel.bbox.min[0]);
+                let y_min = ft_to_m(fel.bbox.min[1]);
+                let z_min = ft_to_m(fel.bbox.min[2]);
+                let x_max = ft_to_m(fel.bbox.max[0]);
+                let y_max = ft_to_m(fel.bbox.max[1]);
+                let z_max = ft_to_m(fel.bbox.max[2]);
+                if !bbox_arr_finite([x_min, y_min, z_min], [x_max, y_max, z_max]) {
+                    continue;
+                }
+                let dx = (x_max - x_min).abs();
+                let dy = (y_max - y_min).abs();
+                let dz = (z_max - z_min).abs();
+                if dx < 1e-3 || dy < 1e-3 || dz < 1e-3 {
+                    continue;
+                }
+                let reverse_run = is_switchback && (run_idx % 2 == 1);
+                let eff_dir = match (srec.direction.as_str(), reverse_run) {
+                    ("PosX", false) | ("NegX", true) => "PosX",
+                    ("NegX", false) | ("PosX", true) => "NegX",
+                    ("PosY", false) | ("NegY", true) => "PosY",
+                    ("NegY", false) | ("PosY", true) => "NegY",
+                    _ => "PosX",
+                };
+                let Some((flight_len, extrude_w, n_risers, n_treads, riser_m, tread_m)) = compute_flight_steps(dx, dy, dz, Some(srec))
+                else {
+                    continue;
+                };
+                // Right-hand-rule placement: local +X = ascent, local +Y = world +Z (UP),
+                // local +Z = extrusion across run_width_m.
+                let (orig_pt, axis_z, ref_x) = match eff_dir {
+                    "PosX" => ([x_min, y_max, z_min], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+                    "NegX" => ([x_max, y_min, z_min], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]),
+                    "PosY" => ([x_min, y_min, z_min], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                    "NegY" => ([x_max, y_max, z_min], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]),
+                    _ => ([x_min, y_max, z_min], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+                };
+                let (poly_pts, _, _) = build_stepped_flight_profile(flight_len, n_treads, riser_m, tread_m);
+
+                let pt_orig = alloc();
+                extra_lines.push(format!("#{pt_orig}=IFCCARTESIANPOINT(({:.4},{:.4},{:.4}));", orig_pt[0], orig_pt[1], orig_pt[2]));
+                let ax_z = alloc();
+                extra_lines.push(format!("#{ax_z}=IFCDIRECTION(({:.4},{:.4},{:.4}));", axis_z[0], axis_z[1], axis_z[2]));
+                let ax_x = alloc();
+                extra_lines.push(format!("#{ax_x}=IFCDIRECTION(({:.4},{:.4},{:.4}));", ref_x[0], ref_x[1], ref_x[2]));
+                let ax3d = alloc();
+                extra_lines.push(format!("#{ax3d}=IFCAXIS2PLACEMENT3D(#{pt_orig},#{ax_z},#{ax_x});"));
+                let lp = alloc();
+                extra_lines.push(format!("#{lp}=IFCLOCALPLACEMENT(#{bldg_pl},#{ax3d});"));
+
+                let mut pt_ids: Vec<u64> = Vec::with_capacity(poly_pts.len() + 1);
+                for p in &poly_pts {
+                    let pid = alloc();
+                    extra_lines.push(format!("#{pid}=IFCCARTESIANPOINT(({:.4},{:.4}));", p[0], p[1]));
+                    pt_ids.push(pid);
+                }
+                if let Some(&first_pid) = pt_ids.first() {
+                    pt_ids.push(first_pid);
+                }
+                let pt_csv = pt_ids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                let poly = alloc();
+                extra_lines.push(format!("#{poly}=IFCPOLYLINE(({pt_csv}));"));
+                let prof = alloc();
+                extra_lines.push(format!("#{prof}=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,'StairFlightProfile',#{poly});"));
+                let solid = alloc();
+                extra_lines.push(format!("#{solid}=IFCEXTRUDEDAREASOLID(#{prof},#{world_cs},#{dir_z},{extrude_w:.4});"));
+                let rep = alloc();
+                extra_lines.push(format!("#{rep}=IFCSHAPEREPRESENTATION(#{geom_ctx},'Body','SweptSolid',(#{solid}));"));
+                let pds = alloc();
+                extra_lines.push(format!("#{pds}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{rep}));"));
+
+                if let Some(old_pds) = parse_single_step_ref(args[6]) {
+                    candidate_superseded_pds.insert(old_pds);
+                }
+                line_replacements.insert(
+                    fstep,
+                    format!(
+                        "#{fstep}=IFCSTAIRFLIGHT({},{},{},{},{},#{lp},#{pds},{},{n_risers},{n_treads},{riser_m:.4},{tread_m:.4},.STRAIGHT.);",
+                        args[0], args[1], args[2], args[3], args[4], args[7]
+                    ),
+                );
+            }
+        }
+    }
+
+    // Reference-counted pruning of superseded IFCPRODUCTDEFINITIONSHAPE and their
+    // IFCSHAPEREPRESENTATIONs: only drop an entity when zero remaining STEP lines reference it.
+    let mut superseded_pds_ids: BTreeSet<u64> = BTreeSet::new();
+    if !candidate_superseded_pds.is_empty() {
+        let mut incoming_refs: BTreeMap<u64, usize> = BTreeMap::new();
+        let mut in_data_rc = false;
+        for raw_line in base.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed == "DATA;" {
+                in_data_rc = true;
+                continue;
+            }
+            if in_data_rc && trimmed == "ENDSEC;" {
+                in_data_rc = false;
+                continue;
+            }
+            if !in_data_rc {
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix('#')
+                && let Some((id_s, orig_rhs)) = rest.split_once('=')
+                && let Ok(sid) = id_s.trim().parse::<u64>()
+            {
+                let eff_rhs = line_replacements.get(&sid).and_then(|l| l.split_once('=').map(|(_, r)| r)).unwrap_or(orig_rhs);
+                for r in extract_step_refs_quote_comment_aware(eff_rhs) {
+                    *incoming_refs.entry(r).or_insert(0) += 1;
+                }
+            }
+        }
+        for extra in &extra_lines {
+            if let Some((_, rhs)) = extra.split_once('=') {
+                for r in extract_step_refs_quote_comment_aware(rhs) {
+                    *incoming_refs.entry(r).or_insert(0) += 1;
+                }
+            }
+        }
+        let mut dropped_pds: Vec<u64> = Vec::new();
+        for &old_pds in &candidate_superseded_pds {
+            if *incoming_refs.get(&old_pds).unwrap_or(&0) == 0 {
+                superseded_pds_ids.insert(old_pds);
+                dropped_pds.push(old_pds);
+            }
+        }
+        for old_pds in dropped_pds {
+            if let Some(reps) = pds_rep_refs_by_sid.get(&old_pds) {
+                for &rep_id in reps {
+                    let cnt = incoming_refs.entry(rep_id).or_insert(0);
+                    *cnt = cnt.saturating_sub(1);
+                    if *cnt == 0 {
+                        superseded_pds_ids.insert(rep_id);
+                    }
+                }
+            }
+        }
+    }
+
+    if extra_lines.is_empty()
+        && qto_additions.is_empty()
+        && rel_removals.is_empty()
+        && line_replacements.is_empty()
+        && spatial_containment_removals.is_empty()
+    {
         return base;
     }
 
@@ -2120,18 +2758,48 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             && let Some((id_s, rhs)) = rest.split_once('=')
             && let Ok(sid) = id_s.trim().parse::<u64>()
         {
-            if let Some(added) = qto_additions.get(&sid)
-                && let Some(prefix) = trimmed.strip_suffix("));")
+            if superseded_pds_ids.contains(&sid) {
+                continue;
+            }
+            if let Some(replaced) = line_replacements.get(&sid) {
+                out.push_str(replaced);
+                out.push('\n');
+                continue;
+            }
+            if !spatial_containment_removals.is_empty()
+                && rhs.split_once('(').is_some_and(|(t, _)| t.trim().eq_ignore_ascii_case("IFCRELCONTAINEDINSPATIALSTRUCTURE"))
+                && let Some(args) = split_step_top_level_args(rhs)
+                && args.len() >= 6
             {
-                let list_is_empty = prefix.trim_end().ends_with('(');
-                out.push_str(prefix);
-                for (idx, qid) in added.iter().enumerate() {
-                    if !(list_is_empty && idx == 0) {
-                        out.push(',');
+                let orig_refs = extract_step_refs_quote_comment_aware(args[4]);
+                if orig_refs.iter().any(|r| spatial_containment_removals.contains(r)) {
+                    let kept: Vec<String> =
+                        orig_refs.into_iter().filter(|r| !spatial_containment_removals.contains(r)).map(|r| format!("#{r}")).collect();
+                    if !kept.is_empty() {
+                        out.push_str(&format!(
+                            "#{sid}=IFCRELCONTAINEDINSPATIALSTRUCTURE({},{},{},{},({}),{});\n",
+                            args[0],
+                            args[1],
+                            args[2],
+                            args[3],
+                            kept.join(","),
+                            args[5]
+                        ));
                     }
-                    out.push_str(&format!("#{qid}"));
+                    continue;
                 }
-                out.push_str("));\n");
+            }
+            if let Some(added) = qto_additions.get(&sid)
+                && let Some(args) = split_step_top_level_args(rhs)
+                && args.len() >= 6
+            {
+                let mut refs = extract_step_refs_quote_comment_aware(args[5]);
+                refs.extend(added.iter().copied());
+                let refs_csv = refs.iter().map(|r| format!("#{r}")).collect::<Vec<_>>().join(",");
+                out.push_str(&format!(
+                    "#{sid}=IFCELEMENTQUANTITY({},{},{},{},{},({refs_csv}));\n",
+                    args[0], args[1], args[2], args[3], args[4]
+                ));
                 continue;
             }
             if let Some(remove_set) = rel_removals.get(&sid)
