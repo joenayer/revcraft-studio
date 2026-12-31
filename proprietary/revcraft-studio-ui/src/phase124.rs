@@ -740,9 +740,11 @@ fn bbox_is_finite(min: [f64; 3], max: [f64; 3]) -> bool {
     min.iter().all(|v| v.is_finite()) && max.iter().all(|v| v.is_finite())
 }
 
-fn snapshot_elements(state: &StudioState, include_compound: bool) -> Result<Vec<ElementSnapshot>, (StatusCode, String)> {
-    let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
-    let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+fn snapshot_elements_from_refs(
+    w: &revcraft_rvt_writer::RvtWriter,
+    cat: &crate::phase5::StudioCatalog,
+    include_compound: bool,
+) -> Vec<ElementSnapshot> {
     let mut wall_openings_by_host: HashMap<u32, f64> = HashMap::new();
     for wo in cat.wall_openings.values() {
         let area = if wo.area_m2.is_finite() && wo.area_m2 > 0.0 {
@@ -788,7 +790,13 @@ fn snapshot_elements(state: &StudioState, include_compound: bool) -> Result<Vec<
             wall_opening_deduction_m2,
         });
     }
-    Ok(out)
+    out
+}
+
+fn snapshot_elements(state: &StudioState, include_compound: bool) -> Result<Vec<ElementSnapshot>, (StatusCode, String)> {
+    let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+    let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+    Ok(snapshot_elements_from_refs(&w, &cat, include_compound))
 }
 
 fn opening_area_on_wall(opening: &ElementSnapshot, wall: &ElementSnapshot) -> f64 {
@@ -807,10 +815,12 @@ fn opening_area_on_wall(opening: &ElementSnapshot, wall: &ElementSnapshot) -> f6
     if area.is_finite() && area > 0.0 { area } else { 0.0 }
 }
 
-fn compute_hosted_opening_area_by_wall(snaps: &[ElementSnapshot]) -> HashMap<u32, f64> {
+fn resolve_wall_openings_from_snaps(snaps: &[ElementSnapshot]) -> (BTreeMap<u32, f64>, Vec<(u32, u32)>) {
     let mut wall_by_id: HashMap<u32, &ElementSnapshot> = HashMap::new();
     let mut walls: Vec<&ElementSnapshot> = Vec::new();
-    let mut map: HashMap<u32, f64> = HashMap::new();
+    let mut map: BTreeMap<u32, f64> = BTreeMap::new();
+    let mut filled_pairs: Vec<(u32, u32)> = Vec::new();
+    let mut seen_fillers: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
 
     for s in snaps {
         if s.category == CategoryId::Wall && bbox_is_finite(s.bbox_min_m, s.bbox_max_m) {
@@ -839,6 +849,9 @@ fn compute_hosted_opening_area_by_wall(snaps: &[ElementSnapshot]) -> HashMap<u32
                 let opening_area = opening_area_on_wall(s, wall);
                 if opening_area > 0.0 {
                     *map.entry(host_id).or_insert(0.0) += opening_area;
+                    if seen_fillers.insert(s.id) {
+                        filled_pairs.push((host_id, s.id));
+                    }
                 }
             }
             continue;
@@ -873,6 +886,9 @@ fn compute_hosted_opening_area_by_wall(snaps: &[ElementSnapshot]) -> HashMap<u32
             let opening_area = opening_area_on_wall(s, wall);
             if opening_area > 0.0 {
                 *map.entry(host_id).or_insert(0.0) += opening_area;
+                if seen_fillers.insert(s.id) {
+                    filled_pairs.push((host_id, s.id));
+                }
             }
         }
     }
@@ -893,7 +909,24 @@ fn compute_hosted_opening_area_by_wall(snaps: &[ElementSnapshot]) -> HashMap<u32
             *ded = 0.0;
         }
     }
-    map
+    filled_pairs.sort_unstable();
+    filled_pairs.dedup();
+    (map, filled_pairs)
+}
+
+fn compute_hosted_opening_area_by_wall(snaps: &[ElementSnapshot]) -> BTreeMap<u32, f64> {
+    resolve_wall_openings_from_snaps(snaps).0
+}
+
+/// Shared opening-deduction + host-to-filling resolver for IFC4 export enrichment (Wave 3),
+/// guaranteeing IFC4 `Qto_WallBaseQuantities` (`NetSideArea`, `NetVolume`) and `IfcOpeningElement`
+/// relationships match `revcraft_material_takeoff` exactly.
+pub(crate) fn resolve_wall_openings_for_ifc(
+    w: &revcraft_rvt_writer::RvtWriter,
+    cat: &crate::phase5::StudioCatalog,
+) -> (BTreeMap<u32, f64>, Vec<(u32, u32)>) {
+    let snaps = snapshot_elements_from_refs(w, cat, false);
+    resolve_wall_openings_from_snaps(&snaps)
 }
 
 fn element_dimensions(s: &ElementSnapshot, hosted_opening_area: f64) -> (f64, f64, f64, f64, f64, f64) {

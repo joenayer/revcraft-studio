@@ -1096,3 +1096,666 @@ pub(crate) fn enrich_ifc4_with_compound_assemblies(step_text: &str, cat: &Studio
     }
     out
 }
+
+/// Extracts `#<id>` entity references from a STEP fragment while skipping single-quoted string
+/// literals (including `''` escapes) and ISO 10303-21 `/* ... */` block comments.
+pub(crate) fn extract_step_refs_quote_comment_aware(s: &str) -> Vec<u64> {
+    let mut out = Vec::new();
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    let mut in_str = false;
+    while i < bytes.len() {
+        if !in_str && i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if bytes[i] == b'\'' {
+            if in_str && i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                i += 2;
+                continue;
+            }
+            in_str = !in_str;
+            i += 1;
+            continue;
+        }
+        if !in_str && bytes[i] == b'#' {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            if end > start
+                && let Ok(id) = s[start..end].parse::<u64>()
+            {
+                out.push(id);
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Splits the top-level comma-separated attribute list of a STEP entity RHS
+/// (`IFCTYPE(arg0, arg1, ...);`) while respecting single-quoted strings, `''` escapes,
+/// `/* ... */` comments, and nested parentheses.
+pub(crate) fn split_step_top_level_args(rhs: &str) -> Option<Vec<&str>> {
+    let open = rhs.find('(')?;
+    let bytes = rhs.as_bytes();
+    let mut in_str = false;
+    let mut depth: usize = 0;
+    let mut close_idx: Option<usize> = None;
+    let mut args = Vec::new();
+    let mut start = open + 1;
+    let mut i = open + 1;
+    while i < bytes.len() {
+        if !in_str && i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if bytes[i] == b'\'' {
+            if in_str && i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                i += 2;
+                continue;
+            }
+            in_str = !in_str;
+            i += 1;
+            continue;
+        }
+        if !in_str {
+            match bytes[i] {
+                b'(' => depth += 1,
+                b')' => {
+                    if depth == 0 {
+                        args.push(rhs[start..i].trim());
+                        close_idx = Some(i);
+                        break;
+                    }
+                    depth -= 1;
+                }
+                b',' if depth == 0 => {
+                    args.push(rhs[start..i].trim());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    close_idx.map(|_| args)
+}
+
+/// Parses a single STEP entity reference argument (`#123`), returning `None` for `$`, `*`, or lists.
+pub(crate) fn parse_single_step_ref(arg: &str) -> Option<u64> {
+    let t = arg.trim();
+    let rest = t.strip_prefix('#')?;
+    if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) { rest.parse::<u64>().ok() } else { None }
+}
+
+fn unquote_step_simple_str(arg: &str) -> Option<&str> {
+    let t = arg.trim();
+    t.strip_prefix('\'')?.strip_suffix('\'')
+}
+
+fn bbox_arr_finite(min_m: [f64; 3], max_m: [f64; 3]) -> bool {
+    min_m.iter().all(|v| v.is_finite()) && max_m.iter().all(|v| v.is_finite())
+}
+
+/// Full Studio IFC4 semantic enrichment (Phase 127 + Wave 3):
+/// 1. Phase 127 `IFCMATERIALLAYERSET` / `IFCMATERIALLAYERSETUSAGE` / `IFCRELASSOCIATESMATERIAL`
+/// 2. ISO 16739-1 Opening/Void/Fill triad:
+///    - `IFCOPENINGELEMENT` (with 3D `IFCLOCALPLACEMENT` + `IFCPRODUCTDEFINITIONSHAPE`, yaw-aligned
+///      for oblique walls, idempotent via `Tag`, never in `IFCRELCONTAINEDINSPATIALSTRUCTURE`)
+///    - `IFCRELVOIDSELEMENT(#wall, #opening)`
+///    - `IFCRELFILLSELEMENT(#opening, #door_or_window)` for filled hosted + spatially matched Doors/Windows
+///    - Unfilled `IFCOPENINGELEMENT` + `IFCRELVOIDSELEMENT` (no `IFCRELFILLSELEMENT`) for Phase 70 `StudioWallOpening`
+/// 3. Net wall quantities (`NetSideArea`, `NetVolume`, WR22 >= 0.0, `UniqueQuantityNames`, shared-Qto
+///    safe cloning, empty `()` list safe) inside every wall's `Qto_WallBaseQuantities`, matching
+///    `revcraft_material_takeoff` exactly.
+pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcraft_rvt_writer::RvtWriter, cat: &StudioCatalog) -> String {
+    let base = enrich_ifc4_with_compound_assemblies(step_text, cat);
+
+    let mut max_step_id: u64 = 0;
+    let mut elem_step_by_rvt_id: BTreeMap<u32, u64> = BTreeMap::new();
+    let mut existing_opening_tags: BTreeSet<String> = BTreeSet::new();
+    let mut local_placement_ids: BTreeSet<u64> = BTreeSet::new();
+    let mut geom_ctx_id: Option<u64> = None;
+    let mut bldg_pl_candidate: Option<u64> = None;
+    let mut qto_wall_ids: BTreeSet<u64> = BTreeSet::new();
+    let mut qto_existing_qty_refs: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    let mut qty_entity_names: BTreeMap<u64, String> = BTreeMap::new();
+    // (rel_sid, related_objects, relating_qto_id)
+    let mut rel_defines_qto_rows: Vec<(u64, Vec<u64>, u64)> = Vec::new();
+
+    let mut in_data = false;
+    for raw_line in base.lines() {
+        let line = raw_line.trim();
+        if line == "DATA;" {
+            in_data = true;
+            continue;
+        }
+        if in_data && line == "ENDSEC;" {
+            in_data = false;
+            continue;
+        }
+        if !in_data || !line.starts_with('#') {
+            continue;
+        }
+        let Some((lhs, rhs)) = line.split_once('=') else {
+            continue;
+        };
+        let Ok(sid) = lhs[1..].trim().parse::<u64>() else {
+            continue;
+        };
+        if sid > max_step_id {
+            max_step_id = sid;
+        }
+        let etype = rhs.split_once('(').map(|(t, _)| t.trim()).unwrap_or("");
+        if etype.eq_ignore_ascii_case("IFCLOCALPLACEMENT") {
+            local_placement_ids.insert(sid);
+        } else if geom_ctx_id.is_none() && etype.eq_ignore_ascii_case("IFCGEOMETRICREPRESENTATIONCONTEXT") {
+            geom_ctx_id = Some(sid);
+        } else if bldg_pl_candidate.is_none() && etype.eq_ignore_ascii_case("IFCBUILDING") {
+            // IFCBUILDING(GlobalId, OwnerHistory, Name, Description, ObjectType, ObjectPlacement, ...)
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(pl_arg) = args.get(5)
+                && let Some(pl) = parse_single_step_ref(pl_arg)
+            {
+                bldg_pl_candidate = Some(pl);
+            }
+        } else if etype.eq_ignore_ascii_case("IFCELEMENTQUANTITY") {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && args.get(2).and_then(|a| unquote_step_simple_str(a)) == Some("Qto_WallBaseQuantities")
+            {
+                qto_wall_ids.insert(sid);
+                let qty_refs = args.get(5).map(|a| extract_step_refs_quote_comment_aware(a)).unwrap_or_default();
+                qto_existing_qty_refs.insert(sid, qty_refs);
+            }
+        } else if etype.eq_ignore_ascii_case("IFCQUANTITYAREA") || etype.eq_ignore_ascii_case("IFCQUANTITYVOLUME") {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(name) = args.first().and_then(|a| unquote_step_simple_str(a))
+            {
+                qty_entity_names.insert(sid, name.to_string());
+            }
+        } else if etype.eq_ignore_ascii_case("IFCRELDEFINESBYPROPERTIES") {
+            // IFCRELDEFINESBYPROPERTIES(GlobalId, OwnerHistory, Name, Description, RelatedObjects, RelatingPropertyDefinition)
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(rel_objs_arg) = args.get(4)
+                && let Some(qto_arg) = args.get(5)
+                && let Some(qto_id) = parse_single_step_ref(qto_arg)
+            {
+                let rel_objs = extract_step_refs_quote_comment_aware(rel_objs_arg);
+                rel_defines_qto_rows.push((sid, rel_objs, qto_id));
+            }
+        } else if etype.eq_ignore_ascii_case("IFCOPENINGELEMENT") {
+            // IFCOPENINGELEMENT(..., Tag [attr 7], PredefinedType)
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(tag) = args.get(7).and_then(|a| unquote_step_simple_str(a))
+            {
+                existing_opening_tags.insert(tag.to_string());
+            }
+        }
+
+        // Match RVT-<id> strictly from IfcElement.Tag (attr index 7)
+        if let Some(args) = split_step_top_level_args(rhs)
+            && let Some(tag) = args.get(7).and_then(|a| unquote_step_simple_str(a))
+            && let Some(num_s) = tag.strip_prefix("RVT-")
+            && let Ok(eid) = num_s.parse::<u32>()
+        {
+            elem_step_by_rvt_id.entry(eid).or_insert(sid);
+        }
+    }
+
+    if max_step_id == u64::MAX {
+        return base;
+    }
+
+    let bldg_pl_id = bldg_pl_candidate.filter(|id| local_placement_ids.contains(id));
+
+    // Map each wall step ID -> (rel_sid, qto_id, is_shared_qto_clone_needed)
+    // If multiple walls share one Qto_WallBaseQuantities, wall #1 keeps the original qto_sid
+    // in place while walls 2..N get dedicated cloned IFCELEMENTQUANTITY + IFCRELDEFINESBYPROPERTIES
+    // and are removed from the shared rel's RelatedObjects list.
+    let mut wall_qto_binding: BTreeMap<u64, (u64, u64, bool)> = BTreeMap::new();
+    let mut qto_claimed_primary: BTreeSet<u64> = BTreeSet::new();
+    for (rel_sid, rel_objs, qto_id) in &rel_defines_qto_rows {
+        if !qto_wall_ids.contains(qto_id) {
+            continue;
+        }
+        for &elem_step in rel_objs {
+            if wall_qto_binding.contains_key(&elem_step) {
+                continue;
+            }
+            let needs_clone = !qto_claimed_primary.insert(*qto_id);
+            wall_qto_binding.insert(elem_step, (*rel_sid, *qto_id, needs_clone));
+        }
+    }
+
+    let (deduction_by_wall, filled_pairs) = crate::phase124::resolve_wall_openings_for_ifc(writer, cat);
+    let elem_by_id: BTreeMap<u32, &ElementSpec> = writer.elements.iter().filter(|e| e.placed).map(|e| (e.id, e)).collect();
+    let native_yaws = build_native_yaw_map(writer);
+
+    let mut next_id = max_step_id.saturating_add(1);
+    let mut alloc = || {
+        let id = next_id;
+        next_id = next_id.saturating_add(1);
+        id
+    };
+    let mut extra_lines: Vec<String> = Vec::new();
+    let mut qto_additions: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    let mut rel_removals: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+
+    // Shared local axes for opening extrusions (allocated lazily only if >= 1 opening is emitted)
+    let mut shared_geom: Option<(u64, u64, u64)> = None; // (dir_z, dir_x, world_cs)
+    let emit_opening_geom = |center_m: [f64; 3],
+                             extents_m: [f64; 3],
+                             yaw_rad: f64,
+                             geom_ctx: u64,
+                             bldg_pl: u64,
+                             shared: &mut Option<(u64, u64, u64)>,
+                             extra: &mut Vec<String>,
+                             alloc_fn: &mut dyn FnMut() -> u64|
+     -> (u64, u64) {
+        let (dir_z, dir_x, world_cs) = match *shared {
+            Some(ids) => ids,
+            None => {
+                let dz = alloc_fn();
+                extra.push(format!("#{dz}=IFCDIRECTION((0.,0.,1.));"));
+                let dx = alloc_fn();
+                extra.push(format!("#{dx}=IFCDIRECTION((1.,0.,0.));"));
+                let orig = alloc_fn();
+                extra.push(format!("#{orig}=IFCCARTESIANPOINT((0.,0.,0.));"));
+                let wcs = alloc_fn();
+                extra.push(format!("#{wcs}=IFCAXIS2PLACEMENT3D(#{orig},#{dz},#{dx});"));
+                *shared = Some((dz, dx, wcs));
+                (dz, dx, wcs)
+            }
+        };
+        let dx = extents_m[0].abs().max(0.01);
+        let dy = extents_m[1].abs().max(0.01);
+        let dz = extents_m[2].abs().max(0.01);
+        let ref_dir = if yaw_rad.is_finite() && yaw_rad.abs() > 1e-6 {
+            let d = alloc_fn();
+            extra.push(format!("#{d}=IFCDIRECTION(({:.4},{:.4},0.0000));", yaw_rad.cos(), yaw_rad.sin()));
+            d
+        } else {
+            dir_x
+        };
+
+        let pt = alloc_fn();
+        extra.push(format!("#{pt}=IFCCARTESIANPOINT(({:.4},{:.4},{:.4}));", center_m[0], center_m[1], center_m[2]));
+        let ax = alloc_fn();
+        extra.push(format!("#{ax}=IFCAXIS2PLACEMENT3D(#{pt},#{dir_z},#{ref_dir});"));
+        let lp = alloc_fn();
+        extra.push(format!("#{lp}=IFCLOCALPLACEMENT(#{bldg_pl},#{ax});"));
+        let prof = alloc_fn();
+        extra.push(format!("#{prof}=IFCRECTANGLEPROFILEDEF(.AREA.,$,$,{dx:.4},{dy:.4});"));
+        let solid = alloc_fn();
+        extra.push(format!("#{solid}=IFCEXTRUDEDAREASOLID(#{prof},#{world_cs},#{dir_z},{dz:.4});"));
+        let rep = alloc_fn();
+        extra.push(format!("#{rep}=IFCSHAPEREPRESENTATION(#{geom_ctx},'Body','SweptSolid',(#{solid}));"));
+        let pds = alloc_fn();
+        extra.push(format!("#{pds}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{rep}));"));
+        (lp, pds)
+    };
+
+    if let (Some(geom_ctx), Some(bldg_pl)) = (geom_ctx_id, bldg_pl_id) {
+        // 1. Filled Openings: Hosted + spatially matched Doors & Windows -> Opening + Voids + Fills
+        for &(wall_id, fill_id) in &filled_pairs {
+            let tag = format!("OPEN-EL-{fill_id}");
+            if existing_opening_tags.contains(&tag) {
+                continue;
+            }
+            let (Some(&wall_step), Some(&fill_step)) = (elem_step_by_rvt_id.get(&wall_id), elem_step_by_rvt_id.get(&fill_id)) else {
+                continue;
+            };
+            let (Some(&wall_el), Some(&fill_el)) = (elem_by_id.get(&wall_id), elem_by_id.get(&fill_id)) else {
+                continue;
+            };
+            let w_min = [ft_to_m(wall_el.bbox.min[0]), ft_to_m(wall_el.bbox.min[1]), ft_to_m(wall_el.bbox.min[2])];
+            let w_max = [ft_to_m(wall_el.bbox.max[0]), ft_to_m(wall_el.bbox.max[1]), ft_to_m(wall_el.bbox.max[2])];
+            let f_min = [ft_to_m(fill_el.bbox.min[0]), ft_to_m(fill_el.bbox.min[1]), ft_to_m(fill_el.bbox.min[2])];
+            let f_max = [ft_to_m(fill_el.bbox.max[0]), ft_to_m(fill_el.bbox.max[1]), ft_to_m(fill_el.bbox.max[2])];
+            if !bbox_arr_finite(w_min, w_max) || !bbox_arr_finite(f_min, f_max) {
+                continue;
+            }
+            let wall_yaw = resolve_element_yaw_rad_with_map(&native_yaws, cat, wall_el.id);
+            let w_dx = (w_max[0] - w_min[0]).abs();
+            let w_dy = (w_max[1] - w_min[1]).abs();
+            let f_dx = (f_max[0] - f_min[0]).abs();
+            let f_dy = (f_max[1] - f_min[1]).abs();
+            let f_dz = (f_max[2] - f_min[2]).abs();
+            let (center_m, extents_m, emit_yaw) = if wall_yaw.is_finite() && wall_yaw.abs() > 1e-6 {
+                let wall_thick = w_dx.min(w_dy).max(0.05);
+                let fill_span = f_dx.max(f_dy).max(0.05);
+                (
+                    [0.5 * (f_min[0] + f_max[0]), 0.5 * (f_min[1] + f_max[1]), f_min[2].min(f_max[2])],
+                    [fill_span, wall_thick, f_dz],
+                    wall_yaw,
+                )
+            } else if w_dx >= w_dy {
+                ([0.5 * (f_min[0] + f_max[0]), 0.5 * (w_min[1] + w_max[1]), f_min[2].min(f_max[2])], [f_dx, w_dy, f_dz], 0.0)
+            } else {
+                ([0.5 * (w_min[0] + w_max[0]), 0.5 * (f_min[1] + f_max[1]), f_min[2].min(f_max[2])], [w_dx, f_dy, f_dz], 0.0)
+            };
+            let (lp, pds) =
+                emit_opening_geom(center_m, extents_m, emit_yaw, geom_ctx, bldg_pl, &mut shared_geom, &mut extra_lines, &mut alloc);
+            let open_sid = alloc();
+            let open_guid = deterministic_compound_ifc_guid(fill_id, &format!("OPEN_EL:{wall_id}:{fill_id}"));
+            extra_lines.push(format!(
+                "#{open_sid}=IFCOPENINGELEMENT('{open_guid}',$,'Opening for RVT-{fill_id}',$,$,#{lp},#{pds},'{tag}',.OPENING.);"
+            ));
+            let void_sid = alloc();
+            let void_guid = deterministic_compound_ifc_guid(fill_id, &format!("VOID_EL:{wall_id}:{fill_id}"));
+            extra_lines.push(format!("#{void_sid}=IFCRELVOIDSELEMENT('{void_guid}',$,'WallVoid',$,#{wall_step},#{open_sid});"));
+            let fill_rel_sid = alloc();
+            let fill_guid = deterministic_compound_ifc_guid(fill_id, &format!("FILL_EL:{wall_id}:{fill_id}"));
+            extra_lines.push(format!("#{fill_rel_sid}=IFCRELFILLSELEMENT('{fill_guid}',$,'OpeningFill',$,#{open_sid},#{fill_step});"));
+            existing_opening_tags.insert(tag);
+        }
+
+        // 2. Unfilled Phase 70 architectural wall openings -> Opening + Voids (NO IfcRelFillsElement)
+        for (&wo_id, wo) in &cat.wall_openings {
+            let tag = format!("OPEN-WO-{wo_id}");
+            if existing_opening_tags.contains(&tag) {
+                continue;
+            }
+            let Some(&wall_step) = elem_step_by_rvt_id.get(&wo.host_element_id) else {
+                continue;
+            };
+            let Some(&wall_el) = elem_by_id.get(&wo.host_element_id) else {
+                continue;
+            };
+            if !wo.width_m.is_finite() || wo.width_m <= 0.0 || !wo.height_m.is_finite() || wo.height_m <= 0.0 {
+                continue;
+            }
+            let w_min = [ft_to_m(wall_el.bbox.min[0]), ft_to_m(wall_el.bbox.min[1]), ft_to_m(wall_el.bbox.min[2])];
+            let w_max = [ft_to_m(wall_el.bbox.max[0]), ft_to_m(wall_el.bbox.max[1]), ft_to_m(wall_el.bbox.max[2])];
+            if !bbox_arr_finite(w_min, w_max) {
+                continue;
+            }
+            let wall_yaw = resolve_element_yaw_rad_with_map(&native_yaws, cat, wall_el.id);
+            let w_dx = (w_max[0] - w_min[0]).abs();
+            let w_dy = (w_max[1] - w_min[1]).abs();
+            let sill = if wo.sill_height_m.is_finite() { wo.sill_height_m.max(0.0) } else { 0.0 };
+            let wall_len = w_dx.max(w_dy);
+            let wall_thick = w_dx.min(w_dy).max(0.05);
+            let off = if wo.offset_along_wall_m.is_finite() { wo.offset_along_wall_m.max(0.0) } else { 0.5 * wall_len };
+            let (center_m, extents_m, emit_yaw) = if wall_yaw.is_finite() && wall_yaw.abs() > 1e-6 {
+                let wcx = 0.5 * (w_min[0] + w_max[0]);
+                let wcy = 0.5 * (w_min[1] + w_max[1]);
+                let shift = off - 0.5 * wall_len;
+                (
+                    [wcx + shift * wall_yaw.cos(), wcy + shift * wall_yaw.sin(), w_min[2] + sill],
+                    [wo.width_m, wall_thick, wo.height_m],
+                    wall_yaw,
+                )
+            } else if w_dx >= w_dy {
+                ([w_min[0] + off, 0.5 * (w_min[1] + w_max[1]), w_min[2] + sill], [wo.width_m, w_dy, wo.height_m], 0.0)
+            } else {
+                ([0.5 * (w_min[0] + w_max[0]), w_min[1] + off, w_min[2] + sill], [w_dx, wo.width_m, wo.height_m], 0.0)
+            };
+            let (lp, pds) =
+                emit_opening_geom(center_m, extents_m, emit_yaw, geom_ctx, bldg_pl, &mut shared_geom, &mut extra_lines, &mut alloc);
+            let open_sid = alloc();
+            let open_guid = deterministic_compound_ifc_guid(wo_id, &format!("OPEN_WO:{}:{wo_id}", wo.host_element_id));
+            let safe_name = escape_step_string(&wo.name);
+            extra_lines.push(format!("#{open_sid}=IFCOPENINGELEMENT('{open_guid}',$,'{safe_name}',$,$,#{lp},#{pds},'{tag}',.OPENING.);"));
+            let void_sid = alloc();
+            let void_guid = deterministic_compound_ifc_guid(wo_id, &format!("VOID_WO:{}:{wo_id}", wo.host_element_id));
+            extra_lines.push(format!("#{void_sid}=IFCRELVOIDSELEMENT('{void_guid}',$,'WallVoid',$,#{wall_step},#{open_sid});"));
+            existing_opening_tags.insert(tag);
+        }
+    }
+
+    // 3. Patch every Wall's Qto_WallBaseQuantities with NetSideArea & NetVolume (WR22 >= 0.0, UniqueQuantityNames)
+    for el in &writer.elements {
+        if !el.placed || el.category != CategoryId::Wall {
+            continue;
+        }
+        let Some(&wall_step) = elem_step_by_rvt_id.get(&el.id) else {
+            continue;
+        };
+        let Some(&(rel_sid, qto_sid, needs_clone)) = wall_qto_binding.get(&wall_step) else {
+            continue;
+        };
+        let w_min = [ft_to_m(el.bbox.min[0]), ft_to_m(el.bbox.min[1]), ft_to_m(el.bbox.min[2])];
+        let w_max = [ft_to_m(el.bbox.max[0]), ft_to_m(el.bbox.max[1]), ft_to_m(el.bbox.max[2])];
+        if !bbox_arr_finite(w_min, w_max) {
+            continue;
+        }
+        let dx = (w_max[0] - w_min[0]).abs();
+        let dy = (w_max[1] - w_min[1]).abs();
+        let dz = (w_max[2] - w_min[2]).abs();
+        let length = dx.max(dy);
+        let width = dx.min(dy);
+        let height = dz;
+        let gross_side_area = length * height;
+        let gross_vol = length * width * height;
+        let deduction = deduction_by_wall.get(&el.id).copied().unwrap_or(0.0);
+        let net_side_area = if gross_side_area.is_finite() && deduction.is_finite() {
+            (gross_side_area - deduction).clamp(0.0, gross_side_area.max(0.0))
+        } else {
+            0.0
+        };
+        let net_vol = if gross_vol.is_finite() && deduction.is_finite() && width.is_finite() {
+            (gross_vol - deduction * width).clamp(0.0, gross_vol.max(0.0))
+        } else {
+            0.0
+        };
+
+        let existing_refs = qto_existing_qty_refs.get(&qto_sid).map(Vec::as_slice).unwrap_or(&[]);
+        let existing_names: BTreeSet<&str> = existing_refs.iter().filter_map(|qid| qty_entity_names.get(qid).map(String::as_str)).collect();
+
+        if needs_clone {
+            // Shared Qto_WallBaseQuantities: emit dedicated cloned Qto + Rel for this wall so sibling walls stay uncorrupted.
+            let mut cloned_refs: Vec<String> = existing_refs
+                .iter()
+                .filter(|qid| !matches!(qty_entity_names.get(qid).map(String::as_str), Some("NetSideArea" | "NetVolume")))
+                .map(|qid| format!("#{qid}"))
+                .collect();
+            let q_net_area = alloc();
+            extra_lines.push(format!("#{q_net_area}=IFCQUANTITYAREA('NetSideArea',$,$,{net_side_area:.4},$);"));
+            cloned_refs.push(format!("#{q_net_area}"));
+            let q_net_vol = alloc();
+            extra_lines.push(format!("#{q_net_vol}=IFCQUANTITYVOLUME('NetVolume',$,$,{net_vol:.4},$);"));
+            cloned_refs.push(format!("#{q_net_vol}"));
+            let new_qto = alloc();
+            let qto_guid = deterministic_compound_ifc_guid(el.id, &format!("QTO_WALL_CLONE:{}", el.id));
+            extra_lines.push(format!(
+                "#{new_qto}=IFCELEMENTQUANTITY('{qto_guid}',$,'Qto_WallBaseQuantities',$,'RevCraft Studio',({}));",
+                cloned_refs.join(",")
+            ));
+            let new_rel = alloc();
+            let rel_guid = deterministic_compound_ifc_guid(el.id, &format!("REL_QTO_CLONE:{}", el.id));
+            extra_lines.push(format!("#{new_rel}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{wall_step}),#{new_qto});"));
+            rel_removals.entry(rel_sid).or_default().insert(wall_step);
+        } else {
+            let mut added = Vec::new();
+            if !existing_names.contains("NetSideArea") {
+                let q_net_area = alloc();
+                extra_lines.push(format!("#{q_net_area}=IFCQUANTITYAREA('NetSideArea',$,$,{net_side_area:.4},$);"));
+                added.push(q_net_area);
+            }
+            if !existing_names.contains("NetVolume") {
+                let q_net_vol = alloc();
+                extra_lines.push(format!("#{q_net_vol}=IFCQUANTITYVOLUME('NetVolume',$,$,{net_vol:.4},$);"));
+                added.push(q_net_vol);
+            }
+            if !added.is_empty() {
+                qto_additions.insert(qto_sid, added);
+            }
+        }
+    }
+
+    if extra_lines.is_empty() && qto_additions.is_empty() && rel_removals.is_empty() {
+        return base;
+    }
+
+    let mut out = String::with_capacity(base.len() + extra_lines.len() * 96);
+    let mut seen_data = false;
+    let mut inserted = false;
+    for line in base.lines() {
+        let trimmed = line.trim();
+        if trimmed == "DATA;" {
+            seen_data = true;
+        }
+        if seen_data && !inserted && trimmed == "ENDSEC;" {
+            for extra in &extra_lines {
+                out.push_str(extra);
+                out.push('\n');
+            }
+            inserted = true;
+        }
+        if seen_data
+            && let Some(rest) = trimmed.strip_prefix('#')
+            && let Some((id_s, rhs)) = rest.split_once('=')
+            && let Ok(sid) = id_s.trim().parse::<u64>()
+        {
+            if let Some(added) = qto_additions.get(&sid)
+                && let Some(prefix) = trimmed.strip_suffix("));")
+            {
+                let list_is_empty = prefix.trim_end().ends_with('(');
+                out.push_str(prefix);
+                for (idx, qid) in added.iter().enumerate() {
+                    if !(list_is_empty && idx == 0) {
+                        out.push(',');
+                    }
+                    out.push_str(&format!("#{qid}"));
+                }
+                out.push_str("));\n");
+                continue;
+            }
+            if let Some(remove_set) = rel_removals.get(&sid)
+                && let Some(args) = split_step_top_level_args(rhs)
+                && args.len() >= 6
+            {
+                let kept: Vec<String> = extract_step_refs_quote_comment_aware(args[4])
+                    .into_iter()
+                    .filter(|r| !remove_set.contains(r))
+                    .map(|r| format!("#{r}"))
+                    .collect();
+                out.push_str(&format!(
+                    "#{sid}=IFCRELDEFINESBYPROPERTIES({},{},{},{},({}),{});\n",
+                    args[0],
+                    args[1],
+                    args[2],
+                    args[3],
+                    kept.join(","),
+                    args[5]
+                ));
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::phase70::StudioWallOpening;
+    use revcraft_rvt_writer::{CategoryId, ElementSpec, FeetBox};
+
+    #[test]
+    fn enrich_ifc4_handles_owner_history_empty_qto_shared_qto_and_idempotency() {
+        let mut writer = revcraft_rvt_writer::RvtWriter::new_project(2025, "test.rvt");
+        let m_to_ft = |m: f64| m / 0.3048;
+        let w1 = 2001u32;
+        let w2 = 2002u32;
+        writer.add_element(ElementSpec {
+            id: w1,
+            category: CategoryId::Wall,
+            placed: true,
+            bbox: FeetBox { min: [0.0, m_to_ft(-0.125), 0.0], max: [m_to_ft(10.0), m_to_ft(0.125), m_to_ft(3.0)] },
+            refs: vec![],
+        });
+        writer.add_element(ElementSpec {
+            id: w2,
+            category: CategoryId::Wall,
+            placed: true,
+            bbox: FeetBox { min: [0.0, m_to_ft(4.875), 0.0], max: [m_to_ft(10.0), m_to_ft(5.125), m_to_ft(3.0)] },
+            refs: vec![],
+        });
+        let mut cat = StudioCatalog::default();
+        cat.wall_openings.insert(
+            1,
+            StudioWallOpening {
+                id: 1,
+                name: "Pass Portal".into(),
+                host_element_id: w1,
+                opening_kind: "rectangular".into(),
+                width_m: 2.0,
+                height_m: 1.5,
+                sill_height_m: 0.9,
+                offset_along_wall_m: 5.0,
+                area_m2: 3.0,
+                locked: false,
+            },
+        );
+
+        let step = [
+            "ISO-10303-21;",
+            "HEADER;",
+            "FILE_SCHEMA(('IFC4'));",
+            "ENDSEC;",
+            "DATA;",
+            "#1=IFCUNITASSIGNMENT(());",
+            "#2=IFCOWNERHISTORY($,$,$,.NOCHANGE.,$,$,$,0);",
+            "#3=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#4,$);",
+            "#4=IFCAXIS2PLACEMENT3D(#5,$,$);",
+            "#5=IFCCARTESIANPOINT((0.,0.,0.));",
+            "#6=IFCLOCALPLACEMENT($,#4);",
+            "#7=IFCPROJECT('0000000000000000000001',#2,'P',$,$,$,$,(#3),#1);",
+            "#8=IFCSITE('0000000000000000000002',#2,'S',$,$,#6,$,$,.ELEMENT.,$,$,$,$,$);",
+            "#9=IFCBUILDING('0000000000000000000003',#2,'B',$,$,#6,$,$,.ELEMENT.,$,$,$);",
+            "#10=IFCRELAGGREGATES('0000000000000000000004',#2,$,$,#7,(#8));",
+            "#11=IFCRELAGGREGATES('0000000000000000000005',#2,$,$,#8,(#9));",
+            &format!("#12=IFCWALL('0000000000000000000006',#2,'Wall A',$,$,#6,$,'RVT-{w1}',.STANDARD.);"),
+            &format!("#13=IFCWALL('0000000000000000000007',#2,'Wall B',$,$,#6,$,'RVT-{w2}',.STANDARD.);"),
+            "#14=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000008',#2,$,$,(#12,#13),#9);",
+            // Shared empty Qto_WallBaseQuantities attached to BOTH walls via #16 (with OwnerHistory #2)
+            "#15=IFCELEMENTQUANTITY('0000000000000000000009',#2,'Qto_WallBaseQuantities',$,'RevCraft',());",
+            "#16=IFCRELDEFINESBYPROPERTIES('0000000000000000000010',#2,$,$,(#12,#13),#15);",
+            "ENDSEC;",
+            "END-ISO-10303-21;",
+        ]
+        .join("\n");
+
+        let once = enrich_ifc4_with_studio_semantics(&step, &writer, &cat);
+        // 1. No leading comma on empty () Qto list
+        assert!(!once.contains("(,#"), "unexpected leading comma in STEP list: {once}");
+        // 2. Opening placed relative to #6 (ObjectPlacement), NOT #2 (OwnerHistory)
+        assert!(once.contains("IFCLOCALPLACEMENT(#6,"), "opening placement must reference #6: {once}");
+        assert!(!once.contains("IFCLOCALPLACEMENT(#2,"), "opening placement must not reference OwnerHistory #2");
+        // 3. Shared Qto was cloned for each wall so each has its own NetSideArea (27.0 vs 30.0)
+        assert!(once.contains("IFCQUANTITYAREA('NetSideArea',$,$,27.0000,$);"), "expected W1 NetSideArea 27.0: {once}");
+        assert!(once.contains("IFCQUANTITYAREA('NetSideArea',$,$,30.0000,$);"), "expected W2 NetSideArea 30.0: {once}");
+        // 4. Validates cleanly with 0 errors
+        let v1 = crate::phase25::validate_ifc4_step_text(&once);
+        assert!(v1.valid, "enriched IFC4 failed validation: {:?}", v1.errors);
+        // 5. Idempotent: calling a second time produces identical counts
+        let twice = enrich_ifc4_with_studio_semantics(&once, &writer, &cat);
+        assert_eq!(
+            once.matches("IFCOPENINGELEMENT(").count(),
+            twice.matches("IFCOPENINGELEMENT(").count(),
+            "second enrichment must be idempotent for IFCOPENINGELEMENT"
+        );
+        assert_eq!(
+            once.matches("'NetSideArea'").count(),
+            twice.matches("'NetSideArea'").count(),
+            "second enrichment must be idempotent for NetSideArea"
+        );
+    }
+}

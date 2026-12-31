@@ -13503,7 +13503,7 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                             let base = w.export_ifc4().map(|ifc| ifc.step_text).map_err(|e| {
                                 map_http_err_to_mcp(tool_name, StatusCode::INTERNAL_SERVER_ERROR, format!("ifc4 export failed: {e}"))
                             })?;
-                            crate::phase127::enrich_ifc4_with_compound_assemblies(&base, &cat)
+                            crate::phase127::enrich_ifc4_with_studio_semantics(&base, &w, &cat)
                         };
                         let byte_len = raw.len();
                         let (content, truncated) = truncate_utf8_chars(&raw, MAX_MCP_EXPORT_TEXT_CHARS);

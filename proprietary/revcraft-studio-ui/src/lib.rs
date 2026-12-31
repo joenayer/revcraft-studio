@@ -11073,7 +11073,7 @@ async fn export_studio_ifc4(State(state): State<StudioState>, headers: HeaderMap
         let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
         let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
         let ifc = w.export_ifc4().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("ifc4 export failed: {e}")))?;
-        crate::phase127::enrich_ifc4_with_compound_assemblies(&ifc.step_text, &cat)
+        crate::phase127::enrich_ifc4_with_studio_semantics(&ifc.step_text, &w, &cat)
     };
     let mut res = (StatusCode::OK, step_text).into_response();
     res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));

@@ -1064,7 +1064,7 @@ fn has_non_finite_step_token(rhs: &str) -> bool {
     false
 }
 
-fn validate_ifc4_step_text(ifc: &str) -> Ifc4ValidationResponse {
+pub(crate) fn validate_ifc4_step_text(ifc: &str) -> Ifc4ValidationResponse {
     let mut errors: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
 
@@ -1169,19 +1169,30 @@ fn validate_ifc4_step_text(ifc: &str) -> Ifc4ValidationResponse {
         s3_err += 1;
     }
 
-    // WR31: each physical product in at most 1 IFCRELCONTAINEDINSPATIALSTRUCTURE, and never an IFCSPACE.
+    // WR31: each physical product in at most 1 IFCRELCONTAINEDINSPATIALSTRUCTURE, never IFCSPACE or IFCOPENINGELEMENT.
+    // Parse top-level attributes (4=RelatedElements list, 5=RelatingStructure) so non-$ OwnerHistory (attr 1) is never misread.
     let space_ids: BTreeSet<u64> = entities.iter().filter(|(_, (t, _))| *t == "IFCSPACE").map(|(&id, _)| id).collect();
+    let opening_ids: BTreeSet<u64> = entities.iter().filter(|(_, (t, _))| *t == "IFCOPENINGELEMENT").map(|(&id, _)| id).collect();
     let mut contained_once: BTreeSet<u64> = BTreeSet::new();
     for (&rel_id, &(etype, rhs)) in &entities {
         if etype != "IFCRELCONTAINEDINSPATIALSTRUCTURE" {
             continue;
         }
-        let refs = extract_step_refs(rhs);
-        // Last ref is RelatingStructure; preceding refs are RelatedElements.
-        if refs.len() >= 2 {
-            for &elem_ref in &refs[..refs.len() - 1] {
+        let Some(args) = crate::phase127::split_step_top_level_args(rhs) else {
+            continue;
+        };
+        if let (Some(related_arg), Some(struct_arg)) = (args.get(4), args.get(5))
+            && crate::phase127::parse_single_step_ref(struct_arg).is_some()
+        {
+            for elem_ref in crate::phase127::extract_step_refs_quote_comment_aware(related_arg) {
                 if space_ids.contains(&elem_ref) {
                     errors.push(format!("Stage 3 [WR31]: IFCSPACE #{elem_ref} placed in IFCRELCONTAINEDINSPATIALSTRUCTURE #{rel_id}"));
+                    s3_err += 1;
+                }
+                if opening_ids.contains(&elem_ref) {
+                    errors.push(format!(
+                        "Stage 3 [WR31]: IFCOPENINGELEMENT #{elem_ref} placed in IFCRELCONTAINEDINSPATIALSTRUCTURE #{rel_id}"
+                    ));
                     s3_err += 1;
                 }
                 if !contained_once.insert(elem_ref) {
@@ -1189,6 +1200,87 @@ fn validate_ifc4_step_text(ifc: &str) -> Ifc4ValidationResponse {
                     s3_err += 1;
                 }
             }
+        }
+    }
+
+    // Voids / Fills: ISO 16739-1 opening relationship directionality, orphan openings & SET [0:1] cardinality.
+    // IfcRelVoidsElement(GlobalId, OwnerHistory, Name, Description, RelatingBuildingElement, RelatedOpeningElement)
+    // IfcRelFillsElement(GlobalId, OwnerHistory, Name, Description, RelatingOpeningElement, RelatedBuildingElement)
+    let mut voided_openings: BTreeSet<u64> = BTreeSet::new();
+    let mut filled_openings: BTreeSet<u64> = BTreeSet::new();
+    let mut filling_elements: BTreeSet<u64> = BTreeSet::new();
+    for (&rel_id, &(etype, rhs)) in &entities {
+        if etype == "IFCRELVOIDSELEMENT" {
+            let parsed = crate::phase127::split_step_top_level_args(rhs).and_then(|args| {
+                Some((crate::phase127::parse_single_step_ref(args.get(4)?)?, crate::phase127::parse_single_step_ref(args.get(5)?)?))
+            });
+            let Some((host_ref, open_ref)) = parsed else {
+                errors.push(format!("Stage 3 [Voids]: IFCRELVOIDSELEMENT #{rel_id} missing relating/related references"));
+                s3_err += 1;
+                continue;
+            };
+            if !entities.contains_key(&host_ref) {
+                errors.push(format!("Stage 3 [Voids]: IFCRELVOIDSELEMENT #{rel_id} RelatingBuildingElement #{host_ref} does not exist"));
+                s3_err += 1;
+            }
+            if !opening_ids.contains(&open_ref) {
+                errors.push(format!(
+                    "Stage 3 [Voids]: IFCRELVOIDSELEMENT #{rel_id} RelatedOpeningElement #{open_ref} is not an IFCOPENINGELEMENT"
+                ));
+                s3_err += 1;
+            } else if !voided_openings.insert(open_ref) {
+                errors.push(format!(
+                    "Stage 3 [Voids]: IFCOPENINGELEMENT #{open_ref} referenced by multiple IFCRELVOIDSELEMENT relationships (#{rel_id})"
+                ));
+                s3_err += 1;
+            }
+            if opening_ids.contains(&host_ref) {
+                errors.push(format!(
+                    "Stage 3 [Voids]: IFCRELVOIDSELEMENT #{rel_id} RelatingBuildingElement #{host_ref} cannot be an IFCOPENINGELEMENT"
+                ));
+                s3_err += 1;
+            }
+        } else if etype == "IFCRELFILLSELEMENT" {
+            let parsed = crate::phase127::split_step_top_level_args(rhs).and_then(|args| {
+                Some((crate::phase127::parse_single_step_ref(args.get(4)?)?, crate::phase127::parse_single_step_ref(args.get(5)?)?))
+            });
+            let Some((open_ref, fill_ref)) = parsed else {
+                errors.push(format!("Stage 3 [Voids]: IFCRELFILLSELEMENT #{rel_id} missing relating/related references"));
+                s3_err += 1;
+                continue;
+            };
+            if !entities.contains_key(&fill_ref) {
+                errors.push(format!("Stage 3 [Voids]: IFCRELFILLSELEMENT #{rel_id} RelatedBuildingElement #{fill_ref} does not exist"));
+                s3_err += 1;
+            }
+            if !opening_ids.contains(&open_ref) {
+                errors.push(format!(
+                    "Stage 3 [Voids]: IFCRELFILLSELEMENT #{rel_id} RelatingOpeningElement #{open_ref} is not an IFCOPENINGELEMENT"
+                ));
+                s3_err += 1;
+            } else if !filled_openings.insert(open_ref) {
+                errors.push(format!(
+                    "Stage 3 [Voids]: IFCOPENINGELEMENT #{open_ref} filled by multiple IFCRELFILLSELEMENT relationships (#{rel_id})"
+                ));
+                s3_err += 1;
+            }
+            if opening_ids.contains(&fill_ref) {
+                errors.push(format!(
+                    "Stage 3 [Voids]: IFCRELFILLSELEMENT #{rel_id} RelatedBuildingElement #{fill_ref} cannot be an IFCOPENINGELEMENT"
+                ));
+                s3_err += 1;
+            } else if !filling_elements.insert(fill_ref) {
+                errors.push(format!(
+                    "Stage 3 [Voids]: filling element #{fill_ref} fills multiple openings via IFCRELFILLSELEMENT (#{rel_id})"
+                ));
+                s3_err += 1;
+            }
+        }
+    }
+    for &open_id in &opening_ids {
+        if !voided_openings.contains(&open_id) {
+            errors.push(format!("Stage 3 [Voids]: orphan IFCOPENINGELEMENT #{open_id} is not referenced by any IFCRELVOIDSELEMENT"));
+            s3_err += 1;
         }
     }
 
@@ -1262,9 +1354,9 @@ fn validate_ifc4_step_text(ifc: &str) -> Ifc4ValidationResponse {
         },
         Ifc4StageReport {
             stage: 3,
-            name: "Normative Rules (PJS / SPS / WR31 / PSE / QTO)".to_string(),
+            name: "Normative Rules (PJS / SPS / WR31 / Voids / PSE / QTO)".to_string(),
             passed: s3_err == 0,
-            checks_run: 5,
+            checks_run: 6,
             error_count: s3_err,
         },
     ];
@@ -1321,7 +1413,7 @@ pub(crate) fn get_studio_ifc4_validation_inner(state: &StudioState) -> Result<If
         let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
         let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
         let ifc = w.export_ifc4().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("IFC4 export failed: {e}")))?;
-        crate::phase127::enrich_ifc4_with_compound_assemblies(&ifc.step_text, &cat)
+        crate::phase127::enrich_ifc4_with_studio_semantics(&ifc.step_text, &w, &cat)
     };
     Ok(validate_ifc4_step_text(&step_text))
 }
@@ -1449,5 +1541,103 @@ mod tests {
         assert!(!r.stages[2].passed);
         assert!(r.errors.iter().any(|e| e.contains("[QTO/WR22]") && e.contains("#20")));
         assert!(r.warnings.iter().any(|w| w.contains("[QTO]: unattached IFCELEMENTQUANTITY #21")));
+    }
+
+    #[test]
+    fn ifc4_validator_stage3_catches_reversed_fills_and_contained_opening() {
+        let bad_voids = [
+            "ISO-10303-21;",
+            "HEADER;",
+            "FILE_SCHEMA(('IFC4'));",
+            "ENDSEC;",
+            "DATA;",
+            "#1=IFCUNITASSIGNMENT(());",
+            "#2=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,$,#1);",
+            "#3=IFCSITE('0000000000000000000002',$,'S',$,$,$,$,$,.ELEMENT.,$,$,$,$,$);",
+            "#4=IFCBUILDING('0000000000000000000003',$,'B',$,$,$,$,$,.ELEMENT.,$,$,$);",
+            "#5=IFCRELAGGREGATES('0000000000000000000004',$,$,$,#2,(#3));",
+            "#6=IFCWALL('0000000000000000000005',$,'W',$,$,$,$,'RVT-1',.STANDARD.);",
+            "#7=IFCDOOR('0000000000000000000006',$,'D',$,$,$,$,'RVT-2',2.1,0.9,.DOOR.,.SINGLE_SWING_LEFT.,$);",
+            "#8=IFCOPENINGELEMENT('0000000000000000000007',$,'Op',$,$,$,$,'OPEN-1',.OPENING.);",
+            // Illegal: opening placed in IFCRELCONTAINEDINSPATIALSTRUCTURE (WR31)
+            "#9=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000008',$,$,$,(#6,#7,#8),#4);",
+            // Illegal: reversed IFCRELVOIDSELEMENT(#opening, #wall)
+            "#10=IFCRELVOIDSELEMENT('0000000000000000000009',$,$,$,#8,#6);",
+            // Illegal: reversed IFCRELFILLSELEMENT(#door, #opening)
+            "#11=IFCRELFILLSELEMENT('0000000000000000000010',$,$,$,#7,#8);",
+            "ENDSEC;",
+            "END-ISO-10303-21;",
+        ]
+        .join("\n");
+        let r = validate_ifc4_step_text(&bad_voids);
+        assert!(!r.valid);
+        assert!(!r.stages[2].passed);
+        assert!(r.errors.iter().any(|e| e.contains("[WR31]: IFCOPENINGELEMENT #8")));
+        assert!(r.errors.iter().any(|e| e.contains("[Voids]: IFCRELVOIDSELEMENT #10 RelatedOpeningElement #6")));
+        assert!(r.errors.iter().any(|e| e.contains("[Voids]: IFCRELFILLSELEMENT #11 RelatingOpeningElement #7")));
+    }
+
+    #[test]
+    fn ifc4_validator_stage3_handles_owner_history_and_catches_orphan_and_cardinality() {
+        let valid_with_owner_history = [
+            "ISO-10303-21;",
+            "HEADER;",
+            "FILE_SCHEMA(('IFC4'));",
+            "ENDSEC;",
+            "DATA;",
+            "#1=IFCUNITASSIGNMENT(());",
+            "#2=IFCOWNERHISTORY($,$,$,.NOCHANGE.,$,$,$,0);",
+            "#3=IFCPROJECT('0000000000000000000001',#2,'P',$,$,$,$,$,#1);",
+            "#4=IFCSITE('0000000000000000000002',#2,'S',$,$,$,$,$,.ELEMENT.,$,$,$,$,$);",
+            "#5=IFCBUILDING('0000000000000000000003',#2,'B',$,$,$,$,$,.ELEMENT.,$,$,$);",
+            "#6=IFCRELAGGREGATES('0000000000000000000004',#2,$,$,#3,(#4));",
+            "#7=IFCRELAGGREGATES('0000000000000000000005',#2,$,$,#4,(#5));",
+            "#8=IFCWALL('0000000000000000000006',#2,'W',$,$,$,$,'RVT-1',.STANDARD.);",
+            "#9=IFCDOOR('0000000000000000000007',#2,'D',$,$,$,$,'RVT-2',2.1,0.9,.DOOR.,.SINGLE_SWING_LEFT.,$);",
+            "#10=IFCOPENINGELEMENT('0000000000000000000008',#2,'Op',$,$,$,$,'OPEN-1',.OPENING.);",
+            "#11=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000009',#2,$,$,(#8,#9),#5);",
+            "#12=IFCRELVOIDSELEMENT('0000000000000000000010',#2,$,$,#8,#10);",
+            "#13=IFCRELFILLSELEMENT('0000000000000000000011',#2,$,$,#10,#9);",
+            "ENDSEC;",
+            "END-ISO-10303-21;",
+        ]
+        .join("\n");
+        let ok = validate_ifc4_step_text(&valid_with_owner_history);
+        assert!(ok.valid, "expected valid IFC4 with OwnerHistory, got errors: {:?}", ok.errors);
+        assert_eq!(ok.error_count, 0);
+        assert_eq!(ok.warning_count, 0);
+
+        let bad_cardinality = [
+            "ISO-10303-21;",
+            "HEADER;",
+            "FILE_SCHEMA(('IFC4'));",
+            "ENDSEC;",
+            "DATA;",
+            "#1=IFCUNITASSIGNMENT(());",
+            "#2=IFCOWNERHISTORY($,$,$,.NOCHANGE.,$,$,$,0);",
+            "#3=IFCPROJECT('0000000000000000000001',#2,'P',$,$,$,$,$,#1);",
+            "#4=IFCSITE('0000000000000000000002',#2,'S',$,$,$,$,$,.ELEMENT.,$,$,$,$,$);",
+            "#5=IFCBUILDING('0000000000000000000003',#2,'B',$,$,$,$,$,.ELEMENT.,$,$,$);",
+            "#6=IFCRELAGGREGATES('0000000000000000000004',#2,$,$,#3,(#4));",
+            "#7=IFCRELAGGREGATES('0000000000000000000005',#2,$,$,#4,(#5));",
+            "#8=IFCWALL('0000000000000000000006',#2,'W1',$,$,$,$,'RVT-1',.STANDARD.);",
+            "#9=IFCDOOR('0000000000000000000007',#2,'D1',$,$,$,$,'RVT-2',2.1,0.9,.DOOR.,.SINGLE_SWING_LEFT.,$);",
+            "#10=IFCOPENINGELEMENT('0000000000000000000008',#2,'Op1',$,$,$,$,'OPEN-1',.OPENING.);",
+            "#11=IFCOPENINGELEMENT('0000000000000000000009',#2,'OrphanOp',$,$,$,$,'OPEN-2',.OPENING.);",
+            "#12=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000010',#2,$,$,(#8,#9),#5);",
+            "#13=IFCRELVOIDSELEMENT('0000000000000000000011',#2,$,$,#8,#10);",
+            "#14=IFCRELVOIDSELEMENT('0000000000000000000012',#2,$,$,#8,#10);",
+            "#15=IFCRELFILLSELEMENT('0000000000000000000013',#2,$,$,#10,#9);",
+            "#16=IFCRELFILLSELEMENT('0000000000000000000014',#2,$,$,#10,#9);",
+            "ENDSEC;",
+            "END-ISO-10303-21;",
+        ]
+        .join("\n");
+        let r = validate_ifc4_step_text(&bad_cardinality);
+        assert!(!r.valid);
+        assert!(r.errors.iter().any(|e| e.contains("orphan IFCOPENINGELEMENT #11")));
+        assert!(r.errors.iter().any(|e| e.contains("referenced by multiple IFCRELVOIDSELEMENT")));
+        assert!(r.errors.iter().any(|e| e.contains("filled by multiple IFCRELFILLSELEMENT")));
+        assert!(r.errors.iter().any(|e| e.contains("fills multiple openings via IFCRELFILLSELEMENT")));
     }
 }
