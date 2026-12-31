@@ -1284,55 +1284,331 @@ pub(crate) fn validate_ifc4_step_text(ifc: &str) -> Ifc4ValidationResponse {
         }
     }
 
-    // PSE: every IFCPROPERTYSET must be referenced by at least one IFCRELDEFINESBYPROPERTIES
+    let is_ifc_type_entity = |et: &str| -> bool {
+        !et.starts_with("IFCREL")
+            && (matches!(et, "IFCTYPEOBJECT" | "IFCTYPEPRODUCT" | "IFCELEMENTTYPE" | "IFCTYPEPROCESS" | "IFCTYPERESOURCE")
+                || (et.starts_with("IFC") && et.ends_with("TYPE")))
+    };
+    let is_ifc_property_entity = |et: &str| -> bool {
+        matches!(
+            et,
+            "IFCPROPERTYSINGLEVALUE"
+                | "IFCPROPERTYENUMERATEDVALUE"
+                | "IFCPROPERTYBOUNDEDVALUE"
+                | "IFCPROPERTYTABLEVALUE"
+                | "IFCPROPERTYLISTVALUE"
+                | "IFCPROPERTYREFERENCEVALUE"
+                | "IFCCOMPLEXPROPERTY"
+        )
+    };
+    let is_ifc_physical_quantity_entity = |et: &str| -> bool {
+        matches!(
+            et,
+            "IFCQUANTITYLENGTH"
+                | "IFCQUANTITYAREA"
+                | "IFCQUANTITYVOLUME"
+                | "IFCQUANTITYCOUNT"
+                | "IFCQUANTITYWEIGHT"
+                | "IFCQUANTITYTIME"
+                | "IFCPHYSICALCOMPLEXQUANTITY"
+        )
+    };
+    let is_ifc_pset_def_entity = |et: &str| -> bool {
+        matches!(
+            et,
+            "IFCPROPERTYSET"
+                | "IFCELEMENTQUANTITY"
+                | "IFCPREDEFINEDPROPERTYSET"
+                | "IFCDOORLININGPROPERTIES"
+                | "IFCDOORPANELPROPERTIES"
+                | "IFCWINDOWLININGPROPERTIES"
+                | "IFCWINDOWPANELPROPERTIES"
+                | "IFCPERMEABLECOVERINGPROPERTIES"
+                | "IFCREINFORCEMENTDEFINITIONPROPERTIES"
+        ) || (et.starts_with("IFC") && et.ends_with("PROPERTIES"))
+    };
+    let is_non_ifc_object_entity = |et: &str| -> bool {
+        is_ifc_type_entity(et)
+            || et.starts_with("IFCREL")
+            || is_ifc_property_entity(et)
+            || is_ifc_physical_quantity_entity(et)
+            || is_ifc_pset_def_entity(et)
+            || matches!(
+                et,
+                "IFCPROJECT"
+                    | "IFCPROJECTLIBRARY"
+                    | "IFCOWNERHISTORY"
+                    | "IFCPERSON"
+                    | "IFCORGANIZATION"
+                    | "IFCPERSONANDORGANIZATION"
+                    | "IFCAPPLICATION"
+                    | "IFCSIUNIT"
+                    | "IFCCONVERSIONBASEDUNIT"
+                    | "IFCUNITASSIGNMENT"
+                    | "IFCDIMENSIONALEXPONENTS"
+                    | "IFCMATERIAL"
+                    | "IFCMATERIALLAYER"
+                    | "IFCMATERIALLAYERSET"
+                    | "IFCMATERIALLAYERSETUSAGE"
+                    | "IFCMATERIALCONSTITUENT"
+                    | "IFCMATERIALCONSTITUENTSET"
+                    | "IFCMATERIALPROFILE"
+                    | "IFCMATERIALPROFILESET"
+                    | "IFCMATERIALPROFILESETUSAGE"
+                    | "IFCMATERIALLIST"
+                    | "IFCCARTESIANPOINT"
+                    | "IFCDIRECTION"
+                    | "IFCAXIS2PLACEMENT2D"
+                    | "IFCAXIS2PLACEMENT3D"
+                    | "IFCLOCALPLACEMENT"
+                    | "IFCGEOMETRICREPRESENTATIONCONTEXT"
+                    | "IFCGEOMETRICREPRESENTATIONSUBCONTEXT"
+                    | "IFCSHAPEREPRESENTATION"
+                    | "IFCPRODUCTDEFINITIONSHAPE"
+                    | "IFCEXTRUDEDAREASOLID"
+                    | "IFCRECTANGLEPROFILEDEF"
+            )
+    };
+
     let mut pset_refs_used: BTreeSet<u64> = BTreeSet::new();
-    for &(etype, rhs) in entities.values() {
+    for (&eid, &(etype, rhs)) in &entities {
         if etype == "IFCRELDEFINESBYPROPERTIES" {
-            for r in extract_step_refs(rhs) {
-                pset_refs_used.insert(r);
+            let Some(args) = crate::phase127::split_step_top_level_args(rhs) else {
+                errors.push(format!("Stage 3 [Pset/RelDefinesByProperties]: IFCRELDEFINESBYPROPERTIES #{eid} has malformed arguments"));
+                s3_err += 1;
+                continue;
+            };
+            let rel_objs = args.get(4).map(|a| crate::phase127::extract_step_refs_quote_comment_aware(a)).unwrap_or_default();
+            if rel_objs.is_empty() {
+                errors.push(format!(
+                    "Stage 3 [Pset/RelDefinesByProperties]: IFCRELDEFINESBYPROPERTIES #{eid} has missing or empty RelatedObjects (SET [1:?])"
+                ));
+                s3_err += 1;
+            } else {
+                for obj_id in rel_objs {
+                    match entities.get(&obj_id) {
+                        Some(&(obj_type, _)) if is_ifc_type_entity(obj_type) => {
+                            errors.push(format!(
+                                "Stage 3 [Pset/NoRelatedTypeObject]: IFCRELDEFINESBYPROPERTIES #{eid} references type object #{obj_id} ({obj_type}); attach via HasPropertySets instead"
+                            ));
+                            s3_err += 1;
+                        }
+                        Some(_) => {}
+                        None => {
+                            errors.push(format!(
+                                "Stage 3 [Pset/RelDefinesByProperties]: IFCRELDEFINESBYPROPERTIES #{eid} RelatedObjects references missing #{obj_id}"
+                            ));
+                            s3_err += 1;
+                        }
+                    }
+                }
             }
-        }
-    }
-    for (&pset_id, &(etype, _)) in &entities {
-        if etype == "IFCPROPERTYSET" && !pset_refs_used.contains(&pset_id) {
-            warnings.push(format!("Stage 3 [PSE]: unattached IFCPROPERTYSET #{pset_id}"));
-        }
-        if etype == "IFCELEMENTQUANTITY" && !pset_refs_used.contains(&pset_id) {
-            warnings.push(format!("Stage 3 [QTO]: unattached IFCELEMENTQUANTITY #{pset_id}"));
+            let def_refs = args.get(5).map(|a| crate::phase127::extract_step_refs_quote_comment_aware(a)).unwrap_or_default();
+            if def_refs.is_empty() {
+                errors.push(format!(
+                    "Stage 3 [Pset/RelDefinesByProperties]: IFCRELDEFINESBYPROPERTIES #{eid} has missing or empty RelatingPropertyDefinition"
+                ));
+                s3_err += 1;
+            } else {
+                for r in def_refs {
+                    match entities.get(&r) {
+                        Some(&(def_type, _)) if is_ifc_pset_def_entity(def_type) => {
+                            pset_refs_used.insert(r);
+                        }
+                        Some(&(def_type, _)) => {
+                            errors.push(format!(
+                                "Stage 3 [Pset/RelDefinesByProperties]: IFCRELDEFINESBYPROPERTIES #{eid} RelatingPropertyDefinition #{r} ({def_type}) is not an IfcPropertySetDefinition"
+                            ));
+                            s3_err += 1;
+                        }
+                        None => {
+                            errors.push(format!(
+                                "Stage 3 [Pset/RelDefinesByProperties]: IFCRELDEFINESBYPROPERTIES #{eid} RelatingPropertyDefinition #{r} does not exist"
+                            ));
+                            s3_err += 1;
+                        }
+                    }
+                }
+            }
+        } else if is_ifc_type_entity(etype) {
+            // IfcTypeObject.HasPropertySets is top-level attribute index 5
+            if let Some(args) = crate::phase127::split_step_top_level_args(rhs)
+                && let Some(has_psets_arg) = args.get(5)
+            {
+                for r in crate::phase127::extract_step_refs_quote_comment_aware(has_psets_arg) {
+                    pset_refs_used.insert(r);
+                }
+            }
+        } else if etype == "IFCRELDEFINESBYTYPE" {
+            let Some(args) = crate::phase127::split_step_top_level_args(rhs) else {
+                errors.push(format!("Stage 3 [Type/RelDefinesByType]: IFCRELDEFINESBYTYPE #{eid} has malformed arguments"));
+                s3_err += 1;
+                continue;
+            };
+            let objs = args.get(4).map(|a| crate::phase127::extract_step_refs_quote_comment_aware(a)).unwrap_or_default();
+            if objs.is_empty() {
+                errors.push(format!("Stage 3 [Type/RelDefinesByType]: IFCRELDEFINESBYTYPE #{eid} has empty RelatedObjects"));
+                s3_err += 1;
+            }
+            for obj_id in objs {
+                match entities.get(&obj_id) {
+                    Some(&(obj_type, _)) if is_ifc_type_entity(obj_type) => {
+                        errors.push(format!(
+                            "Stage 3 [Type/RelDefinesByType]: IFCRELDEFINESBYTYPE #{eid} RelatedObjects contains type object #{obj_id} ({obj_type})"
+                        ));
+                        s3_err += 1;
+                    }
+                    Some(&(obj_type, _)) if is_non_ifc_object_entity(obj_type) => {
+                        errors.push(format!(
+                            "Stage 3 [Type/RelDefinesByType]: IFCRELDEFINESBYTYPE #{eid} RelatedObjects contains non-IfcObject #{obj_id} ({obj_type})"
+                        ));
+                        s3_err += 1;
+                    }
+                    Some(_) => {}
+                    None => {
+                        errors.push(format!(
+                            "Stage 3 [Type/RelDefinesByType]: IFCRELDEFINESBYTYPE #{eid} RelatedObjects references missing #{obj_id}"
+                        ));
+                        s3_err += 1;
+                    }
+                }
+            }
+            let Some(rel_type) = args.get(5).and_then(|a| crate::phase127::parse_single_step_ref(a)) else {
+                errors.push(format!(
+                    "Stage 3 [Type/RelDefinesByType]: IFCRELDEFINESBYTYPE #{eid} RelatingType must be a single entity reference"
+                ));
+                s3_err += 1;
+                continue;
+            };
+            match entities.get(&rel_type) {
+                Some(&(t_etype, _)) if is_ifc_type_entity(t_etype) => {}
+                Some(&(t_etype, _)) => {
+                    errors.push(format!(
+                        "Stage 3 [Type/RelDefinesByType]: IFCRELDEFINESBYTYPE #{eid} RelatingType #{rel_type} ({t_etype}) is not an IfcTypeObject"
+                    ));
+                    s3_err += 1;
+                }
+                None => {
+                    errors.push(format!(
+                        "Stage 3 [Type/RelDefinesByType]: IFCRELDEFINESBYTYPE #{eid} RelatingType #{rel_type} does not exist"
+                    ));
+                    s3_err += 1;
+                }
+            }
         }
     }
 
-    // QTO / WR22: every IFCQUANTITYLENGTH / IFCQUANTITYAREA / IFCQUANTITYVOLUME must carry a non-negative value.
-    for (&qid, &(etype, rhs)) in &entities {
-        if matches!(etype, "IFCQUANTITYLENGTH" | "IFCQUANTITYAREA" | "IFCQUANTITYVOLUME")
-            && let Some(inner) = rhs.split_once('(').map(|(_, rest)| rest.trim_end_matches(");"))
-        {
-            // Quote-aware split for (Name, Description, Unit, Value, Formula) -> 4th field (index 3)
-            let mut parts: Vec<&str> = Vec::new();
-            let mut in_str = false;
-            let mut start = 0usize;
-            let bytes = inner.as_bytes();
-            let mut i = 0usize;
-            while i < bytes.len() {
-                if bytes[i] == b'\'' {
-                    if in_str && i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
-                        i += 2;
-                        continue;
-                    }
-                    in_str = !in_str;
-                } else if bytes[i] == b',' && !in_str {
-                    parts.push(&inner[start..i]);
-                    start = i + 1;
-                }
-                i += 1;
+    for (&pset_id, &(etype, rhs)) in &entities {
+        if etype == "IFCPROPERTYSET" {
+            if !pset_refs_used.contains(&pset_id) {
+                warnings.push(format!("Stage 3 [PSE]: unattached IFCPROPERTYSET #{pset_id}"));
             }
-            parts.push(&inner[start..]);
-            if let Some(val_str) = parts.get(3).map(|s| s.trim())
-                && let Ok(v) = val_str.parse::<f64>()
-                && v < 0.0
-            {
-                errors.push(format!("Stage 3 [QTO/WR22]: {etype} #{qid} has negative value {v}"));
-                s3_err += 1;
+            if let Some(args) = crate::phase127::split_step_top_level_args(rhs) {
+                let name_ok = args.get(2).and_then(|a| crate::phase127::unquote_step_simple_str(a)).is_some_and(|s| !s.trim().is_empty());
+                if !name_ok {
+                    errors.push(format!("Stage 3 [Pset/ExistsName]: IFCPROPERTYSET #{pset_id} has missing or empty Name"));
+                    s3_err += 1;
+                }
+                let prop_refs = args.get(4).map(|a| crate::phase127::extract_step_refs_quote_comment_aware(a)).unwrap_or_default();
+                if prop_refs.is_empty() {
+                    errors.push(format!(
+                        "Stage 3 [Pset/HasProperties]: IFCPROPERTYSET #{pset_id} has missing or empty HasProperties (SET [1:?])"
+                    ));
+                    s3_err += 1;
+                } else {
+                    let mut seen_names: BTreeSet<String> = BTreeSet::new();
+                    for pid in prop_refs {
+                        match entities.get(&pid) {
+                            Some(&(ptype, prhs)) if is_ifc_property_entity(ptype) => {
+                                if let Some(pargs) = crate::phase127::split_step_top_level_args(prhs)
+                                    && let Some(pname) = pargs.first().and_then(|a| crate::phase127::unquote_step_simple_str(a))
+                                    && !seen_names.insert(pname.to_string())
+                                {
+                                    errors.push(format!(
+                                        "Stage 3 [Pset/UniquePropertyNames]: IFCPROPERTYSET #{pset_id} has duplicate property name '{pname}'"
+                                    ));
+                                    s3_err += 1;
+                                }
+                            }
+                            Some(&(ptype, _)) => {
+                                errors.push(format!(
+                                    "Stage 3 [Pset/HasProperties]: IFCPROPERTYSET #{pset_id} references non-IfcProperty #{pid} ({ptype})"
+                                ));
+                                s3_err += 1;
+                            }
+                            None => {
+                                errors.push(format!(
+                                    "Stage 3 [Pset/HasProperties]: IFCPROPERTYSET #{pset_id} references missing property #{pid}"
+                                ));
+                                s3_err += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        } else if etype == "IFCELEMENTQUANTITY" {
+            if !pset_refs_used.contains(&pset_id) {
+                warnings.push(format!("Stage 3 [QTO]: unattached IFCELEMENTQUANTITY #{pset_id}"));
+            }
+            if let Some(args) = crate::phase127::split_step_top_level_args(rhs) {
+                let qty_refs = args.get(5).map(|a| crate::phase127::extract_step_refs_quote_comment_aware(a)).unwrap_or_default();
+                if qty_refs.is_empty() {
+                    errors.push(format!(
+                        "Stage 3 [Qto/Quantities]: IFCELEMENTQUANTITY #{pset_id} has missing or empty Quantities (SET [1:?])"
+                    ));
+                    s3_err += 1;
+                } else {
+                    let mut seen_qnames: BTreeSet<String> = BTreeSet::new();
+                    for qid in qty_refs {
+                        match entities.get(&qid) {
+                            Some(&(qtype, qrhs)) if is_ifc_physical_quantity_entity(qtype) => {
+                                if let Some(qargs) = crate::phase127::split_step_top_level_args(qrhs)
+                                    && let Some(qname) = qargs.first().and_then(|a| crate::phase127::unquote_step_simple_str(a))
+                                    && !seen_qnames.insert(qname.to_string())
+                                {
+                                    errors.push(format!(
+                                        "Stage 3 [Qto/UniqueQuantityNames]: IFCELEMENTQUANTITY #{pset_id} has duplicate quantity name '{qname}'"
+                                    ));
+                                    s3_err += 1;
+                                }
+                            }
+                            Some(&(qtype, _)) => {
+                                errors.push(format!(
+                                    "Stage 3 [Qto/Quantities]: IFCELEMENTQUANTITY #{pset_id} references non-IfcPhysicalQuantity #{qid} ({qtype})"
+                                ));
+                                s3_err += 1;
+                            }
+                            None => {
+                                errors.push(format!(
+                                    "Stage 3 [Qto/Quantities]: IFCELEMENTQUANTITY #{pset_id} references missing quantity #{qid}"
+                                ));
+                                s3_err += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // QTO / WR22: every IFC4 IfcPhysicalSimpleQuantity must carry a mandatory finite non-negative value (attr index 3).
+    for (&qid, &(etype, rhs)) in &entities {
+        if matches!(
+            etype,
+            "IFCQUANTITYLENGTH" | "IFCQUANTITYAREA" | "IFCQUANTITYVOLUME" | "IFCQUANTITYCOUNT" | "IFCQUANTITYWEIGHT" | "IFCQUANTITYTIME"
+        ) {
+            let val_opt = crate::phase127::split_step_top_level_args(rhs).and_then(|args| args.get(3).map(|s| s.trim().to_string()));
+            match val_opt.as_deref().and_then(|s| s.parse::<f64>().ok()) {
+                Some(v) if v.is_finite() && v >= 0.0 => {}
+                Some(v) if v.is_finite() => {
+                    errors.push(format!("Stage 3 [QTO/WR22]: {etype} #{qid} has negative value {v}"));
+                    s3_err += 1;
+                }
+                _ => {
+                    let raw = val_opt.as_deref().unwrap_or("<missing>");
+                    errors.push(format!("Stage 3 [QTO/WR22]: {etype} #{qid} has invalid or missing mandatory numeric value '{raw}'"));
+                    s3_err += 1;
+                }
             }
         }
     }
@@ -1354,9 +1630,9 @@ pub(crate) fn validate_ifc4_step_text(ifc: &str) -> Ifc4ValidationResponse {
         },
         Ifc4StageReport {
             stage: 3,
-            name: "Normative Rules (PJS / SPS / WR31 / Voids / PSE / QTO)".to_string(),
+            name: "Normative Rules (PJS / SPS / WR31 / Voids / Pset / Type / QTO)".to_string(),
             passed: s3_err == 0,
-            checks_run: 6,
+            checks_run: 10,
             error_count: s3_err,
         },
     ];
@@ -1439,7 +1715,8 @@ mod tests {
             "#6=IFCRELAGGREGATES('0000000000000000000005',$,$,$,#3,(#4));",
             "#7=IFCREINFORCINGBAR('0000000000000000000006',$,'Rebar #1',$,$,$,$,$,$,$,$,$,$,$);",
             "#8=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000007',$,$,$,(#7),#4);",
-            "#9=IFCPROPERTYSET('0000000000000000000008',$,'Pset_WallCommon',$,());",
+            "#11=IFCPROPERTYSINGLEVALUE('Reference',$,IFCIDENTIFIER('RB-1'),$);",
+            "#9=IFCPROPERTYSET('0000000000000000000008',$,'Pset_WallCommon',$,(#11));",
             "#10=IFCRELDEFINESBYPROPERTIES('0000000000000000000009',$,$,$,(#7),#9);",
             "ENDSEC;",
             "END-ISO-10303-21;",
@@ -1639,5 +1916,151 @@ mod tests {
         assert!(r.errors.iter().any(|e| e.contains("referenced by multiple IFCRELVOIDSELEMENT")));
         assert!(r.errors.iter().any(|e| e.contains("filled by multiple IFCRELFILLSELEMENT")));
         assert!(r.errors.iter().any(|e| e.contains("fills multiple openings via IFCRELFILLSELEMENT")));
+    }
+
+    #[test]
+    fn ifc4_validator_stage3_catches_pset_type_and_qto_violations() {
+        let broken = [
+            "ISO-10303-21;",
+            "HEADER;",
+            "FILE_SCHEMA(('IFC4'));",
+            "ENDSEC;",
+            "DATA;",
+            "#1=IFCUNITASSIGNMENT(());",
+            "#2=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,$,#1);",
+            "#3=IFCSITE('0000000000000000000002',$,'S',$,$,$,$,$,.ELEMENT.,$,$,$,$,$);",
+            "#4=IFCBUILDING('0000000000000000000003',$,'B',$,$,$,$,$,.ELEMENT.,$,$,$);",
+            "#5=IFCRELAGGREGATES('0000000000000000000004',$,$,$,#2,(#3));",
+            "#6=IFCRELAGGREGATES('0000000000000000000005',$,$,$,#3,(#4));",
+            "#8=IFCWALL('0000000000000000000008',$,'W1',$,$,$,$,$,.STANDARD.);",
+            "#9=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000009',$,$,$,(#8),#4);",
+            "#10=IFCWALLTYPE('0000000000000000000010',$,'WT1',$,$,$,$,$,$,.STANDARD.);",
+            "#11=IFCPROPERTYSINGLEVALUE('IsExternal',$,IFCBOOLEAN(.T.),$);",
+            "#12=IFCPROPERTYSINGLEVALUE('IsExternal',$,IFCBOOLEAN(.F.),$);",
+            "#13=IFCPROPERTYSET('0000000000000000000013',$,'Pset_WallCommon',$,(#11,#12));",
+            "#14=IFCRELDEFINESBYPROPERTIES('0000000000000000000014',$,$,$,(#10),#13);",
+            "#15=IFCPROPERTYSET('0000000000000000000015',$,$,$,(#11));",
+            "#16=IFCRELDEFINESBYPROPERTIES('0000000000000000000016',$,$,$,(#8),#15);",
+            "#17=IFCQUANTITYLENGTH('Width',$,$,0.2,$);",
+            "#18=IFCQUANTITYLENGTH('Width',$,$,0.3,$);",
+            "#19=IFCELEMENTQUANTITY('0000000000000000000019',$,'Qto_WallBaseQuantities',$,'RevCraft',(#17,#18));",
+            "#20=IFCRELDEFINESBYPROPERTIES('0000000000000000000020',$,$,$,(#8),#19);",
+            "#21=IFCRELDEFINESBYTYPE('0000000000000000000021',$,$,$,(#8),#8);",
+            "ENDSEC;",
+            "END-ISO-10303-21;",
+        ]
+        .join("\n");
+        let r = validate_ifc4_step_text(&broken);
+        assert!(!r.valid);
+        assert!(r.errors.iter().any(|e| e.contains("NoRelatedTypeObject")), "{:?}", r.errors);
+        assert!(r.errors.iter().any(|e| e.contains("UniquePropertyNames")), "{:?}", r.errors);
+        assert!(r.errors.iter().any(|e| e.contains("ExistsName")), "{:?}", r.errors);
+        assert!(r.errors.iter().any(|e| e.contains("UniqueQuantityNames")), "{:?}", r.errors);
+        assert!(r.errors.iter().any(|e| e.contains("RelDefinesByType")), "{:?}", r.errors);
+    }
+
+    #[test]
+    fn ifc4_validator_stage3_round2_catches_cardinality_member_types_and_wr22_missing() {
+        let bad = concat!(
+            "ISO-10303-21;
+",
+            "HEADER;
+",
+            "FILE_DESCRIPTION(('ViewDefinition [ReferenceView_V1.2]'),'2;1');
+",
+            "FILE_NAME('r2.ifc','2026-12-30T00:00:00',('a'),('o'),'p','p','');
+",
+            "FILE_SCHEMA(('IFC4'));
+",
+            "ENDSEC;
+",
+            "DATA;
+",
+            "#1=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,$,$);
+",
+            "#2=IFCBUILDINGSTOREY('0000000000000000000002',$,'L1',$,$,$,$,$,.ELEMENT.,0.0);
+",
+            "#10=IFCWALL('0000000000000000000010',$,'W1',$,$,$,$,$,.STANDARD.);
+",
+            "#11=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000011',$,$,$,(#10),#2);
+",
+            "#20=IFCPROPERTYSET('0000000000000000000020',$,'Pset_Empty',$,());
+",
+            "#21=IFCPROPERTYSET('0000000000000000000021',$,'Pset_BadMember',$,(#10));
+",
+            "#22=IFCELEMENTQUANTITY('0000000000000000000022',$,'Qto_Empty',$,$,());
+",
+            "#23=IFCELEMENTQUANTITY('0000000000000000000023',$,'Qto_BadMember',$,$,(#10));
+",
+            "#24=IFCRELDEFINESBYPROPERTIES('0000000000000000000024',$,$,$,(),#20);
+",
+            "#25=IFCRELDEFINESBYPROPERTIES('0000000000000000000025',$,$,$,(#10),#10);
+",
+            "#26=IFCWALLTYPE('0000000000000000000026',$,'WT1',$,$,$,$,$,$,.STANDARD.);
+",
+            "#27=IFCRELDEFINESBYTYPE('0000000000000000000027',$,$,$,(#1),#26);
+",
+            "#28=IFCQUANTITYLENGTH('Width',$,$,$,$);
+",
+            "#29=IFCQUANTITYAREA('Area',$,$,NaN,$);
+",
+            "#30=IFCTYPEPROCESS('0000000000000000000030',$,'TP',$,$,$,$,$,$,$);
+",
+            "#31=IFCRELDEFINESBYPROPERTIES('0000000000000000000031',$,$,$,(#30),#20);
+",
+            "ENDSEC;
+",
+            "END-ISO-10303-21;
+"
+        );
+        let r = validate_ifc4_step_text(bad);
+        assert!(!r.valid);
+        assert!(r.errors.iter().any(|e| e.contains("[Pset/HasProperties]") && e.contains("empty HasProperties")), "{:?}", r.errors);
+        assert!(r.errors.iter().any(|e| e.contains("[Pset/HasProperties]") && e.contains("non-IfcProperty")), "{:?}", r.errors);
+        assert!(r.errors.iter().any(|e| e.contains("[Qto/Quantities]") && e.contains("empty Quantities")), "{:?}", r.errors);
+        assert!(r.errors.iter().any(|e| e.contains("[Qto/Quantities]") && e.contains("non-IfcPhysicalQuantity")), "{:?}", r.errors);
+        assert!(
+            r.errors.iter().any(|e| e.contains("[Pset/RelDefinesByProperties]") && e.contains("empty RelatedObjects")),
+            "{:?}",
+            r.errors
+        );
+        assert!(
+            r.errors.iter().any(|e| e.contains("[Pset/RelDefinesByProperties]") && e.contains("not an IfcPropertySetDefinition")),
+            "{:?}",
+            r.errors
+        );
+        assert!(r.errors.iter().any(|e| e.contains("[Type/RelDefinesByType]") && e.contains("non-IfcObject")), "{:?}", r.errors);
+        assert!(r.errors.iter().any(|e| e.contains("[QTO/WR22]") && e.contains("#28") && e.contains("'$'")), "{:?}", r.errors);
+        assert!(r.errors.iter().any(|e| e.contains("[QTO/WR22]") && e.contains("#29") && e.contains("'NaN'")), "{:?}", r.errors);
+        assert!(r.errors.iter().any(|e| e.contains("[Pset/NoRelatedTypeObject]") && e.contains("IFCTYPEPROCESS")), "{:?}", r.errors);
+    }
+
+    #[test]
+    fn ifc4_validator_stage3_accepts_type_has_property_sets_without_unattached_warning() {
+        let valid_typed = [
+            "ISO-10303-21;",
+            "HEADER;",
+            "FILE_SCHEMA(('IFC4'));",
+            "ENDSEC;",
+            "DATA;",
+            "#1=IFCUNITASSIGNMENT(());",
+            "#2=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,$,#1);",
+            "#3=IFCSITE('0000000000000000000002',$,'S',$,$,$,$,$,.ELEMENT.,$,$,$,$,$);",
+            "#4=IFCBUILDING('0000000000000000000003',$,'B',$,$,$,$,$,.ELEMENT.,$,$,$);",
+            "#5=IFCRELAGGREGATES('0000000000000000000004',$,$,$,#2,(#3));",
+            "#6=IFCRELAGGREGATES('0000000000000000000005',$,$,$,#3,(#4));",
+            "#8=IFCWALL('0000000000000000000008',$,'W1',$,$,$,$,$,.STANDARD.);",
+            "#9=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000009',$,$,$,(#8),#4);",
+            "#10=IFCPROPERTYSINGLEVALUE('AssemblyName',$,IFCLABEL('Brick-345'),$);",
+            "#11=IFCPROPERTYSET('0000000000000000000011',$,'RevCraft_AssemblyType',$,(#10));",
+            "#12=IFCWALLTYPE('0000000000000000000012',$,'Brick-345',$,$,(#11),$,$,$,.STANDARD.);",
+            "#13=IFCRELDEFINESBYTYPE('0000000000000000000013',$,$,$,(#8),#12);",
+            "ENDSEC;",
+            "END-ISO-10303-21;",
+        ]
+        .join("\n");
+        let r = validate_ifc4_step_text(&valid_typed);
+        assert!(r.valid, "expected valid typed IFC4, got errors: {:?}", r.errors);
+        assert_eq!(r.warning_count, 0, "expected 0 warnings, got: {:?}", r.warnings);
     }
 }

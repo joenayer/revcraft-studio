@@ -1201,7 +1201,7 @@ pub(crate) fn parse_single_step_ref(arg: &str) -> Option<u64> {
     if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) { rest.parse::<u64>().ok() } else { None }
 }
 
-fn unquote_step_simple_str(arg: &str) -> Option<&str> {
+pub(crate) fn unquote_step_simple_str(arg: &str) -> Option<&str> {
     let t = arg.trim();
     t.strip_prefix('\'')?.strip_suffix('\'')
 }
@@ -1235,6 +1235,9 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
     let mut qty_entity_names: BTreeMap<u64, String> = BTreeMap::new();
     // (rel_sid, related_objects, relating_qto_id)
     let mut rel_defines_qto_rows: Vec<(u64, Vec<u64>, u64)> = Vec::new();
+    let mut existing_pset_names_by_sid: BTreeMap<u64, String> = BTreeMap::new();
+    let mut existing_qto_names_by_sid: BTreeMap<u64, String> = BTreeMap::new();
+    let mut existing_typed_occurrences: BTreeSet<u64> = BTreeSet::new();
 
     let mut in_data = false;
     for raw_line in base.lines() {
@@ -1274,11 +1277,37 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             }
         } else if etype.eq_ignore_ascii_case("IFCELEMENTQUANTITY") {
             if let Some(args) = split_step_top_level_args(rhs)
-                && args.get(2).and_then(|a| unquote_step_simple_str(a)) == Some("Qto_WallBaseQuantities")
+                && let Some(qname) = args.get(2).and_then(|a| unquote_step_simple_str(a))
             {
-                qto_wall_ids.insert(sid);
-                let qty_refs = args.get(5).map(|a| extract_step_refs_quote_comment_aware(a)).unwrap_or_default();
-                qto_existing_qty_refs.insert(sid, qty_refs);
+                existing_qto_names_by_sid.insert(sid, qname.to_string());
+                if qname == "Qto_WallBaseQuantities" {
+                    qto_wall_ids.insert(sid);
+                    let qty_refs = args.get(5).map(|a| extract_step_refs_quote_comment_aware(a)).unwrap_or_default();
+                    qto_existing_qty_refs.insert(sid, qty_refs);
+                }
+            }
+        } else if etype.eq_ignore_ascii_case("IFCPROPERTYSET") {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(pname) = args.get(2).and_then(|a| unquote_step_simple_str(a))
+            {
+                existing_pset_names_by_sid.insert(sid, pname.to_string());
+            }
+        } else if etype.eq_ignore_ascii_case("IFCRELDEFINESBYTYPE") {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(rel_objs_arg) = args.get(4)
+            {
+                for r in extract_step_refs_quote_comment_aware(rel_objs_arg) {
+                    existing_typed_occurrences.insert(r);
+                }
+            }
+        } else if etype.eq_ignore_ascii_case("IFCSPACE") {
+            // IFCSPACE(GlobalId, OwnerHistory, Name='Room <id>', ...)
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(name) = args.get(2).and_then(|a| unquote_step_simple_str(a))
+                && let Some(num_s) = name.strip_prefix("Room ")
+                && let Ok(eid) = num_s.trim().parse::<u32>()
+            {
+                elem_step_by_rvt_id.entry(eid).or_insert(sid);
             }
         } else if etype.eq_ignore_ascii_case("IFCQUANTITYAREA") || etype.eq_ignore_ascii_case("IFCQUANTITYVOLUME") {
             if let Some(args) = split_step_top_level_args(rhs)
@@ -1597,6 +1626,428 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         }
     }
 
+    // Build idempotency maps of existing Pset_* and Qto_* names per element occurrence step ID
+    let mut existing_elem_psets: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
+    let mut existing_elem_qtos: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
+    for (_rel_sid, rel_objs, def_id) in &rel_defines_qto_rows {
+        if let Some(pname) = existing_pset_names_by_sid.get(def_id) {
+            for &obj_sid in rel_objs {
+                existing_elem_psets.entry(obj_sid).or_default().insert(pname.clone());
+            }
+        }
+        if let Some(qname) = existing_qto_names_by_sid.get(def_id) {
+            for &obj_sid in rel_objs {
+                existing_elem_qtos.entry(obj_sid).or_default().insert(qname.clone());
+            }
+        }
+    }
+
+    // Helper closures for Wave 4: IsExternal, LoadBearing, FireRating, Reference
+    let has_any_word = |text: &str, words: &[&str]| -> bool {
+        text.split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|t| !t.is_empty())
+            .any(|tok| words.iter().any(|w| tok.eq_ignore_ascii_case(w)))
+    };
+
+    let infer_wall_is_external = |el: &ElementSpec| -> bool {
+        const INT_WORDS: &[&str] = &["int", "interior", "internal", "partition", "demising"];
+        const EXT_WORDS: &[&str] =
+            &["ext", "exterior", "external", "facade", "perimeter", "brick", "sandstone", "cladding", "curtain", "brownstone"];
+        if let Some(&aid) = cat.element_compound_assignments.get(&el.id)
+            && let Some(asm) = cat.compound_assemblies.get(&aid)
+        {
+            if has_any_word(&asm.name, INT_WORDS) {
+                return false;
+            }
+            if has_any_word(&asm.name, EXT_WORDS)
+                || asm.layers.iter().any(|l| matches!(l.function, CompoundLayerFunction::Finish1 | CompoundLayerFunction::ThermalAir))
+            {
+                return true;
+            }
+        }
+        let meta_hint = cat.element_meta.get(&el.id).map(|m| format!("{} {}", m.mark, m.comments)).unwrap_or_default();
+        let name_hint = cat.schedule_extra_meta.get(&el.id).and_then(|s| s.name_override.as_deref()).unwrap_or("");
+        let combined = format!("{meta_hint} {name_hint}");
+        if has_any_word(&combined, INT_WORDS) {
+            return false;
+        }
+        has_any_word(&combined, EXT_WORDS)
+    };
+
+    let wall_external_map: BTreeMap<u32, bool> =
+        elem_by_id.iter().filter(|(_, e)| e.category == CategoryId::Wall).map(|(&id, e)| (id, infer_wall_is_external(e))).collect();
+
+    // 4. Emit standard ISO 16739-1 Pset_*Common property sets for Wall, Floor, Roof, Door, Window, Room
+    for (&eid, el) in &elem_by_id {
+        let Some(&elem_step) = elem_step_by_rvt_id.get(&eid) else {
+            continue;
+        };
+        let pset_name = match el.category {
+            CategoryId::Wall => "Pset_WallCommon",
+            CategoryId::Floor => "Pset_SlabCommon",
+            CategoryId::Roof => "Pset_RoofCommon",
+            CategoryId::Door => "Pset_DoorCommon",
+            CategoryId::Window => "Pset_WindowCommon",
+            CategoryId::Room => "Pset_SpaceCommon",
+            _ => continue,
+        };
+        if existing_elem_psets.get(&elem_step).is_some_and(|s| s.contains(pset_name)) {
+            continue;
+        }
+
+        let meta = cat.element_meta.get(&eid);
+        let fam = meta.and_then(|m| m.type_id).and_then(|tid| cat.families.get(&tid));
+        let asm = cat.element_compound_assignments.get(&eid).and_then(|aid| cat.compound_assemblies.get(aid));
+
+        let reference_str: String = meta
+            .map(|m| m.mark.trim())
+            .filter(|s| !s.is_empty())
+            .or_else(|| asm.map(|a| a.name.trim()).filter(|s| !s.is_empty()))
+            .or_else(|| fam.map(|f| f.name.trim()).filter(|s| !s.is_empty()))
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("{:?}-{}", el.category, eid));
+
+        let fire_rating: String = cat
+            .schedule_extra_meta
+            .get(&eid)
+            .map(|s| s.fire_rating.trim())
+            .filter(|s| !s.is_empty())
+            .or_else(|| fam.map(|f| f.fire_rating.trim()).filter(|s| !s.is_empty()))
+            .unwrap_or("")
+            .to_string();
+
+        let is_external = match el.category {
+            CategoryId::Wall => *wall_external_map.get(&eid).unwrap_or(&false),
+            CategoryId::Roof | CategoryId::Window => true,
+            CategoryId::Door => {
+                if let Some(host_id) = meta.and_then(|m| m.host_wall_id)
+                    && let Some(&host_ext) = wall_external_map.get(&host_id)
+                {
+                    host_ext
+                } else {
+                    let hint = meta.map(|m| format!("{} {}", m.mark, m.comments).to_ascii_lowercase()).unwrap_or_default();
+                    hint.contains("ext") || hint.contains("entry") || hint.contains("front") || hint.contains("patio")
+                }
+            }
+            CategoryId::Floor => {
+                let hint = meta.map(|m| format!("{} {}", m.mark, m.comments).to_ascii_lowercase()).unwrap_or_default();
+                hint.contains("ext") || hint.contains("balcony") || hint.contains("terrace") || hint.contains("cantilever")
+            }
+            CategoryId::Room => {
+                let hint = meta.map(|m| format!("{} {}", m.mark, m.comments).to_ascii_lowercase()).unwrap_or_default();
+                hint.contains("courtyard") || hint.contains("terrace") || hint.contains("balcony") || hint.contains("outdoor")
+            }
+            _ => false,
+        };
+
+        let load_bearing = asm.map(|a| a.layers.iter().any(|l| l.structural)).unwrap_or_else(|| matches!(el.category, CategoryId::Floor));
+
+        let mut prop_ids: Vec<u64> = Vec::new();
+        let p_ref = alloc();
+        extra_lines
+            .push(format!("#{p_ref}=IFCPROPERTYSINGLEVALUE('Reference',$,IFCIDENTIFIER('{}'),$);", escape_step_string(&reference_str)));
+        prop_ids.push(p_ref);
+
+        let p_ext = alloc();
+        extra_lines
+            .push(format!("#{p_ext}=IFCPROPERTYSINGLEVALUE('IsExternal',$,IFCBOOLEAN({}),$);", if is_external { ".T." } else { ".F." }));
+        prop_ids.push(p_ext);
+
+        if matches!(el.category, CategoryId::Wall | CategoryId::Floor) {
+            let p_lb = alloc();
+            extra_lines.push(format!(
+                "#{p_lb}=IFCPROPERTYSINGLEVALUE('LoadBearing',$,IFCBOOLEAN({}),$);",
+                if load_bearing { ".T." } else { ".F." }
+            ));
+            prop_ids.push(p_lb);
+        }
+
+        if matches!(el.category, CategoryId::Wall | CategoryId::Floor | CategoryId::Roof)
+            && let Some(a) = asm
+            && a.u_value_w_m2k.is_finite()
+            && a.u_value_w_m2k > 0.0
+        {
+            let p_u = alloc();
+            extra_lines.push(format!(
+                "#{p_u}=IFCPROPERTYSINGLEVALUE('ThermalTransmittance',$,IFCTHERMALTRANSMITTANCEMEASURE({:.4}),$);",
+                a.u_value_w_m2k
+            ));
+            prop_ids.push(p_u);
+        }
+
+        if !fire_rating.is_empty() && !matches!(el.category, CategoryId::Room) {
+            let p_fr = alloc();
+            extra_lines.push(format!("#{p_fr}=IFCPROPERTYSINGLEVALUE('FireRating',$,IFCLABEL('{}'),$);", escape_step_string(&fire_rating)));
+            prop_ids.push(p_fr);
+        }
+
+        if el.category == CategoryId::Room {
+            let area_m2 = cat.room_geometry.get(&eid).map(|rg| rg.area_m2).filter(|a| a.is_finite() && *a > 0.0).unwrap_or_else(|| {
+                let dx = ft_to_m((el.bbox.max[0] - el.bbox.min[0]).abs());
+                let dy = ft_to_m((el.bbox.max[1] - el.bbox.min[1]).abs());
+                (dx * dy).max(0.0)
+            });
+            if area_m2.is_finite() && area_m2 > 0.0 {
+                let p_gpa = alloc();
+                extra_lines.push(format!("#{p_gpa}=IFCPROPERTYSINGLEVALUE('GrossPlannedArea',$,IFCAREAMEASURE({area_m2:.4}),$);"));
+                prop_ids.push(p_gpa);
+            }
+        }
+
+        let prop_refs_csv = prop_ids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+        let pset_sid = alloc();
+        let pset_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-pset-{pset_name}-e{eid}"));
+        extra_lines.push(format!("#{pset_sid}=IFCPROPERTYSET('{pset_guid}',$,'{pset_name}',$,({prop_refs_csv}));"));
+        let rel_sid = alloc();
+        let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-pset-{pset_name}-e{eid}"));
+        extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{elem_step}),#{pset_sid});"));
+    }
+
+    // 5. Emit ISO 16739-1 Type Objects (IFCWALLTYPE / IFCSLABTYPE / IFCROOFTYPE / IFCDOORTYPE / IFCWINDOWTYPE)
+    //    with type-level HasPropertySets (NEVER via IFCRELDEFINESBYPROPERTIES) + IFCRELDEFINESBYTYPE.
+    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct TypeGroupKey {
+        cat_ord: u8,
+        source_key: String,
+    }
+    struct TypeGroupInfo {
+        category: CategoryId,
+        type_name: String,
+        assembly_id: Option<u32>,
+        family_id: Option<u32>,
+        occ_steps: Vec<u64>,
+    }
+    let mut type_groups: BTreeMap<TypeGroupKey, TypeGroupInfo> = BTreeMap::new();
+    for (&eid, el) in &elem_by_id {
+        let cat_ord = match el.category {
+            CategoryId::Wall => 0,
+            CategoryId::Floor => 1,
+            CategoryId::Roof => 2,
+            CategoryId::Door => 3,
+            CategoryId::Window => 4,
+            _ => continue,
+        };
+        let Some(&elem_step) = elem_step_by_rvt_id.get(&eid) else {
+            continue;
+        };
+        if existing_typed_occurrences.contains(&elem_step) {
+            continue;
+        }
+        let (source_key, type_name, assembly_id, family_id) = if let Some(&aid) = cat.element_compound_assignments.get(&eid)
+            && let Some(asm) = cat.compound_assemblies.get(&aid)
+        {
+            (format!("asm:{aid}"), asm.name.clone(), Some(aid), None)
+        } else if let Some(tid) = cat.element_meta.get(&eid).and_then(|m| m.type_id)
+            && let Some(fam) = cat.families.get(&tid)
+        {
+            (format!("fam:{tid}"), fam.name.clone(), None, Some(tid))
+        } else {
+            (format!("cat:{cat_ord}"), format!("RevCraft {:?} Type", el.category), None, None)
+        };
+        let entry = type_groups.entry(TypeGroupKey { cat_ord, source_key }).or_insert_with(|| TypeGroupInfo {
+            category: el.category,
+            type_name,
+            assembly_id,
+            family_id,
+            occ_steps: Vec::new(),
+        });
+        entry.occ_steps.push(elem_step);
+    }
+
+    for (key, mut group) in type_groups {
+        group.occ_steps.sort_unstable();
+        group.occ_steps.dedup();
+        if group.occ_steps.is_empty() {
+            continue;
+        }
+        let mut type_pset_refs: Vec<u64> = Vec::new();
+        if let Some(aid) = group.assembly_id
+            && let Some(asm) = cat.compound_assemblies.get(&aid)
+        {
+            let mut tp_ids: Vec<u64> = Vec::new();
+            let p_name = alloc();
+            extra_lines
+                .push(format!("#{p_name}=IFCPROPERTYSINGLEVALUE('AssemblyName',$,IFCLABEL('{}'),$);", escape_step_string(&asm.name)));
+            tp_ids.push(p_name);
+            if asm.total_thickness_mm.is_finite() && asm.total_thickness_mm > 0.0 {
+                let p_thk = alloc();
+                extra_lines.push(format!(
+                    "#{p_thk}=IFCPROPERTYSINGLEVALUE('TotalThicknessM',$,IFCLENGTHMEASURE({:.4}),$);",
+                    asm.total_thickness_mm / 1000.0
+                ));
+                tp_ids.push(p_thk);
+            }
+            if asm.r_value_m2k_w.is_finite() && asm.r_value_m2k_w > 0.0 {
+                let p_r = alloc();
+                extra_lines.push(format!("#{p_r}=IFCPROPERTYSINGLEVALUE('ThermalResistanceR',$,IFCREAL({:.4}),$);", asm.r_value_m2k_w));
+                tp_ids.push(p_r);
+            }
+            if asm.u_value_w_m2k.is_finite() && asm.u_value_w_m2k > 0.0 {
+                let p_u = alloc();
+                extra_lines.push(format!(
+                    "#{p_u}=IFCPROPERTYSINGLEVALUE('ThermalTransmittanceU',$,IFCTHERMALTRANSMITTANCEMEASURE({:.4}),$);",
+                    asm.u_value_w_m2k
+                ));
+                tp_ids.push(p_u);
+            }
+            let p_lc = alloc();
+            extra_lines.push(format!("#{p_lc}=IFCPROPERTYSINGLEVALUE('LayerCount',$,IFCINTEGER({}),$);", asm.layers.len()));
+            tp_ids.push(p_lc);
+
+            let tp_csv = tp_ids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+            let tpset_sid = alloc();
+            let tpset_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-type-pset-asm-{aid}"));
+            // Non-Pset_ custom prefix per ISO 16739-1 / ifc-syntax-property-sets
+            extra_lines.push(format!("#{tpset_sid}=IFCPROPERTYSET('{tpset_guid}',$,'RevCraft_AssemblyType',$,({tp_csv}));"));
+            type_pset_refs.push(tpset_sid);
+        } else if let Some(tid) = group.family_id
+            && let Some(fam) = cat.families.get(&tid)
+            && !fam.fire_rating.trim().is_empty()
+        {
+            let p_fr = alloc();
+            extra_lines.push(format!(
+                "#{p_fr}=IFCPROPERTYSINGLEVALUE('FireRating',$,IFCLABEL('{}'),$);",
+                escape_step_string(fam.fire_rating.trim())
+            ));
+            let tpset_sid = alloc();
+            let tpset_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-type-pset-fam-{tid}"));
+            extra_lines.push(format!("#{tpset_sid}=IFCPROPERTYSET('{tpset_guid}',$,'RevCraft_FamilyType',$,(#{p_fr}));"));
+            type_pset_refs.push(tpset_sid);
+        }
+
+        let has_psets_str = if type_pset_refs.is_empty() {
+            "$".to_string()
+        } else {
+            format!("({})", type_pset_refs.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(","))
+        };
+        let type_sid = alloc();
+        let type_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-type-{}-{}", key.cat_ord, key.source_key));
+        let safe_type_name = escape_step_string(&group.type_name);
+        let type_line = match group.category {
+            CategoryId::Wall => {
+                format!("#{type_sid}=IFCWALLTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.STANDARD.);")
+            }
+            CategoryId::Floor => format!("#{type_sid}=IFCSLABTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.FLOOR.);"),
+            CategoryId::Roof => {
+                format!("#{type_sid}=IFCROOFTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.FLAT_ROOF.);")
+            }
+            CategoryId::Door => format!(
+                "#{type_sid}=IFCDOORTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.DOOR.,.SINGLE_SWING_LEFT.,.F.,$);"
+            ),
+            CategoryId::Window => format!(
+                "#{type_sid}=IFCWINDOWTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.WINDOW.,.SINGLE_PANEL.,.F.,$);"
+            ),
+            _ => continue,
+        };
+        extra_lines.push(type_line);
+
+        let occ_csv = group.occ_steps.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+        let rel_sid = alloc();
+        let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-type-{}-{}", key.cat_ord, key.source_key));
+        extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYTYPE('{rel_guid}',$,$,$,({occ_csv}),#{type_sid});"));
+    }
+
+    // 6. Emit complete standard IFC4 Qto_*BaseQuantities for Door, Window, Roof, and Space
+    //    (WR22 >= 0.0, UniqueQuantityNames, idempotent).
+    for (&eid, el) in &elem_by_id {
+        let Some(&elem_step) = elem_step_by_rvt_id.get(&eid) else {
+            continue;
+        };
+        let dx = ft_to_m((el.bbox.max[0] - el.bbox.min[0]).abs());
+        let dy = ft_to_m((el.bbox.max[1] - el.bbox.min[1]).abs());
+        let dz = ft_to_m((el.bbox.max[2] - el.bbox.min[2]).abs());
+        if !(dx.is_finite() && dy.is_finite() && dz.is_finite()) {
+            continue;
+        }
+        match el.category {
+            CategoryId::Door | CategoryId::Window => {
+                let qto_name = if el.category == CategoryId::Door { "Qto_DoorBaseQuantities" } else { "Qto_WindowBaseQuantities" };
+                if existing_elem_qtos.get(&elem_step).is_some_and(|s| s.contains(qto_name)) {
+                    continue;
+                }
+                let width_m = dx.max(dy).max(0.0);
+                let height_m = dz.max(0.0);
+                let area_m2 = (width_m * height_m).max(0.0);
+                let perim_m = (2.0 * (width_m + height_m)).max(0.0);
+                let qw = alloc();
+                let qh = alloc();
+                let qa = alloc();
+                let qp = alloc();
+                extra_lines.push(format!("#{qw}=IFCQUANTITYLENGTH('Width',$,$,{width_m:.4},$);"));
+                extra_lines.push(format!("#{qh}=IFCQUANTITYLENGTH('Height',$,$,{height_m:.4},$);"));
+                extra_lines.push(format!("#{qa}=IFCQUANTITYAREA('Area',$,$,{area_m2:.4},$);"));
+                extra_lines.push(format!("#{qp}=IFCQUANTITYLENGTH('Perimeter',$,$,{perim_m:.4},$);"));
+                let qto_sid = alloc();
+                let qto_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-qto-{qto_name}-e{eid}"));
+                extra_lines.push(format!(
+                    "#{qto_sid}=IFCELEMENTQUANTITY('{qto_guid}',$,'{qto_name}',$,'RevCraft Studio',(#{qw},#{qh},#{qa},#{qp}));"
+                ));
+                let rel_sid = alloc();
+                let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-qto-{qto_name}-e{eid}"));
+                extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{elem_step}),#{qto_sid});"));
+            }
+            CategoryId::Roof => {
+                let qto_name = "Qto_RoofBaseQuantities";
+                if existing_elem_qtos.get(&elem_step).is_some_and(|s| s.contains(qto_name)) {
+                    continue;
+                }
+                let proj_area = (dx * dy).max(0.0);
+                let gross_area = proj_area;
+                let net_area = gross_area;
+                let qg = alloc();
+                let qn = alloc();
+                let qp = alloc();
+                extra_lines.push(format!("#{qg}=IFCQUANTITYAREA('GrossArea',$,$,{gross_area:.4},$);"));
+                extra_lines.push(format!("#{qn}=IFCQUANTITYAREA('NetArea',$,$,{net_area:.4},$);"));
+                extra_lines.push(format!("#{qp}=IFCQUANTITYAREA('ProjectedArea',$,$,{proj_area:.4},$);"));
+                let qto_sid = alloc();
+                let qto_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-qto-{qto_name}-e{eid}"));
+                extra_lines
+                    .push(format!("#{qto_sid}=IFCELEMENTQUANTITY('{qto_guid}',$,'{qto_name}',$,'RevCraft Studio',(#{qg},#{qn},#{qp}));"));
+                let rel_sid = alloc();
+                let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-qto-{qto_name}-e{eid}"));
+                extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{elem_step}),#{qto_sid});"));
+            }
+            CategoryId::Room => {
+                let qto_name = "Qto_SpaceBaseQuantities";
+                if existing_elem_qtos.get(&elem_step).is_some_and(|s| s.contains(qto_name)) {
+                    continue;
+                }
+                let (area_m2, perim_m, height_m) = if let Some(rg) = cat.room_geometry.get(&eid)
+                    && rg.area_m2.is_finite()
+                    && rg.perimeter_m.is_finite()
+                    && rg.height_m.is_finite()
+                {
+                    (rg.area_m2.max(0.0), rg.perimeter_m.max(0.0), rg.height_m.max(0.0))
+                } else {
+                    ((dx * dy).max(0.0), (2.0 * (dx + dy)).max(0.0), dz.max(0.0))
+                };
+                let vol_m3 = (area_m2 * height_m).max(0.0);
+                let qh = alloc();
+                let qga = alloc();
+                let qna = alloc();
+                let qgp = alloc();
+                let qgv = alloc();
+                let qnv = alloc();
+                extra_lines.push(format!("#{qh}=IFCQUANTITYLENGTH('Height',$,$,{height_m:.4},$);"));
+                extra_lines.push(format!("#{qga}=IFCQUANTITYAREA('GrossFloorArea',$,$,{area_m2:.4},$);"));
+                extra_lines.push(format!("#{qna}=IFCQUANTITYAREA('NetFloorArea',$,$,{area_m2:.4},$);"));
+                extra_lines.push(format!("#{qgp}=IFCQUANTITYLENGTH('GrossPerimeter',$,$,{perim_m:.4},$);"));
+                extra_lines.push(format!("#{qgv}=IFCQUANTITYVOLUME('GrossVolume',$,$,{vol_m3:.4},$);"));
+                extra_lines.push(format!("#{qnv}=IFCQUANTITYVOLUME('NetVolume',$,$,{vol_m3:.4},$);"));
+                let qto_sid = alloc();
+                let qto_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-qto-{qto_name}-e{eid}"));
+                extra_lines.push(format!(
+                    "#{qto_sid}=IFCELEMENTQUANTITY('{qto_guid}',$,'{qto_name}',$,'RevCraft Studio',(#{qh},#{qga},#{qna},#{qgp},#{qgv},#{qnv}));"
+                ));
+                let rel_sid = alloc();
+                let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-qto-{qto_name}-e{eid}"));
+                extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{elem_step}),#{qto_sid});"));
+            }
+            _ => {}
+        }
+    }
+
     if extra_lines.is_empty() && qto_additions.is_empty() && rel_removals.is_empty() {
         return base;
     }
@@ -1745,6 +2196,80 @@ mod tests {
         // 4. Validates cleanly with 0 errors
         let v1 = crate::phase25::validate_ifc4_step_text(&once);
         assert!(v1.valid, "enriched IFC4 failed validation: {:?}", v1.errors);
+        // 4b. Exterior wall whose assembly name contains "painted" ("int" substring) must stay IsExternal=.T.
+        {
+            let mut cat2 = StudioCatalog::default();
+            cat2.compound_assemblies.insert(
+                1,
+                CompoundAssemblyRecord {
+                    id: 1,
+                    name: "Exterior Painted Brick".to_string(),
+                    host_category: CompoundHostCategory::Wall,
+                    layers: vec![CompoundLayerSpec {
+                        name: "Brick".to_string(),
+                        function: CompoundLayerFunction::Structure,
+                        function_priority: 1,
+                        material_name: "Face Brick".to_string(),
+                        thickness_mm: 200.0,
+                        thermal_conductivity_w_mk: 0.77,
+                        density_kg_m3: 1920.0,
+                        structural: true,
+                        variable: false,
+                        wraps: false,
+                    }],
+                    core_start_idx: 0,
+                    core_end_idx: 0,
+                    wrap_at_inserts: WrappingRule::None,
+                    wrap_at_ends: WrappingRule::None,
+                    total_thickness_mm: 200.0,
+                    core_thickness_mm: 200.0,
+                    r_value_m2k_w: 0.43,
+                    u_value_w_m2k: 2.32,
+                    area_mass_kg_m2: 384.0,
+                    ifc_material_layer_set: "IFCMATERIALLAYERSET".to_string(),
+                },
+            );
+            cat2.element_compound_assignments.insert(101, 1);
+            let mut w2 = revcraft_rvt_writer::RvtWriter::new_project(2025, "painted.rvt");
+            w2.add_element(ElementSpec {
+                id: 101,
+                category: CategoryId::Wall,
+                placed: true,
+                bbox: FeetBox { min: [0.0, 0.0, 0.0], max: [10.0, 1.0, 10.0] },
+                refs: vec![],
+            });
+            let mini_ifc = concat!(
+                "ISO-10303-21;\nHEADER;\n",
+                "FILE_DESCRIPTION(('ViewDefinition [ReferenceView_V1.2]'),'2;1');\n",
+                "FILE_NAME('p.ifc','2026-12-30T00:00:00',('a'),('o'),'p','p','');\n",
+                "FILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n",
+                "#1=IFCUNITASSIGNMENT(());\n",
+                "#2=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,$,#1);\n",
+                "#3=IFCSITE('0000000000000000000002',$,'S',$,$,$,$,$,.ELEMENT.,$,$,$,$,$);\n",
+                "#4=IFCBUILDING('0000000000000000000003',$,'B',$,$,$,$,$,.ELEMENT.,$,$,$);\n",
+                "#5=IFCBUILDINGSTOREY('0000000000000000000004',$,'L1',$,$,$,$,$,.ELEMENT.,0.0);\n",
+                "#6=IFCRELAGGREGATES('0000000000000000000005',$,$,$,#2,(#3));\n",
+                "#7=IFCRELAGGREGATES('0000000000000000000006',$,$,$,#3,(#4));\n",
+                "#8=IFCRELAGGREGATES('0000000000000000000007',$,$,$,#4,(#5));\n",
+                "#10=IFCWALL('0000000000000000000010',$,'Wall 101',$,$,$,$,'RVT-101',.STANDARD.);\n",
+                "#11=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000011',$,$,$,(#10),#5);\n",
+                "ENDSEC;\nEND-ISO-10303-21;\n"
+            );
+            let out2 = enrich_ifc4_with_studio_semantics(mini_ifc, &w2, &cat2);
+            assert!(
+                out2.contains("IFCPROPERTYSINGLEVALUE('IsExternal',$,IFCBOOLEAN(.T.),$);"),
+                "Exterior Painted Brick must not be misclassified by 'int' substring:
+{out2}"
+            );
+            let val2 = crate::phase25::validate_ifc4_step_text(&out2);
+            assert!(
+                val2.valid && val2.warnings.is_empty(),
+                "PaintedBrick must validate cleanly: err={:?} warn={:?}",
+                val2.errors,
+                val2.warnings
+            );
+        }
+
         // 5. Idempotent: calling a second time produces identical counts
         let twice = enrich_ifc4_with_studio_semantics(&once, &writer, &cat);
         assert_eq!(
@@ -1757,5 +2282,22 @@ mod tests {
             twice.matches("'NetSideArea'").count(),
             "second enrichment must be idempotent for NetSideArea"
         );
+        assert_eq!(
+            once.matches("'Pset_WallCommon'").count(),
+            twice.matches("'Pset_WallCommon'").count(),
+            "second enrichment must be idempotent for Pset_WallCommon"
+        );
+        assert_eq!(
+            once.matches("IFCWALLTYPE(").count(),
+            twice.matches("IFCWALLTYPE(").count(),
+            "second enrichment must be idempotent for IFCWALLTYPE"
+        );
+        assert_eq!(
+            once.matches("IFCRELDEFINESBYTYPE(").count(),
+            twice.matches("IFCRELDEFINESBYTYPE(").count(),
+            "second enrichment must be idempotent for IFCRELDEFINESBYTYPE"
+        );
+        let v2 = crate::phase25::validate_ifc4_step_text(&twice);
+        assert!(v2.valid && v2.warning_count == 0, "double-enriched IFC4 failed: {:?}", (v2.errors, v2.warnings));
     }
 }
