@@ -3380,6 +3380,13 @@ pub(crate) fn parse_supported_category(raw: &str) -> Result<CategoryId, (StatusC
         "beam" | "beams" | "structuralframing" => Ok(CategoryId::Beam),
         "pipe" | "pipes" => Ok(CategoryId::Pipe),
         "duct" | "ducts" => Ok(CategoryId::Duct),
+        "ductfitting" | "ductfittings" => Ok(CategoryId::DuctFitting),
+        "pipefitting" | "pipefittings" => Ok(CategoryId::PipeFitting),
+        "cabletrayfitting" | "cabletrayfittings" => Ok(CategoryId::CableTrayFitting),
+        "airterminal" | "airterminals" => Ok(CategoryId::AirTerminal),
+        "plumbingfixture" | "plumbingfixtures" | "sanitaryterminal" => Ok(CategoryId::PlumbingFixture),
+        "lightingfixture" | "lightingfixtures" | "lightfixture" => Ok(CategoryId::LightingFixture),
+        "sprinkler" | "sprinklers" => Ok(CategoryId::Sprinkler),
         _ => Err((StatusCode::BAD_REQUEST, format!("unsupported category '{}'", raw.trim()))),
     }
 }

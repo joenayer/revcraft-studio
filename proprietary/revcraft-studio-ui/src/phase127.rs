@@ -1254,6 +1254,48 @@ pub(crate) fn unquote_step_simple_str(arg: &str) -> Option<&str> {
     t.strip_prefix('\'')?.strip_suffix('\'')
 }
 
+fn unquote_step_str_unescaped(arg: &str) -> Option<String> {
+    unquote_step_simple_str(arg).map(|s| s.replace("''", "'"))
+}
+
+fn axis_junction(a0: f64, a1: f64, b0: f64, b1: f64) -> f64 {
+    let (alo, ahi) = if a0 <= a1 { (a0, a1) } else { (a1, a0) };
+    let (blo, bhi) = if b0 <= b1 { (b0, b1) } else { (b1, b0) };
+    let ov_lo = alo.max(blo);
+    let ov_hi = ahi.min(bhi);
+    if ov_lo <= ov_hi {
+        0.5 * (ov_lo + ov_hi)
+    } else if ahi < blo {
+        0.5 * (ahi + blo)
+    } else {
+        0.5 * (bhi + alo)
+    }
+}
+
+fn append_refs_to_step_line(line: &str, list_arg_idx: usize, new_refs: &[u64]) -> Option<String> {
+    let (lhs, rhs) = line.trim().split_once('=')?;
+    let etype = rhs.split_once('(')?.0.trim();
+    let mut args: Vec<String> = split_step_top_level_args(rhs)?.into_iter().map(ToString::to_string).collect();
+    if list_arg_idx >= args.len() {
+        return None;
+    }
+    let mut refs = extract_step_refs_quote_comment_aware(&args[list_arg_idx]);
+    let mut seen: BTreeSet<u64> = refs.iter().copied().collect();
+    let mut added = false;
+    for &r in new_refs {
+        if seen.insert(r) {
+            refs.push(r);
+            added = true;
+        }
+    }
+    if !added {
+        return Some(line.to_string());
+    }
+    let csv = refs.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+    args[list_arg_idx] = format!("({csv})");
+    Some(format!("{lhs}={etype}({});", args.join(",")))
+}
+
 fn bbox_arr_finite(min_m: [f64; 3], max_m: [f64; 3]) -> bool {
     min_m.iter().all(|v| v.is_finite()) && max_m.iter().all(|v| v.is_finite())
 }
@@ -1296,6 +1338,16 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
     let mut existing_dist_sys_ids: BTreeSet<u64> = BTreeSet::new();
     let mut rel_assigns_group_rows: Vec<(Vec<u64>, u64)> = Vec::new();
     let mut existing_curtain_wall_tags: BTreeSet<String> = BTreeSet::new();
+    let mut all_space_sids: Vec<(u64, String, String)> = Vec::new();
+    let mut all_zone_sids: Vec<(u64, String)> = Vec::new();
+    let mut raw_roof_rhs_by_sid: BTreeMap<u64, String> = BTreeMap::new();
+    let mut existing_wave7_tags: BTreeSet<String> = BTreeSet::new();
+    let mut dist_sys_sid_by_enum: BTreeMap<String, u64> = BTreeMap::new();
+    let mut existing_guids: BTreeSet<String> = BTreeSet::new();
+    let mut existing_type_by_entity_predef: BTreeMap<(String, String), u64> = BTreeMap::new();
+    let mut existing_rel_type_by_relating: BTreeMap<u64, (u64, String)> = BTreeMap::new();
+    let mut existing_rel_group_by_group: BTreeMap<u64, (u64, String)> = BTreeMap::new();
+    let mut existing_rel_agg_by_parent: BTreeMap<u64, (u64, String)> = BTreeMap::new();
 
     let mut in_data = false;
     for raw_line in base.lines() {
@@ -1355,11 +1407,14 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 existing_pset_names_by_sid.insert(sid, pname.to_string());
             }
         } else if etype.eq_ignore_ascii_case("IFCRELDEFINESBYTYPE") {
-            if let Some(args) = split_step_top_level_args(rhs)
-                && let Some(rel_objs_arg) = args.get(4)
-            {
-                for r in extract_step_refs_quote_comment_aware(rel_objs_arg) {
-                    existing_typed_occurrences.insert(r);
+            if let Some(args) = split_step_top_level_args(rhs) {
+                if let Some(rel_objs_arg) = args.get(4) {
+                    for r in extract_step_refs_quote_comment_aware(rel_objs_arg) {
+                        existing_typed_occurrences.insert(r);
+                    }
+                }
+                if let Some(type_sid) = args.get(5).and_then(|a| parse_single_step_ref(a)) {
+                    existing_rel_type_by_relating.entry(type_sid).or_insert_with(|| (sid, line.to_string()));
                 }
             }
         } else if etype.eq_ignore_ascii_case("IFCRELAGGREGATES") {
@@ -1367,6 +1422,7 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 && let Some(parent_arg) = args.get(4)
                 && let Some(parent_sid) = parse_single_step_ref(parent_arg)
             {
+                existing_rel_agg_by_parent.entry(parent_sid).or_insert_with(|| (sid, line.to_string()));
                 let entry = existing_agg_children_by_parent.entry(parent_sid).or_default();
                 if let Some(children_arg) = args.get(5) {
                     entry.extend(extract_step_refs_quote_comment_aware(children_arg));
@@ -1381,13 +1437,54 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 pds_rep_refs_by_sid.insert(sid, extract_step_refs_quote_comment_aware(reps_arg));
             }
         } else if etype.eq_ignore_ascii_case("IFCSPACE") {
-            // IFCSPACE(GlobalId, OwnerHistory, Name='Room <id>', ...)
+            // IFCSPACE(GlobalId, OwnerHistory, Name, Description, ...)
+            if let Some(args) = split_step_top_level_args(rhs) {
+                let name = args.get(2).and_then(|a| unquote_step_str_unescaped(a)).unwrap_or_default();
+                let desc = args.get(3).and_then(|a| unquote_step_str_unescaped(a)).unwrap_or_default();
+                all_space_sids.push((sid, name.clone(), desc));
+                if let Some(num_s) = name.strip_prefix("Room ")
+                    && let Ok(eid) = num_s.trim().parse::<u32>()
+                {
+                    elem_step_by_rvt_id.entry(eid).or_insert(sid);
+                }
+            }
+        } else if etype.eq_ignore_ascii_case("IFCZONE") {
+            if let Some(args) = split_step_top_level_args(rhs) {
+                let name = args.get(2).and_then(|a| unquote_step_str_unescaped(a)).unwrap_or_else(|| "Zone".to_string());
+                all_zone_sids.push((sid, name));
+            }
+        } else if etype.eq_ignore_ascii_case("IFCROOF") {
+            raw_roof_rhs_by_sid.insert(sid, rhs.to_string());
+        } else if etype.eq_ignore_ascii_case("IFCDUCTFITTING")
+            || etype.eq_ignore_ascii_case("IFCPIPEFITTING")
+            || etype.eq_ignore_ascii_case("IFCCABLECARRIERFITTING")
+            || etype.eq_ignore_ascii_case("IFCAIRTERMINAL")
+            || etype.eq_ignore_ascii_case("IFCSANITARYTERMINAL")
+            || etype.eq_ignore_ascii_case("IFCLIGHTFIXTURE")
+            || etype.eq_ignore_ascii_case("IFCFIRESUPPRESSIONTERMINAL")
+            || etype.eq_ignore_ascii_case("IFCDISTRIBUTIONCONTROLELEMENT")
+            || etype.eq_ignore_ascii_case("IFCCOVERING")
+            || etype.eq_ignore_ascii_case("IFCSLAB")
+        {
             if let Some(args) = split_step_top_level_args(rhs)
-                && let Some(name) = args.get(2).and_then(|a| unquote_step_simple_str(a))
-                && let Some(num_s) = name.strip_prefix("Room ")
-                && let Ok(eid) = num_s.trim().parse::<u32>()
+                && let Some(tag) = args.get(7).and_then(|a| unquote_step_str_unescaped(a))
             {
-                elem_step_by_rvt_id.entry(eid).or_insert(sid);
+                existing_wave7_tags.insert(tag);
+            }
+        } else if etype.eq_ignore_ascii_case("IFCDUCTFITTINGTYPE")
+            || etype.eq_ignore_ascii_case("IFCPIPEFITTINGTYPE")
+            || etype.eq_ignore_ascii_case("IFCCABLECARRIERFITTINGTYPE")
+            || etype.eq_ignore_ascii_case("IFCAIRTERMINALTYPE")
+            || etype.eq_ignore_ascii_case("IFCSANITARYTERMINALTYPE")
+            || etype.eq_ignore_ascii_case("IFCLIGHTFIXTURETYPE")
+            || etype.eq_ignore_ascii_case("IFCSLABTYPE")
+            || etype.eq_ignore_ascii_case("IFCCOVERINGTYPE")
+            || etype.eq_ignore_ascii_case("IFCSPACETYPE")
+        {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(predef) = args.get(9)
+            {
+                existing_type_by_entity_predef.entry((etype.to_ascii_uppercase(), predef.trim().to_string())).or_insert(sid);
             }
         } else if etype.eq_ignore_ascii_case("IFCQUANTITYAREA")
             || etype.eq_ignore_ascii_case("IFCQUANTITYVOLUME")
@@ -1438,12 +1535,18 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             }
         } else if etype.eq_ignore_ascii_case("IFCDISTRIBUTIONSYSTEM") {
             existing_dist_sys_ids.insert(sid);
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(penum) = args.get(6)
+            {
+                dist_sys_sid_by_enum.entry(penum.trim().to_string()).or_insert(sid);
+            }
         } else if etype.eq_ignore_ascii_case("IFCRELASSIGNSTOGROUP") {
             if let Some(args) = split_step_top_level_args(rhs)
                 && let Some(objs_arg) = args.get(4)
                 && let Some(grp_arg) = args.get(6)
                 && let Some(grp_sid) = parse_single_step_ref(grp_arg)
             {
+                existing_rel_group_by_group.entry(grp_sid).or_insert_with(|| (sid, line.to_string()));
                 rel_assigns_group_rows.push((extract_step_refs_quote_comment_aware(objs_arg), grp_sid));
             }
         } else if etype.eq_ignore_ascii_case("IFCCURTAINWALL")
@@ -1453,13 +1556,19 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             existing_curtain_wall_tags.insert(tag.to_string());
         }
 
-        // Match RVT-<id> strictly from IfcElement.Tag (attr index 7)
-        if let Some(args) = split_step_top_level_args(rhs)
-            && let Some(tag) = args.get(7).and_then(|a| unquote_step_simple_str(a))
-            && let Some(num_s) = tag.strip_prefix("RVT-")
-            && let Ok(eid) = num_s.parse::<u32>()
-        {
-            elem_step_by_rvt_id.entry(eid).or_insert(sid);
+        if let Some(args) = split_step_top_level_args(rhs) {
+            if let Some(g) = args.first().and_then(|a| unquote_step_simple_str(a))
+                && g.len() == 22
+            {
+                existing_guids.insert(g.to_string());
+            }
+            // Match RVT-<id> strictly from IfcElement.Tag (attr index 7)
+            if let Some(tag) = args.get(7).and_then(|a| unquote_step_simple_str(a))
+                && let Some(num_s) = tag.strip_prefix("RVT-")
+                && let Ok(eid) = num_s.parse::<u32>()
+            {
+                elem_step_by_rvt_id.entry(eid).or_insert(sid);
+            }
         }
     }
 
@@ -1913,6 +2022,14 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             CategoryId::StructuralFoundation => "Pset_FootingCommon",
             CategoryId::CurtainWallMullion => "Pset_MemberCommon",
             CategoryId::CurtainPanel => "Pset_PlateCommon",
+            CategoryId::Ceiling => "Pset_CoveringCommon",
+            CategoryId::DuctFitting => "Pset_DuctFittingTypeCommon",
+            CategoryId::PipeFitting => "Pset_PipeFittingTypeCommon",
+            CategoryId::CableTrayFitting => "Pset_CableCarrierFittingTypeCommon",
+            CategoryId::AirTerminal => "Pset_AirTerminalTypeCommon",
+            CategoryId::PlumbingFixture => "Pset_SanitaryTerminalTypeCommon",
+            CategoryId::LightingFixture => "Pset_LightFixtureTypeCommon",
+            CategoryId::Sprinkler => "Pset_FireSuppressionTerminalTypeCommon",
             _ => continue,
         };
         if existing_elem_psets.get(&elem_step).is_some_and(|s| s.contains(pset_name)) {
@@ -1988,7 +2105,17 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
 
         if !matches!(
             el.category,
-            CategoryId::StairRun | CategoryId::Duct | CategoryId::Pipe | CategoryId::CableTray | CategoryId::StructuralFoundation
+            CategoryId::StairRun
+                | CategoryId::Duct
+                | CategoryId::Pipe
+                | CategoryId::CableTray
+                | CategoryId::StructuralFoundation
+                | CategoryId::DuctFitting
+                | CategoryId::PipeFitting
+                | CategoryId::CableTrayFitting
+                | CategoryId::AirTerminal
+                | CategoryId::PlumbingFixture
+                | CategoryId::LightingFixture
         ) {
             let p_ext = alloc();
             extra_lines.push(format!(
@@ -2196,6 +2323,7 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         let rel_sid = alloc();
         let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-pset-{pset_name}-e{eid}"));
         extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{elem_step}),#{pset_sid});"));
+        existing_elem_psets.entry(elem_step).or_default().insert(pset_name.to_string());
     }
 
     // 5. Emit ISO 16739-1 Type Objects (IFCWALLTYPE / IFCSLABTYPE / IFCROOFTYPE / IFCDOORTYPE /
@@ -2233,6 +2361,14 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             CategoryId::StructuralFoundation => 13,
             CategoryId::CurtainWallMullion => 14,
             CategoryId::CurtainPanel => 15,
+            CategoryId::Ceiling => 16,
+            CategoryId::DuctFitting => 17,
+            CategoryId::PipeFitting => 18,
+            CategoryId::CableTrayFitting => 19,
+            CategoryId::AirTerminal => 20,
+            CategoryId::PlumbingFixture => 21,
+            CategoryId::LightingFixture => 22,
+            CategoryId::Sprinkler => 23,
             _ => continue,
         };
         let Some(&elem_step) = elem_step_by_rvt_id.get(&eid) else {
@@ -2437,6 +2573,32 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             CategoryId::CurtainPanel => {
                 format!("#{type_sid}=IFCPLATETYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.CURTAIN_PANEL.);")
             }
+            CategoryId::Ceiling => {
+                format!("#{type_sid}=IFCCOVERINGTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.CEILING.);")
+            }
+            CategoryId::DuctFitting => {
+                format!("#{type_sid}=IFCDUCTFITTINGTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.BEND.);")
+            }
+            CategoryId::PipeFitting => {
+                format!("#{type_sid}=IFCPIPEFITTINGTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.BEND.);")
+            }
+            CategoryId::CableTrayFitting => {
+                format!("#{type_sid}=IFCCABLECARRIERFITTINGTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.BEND.);")
+            }
+            CategoryId::AirTerminal => {
+                format!("#{type_sid}=IFCAIRTERMINALTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.DIFFUSER.);")
+            }
+            CategoryId::PlumbingFixture => {
+                format!("#{type_sid}=IFCSANITARYTERMINALTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.SINK.);")
+            }
+            CategoryId::LightingFixture => {
+                format!("#{type_sid}=IFCLIGHTFIXTURETYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.POINTSOURCE.);")
+            }
+            CategoryId::Sprinkler => {
+                format!(
+                    "#{type_sid}=IFCFIRESUPPRESSIONTERMINALTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.SPRINKLER.);"
+                )
+            }
             _ => continue,
         };
         extra_lines.push(type_line);
@@ -2508,6 +2670,27 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-qto-{qto_name}-e{eid}"));
                 extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{elem_step}),#{qto_sid});"));
             }
+            CategoryId::Ceiling => {
+                let qto_name = "Qto_CoveringBaseQuantities";
+                if existing_elem_qtos.get(&elem_step).is_some_and(|s| s.contains(qto_name)) {
+                    continue;
+                }
+                let width = dz.max(0.0);
+                let area = (dx * dy).max(0.0);
+                let qw = alloc();
+                let qga = alloc();
+                let qna = alloc();
+                extra_lines.push(format!("#{qw}=IFCQUANTITYLENGTH('Width',$,$,{width:.4},$);"));
+                extra_lines.push(format!("#{qga}=IFCQUANTITYAREA('GrossArea',$,$,{area:.4},$);"));
+                extra_lines.push(format!("#{qna}=IFCQUANTITYAREA('NetArea',$,$,{area:.4},$);"));
+                let qto_sid = alloc();
+                let qto_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-qto-{qto_name}-e{eid}"));
+                extra_lines
+                    .push(format!("#{qto_sid}=IFCELEMENTQUANTITY('{qto_guid}',$,'{qto_name}',$,'RevCraft Studio',(#{qw},#{qga},#{qna}));"));
+                let rel_sid = alloc();
+                let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-qto-{qto_name}-e{eid}"));
+                extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{elem_step}),#{qto_sid});"));
+            }
             CategoryId::Room => {
                 let qto_name = "Qto_SpaceBaseQuantities";
                 if existing_elem_qtos.get(&elem_step).is_some_and(|s| s.contains(qto_name)) {
@@ -2543,6 +2726,7 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 let rel_sid = alloc();
                 let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-qto-{qto_name}-e{eid}"));
                 extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{elem_step}),#{qto_sid});"));
+                existing_elem_qtos.entry(elem_step).or_default().insert(qto_name.to_string());
             }
             CategoryId::Column | CategoryId::StructuralColumn => {
                 let qto_name = "Qto_ColumnBaseQuantities";
@@ -3234,6 +3418,7 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         }
     }
 
+    let mut extra_rel_group_idx_by_sys: BTreeMap<u64, usize> = BTreeMap::new();
     for ((sys_enum, sys_label), mut members) in sys_groups {
         members.sort_unstable();
         members.dedup();
@@ -3244,11 +3429,14 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         let sys_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-distsys-{sys_enum}-{sys_label}"));
         let safe_label = escape_step_string(&sys_label);
         extra_lines.push(format!("#{sys_sid}=IFCDISTRIBUTIONSYSTEM('{sys_guid}',$,'{safe_label}',$,$,'{safe_label}',{sys_enum});"));
+        dist_sys_sid_by_enum.entry(sys_enum.to_string()).or_insert(sys_sid);
         let rel_sid = alloc();
         let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-distsys-{sys_enum}-{sys_label}"));
         let members_csv = members.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
         // RelatedObjectsType = $ (deprecated in IFC4)
+        let rel_idx = extra_lines.len();
         extra_lines.push(format!("#{rel_sid}=IFCRELASSIGNSTOGROUP('{rel_guid}',$,'SystemAssignment',$,({members_csv}),$,#{sys_sid});"));
+        extra_rel_group_idx_by_sys.entry(sys_sid).or_insert(rel_idx);
     }
 
     // 1-to-1 IFCRELCONNECTSPORTS between consecutive run segments, then same-system SOURCE->SINK proximity fallback
@@ -3418,6 +3606,848 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         let rq_sid = alloc();
         let rq_guid = deterministic_compound_ifc_guid(cw.id, &format!("revcraft-cw-relqto-{}", cw.id));
         extra_lines.push(format!("#{rq_sid}=IFCRELDEFINESBYPROPERTIES('{rq_guid}',$,$,$,(#{cw_sid}),#{qto_sid});"));
+    }
+
+    // 10. Wave 7: MEP Fittings & Flow Terminals + Roof/Covering Decomposition + Space/Zone Completeness.
+    const METERS_PER_FOOT: f64 = 0.3048;
+    let mut alloc_unique_guid = |seed_id: u32, key: &str| -> String {
+        let g0 = deterministic_compound_ifc_guid(seed_id, key);
+        if existing_guids.insert(g0.clone()) {
+            return g0;
+        }
+        let mut rev = 1_u32;
+        loop {
+            let g = deterministic_compound_ifc_guid(seed_id, &format!("{key}-r{rev}"));
+            if existing_guids.insert(g.clone()) {
+                return g;
+            }
+            rev = rev.saturating_add(1);
+        }
+    };
+    let mut extra_rel_type_idx_by_type: BTreeMap<u64, usize> = BTreeMap::new();
+    let emit_box_shape_3d =
+        |cx: f64, cy: f64, z0: f64, sx: f64, sy: f64, sz: f64, extra: &mut Vec<String>, alloc_fn: &mut dyn FnMut() -> u64| -> (u64, u64) {
+            let sx = if sx.is_finite() { sx.max(0.02) } else { 0.2 };
+            let sy = if sy.is_finite() { sy.max(0.02) } else { 0.2 };
+            let sz = if sz.is_finite() { sz.max(0.02) } else { 0.2 };
+            let cx = if cx.is_finite() { cx } else { 0.0 };
+            let cy = if cy.is_finite() { cy } else { 0.0 };
+            let z0 = if z0.is_finite() { z0 } else { 0.0 };
+            let pt = alloc_fn();
+            extra.push(format!("#{pt}=IFCCARTESIANPOINT(({cx:.4},{cy:.4},{z0:.4}));"));
+            let ax = alloc_fn();
+            extra.push(format!("#{ax}=IFCAXIS2PLACEMENT3D(#{pt},$,$);"));
+            let lp = alloc_fn();
+            let parent_pl = bldg_pl_candidate.map(|p| format!("#{p}")).unwrap_or_else(|| "$".to_string());
+            extra.push(format!("#{lp}=IFCLOCALPLACEMENT({parent_pl},#{ax});"));
+            let p2d = alloc_fn();
+            extra.push(format!("#{p2d}=IFCCARTESIANPOINT((0.0,0.0));"));
+            let ax2d = alloc_fn();
+            extra.push(format!("#{ax2d}=IFCAXIS2PLACEMENT2D(#{p2d},$);"));
+            let prof = alloc_fn();
+            extra.push(format!("#{prof}=IFCRECTANGLEPROFILEDEF(.AREA.,$,#{ax2d},{sx:.4},{sy:.4});"));
+            let dir = alloc_fn();
+            extra.push(format!("#{dir}=IFCDIRECTION((0.0,0.0,1.0));"));
+            let solid = alloc_fn();
+            extra.push(format!("#{solid}=IFCEXTRUDEDAREASOLID(#{prof},$,#{dir},{sz:.4});"));
+            let ctx_tok = geom_ctx_id.map(|c| format!("#{c}")).unwrap_or_else(|| "$".to_string());
+            let rep = alloc_fn();
+            extra.push(format!("#{rep}=IFCSHAPEREPRESENTATION({ctx_tok},'Body','SweptSolid',(#{solid}));"));
+            let pds = alloc_fn();
+            extra.push(format!("#{pds}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{rep}));"));
+            (lp, pds)
+        };
+
+    // Helper: bind occurrence STEP IDs to a Type without violating IfcTypeObject.Types : SET [0:1]
+    // (appends into an existing IFCRELDEFINESBYTYPE if one already references type_sid).
+    macro_rules! bind_type_occurrences {
+        ($type_sid:expr, $occ_sids:expr, $seed_id:expr, $seed_key:expr) => {{
+            let tsid: u64 = $type_sid;
+            let occs: &[u64] = &$occ_sids;
+            if !occs.is_empty() {
+                if let Some((rel_sid, raw_line)) = existing_rel_type_by_relating.get(&tsid).cloned() {
+                    let cur = line_replacements.get(&rel_sid).cloned().unwrap_or(raw_line);
+                    if let Some(updated) = append_refs_to_step_line(&cur, 4, occs) {
+                        line_replacements.insert(rel_sid, updated);
+                    }
+                } else if let Some(&extra_idx) = extra_rel_type_idx_by_type.get(&tsid) {
+                    if let Some(updated) = append_refs_to_step_line(&extra_lines[extra_idx], 4, occs) {
+                        extra_lines[extra_idx] = updated;
+                    }
+                } else {
+                    let rtsid = alloc();
+                    let rtguid = alloc_unique_guid($seed_id, $seed_key);
+                    let csv = occs.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                    let idx = extra_lines.len();
+                    extra_lines.push(format!("#{rtsid}=IFCRELDEFINESBYTYPE('{rtguid}',$,$,$,({csv}),#{tsid});"));
+                    extra_rel_type_idx_by_type.insert(tsid, idx);
+                }
+            }
+        }};
+    }
+
+    let mut wave7_sys_members: BTreeMap<(&'static str, &'static str), Vec<u64>> = BTreeMap::new();
+
+    // 10a. Auto-emit IFC4 MEP Fittings at multi-segment run bend junctions
+    //      with type-level Pset_*FittingTypeCommon attached via Ifc*FittingType.HasPropertySets.
+    for run in cat.mep_runs.values() {
+        if run.segments.len() < 2 {
+            continue;
+        }
+        let kind_lower = run.kind.to_ascii_lowercase();
+        let (fit_entity, fit_type_entity, pset_name, sys_enum, sys_label, domain_enum) = if kind_lower.contains("pipe") {
+            (
+                "IFCPIPEFITTING",
+                "IFCPIPEFITTINGTYPE",
+                "Pset_PipeFittingTypeCommon",
+                ".DOMESTICCOLDWATER.",
+                "Domestic Cold Water",
+                ".DOMESTICCOLDWATER.",
+            )
+        } else if kind_lower.contains("cable") || kind_lower.contains("tray") {
+            (
+                "IFCCABLECARRIERFITTING",
+                "IFCCABLECARRIERFITTINGTYPE",
+                "Pset_CableCarrierFittingTypeCommon",
+                ".ELECTRICAL.",
+                "Electrical Power",
+                ".ELECTRICAL.",
+            )
+        } else {
+            ("IFCDUCTFITTING", "IFCDUCTFITTINGTYPE", "Pset_DuctFittingTypeCommon", ".VENTILATION.", "Supply Ventilation", ".VENTILATION.")
+        };
+        let fit_dim = if run.width_m.is_finite() && run.width_m > 0.02 { run.width_m } else { 0.15 };
+        let fit_h = if run.height_m.is_finite() && run.height_m > 0.02 { run.height_m } else { fit_dim };
+        let mut fit_sids: Vec<u64> = Vec::new();
+        for j in 0..(run.segments.len() - 1) {
+            let tag = format!("RC-FIT-{}-{j}", run.id);
+            if existing_wave7_tags.contains(&tag) {
+                continue;
+            }
+            let (seg_a_id, _) = run.segments[j];
+            let (seg_b_id, _) = run.segments[j + 1];
+            let (Some(el_a), Some(el_b)) = (elem_by_id.get(&seg_a_id), elem_by_id.get(&seg_b_id)) else {
+                continue;
+            };
+            if !bbox_arr_finite(el_a.bbox.min, el_a.bbox.max) || !bbox_arr_finite(el_b.bbox.min, el_b.bbox.max) {
+                continue;
+            }
+            let cx = axis_junction(
+                el_a.bbox.min[0] * METERS_PER_FOOT,
+                el_a.bbox.max[0] * METERS_PER_FOOT,
+                el_b.bbox.min[0] * METERS_PER_FOOT,
+                el_b.bbox.max[0] * METERS_PER_FOOT,
+            );
+            let cy = axis_junction(
+                el_a.bbox.min[1] * METERS_PER_FOOT,
+                el_a.bbox.max[1] * METERS_PER_FOOT,
+                el_b.bbox.min[1] * METERS_PER_FOOT,
+                el_b.bbox.max[1] * METERS_PER_FOOT,
+            );
+            let cz = axis_junction(
+                el_a.bbox.min[2] * METERS_PER_FOOT,
+                el_a.bbox.max[2] * METERS_PER_FOOT,
+                el_b.bbox.min[2] * METERS_PER_FOOT,
+                el_b.bbox.max[2] * METERS_PER_FOOT,
+            );
+            let (lp, pds) = emit_box_shape_3d(cx, cy, cz, fit_dim, fit_dim, fit_h, &mut extra_lines, &mut alloc);
+            let fsid = alloc();
+            let fguid = alloc_unique_guid(run.id, &format!("revcraft-w7-fit-{}-{j}", run.id));
+            let fname = escape_step_string(&format!("{} Bend {}", run.name, j + 1));
+            // Typed by Ifc*FittingType(.BEND.); occurrence PredefinedType = $ per IFC4 CorrectPredefinedType.
+            extra_lines.push(format!("#{fsid}={fit_entity}('{fguid}',$,'{fname}',$,$,#{lp},#{pds},'{tag}',$);"));
+            existing_wave7_tags.insert(tag.clone());
+            fit_sids.push(fsid);
+
+            let host_storey = elem_step_by_rvt_id.get(&seg_a_id).and_then(|s| elem_storey_by_sid.get(s).copied()).or(default_storey_sid);
+            if let Some(storey_sid) = host_storey {
+                let csid = alloc();
+                let cguid = alloc_unique_guid(run.id, &format!("revcraft-w7-fit-cont-{}-{j}", run.id));
+                extra_lines.push(format!(
+                    "#{csid}=IFCRELCONTAINEDINSPATIALSTRUCTURE('{cguid}',$,'FittingContainment',$,(#{fsid}),#{storey_sid});"
+                ));
+            }
+
+            let p_in = alloc();
+            let p_out = alloc();
+            let pin_g = alloc_unique_guid(run.id, &format!("revcraft-w7-fit-pin-{}-{j}", run.id));
+            let pout_g = alloc_unique_guid(run.id, &format!("revcraft-w7-fit-pout-{}-{j}", run.id));
+            extra_lines.push(format!("#{p_in}=IFCDISTRIBUTIONPORT('{pin_g}',$,'Inlet',$,$,$,$,.SINK.,$,{domain_enum});"));
+            extra_lines.push(format!("#{p_out}=IFCDISTRIBUTIONPORT('{pout_g}',$,'Outlet',$,$,$,$,.SOURCE.,$,{domain_enum});"));
+            let nest = alloc();
+            let nest_g = alloc_unique_guid(run.id, &format!("revcraft-w7-fit-nest-{}-{j}", run.id));
+            extra_lines.push(format!("#{nest}=IFCRELNESTS('{nest_g}',$,'FittingPorts',$,#{fsid},(#{p_in},#{p_out}));"));
+
+            wave7_sys_members.entry((sys_enum, sys_label)).or_default().push(fsid);
+        }
+        if !fit_sids.is_empty() {
+            let type_key = (fit_type_entity.to_string(), ".BEND.".to_string());
+            let tsid = if let Some(&existing_tid) = existing_type_by_entity_predef.get(&type_key) {
+                existing_tid
+            } else {
+                let pref = alloc();
+                let safe_ref = escape_step_string(&format!("RC-FIT-{}", run.id));
+                extra_lines.push(format!("#{pref}=IFCPROPERTYSINGLEVALUE('Reference',$,IFCIDENTIFIER('{safe_ref}'),$);"));
+                let psid = alloc();
+                let pguid = alloc_unique_guid(run.id, &format!("revcraft-w7-fittype-pset-{}", run.id));
+                extra_lines.push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'{pset_name}',$,(#{pref}));"));
+                let tid = alloc();
+                let tguid = alloc_unique_guid(run.id, &format!("revcraft-w7-fittype-{}", run.id));
+                let tname = escape_step_string(&format!("{} Fitting Type", run.name));
+                extra_lines.push(format!("#{tid}={fit_type_entity}('{tguid}',$,'{tname}',$,$,(#{psid}),$,$,$,.BEND.);"));
+                existing_type_by_entity_predef.insert(type_key, tid);
+                tid
+            };
+            bind_type_occurrences!(tsid, fit_sids, run.id, &format!("revcraft-w7-fit-reltype-{}", run.id));
+        }
+    }
+
+    // 10b. Catalog-backed MEP Flow Terminals & Controls
+    if !cat.mep_air_terminals.is_empty() {
+        let mut at_sids_by_predef: BTreeMap<&'static str, Vec<u64>> = BTreeMap::new();
+        for (idx, at) in cat.mep_air_terminals.iter().enumerate() {
+            let tag = format!("RC-AT-{}", at.id);
+            if existing_wave7_tags.contains(&tag) {
+                continue;
+            }
+            let (predef, flow_dir) = match at.terminal_kind.to_ascii_lowercase().as_str() {
+                "return_grille" | "exhaust_grille" => (".GRILLE.", ".SOURCE."),
+                "linear_slot" => (".REGISTER.", ".SINK."),
+                _ => (".DIFFUSER.", ".SINK."),
+            };
+            let side = if at.face_area_ft2.is_finite() && at.face_area_ft2 > 0.05 {
+                (at.face_area_ft2 * METERS_PER_FOOT * METERS_PER_FOOT).sqrt().clamp(0.15, 1.2)
+            } else {
+                0.35
+            };
+            let (lp, pds) = emit_box_shape_3d(1.5 + idx as f64 * 1.2, 1.5, 2.65, side, side, 0.12, &mut extra_lines, &mut alloc);
+            let sid = alloc();
+            let guid = alloc_unique_guid(at.id, &format!("revcraft-w7-at-{}", at.id));
+            let name = escape_step_string(&at.name);
+            extra_lines.push(format!("#{sid}=IFCAIRTERMINAL('{guid}',$,'{name}',$,$,#{lp},#{pds},'{tag}',$);"));
+            existing_wave7_tags.insert(tag);
+            if let Some(storey_sid) = default_storey_sid {
+                let csid = alloc();
+                let cguid = alloc_unique_guid(at.id, &format!("revcraft-w7-at-cont-{}", at.id));
+                extra_lines.push(format!(
+                    "#{csid}=IFCRELCONTAINEDINSPATIALSTRUCTURE('{cguid}',$,'AirTerminalContainment',$,(#{sid}),#{storey_sid});"
+                ));
+            }
+            let port = alloc();
+            let pg = alloc_unique_guid(at.id, &format!("revcraft-w7-at-port-{}", at.id));
+            extra_lines.push(format!("#{port}=IFCDISTRIBUTIONPORT('{pg}',$,'AirPort',$,$,$,$,{flow_dir},$,.VENTILATION.);"));
+            let nest = alloc();
+            let ng = alloc_unique_guid(at.id, &format!("revcraft-w7-at-nest-{}", at.id));
+            extra_lines.push(format!("#{nest}=IFCRELNESTS('{ng}',$,'AirTerminalPorts',$,#{sid},(#{port}));"));
+            at_sids_by_predef.entry(predef).or_default().push(sid);
+            wave7_sys_members.entry((".VENTILATION.", "Supply Ventilation")).or_default().push(sid);
+        }
+        for (predef, occ_sids) in at_sids_by_predef {
+            let type_key = ("IFCAIRTERMINALTYPE".to_string(), predef.to_string());
+            let tsid = if let Some(&existing_tid) = existing_type_by_entity_predef.get(&type_key) {
+                existing_tid
+            } else {
+                let pref = alloc();
+                let predef_clean = predef.trim_matches('.');
+                extra_lines.push(format!("#{pref}=IFCPROPERTYSINGLEVALUE('Reference',$,IFCIDENTIFIER('RC-AT-{predef_clean}'),$);"));
+                let psid = alloc();
+                let pguid = alloc_unique_guid(0, &format!("revcraft-w7-attype-pset-{predef_clean}"));
+                extra_lines.push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'Pset_AirTerminalTypeCommon',$,(#{pref}));"));
+                let tid = alloc();
+                let tguid = alloc_unique_guid(0, &format!("revcraft-w7-attype-{predef_clean}"));
+                extra_lines.push(format!(
+                    "#{tid}=IFCAIRTERMINALTYPE('{tguid}',$,'Air Terminal Type ({predef_clean})',$,$,(#{psid}),$,$,$,{predef});"
+                ));
+                existing_type_by_entity_predef.insert(type_key, tid);
+                tid
+            };
+            bind_type_occurrences!(tsid, occ_sids, 0, &format!("revcraft-w7-at-reltype-{predef}"));
+        }
+    }
+
+    if !cat.mep_plumbing_fixtures.is_empty() {
+        let mut pf_sids_by_predef: BTreeMap<&'static str, Vec<u64>> = BTreeMap::new();
+        for (idx, pf) in cat.mep_plumbing_fixtures.iter().enumerate() {
+            let tag = format!("RC-PF-{}", pf.id);
+            if existing_wave7_tags.contains(&tag) {
+                continue;
+            }
+            let predef = match pf.fixture_kind.to_ascii_lowercase().as_str() {
+                "water_closet" => ".WCSEAT.",
+                "lavatory" => ".WASHHANDBASIN.",
+                "kitchen_sink" => ".SINK.",
+                "shower" => ".SHOWER.",
+                _ => ".NOTDEFINED.",
+            };
+            let (lp, pds) = emit_box_shape_3d(1.5 + idx as f64 * 1.0, 2.5, 0.0, 0.55, 0.65, 0.78, &mut extra_lines, &mut alloc);
+            let sid = alloc();
+            let guid = alloc_unique_guid(pf.id, &format!("revcraft-w7-pf-{}", pf.id));
+            let name = escape_step_string(&pf.name);
+            extra_lines.push(format!("#{sid}=IFCSANITARYTERMINAL('{guid}',$,'{name}',$,$,#{lp},#{pds},'{tag}',$);"));
+            existing_wave7_tags.insert(tag);
+            if let Some(storey_sid) = default_storey_sid {
+                let csid = alloc();
+                let cguid = alloc_unique_guid(pf.id, &format!("revcraft-w7-pf-cont-{}", pf.id));
+                extra_lines.push(format!(
+                    "#{csid}=IFCRELCONTAINEDINSPATIALSTRUCTURE('{cguid}',$,'SanitaryTerminalContainment',$,(#{sid}),#{storey_sid});"
+                ));
+            }
+            let p_in = alloc();
+            let p_out = alloc();
+            let pg1 = alloc_unique_guid(pf.id, &format!("revcraft-w7-pf-pin-{}", pf.id));
+            let pg2 = alloc_unique_guid(pf.id, &format!("revcraft-w7-pf-pout-{}", pf.id));
+            extra_lines.push(format!("#{p_in}=IFCDISTRIBUTIONPORT('{pg1}',$,'SupplyInlet',$,$,$,$,.SINK.,$,.DOMESTICCOLDWATER.);"));
+            extra_lines.push(format!("#{p_out}=IFCDISTRIBUTIONPORT('{pg2}',$,'DrainOutlet',$,$,$,$,.SOURCE.,$,.DRAINAGE.);"));
+            let nest = alloc();
+            let ng = alloc_unique_guid(pf.id, &format!("revcraft-w7-pf-nest-{}", pf.id));
+            extra_lines.push(format!("#{nest}=IFCRELNESTS('{ng}',$,'SanitaryPorts',$,#{sid},(#{p_in},#{p_out}));"));
+            pf_sids_by_predef.entry(predef).or_default().push(sid);
+            wave7_sys_members.entry((".DOMESTICCOLDWATER.", "Domestic Cold Water")).or_default().push(sid);
+        }
+        for (predef, occ_sids) in pf_sids_by_predef {
+            let type_key = ("IFCSANITARYTERMINALTYPE".to_string(), predef.to_string());
+            let tsid = if let Some(&existing_tid) = existing_type_by_entity_predef.get(&type_key) {
+                existing_tid
+            } else {
+                let predef_clean = predef.trim_matches('.');
+                let pref = alloc();
+                let plen = alloc();
+                let pwid = alloc();
+                let pdep = alloc();
+                extra_lines.push(format!("#{pref}=IFCPROPERTYSINGLEVALUE('Reference',$,IFCIDENTIFIER('RC-PF-{predef_clean}'),$);"));
+                extra_lines.push(format!("#{plen}=IFCPROPERTYSINGLEVALUE('NominalLength',$,IFCPOSITIVELENGTHMEASURE(0.65),$);"));
+                extra_lines.push(format!("#{pwid}=IFCPROPERTYSINGLEVALUE('NominalWidth',$,IFCPOSITIVELENGTHMEASURE(0.55),$);"));
+                extra_lines.push(format!("#{pdep}=IFCPROPERTYSINGLEVALUE('NominalDepth',$,IFCPOSITIVELENGTHMEASURE(0.78),$);"));
+                let psid = alloc();
+                let pguid = alloc_unique_guid(0, &format!("revcraft-w7-pftype-pset-{predef_clean}"));
+                extra_lines.push(format!(
+                    "#{psid}=IFCPROPERTYSET('{pguid}',$,'Pset_SanitaryTerminalTypeCommon',$,(#{pref},#{plen},#{pwid},#{pdep}));"
+                ));
+                let tid = alloc();
+                let tguid = alloc_unique_guid(0, &format!("revcraft-w7-pftype-{predef_clean}"));
+                extra_lines.push(format!(
+                    "#{tid}=IFCSANITARYTERMINALTYPE('{tguid}',$,'Sanitary Terminal Type ({predef_clean})',$,$,(#{psid}),$,$,$,{predef});"
+                ));
+                existing_type_by_entity_predef.insert(type_key, tid);
+                tid
+            };
+            bind_type_occurrences!(tsid, occ_sids, 0, &format!("revcraft-w7-pf-reltype-{predef}"));
+        }
+    }
+
+    if !cat.mep_lighting_circuits.is_empty() {
+        let mut lt_sids: Vec<u64> = Vec::new();
+        let mut total_sources: u32 = 0;
+        let mut total_wattage: f64 = 0.0;
+        for (idx, lt) in cat.mep_lighting_circuits.iter().enumerate() {
+            let tag = format!("RC-LT-{}", lt.id);
+            if existing_wave7_tags.contains(&tag) {
+                continue;
+            }
+            let (lp, pds) = emit_box_shape_3d(2.0 + idx as f64 * 1.5, 3.5, 2.72, 0.60, 0.60, 0.08, &mut extra_lines, &mut alloc);
+            let sid = alloc();
+            let guid = alloc_unique_guid(lt.id, &format!("revcraft-w7-lt-{}", lt.id));
+            let name = escape_step_string(&lt.name);
+            extra_lines.push(format!("#{sid}=IFCLIGHTFIXTURE('{guid}',$,'{name}',$,$,#{lp},#{pds},'{tag}',$);"));
+            existing_wave7_tags.insert(tag);
+            if let Some(storey_sid) = default_storey_sid {
+                let csid = alloc();
+                let cguid = alloc_unique_guid(lt.id, &format!("revcraft-w7-lt-cont-{}", lt.id));
+                extra_lines.push(format!(
+                    "#{csid}=IFCRELCONTAINEDINSPATIALSTRUCTURE('{cguid}',$,'LightFixtureContainment',$,(#{sid}),#{storey_sid});"
+                ));
+            }
+            total_sources = total_sources.saturating_add(lt.fixture_count.max(1));
+            if lt.total_power_w.is_finite() {
+                total_wattage += lt.total_power_w.max(0.0);
+            }
+            let port = alloc();
+            let pg = alloc_unique_guid(lt.id, &format!("revcraft-w7-lt-port-{}", lt.id));
+            extra_lines.push(format!("#{port}=IFCDISTRIBUTIONPORT('{pg}',$,'PowerInlet',$,$,$,$,.SINK.,$,.ELECTRICAL.);"));
+            let nest = alloc();
+            let ng = alloc_unique_guid(lt.id, &format!("revcraft-w7-lt-nest-{}", lt.id));
+            extra_lines.push(format!("#{nest}=IFCRELNESTS('{ng}',$,'LightFixturePorts',$,#{sid},(#{port}));"));
+            lt_sids.push(sid);
+            wave7_sys_members.entry((".LIGHTING.", "Lighting System")).or_default().push(sid);
+        }
+        if !lt_sids.is_empty() {
+            let type_key = ("IFCLIGHTFIXTURETYPE".to_string(), ".POINTSOURCE.".to_string());
+            let tsid = if let Some(&existing_tid) = existing_type_by_entity_predef.get(&type_key) {
+                existing_tid
+            } else {
+                let pref = alloc();
+                let psrc = alloc();
+                let pwat = alloc();
+                extra_lines.push(format!("#{pref}=IFCPROPERTYSINGLEVALUE('Reference',$,IFCIDENTIFIER('RC-LT-POINTSOURCE'),$);"));
+                extra_lines.push(format!("#{psrc}=IFCPROPERTYSINGLEVALUE('NumberOfSources',$,IFCINTEGER({}),$);", total_sources.max(1)));
+                extra_lines.push(format!("#{pwat}=IFCPROPERTYSINGLEVALUE('TotalWattage',$,IFCPOWERMEASURE({total_wattage:.2}),$);"));
+                let psid = alloc();
+                let pguid = alloc_unique_guid(0, "revcraft-w7-lttype-pset");
+                extra_lines.push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'Pset_LightFixtureTypeCommon',$,(#{pref},#{psrc},#{pwat}));"));
+                let tid = alloc();
+                let tguid = alloc_unique_guid(0, "revcraft-w7-lttype");
+                extra_lines
+                    .push(format!("#{tid}=IFCLIGHTFIXTURETYPE('{tguid}',$,'Light Fixture Type',$,$,(#{psid}),$,$,$,.POINTSOURCE.);"));
+                existing_type_by_entity_predef.insert(type_key, tid);
+                tid
+            };
+            bind_type_occurrences!(tsid, lt_sids, 0, "revcraft-w7-lt-reltype-all");
+        }
+    }
+
+    for (idx, bm) in cat.mep_bms_controls.iter().enumerate() {
+        let tag = format!("RC-BM-{}", bm.id);
+        if existing_wave7_tags.contains(&tag) {
+            continue;
+        }
+        let (lp, pds) = emit_box_shape_3d(0.5 + idx as f64 * 0.5, 0.5, 1.5, 0.25, 0.12, 0.30, &mut extra_lines, &mut alloc);
+        let sid = alloc();
+        let guid = alloc_unique_guid(bm.id, &format!("revcraft-w7-bm-{}", bm.id));
+        let name = escape_step_string(&bm.name);
+        // IFC4 IfcDistributionControlElement has exactly 8 attributes (no PredefinedType).
+        extra_lines.push(format!("#{sid}=IFCDISTRIBUTIONCONTROLELEMENT('{guid}',$,'{name}',$,$,#{lp},#{pds},'{tag}');"));
+        existing_wave7_tags.insert(tag);
+        if let Some(storey_sid) = default_storey_sid {
+            let csid = alloc();
+            let cguid = alloc_unique_guid(bm.id, &format!("revcraft-w7-bm-cont-{}", bm.id));
+            extra_lines
+                .push(format!("#{csid}=IFCRELCONTAINEDINSPATIALSTRUCTURE('{cguid}',$,'ControlContainment',$,(#{sid}),#{storey_sid});"));
+        }
+        let pseq = alloc();
+        let pbac = alloc();
+        let pcool = alloc();
+        let pheat = alloc();
+        let ppts = alloc();
+        let cool_c = if bm.cooling_setpoint_c.is_finite() { bm.cooling_setpoint_c } else { 24.0 };
+        let heat_c = if bm.heating_setpoint_c.is_finite() { bm.heating_setpoint_c } else { 20.0 };
+        extra_lines
+            .push(format!("#{pseq}=IFCPROPERTYSINGLEVALUE('SequenceKind',$,IFCLABEL('{}'),$);", escape_step_string(&bm.sequence_kind)));
+        extra_lines.push(format!("#{pbac}=IFCPROPERTYSINGLEVALUE('BacnetDeviceInstance',$,IFCINTEGER({}),$);", bm.bacnet_device_instance));
+        extra_lines.push(format!("#{pcool}=IFCPROPERTYSINGLEVALUE('CoolingSetpointC',$,IFCREAL({cool_c:.2}),$);"));
+        extra_lines.push(format!("#{pheat}=IFCPROPERTYSINGLEVALUE('HeatingSetpointC',$,IFCREAL({heat_c:.2}),$);"));
+        extra_lines.push(format!("#{ppts}=IFCPROPERTYSINGLEVALUE('PointCount',$,IFCINTEGER({}),$);", bm.point_count));
+        let psid = alloc();
+        let pguid = alloc_unique_guid(bm.id, &format!("revcraft-w7-bm-pset-{}", bm.id));
+        extra_lines
+            .push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_BmsControl',$,(#{pseq},#{pbac},#{pcool},#{pheat},#{ppts}));"));
+        let rpsid = alloc();
+        let rpguid = alloc_unique_guid(bm.id, &format!("revcraft-w7-bm-relpset-{}", bm.id));
+        extra_lines.push(format!("#{rpsid}=IFCRELDEFINESBYPROPERTIES('{rpguid}',$,$,$,(#{sid}),#{psid});"));
+        let port = alloc();
+        let pg = alloc_unique_guid(bm.id, &format!("revcraft-w7-bm-port-{}", bm.id));
+        extra_lines.push(format!("#{port}=IFCDISTRIBUTIONPORT('{pg}',$,'ControlSignal',$,$,$,$,.SOURCEANDSINK.,$,.CONTROL.);"));
+        let nest = alloc();
+        let ng = alloc_unique_guid(bm.id, &format!("revcraft-w7-bm-nest-{}", bm.id));
+        extra_lines.push(format!("#{nest}=IFCRELNESTS('{ng}',$,'ControlPorts',$,#{sid},(#{port}));"));
+        wave7_sys_members.entry((".CONTROL.", "Building Automation Control")).or_default().push(sid);
+    }
+
+    for ((sys_enum, sys_label), members) in wave7_sys_members {
+        if members.is_empty() {
+            continue;
+        }
+        let sys_sid = if let Some(&sid) = dist_sys_sid_by_enum.get(sys_enum) {
+            sid
+        } else {
+            let sid = alloc();
+            let sguid = alloc_unique_guid(0, &format!("revcraft-w7-distsys-{sys_enum}"));
+            let safe_lbl = escape_step_string(sys_label);
+            extra_lines.push(format!("#{sid}=IFCDISTRIBUTIONSYSTEM('{sguid}',$,'{safe_lbl}',$,$,'{safe_lbl}',{sys_enum});"));
+            dist_sys_sid_by_enum.insert(sys_enum.to_string(), sid);
+            sid
+        };
+        if let Some(&extra_idx) = extra_rel_group_idx_by_sys.get(&sys_sid) {
+            if let Some(updated) = append_refs_to_step_line(&extra_lines[extra_idx], 4, &members) {
+                extra_lines[extra_idx] = updated;
+            }
+        } else if let Some((rel_sid, raw_line)) = existing_rel_group_by_group.get(&sys_sid).cloned() {
+            let cur = line_replacements.get(&rel_sid).cloned().unwrap_or(raw_line);
+            if let Some(updated) = append_refs_to_step_line(&cur, 4, &members) {
+                line_replacements.insert(rel_sid, updated);
+            }
+        } else {
+            let rel_sid = alloc();
+            let rel_guid = alloc_unique_guid(0, &format!("revcraft-w7-sys-assign-{sys_enum}"));
+            let m_csv = members.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+            let idx = extra_lines.len();
+            extra_lines.push(format!(
+                "#{rel_sid}=IFCRELASSIGNSTOGROUP('{rel_guid}',$,'Wave7DistributionSystemMembers',$,({m_csv}),$,#{sys_sid});"
+            ));
+            extra_rel_group_idx_by_sys.insert(sys_sid, idx);
+        }
+    }
+
+    // 10c. IFCROOF decomposition into IFCSLAB(.ROOF.) + catalog IFCCOVERING(.CEILING.)
+    let mut roof_slab_all_child_sids: Vec<u64> = Vec::new();
+    for roof in cat.roofs.values() {
+        let Some(&roof_sid) = elem_step_by_rvt_id.get(&roof.roof_element_id) else {
+            continue;
+        };
+        let Some(raw_rhs) = raw_roof_rhs_by_sid.get(&roof_sid) else {
+            continue;
+        };
+        let Some(args) = split_step_top_level_args(raw_rhs) else {
+            continue;
+        };
+        if args.len() < 9 {
+            continue;
+        }
+        let Some(roof_el) = elem_by_id.get(&roof.roof_element_id) else {
+            continue;
+        };
+        if !bbox_arr_finite(roof_el.bbox.min, roof_el.bbox.max) {
+            continue;
+        }
+        let x0 = roof_el.bbox.min[0] * METERS_PER_FOOT;
+        let y0 = roof_el.bbox.min[1] * METERS_PER_FOOT;
+        let z0 = roof_el.bbox.min[2] * METERS_PER_FOOT;
+        let rx = ((roof_el.bbox.max[0] - roof_el.bbox.min[0]) * METERS_PER_FOOT).max(0.5);
+        let ry = ((roof_el.bbox.max[1] - roof_el.bbox.min[1]) * METERS_PER_FOOT).max(0.5);
+        let thk = if roof.thickness_m.is_finite() && roof.thickness_m > 0.05 { roof.thickness_m } else { 0.25 };
+        let is_flat = roof.kind.eq_ignore_ascii_case("flat");
+        let panel_specs: Vec<(f64, f64, f64, f64, &str)> = if is_flat {
+            vec![(x0 + rx * 0.5, y0 + ry * 0.5, rx, ry, "Flat Roof Deck")]
+        } else if roof.ridge_axis.eq_ignore_ascii_case("y") {
+            vec![
+                (x0 + rx * 0.25, y0 + ry * 0.5, rx * 0.5, ry, "West Roof Slope"),
+                (x0 + rx * 0.75, y0 + ry * 0.5, rx * 0.5, ry, "East Roof Slope"),
+            ]
+        } else {
+            vec![
+                (x0 + rx * 0.5, y0 + ry * 0.25, rx, ry * 0.5, "South Roof Slope"),
+                (x0 + rx * 0.5, y0 + ry * 0.75, rx, ry * 0.5, "North Roof Slope"),
+            ]
+        };
+
+        let mut new_child_sids = Vec::new();
+        for (pidx, (cx, cy, px, py, plabel)) in panel_specs.iter().enumerate() {
+            let ctag = format!("RC-RSLAB-{}-{pidx}", roof.id);
+            if existing_wave7_tags.contains(&ctag) {
+                continue;
+            }
+            let (lp, pds) = emit_box_shape_3d(*cx, *cy, z0, *px, *py, thk, &mut extra_lines, &mut alloc);
+            let csid = alloc();
+            let cguid = alloc_unique_guid(roof.id, &format!("revcraft-w7-roofslab-{}-{pidx}", roof.id));
+            let cname = escape_step_string(&format!("{} - {plabel}", roof.name));
+            extra_lines.push(format!("#{csid}=IFCSLAB('{cguid}',$,'{cname}',$,$,#{lp},#{pds},'{ctag}',.ROOF.);"));
+            existing_wave7_tags.insert(ctag.clone());
+            new_child_sids.push(csid);
+            roof_slab_all_child_sids.push(csid);
+
+            let pref = alloc();
+            let pext = alloc();
+            let plb = alloc();
+            extra_lines.push(format!("#{pref}=IFCPROPERTYSINGLEVALUE('Reference',$,IFCIDENTIFIER('{ctag}'),$);"));
+            extra_lines.push(format!("#{pext}=IFCPROPERTYSINGLEVALUE('IsExternal',$,IFCBOOLEAN(.T.),$);"));
+            extra_lines.push(format!("#{plb}=IFCPROPERTYSINGLEVALUE('LoadBearing',$,IFCBOOLEAN(.T.),$);"));
+            let psid = alloc();
+            let pguid = alloc_unique_guid(roof.id, &format!("revcraft-w7-roofslab-ps-{}-{pidx}", roof.id));
+            extra_lines.push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'Pset_SlabCommon',$,(#{pref},#{pext},#{plb}));"));
+            let rpsid = alloc();
+            let rpguid = alloc_unique_guid(roof.id, &format!("revcraft-w7-roofslab-rps-{}-{pidx}", roof.id));
+            extra_lines.push(format!("#{rpsid}=IFCRELDEFINESBYPROPERTIES('{rpguid}',$,$,$,(#{csid}),#{psid});"));
+
+            let panel_area = (*px * *py).max(0.0);
+            let panel_vol = (panel_area * thk).max(0.0);
+            let qw = alloc();
+            let qga = alloc();
+            let qna = alloc();
+            let qgv = alloc();
+            let qnv = alloc();
+            extra_lines.push(format!("#{qw}=IFCQUANTITYLENGTH('Width',$,$,{thk:.4},$);"));
+            extra_lines.push(format!("#{qga}=IFCQUANTITYAREA('GrossArea',$,$,{panel_area:.4},$);"));
+            extra_lines.push(format!("#{qna}=IFCQUANTITYAREA('NetArea',$,$,{panel_area:.4},$);"));
+            extra_lines.push(format!("#{qgv}=IFCQUANTITYVOLUME('GrossVolume',$,$,{panel_vol:.4},$);"));
+            extra_lines.push(format!("#{qnv}=IFCQUANTITYVOLUME('NetVolume',$,$,{panel_vol:.4},$);"));
+            let qsid = alloc();
+            let qguid = alloc_unique_guid(roof.id, &format!("revcraft-w7-roofslab-qto-{}-{pidx}", roof.id));
+            extra_lines.push(format!(
+                "#{qsid}=IFCELEMENTQUANTITY('{qguid}',$,'Qto_SlabBaseQuantities',$,'RevCraft Studio',(#{qw},#{qga},#{qna},#{qgv},#{qnv}));"
+            ));
+            let rqsid = alloc();
+            let rqguid = alloc_unique_guid(roof.id, &format!("revcraft-w7-roofslab-rqto-{}-{pidx}", roof.id));
+            extra_lines.push(format!("#{rqsid}=IFCRELDEFINESBYPROPERTIES('{rqguid}',$,$,$,(#{csid}),#{qsid});"));
+        }
+
+        if !new_child_sids.is_empty() {
+            if let Some((agg_sid, raw_agg_line)) = existing_rel_agg_by_parent.get(&roof_sid).cloned() {
+                let cur = line_replacements.get(&agg_sid).cloned().unwrap_or(raw_agg_line);
+                if let Some(updated) = append_refs_to_step_line(&cur, 5, &new_child_sids) {
+                    line_replacements.insert(agg_sid, updated);
+                }
+            } else {
+                let agg_sid = alloc();
+                let agg_guid = alloc_unique_guid(roof.id, &format!("revcraft-w7-roof-agg-{}", roof.id));
+                let children_csv = new_child_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                extra_lines
+                    .push(format!("#{agg_sid}=IFCRELAGGREGATES('{agg_guid}',$,'RoofSlabDecomposition',$,#{roof_sid},({children_csv}));"));
+            }
+            // Parent IFCROOF becomes pure aggregate container ($ Representation), pruning superseded PDS.
+            if args[6].trim() != "$" {
+                if let Some(old_pds) = parse_single_step_ref(args[6]) {
+                    candidate_superseded_pds.insert(old_pds);
+                }
+                line_replacements.insert(
+                    roof_sid,
+                    format!(
+                        "#{roof_sid}=IFCROOF({},{},{},{},{},{},$,{},{});",
+                        args[0], args[1], args[2], args[3], args[4], args[5], args[7], args[8]
+                    ),
+                );
+            }
+        }
+    }
+    if !roof_slab_all_child_sids.is_empty() {
+        let type_key = ("IFCSLABTYPE".to_string(), ".ROOF.".to_string());
+        let rslab_tsid = if let Some(&existing_tid) = existing_type_by_entity_predef.get(&type_key) {
+            existing_tid
+        } else {
+            let tid = alloc();
+            let tguid = alloc_unique_guid(0, "revcraft-w7-roofslab-type");
+            extra_lines.push(format!("#{tid}=IFCSLABTYPE('{tguid}',$,'Roof Slab Type',$,$,$,$,$,$,.ROOF.);"));
+            existing_type_by_entity_predef.insert(type_key, tid);
+            tid
+        };
+        bind_type_occurrences!(rslab_tsid, roof_slab_all_child_sids, 0, "revcraft-w7-roofslab-rt-all");
+    }
+
+    if !cat.envelope_ceilings.is_empty() {
+        let mut ceil_sids: Vec<u64> = Vec::new();
+        for (idx, ceil) in cat.envelope_ceilings.iter().enumerate() {
+            let tag = format!("RC-CEIL-{}", ceil.id);
+            if existing_wave7_tags.contains(&tag) {
+                continue;
+            }
+            let cw = if ceil.width_m.is_finite() { ceil.width_m.max(0.5) } else { 4.0 };
+            let cl = if ceil.length_m.is_finite() { ceil.length_m.max(0.5) } else { 4.0 };
+            let z0 = if ceil.ceiling_elevation_m.is_finite() { ceil.ceiling_elevation_m } else { 2.7 };
+            let thk = 0.05;
+            let (lp, pds) = emit_box_shape_3d(cw * 0.5, cl * 0.5 + idx as f64 * (cl + 0.2), z0, cw, cl, thk, &mut extra_lines, &mut alloc);
+            let sid = alloc();
+            let guid = alloc_unique_guid(ceil.id, &format!("revcraft-w7-ceil-{}", ceil.id));
+            let name = escape_step_string(&ceil.name);
+            extra_lines.push(format!("#{sid}=IFCCOVERING('{guid}',$,'{name}',$,$,#{lp},#{pds},'{tag}',.CEILING.);"));
+            existing_wave7_tags.insert(tag.clone());
+            ceil_sids.push(sid);
+            if let Some(storey_sid) = default_storey_sid {
+                let csid = alloc();
+                let cguid = alloc_unique_guid(ceil.id, &format!("revcraft-w7-ceil-cont-{}", ceil.id));
+                extra_lines
+                    .push(format!("#{csid}=IFCRELCONTAINEDINSPATIALSTRUCTURE('{cguid}',$,'CeilingContainment',$,(#{sid}),#{storey_sid});"));
+            }
+            let pref = alloc();
+            let pext = alloc();
+            let pac = alloc();
+            let pfin = alloc();
+            let nrc = if ceil.nrc_rating.is_finite() { ceil.nrc_rating.clamp(0.0, 1.0) } else { 0.70 };
+            extra_lines.push(format!("#{pref}=IFCPROPERTYSINGLEVALUE('Reference',$,IFCIDENTIFIER('{tag}'),$);"));
+            extra_lines.push(format!("#{pext}=IFCPROPERTYSINGLEVALUE('IsExternal',$,IFCBOOLEAN(.F.),$);"));
+            extra_lines.push(format!("#{pac}=IFCPROPERTYSINGLEVALUE('AcousticRating',$,IFCLABEL('NRC {nrc:.2}'),$);"));
+            extra_lines.push(format!("#{pfin}=IFCPROPERTYSINGLEVALUE('Finish',$,IFCTEXT('{}'),$);", escape_step_string(&ceil.material)));
+            let psid = alloc();
+            let pguid = alloc_unique_guid(ceil.id, &format!("revcraft-w7-ceil-pset-{}", ceil.id));
+            extra_lines.push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'Pset_CoveringCommon',$,(#{pref},#{pext},#{pac},#{pfin}));"));
+            let rpsid = alloc();
+            let rpguid = alloc_unique_guid(ceil.id, &format!("revcraft-w7-ceil-relpset-{}", ceil.id));
+            extra_lines.push(format!("#{rpsid}=IFCRELDEFINESBYPROPERTIES('{rpguid}',$,$,$,(#{sid}),#{psid});"));
+            let area = if ceil.area_m2.is_finite() && ceil.area_m2 > 0.0 { ceil.area_m2 } else { cw * cl };
+            let qw = alloc();
+            let qga = alloc();
+            let qna = alloc();
+            extra_lines.push(format!("#{qw}=IFCQUANTITYLENGTH('Width',$,$,{thk:.4},$);"));
+            extra_lines.push(format!("#{qga}=IFCQUANTITYAREA('GrossArea',$,$,{area:.4},$);"));
+            extra_lines.push(format!("#{qna}=IFCQUANTITYAREA('NetArea',$,$,{area:.4},$);"));
+            let qsid = alloc();
+            let qguid = alloc_unique_guid(ceil.id, &format!("revcraft-w7-ceil-qto-{}", ceil.id));
+            extra_lines.push(format!(
+                "#{qsid}=IFCELEMENTQUANTITY('{qguid}',$,'Qto_CoveringBaseQuantities',$,'RevCraft Studio',(#{qw},#{qga},#{qna}));"
+            ));
+            let rqsid = alloc();
+            let rqguid = alloc_unique_guid(ceil.id, &format!("revcraft-w7-ceil-relqto-{}", ceil.id));
+            extra_lines.push(format!("#{rqsid}=IFCRELDEFINESBYPROPERTIES('{rqguid}',$,$,$,(#{sid}),#{qsid});"));
+        }
+        if !ceil_sids.is_empty() {
+            let type_key = ("IFCCOVERINGTYPE".to_string(), ".CEILING.".to_string());
+            let tsid = if let Some(&existing_tid) = existing_type_by_entity_predef.get(&type_key) {
+                existing_tid
+            } else {
+                let tid = alloc();
+                let tguid = alloc_unique_guid(0, "revcraft-w7-ceiltype");
+                extra_lines.push(format!("#{tid}=IFCCOVERINGTYPE('{tguid}',$,'Acoustic Ceiling Type',$,$,$,$,$,$,.CEILING.);"));
+                existing_type_by_entity_predef.insert(type_key, tid);
+                tid
+            };
+            bind_type_occurrences!(tsid, ceil_sids, 0, "revcraft-w7-ceil-reltype-all");
+        }
+    }
+
+    // 10d. IFCSPACE (all occurrences including energy spaces) + IFCSPACETYPE (11 attrs) + IFCZONE + Pset_ZoneCommon
+    if !all_space_sids.is_empty() {
+        let mut space_area_by_sid: BTreeMap<u64, f64> = BTreeMap::new();
+        let mut energy_by_num: BTreeMap<&str, &revcraft_rvt_writer::EnergySpaceSpec> = BTreeMap::new();
+        for sp in &writer.energy_spaces {
+            energy_by_num.entry(sp.number.as_str()).or_insert(sp);
+        }
+        let mut untyped_spaces: Vec<u64> = Vec::new();
+        for (sp_sid, sp_name, _) in &all_space_sids {
+            if !existing_typed_occurrences.contains(sp_sid) {
+                untyped_spaces.push(*sp_sid);
+            }
+            let (area_m2, perim_m, height_m, vol_m3) = if let Some(esp) = energy_by_num.get(sp_name.as_str()) {
+                let (dx, dy, dz) = if bbox_arr_finite(esp.bbox_min_m, esp.bbox_max_m) {
+                    (
+                        (esp.bbox_max_m[0] - esp.bbox_min_m[0]).abs(),
+                        (esp.bbox_max_m[1] - esp.bbox_min_m[1]).abs(),
+                        (esp.bbox_max_m[2] - esp.bbox_min_m[2]).abs(),
+                    )
+                } else {
+                    (0.0, 0.0, 3.0)
+                };
+                let a_raw = if esp.floor_area_m2.is_finite() && esp.floor_area_m2 > 0.0 { esp.floor_area_m2 } else { dx * dy };
+                let a = if a_raw.is_finite() { a_raw.max(0.0) } else { 0.0 };
+                let v_raw = if esp.volume_m3.is_finite() && esp.volume_m3 > 0.0 { esp.volume_m3 } else { a * dz };
+                let v = if v_raw.is_finite() { v_raw.max(0.0) } else { 0.0 };
+                let h_raw = if dz.is_finite() && dz > 0.0 {
+                    dz
+                } else if a > 0.0 && v.is_finite() {
+                    v / a
+                } else {
+                    3.0
+                };
+                let h = if h_raw.is_finite() { h_raw.max(0.0) } else { 3.0 };
+                let p_raw = if dx.is_finite() && dy.is_finite() && dx > 0.0 && dy > 0.0 { 2.0 * (dx + dy) } else { 4.0 * a.sqrt() };
+                let p = if p_raw.is_finite() { p_raw.max(0.0) } else { 0.0 };
+                (a, p, h, v)
+            } else if let Some(num_s) = sp_name.strip_prefix("Room ")
+                && let Ok(eid) = num_s.trim().parse::<u32>()
+                && let Some(rg) = cat.room_geometry.get(&eid)
+            {
+                let a = if rg.area_m2.is_finite() { rg.area_m2.max(0.0) } else { 0.0 };
+                let p = if rg.perimeter_m.is_finite() { rg.perimeter_m.max(0.0) } else { 0.0 };
+                let h = if rg.height_m.is_finite() { rg.height_m.max(0.0) } else { 3.0 };
+                let v = if (a * h).is_finite() { (a * h).max(0.0) } else { 0.0 };
+                (a, p, h, v)
+            } else {
+                (16.0, 16.0, 3.0, 48.0)
+            };
+            space_area_by_sid.insert(*sp_sid, area_m2);
+
+            if !existing_elem_psets.get(sp_sid).is_some_and(|s| s.contains("Pset_SpaceCommon")) {
+                let pref = alloc();
+                let pext = alloc();
+                let pgpa = alloc();
+                let pnpa = alloc();
+                let ppub = alloc();
+                let phan = alloc();
+                extra_lines
+                    .push(format!("#{pref}=IFCPROPERTYSINGLEVALUE('Reference',$,IFCIDENTIFIER('{}'),$);", escape_step_string(sp_name)));
+                extra_lines.push(format!("#{pext}=IFCPROPERTYSINGLEVALUE('IsExternal',$,IFCBOOLEAN(.F.),$);"));
+                extra_lines.push(format!("#{pgpa}=IFCPROPERTYSINGLEVALUE('GrossPlannedArea',$,IFCAREAMEASURE({area_m2:.4}),$);"));
+                extra_lines.push(format!("#{pnpa}=IFCPROPERTYSINGLEVALUE('NetPlannedArea',$,IFCAREAMEASURE({area_m2:.4}),$);"));
+                extra_lines.push(format!("#{ppub}=IFCPROPERTYSINGLEVALUE('PubliclyAccessible',$,IFCBOOLEAN(.F.),$);"));
+                extra_lines.push(format!("#{phan}=IFCPROPERTYSINGLEVALUE('HandicapAccessible',$,IFCBOOLEAN(.F.),$);"));
+                let psid = alloc();
+                let pguid = alloc_unique_guid(0, &format!("revcraft-w7-space-pset-s{sp_sid}"));
+                extra_lines.push(format!(
+                    "#{psid}=IFCPROPERTYSET('{pguid}',$,'Pset_SpaceCommon',$,(#{pref},#{pext},#{pgpa},#{pnpa},#{ppub},#{phan}));"
+                ));
+                let rpsid = alloc();
+                let rpguid = alloc_unique_guid(0, &format!("revcraft-w7-space-relpset-s{sp_sid}"));
+                extra_lines.push(format!("#{rpsid}=IFCRELDEFINESBYPROPERTIES('{rpguid}',$,$,$,(#{sp_sid}),#{psid});"));
+                existing_elem_psets.entry(*sp_sid).or_default().insert("Pset_SpaceCommon".to_string());
+            }
+            if !existing_elem_qtos.get(sp_sid).is_some_and(|s| s.contains("Qto_SpaceBaseQuantities")) {
+                let qh = alloc();
+                let qga = alloc();
+                let qna = alloc();
+                let qgp = alloc();
+                let qgv = alloc();
+                let qnv = alloc();
+                extra_lines.push(format!("#{qh}=IFCQUANTITYLENGTH('Height',$,$,{height_m:.4},$);"));
+                extra_lines.push(format!("#{qga}=IFCQUANTITYAREA('GrossFloorArea',$,$,{area_m2:.4},$);"));
+                extra_lines.push(format!("#{qna}=IFCQUANTITYAREA('NetFloorArea',$,$,{area_m2:.4},$);"));
+                extra_lines.push(format!("#{qgp}=IFCQUANTITYLENGTH('GrossPerimeter',$,$,{perim_m:.4},$);"));
+                extra_lines.push(format!("#{qgv}=IFCQUANTITYVOLUME('GrossVolume',$,$,{vol_m3:.4},$);"));
+                extra_lines.push(format!("#{qnv}=IFCQUANTITYVOLUME('NetVolume',$,$,{vol_m3:.4},$);"));
+                let qsid = alloc();
+                let qguid = alloc_unique_guid(0, &format!("revcraft-w7-space-qto-s{sp_sid}"));
+                extra_lines.push(format!(
+                    "#{qsid}=IFCELEMENTQUANTITY('{qguid}',$,'Qto_SpaceBaseQuantities',$,'RevCraft Studio',(#{qh},#{qga},#{qna},#{qgp},#{qgv},#{qnv}));"
+                ));
+                let rqsid = alloc();
+                let rqguid = alloc_unique_guid(0, &format!("revcraft-w7-space-relqto-s{sp_sid}"));
+                extra_lines.push(format!("#{rqsid}=IFCRELDEFINESBYPROPERTIES('{rqguid}',$,$,$,(#{sp_sid}),#{qsid});"));
+                existing_elem_qtos.entry(*sp_sid).or_default().insert("Qto_SpaceBaseQuantities".to_string());
+            }
+        }
+        if !untyped_spaces.is_empty() {
+            let type_key = ("IFCSPACETYPE".to_string(), ".SPACE.".to_string());
+            let st_sid = if let Some(&existing_tid) = existing_type_by_entity_predef.get(&type_key) {
+                existing_tid
+            } else {
+                let tid = alloc();
+                let tguid = alloc_unique_guid(0, "revcraft-w7-spacetype");
+                // IFC4 IfcSpaceType has exactly 11 attributes (..., ElementType, PredefinedType, LongName).
+                extra_lines.push(format!("#{tid}=IFCSPACETYPE('{tguid}',$,'Occupied Space Type',$,$,$,$,$,$,.SPACE.,$);"));
+                existing_type_by_entity_predef.insert(type_key, tid);
+                tid
+            };
+            bind_type_occurrences!(st_sid, untyped_spaces, 0, "revcraft-w7-space-reltype");
+        }
+
+        let mut zones_to_enrich: Vec<(u64, String, f64)> = Vec::new();
+        if all_zone_sids.is_empty() {
+            let zsid = alloc();
+            let zguid = alloc_unique_guid(0, "revcraft-w7-default-zone");
+            extra_lines.push(format!("#{zsid}=IFCZONE('{zguid}',$,'Building Thermal Zone',$,'Conditioned',$);"));
+            let rel_sid = alloc();
+            let rel_guid = alloc_unique_guid(0, "revcraft-w7-default-zone-assign");
+            let s_csv = all_space_sids.iter().map(|(id, _, _)| format!("#{id}")).collect::<Vec<_>>().join(",");
+            extra_lines.push(format!("#{rel_sid}=IFCRELASSIGNSTOGROUP('{rel_guid}',$,'ZoneSpaces',$,({s_csv}),$,#{zsid});"));
+            let total_area: f64 = space_area_by_sid.values().filter(|v| v.is_finite()).sum();
+            zones_to_enrich.push((zsid, "Building Thermal Zone".to_string(), total_area.max(0.0)));
+        } else {
+            for (zsid, zname) in &all_zone_sids {
+                if existing_elem_psets.get(zsid).is_some_and(|s| s.contains("Pset_ZoneCommon")) {
+                    continue;
+                }
+                let mut z_area = 0.0_f64;
+                for (objs, grp) in &rel_assigns_group_rows {
+                    if *grp == *zsid {
+                        for o in objs {
+                            let a = space_area_by_sid.get(o).copied().unwrap_or(0.0);
+                            if a.is_finite() {
+                                z_area += a.max(0.0);
+                            }
+                        }
+                    }
+                }
+                let z_area = if z_area.is_finite() { z_area.max(0.0) } else { 0.0 };
+                zones_to_enrich.push((*zsid, zname.clone(), z_area));
+            }
+        }
+        for (zsid, zname, z_area) in zones_to_enrich {
+            let pref = alloc();
+            let pext = alloc();
+            let pgpa = alloc();
+            let pnpa = alloc();
+            let ppub = alloc();
+            let phan = alloc();
+            extra_lines.push(format!("#{pref}=IFCPROPERTYSINGLEVALUE('Reference',$,IFCIDENTIFIER('{}'),$);", escape_step_string(&zname)));
+            extra_lines.push(format!("#{pext}=IFCPROPERTYSINGLEVALUE('IsExternal',$,IFCBOOLEAN(.F.),$);"));
+            extra_lines.push(format!("#{pgpa}=IFCPROPERTYSINGLEVALUE('GrossPlannedArea',$,IFCAREAMEASURE({z_area:.4}),$);"));
+            extra_lines.push(format!("#{pnpa}=IFCPROPERTYSINGLEVALUE('NetPlannedArea',$,IFCAREAMEASURE({z_area:.4}),$);"));
+            extra_lines.push(format!("#{ppub}=IFCPROPERTYSINGLEVALUE('PubliclyAccessible',$,IFCBOOLEAN(.F.),$);"));
+            extra_lines.push(format!("#{phan}=IFCPROPERTYSINGLEVALUE('HandicapAccessible',$,IFCBOOLEAN(.F.),$);"));
+            let psid = alloc();
+            let pguid = alloc_unique_guid(0, &format!("revcraft-w7-zone-pset-z{zsid}"));
+            extra_lines.push(format!(
+                "#{psid}=IFCPROPERTYSET('{pguid}',$,'Pset_ZoneCommon',$,(#{pref},#{pext},#{pgpa},#{pnpa},#{ppub},#{phan}));"
+            ));
+            let rpsid = alloc();
+            let rpguid = alloc_unique_guid(0, &format!("revcraft-w7-zone-relpset-z{zsid}"));
+            extra_lines.push(format!("#{rpsid}=IFCRELDEFINESBYPROPERTIES('{rpguid}',$,$,$,(#{zsid}),#{psid});"));
+        }
     }
 
     // Reference-counted pruning of superseded IFCPRODUCTDEFINITIONSHAPE and their

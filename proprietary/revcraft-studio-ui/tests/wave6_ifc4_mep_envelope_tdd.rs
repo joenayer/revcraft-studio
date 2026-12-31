@@ -335,7 +335,14 @@ async fn wave6_mep_systems_segments_ports_connectivity_types_psets_qtos() {
             ".ELECTRICAL." => &tray_ids,
             _ => continue,
         };
-        assert_eq!(&assigned, expected, "system {sys_predef} assigned segments mismatch");
+        assert!(
+            expected.is_subset(&assigned),
+            "system {sys_predef} missing expected segments: expected={expected:?}, assigned={assigned:?}"
+        );
+        for extra_id in assigned.difference(expected) {
+            let extra_type = ents.get(extra_id).map(|(t, _)| t.as_str()).unwrap_or("");
+            assert!(extra_type.ends_with("FITTING"), "system {sys_predef} unexpected non-fitting extra member #{extra_id} ({extra_type})");
+        }
     }
 
     // Types linked via IFCRELDEFINESBYTYPE
@@ -367,11 +374,12 @@ async fn wave6_mep_systems_segments_ports_connectivity_types_psets_qtos() {
         }
     }
 
-    // Ports: 12 IFCDISTRIBUTIONPORT (2 per segment), 6 IFCRELNESTS, 3 IFCRELCONNECTSPORTS
+    // Ports: 2 per segment (12) + 2 per auto-generated bend fitting (6) = 18; 9 IFCRELNESTS (6 segments + 3 fittings); 3 IFCRELCONNECTSPORTS
+    let fitting_count = ents.values().filter(|(t, _)| t.ends_with("FITTING")).count();
     let ports: Vec<u64> = ents.iter().filter(|(_, (t, _))| t == "IFCDISTRIBUTIONPORT").map(|(&id, _)| id).collect();
-    assert_eq!(ports.len(), 12, "expected 12 IFCDISTRIBUTIONPORT (2 per segment)");
+    assert_eq!(ports.len(), 12 + 2 * fitting_count, "expected 2 IFCDISTRIBUTIONPORT per segment and fitting");
     let nests: Vec<_> = ents.values().filter(|(t, _)| t == "IFCRELNESTS").collect();
-    assert_eq!(nests.len(), 6, "expected 6 IFCRELNESTS (1 per MEP segment)");
+    assert_eq!(nests.len(), 6 + fitting_count, "expected 1 IFCRELNESTS per MEP segment and fitting");
     let conns: Vec<_> = ents.values().filter(|(t, _)| t == "IFCRELCONNECTSPORTS").collect();
     assert_eq!(conns.len(), 3, "expected 3 IFCRELCONNECTSPORTS (1 per 2-segment run)");
 

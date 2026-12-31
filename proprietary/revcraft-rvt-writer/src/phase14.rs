@@ -911,6 +911,27 @@ impl RvtWriter {
                 CategoryId::CurtainPanel => {
                     format!("#{step_id}=IFCPLATE('{guid}',$,'CurtainPanel {}',$,$,#{lp},#{pds},'{tag}',.CURTAIN_PANEL.);", el.id)
                 }
+                CategoryId::DuctFitting => {
+                    format!("#{step_id}=IFCDUCTFITTING('{guid}',$,'DuctFitting {}',$,$,#{lp},#{pds},'{tag}',.BEND.);", el.id)
+                }
+                CategoryId::PipeFitting => {
+                    format!("#{step_id}=IFCPIPEFITTING('{guid}',$,'PipeFitting {}',$,$,#{lp},#{pds},'{tag}',.BEND.);", el.id)
+                }
+                CategoryId::CableTrayFitting => {
+                    format!("#{step_id}=IFCCABLECARRIERFITTING('{guid}',$,'CableTrayFitting {}',$,$,#{lp},#{pds},'{tag}',.BEND.);", el.id)
+                }
+                CategoryId::AirTerminal => {
+                    format!("#{step_id}=IFCAIRTERMINAL('{guid}',$,'AirTerminal {}',$,$,#{lp},#{pds},'{tag}',.DIFFUSER.);", el.id)
+                }
+                CategoryId::PlumbingFixture => {
+                    format!("#{step_id}=IFCSANITARYTERMINAL('{guid}',$,'PlumbingFixture {}',$,$,#{lp},#{pds},'{tag}',.SINK.);", el.id)
+                }
+                CategoryId::LightingFixture => {
+                    format!("#{step_id}=IFCLIGHTFIXTURE('{guid}',$,'LightingFixture {}',$,$,#{lp},#{pds},'{tag}',.POINTSOURCE.);", el.id)
+                }
+                CategoryId::Sprinkler => {
+                    format!("#{step_id}=IFCFIRESUPPRESSIONTERMINAL('{guid}',$,'Sprinkler {}',$,$,#{lp},#{pds},'{tag}',.SPRINKLER.);", el.id)
+                }
                 _ => format!("#{step_id}=IFCBUILDINGELEMENTPROXY('{guid}',$,'Element {}',$,$,#{lp},#{pds},'{tag}',.NOTDEFINED.);", el.id),
             };
             lines.push(line);
