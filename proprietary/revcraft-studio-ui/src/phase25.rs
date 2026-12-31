@@ -1613,6 +1613,49 @@ pub(crate) fn validate_ifc4_step_text(ifc: &str) -> Ifc4ValidationResponse {
         }
     }
 
+    // MAT / MaxOneMaterialAssociation (ISO 16739-1 IfcBuildingElement WHERE rule):
+    // every IFCRELASSOCIATESMATERIAL must have non-empty RelatedObjects (SET [1:?]) and valid RelatingMaterial,
+    // and no element may be referenced by more than 1 IFCRELASSOCIATESMATERIAL entity.
+    let mut mat_rel_by_elem: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for (&rel_id, &(etype, rhs)) in &entities {
+        if etype == "IFCRELASSOCIATESMATERIAL" {
+            match crate::phase127::split_step_top_level_args(rhs) {
+                Some(args) if args.len() >= 6 => {
+                    let related = crate::phase127::extract_step_refs_quote_comment_aware(args[4]);
+                    if related.is_empty() {
+                        errors.push(format!("Stage 3 [MAT]: IFCRELASSOCIATESMATERIAL #{rel_id} has empty RelatedObjects (SET [1:?])"));
+                        s3_err += 1;
+                    }
+                    let mat_ref = crate::phase127::parse_single_step_ref(args[5]);
+                    if mat_ref.is_none_or(|mid| !entities.contains_key(&mid)) {
+                        errors.push(format!("Stage 3 [MAT]: IFCRELASSOCIATESMATERIAL #{rel_id} has invalid or missing RelatingMaterial"));
+                        s3_err += 1;
+                    }
+                    let mut seen_in_rel: BTreeSet<u64> = BTreeSet::new();
+                    for elem_id in related {
+                        if seen_in_rel.insert(elem_id) {
+                            mat_rel_by_elem.entry(elem_id).or_default().push(rel_id);
+                        }
+                    }
+                }
+                _ => {
+                    errors.push(format!("Stage 3 [MAT]: IFCRELASSOCIATESMATERIAL #{rel_id} has malformed attribute list"));
+                    s3_err += 1;
+                }
+            }
+        }
+    }
+    for (elem_id, rel_ids) in mat_rel_by_elem {
+        if rel_ids.len() > 1 {
+            let rels_str = rel_ids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(", ");
+            errors.push(format!(
+                "Stage 3 [MAT/MaxOneMaterialAssociation]: element #{elem_id} is associated with {} IFCRELASSOCIATESMATERIAL entities ({rels_str}); ISO 16739-1 allows at most 1",
+                rel_ids.len()
+            ));
+            s3_err += 1;
+        }
+    }
+
     let stages = vec![
         Ifc4StageReport {
             stage: 1,
@@ -1630,9 +1673,9 @@ pub(crate) fn validate_ifc4_step_text(ifc: &str) -> Ifc4ValidationResponse {
         },
         Ifc4StageReport {
             stage: 3,
-            name: "Normative Rules (PJS / SPS / WR31 / Voids / Pset / Type / QTO)".to_string(),
+            name: "Normative Rules (PJS / SPS / WR31 / Voids / Pset / Type / QTO / Mat)".to_string(),
             passed: s3_err == 0,
-            checks_run: 10,
+            checks_run: 11,
             error_count: s3_err,
         },
     ];
@@ -1957,6 +2000,38 @@ mod tests {
         assert!(r.errors.iter().any(|e| e.contains("ExistsName")), "{:?}", r.errors);
         assert!(r.errors.iter().any(|e| e.contains("UniqueQuantityNames")), "{:?}", r.errors);
         assert!(r.errors.iter().any(|e| e.contains("RelDefinesByType")), "{:?}", r.errors);
+    }
+
+    #[test]
+    fn ifc4_validator_stage3_catches_duplicate_material_association() {
+        let dup_mat = r#"ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('ViewDefinition [ReferenceView_V1.2]'),'2;1');
+FILE_NAME('dup_mat.ifc','2026-12-30T00:00:00',('RevCraft'),('RevCraft'),'RevCraft','RevCraft','');
+FILE_SCHEMA(('IFC4'));
+ENDSEC;
+DATA;
+#1=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,$,#2);
+#2=IFCUNITASSIGNMENT((#3));
+#3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+#4=IFCSITE('0000000000000000000002',$,'S',$,$,$,$,$,.ELEMENT.,$,$,$,$,$);
+#5=IFCBUILDING('0000000000000000000003',$,'B',$,$,$,$,$,.ELEMENT.,$,$,$);
+#6=IFCRELAGGREGATES('0000000000000000000004',$,$,$,#1,(#4));
+#7=IFCRELAGGREGATES('0000000000000000000005',$,$,$,#4,(#5));
+#8=IFCWALL('0000000000000000000006',$,'W1',$,$,$,$,'RVT-1',.STANDARD.);
+#9=IFCMATERIAL('Concrete',$,$);
+#10=IFCMATERIAL('Brick',$,$);
+#11=IFCRELASSOCIATESMATERIAL('0000000000000000000007',$,'Mat1',$,(#8),#9);
+#12=IFCRELASSOCIATESMATERIAL('0000000000000000000008',$,'Mat2',$,(#8),#10);
+ENDSEC;
+END-ISO-10303-21;"#;
+        let rep = validate_ifc4_step_text(dup_mat);
+        assert!(!rep.valid, "duplicate IFCRELASSOCIATESMATERIAL must fail Stage 3");
+        assert!(
+            rep.errors.iter().any(|e| e.contains("MaxOneMaterialAssociation") && e.contains("#8")),
+            "expected MaxOneMaterialAssociation error on #8, got {:?}",
+            rep.errors
+        );
     }
 
     #[test]

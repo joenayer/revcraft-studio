@@ -1008,6 +1008,7 @@ pub(crate) fn enrich_ifc4_with_compound_assemblies(step_text: &str, cat: &Studio
 
     let mut mat_ids: BTreeMap<String, u64> = BTreeMap::new();
     let mut extra_lines: Vec<String> = Vec::new();
+    let mut superseded_mat_steps: BTreeSet<u64> = BTreeSet::new();
 
     for (&asm_id, rec) in &cat.compound_assemblies {
         let mut layer_refs: Vec<String> = Vec::with_capacity(rec.layers.len());
@@ -1044,12 +1045,17 @@ pub(crate) fn enrich_ifc4_with_compound_assemblies(step_text: &str, cat: &Studio
         let mut assigned_steps: Vec<u64> = cat
             .element_compound_assignments
             .iter()
-            .filter_map(|(&eid, &aid)| if aid == asm_id { elem_step_by_rvt_id.get(&eid).copied() } else { None })
+            .filter_map(|(&eid, &aid)| {
+                if aid == asm_id { elem_step_by_rvt_id.get(&eid).copied().filter(|sid| !superseded_mat_steps.contains(sid)) } else { None }
+            })
             .collect();
         assigned_steps.sort_unstable();
         assigned_steps.dedup();
 
         if !assigned_steps.is_empty() {
+            for &sid in &assigned_steps {
+                superseded_mat_steps.insert(sid);
+            }
             let dir_enum = match rec.host_category {
                 CompoundHostCategory::Wall => ".AXIS2.",
                 CompoundHostCategory::Floor | CompoundHostCategory::Roof | CompoundHostCategory::Ceiling => ".AXIS3.",
@@ -1075,14 +1081,18 @@ pub(crate) fn enrich_ifc4_with_compound_assemblies(step_text: &str, cat: &Studio
         return step_text.to_string();
     }
 
-    // Insert right before the ENDSEC; that closes DATA;
+    // Rewrite or drop superseded base IFCRELASSOCIATESMATERIAL lines so every element
+    // obeys ISO 16739-1 IfcBuildingElement.MaxOneMaterialAssociation (<= 1 material rel),
+    // then insert compound assembly entities right before the ENDSEC; that closes DATA;.
     let mut out = String::with_capacity(step_text.len() + extra_lines.len() * 96);
     let mut seen_data = false;
+    let mut in_data_out = false;
     let mut inserted = false;
     for line in step_text.lines() {
         let trimmed = line.trim();
         if trimmed == "DATA;" {
             seen_data = true;
+            in_data_out = true;
         }
         if seen_data && !inserted && trimmed == "ENDSEC;" {
             for extra in &extra_lines {
@@ -1090,6 +1100,44 @@ pub(crate) fn enrich_ifc4_with_compound_assemblies(step_text: &str, cat: &Studio
                 out.push('\n');
             }
             inserted = true;
+            in_data_out = false;
+        }
+        if in_data_out
+            && !superseded_mat_steps.is_empty()
+            && trimmed.starts_with('#')
+            && let Some((lhs, rhs)) = trimmed.split_once('=')
+        {
+            let rhs_t = rhs.trim();
+            let etype = rhs_t.split('(').next().unwrap_or("").trim();
+            if etype.eq_ignore_ascii_case("IFCRELASSOCIATESMATERIAL")
+                && let Some(args) = split_step_top_level_args(rhs_t)
+                && args.len() >= 6
+            {
+                let related = extract_step_refs_quote_comment_aware(args[4]);
+                if related.iter().any(|r| superseded_mat_steps.contains(r)) {
+                    let mut kept: Vec<u64> = Vec::with_capacity(related.len());
+                    let mut seen_kept: BTreeSet<u64> = BTreeSet::new();
+                    for r in related {
+                        if !superseded_mat_steps.contains(&r) && seen_kept.insert(r) {
+                            kept.push(r);
+                        }
+                    }
+                    if kept.is_empty() {
+                        // All targets are now bound via compound IfcMaterialLayerSetUsage;
+                        // omit obsolete base relation (IfcRelAssociates.RelatedObjects is SET [1:?]).
+                        continue;
+                    }
+                    let kept_list = kept.iter().map(|r| format!("#{r}")).collect::<Vec<_>>().join(",");
+                    let lhs_t = lhs.trim();
+                    let a0 = args[0].trim();
+                    let a1 = args[1].trim();
+                    let a2 = args[2].trim();
+                    let a3 = args[3].trim();
+                    let a5 = args[5].trim();
+                    out.push_str(&format!("{lhs_t}=IFCRELASSOCIATESMATERIAL({a0},{a1},{a2},{a3},({kept_list}),{a5});\n"));
+                    continue;
+                }
+            }
         }
         out.push_str(line);
         out.push('\n');
@@ -2299,5 +2347,82 @@ mod tests {
         );
         let v2 = crate::phase25::validate_ifc4_step_text(&twice);
         assert!(v2.valid && v2.warning_count == 0, "double-enriched IFC4 failed: {:?}", (v2.errors, v2.warnings));
+    }
+
+    #[test]
+    fn compound_enrichment_strips_and_drops_superseded_material_associations() {
+        let base_ifc = r#"ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('ViewDefinition [ReferenceView_V1.2]'),'2;1');
+FILE_NAME('m.ifc','2026-12-30T00:00:00',('RevCraft'),('RevCraft'),'RevCraft','RevCraft','');
+FILE_SCHEMA(('IFC4'));
+ENDSEC;
+DATA;
+#10=IFCWALL('0000000000000000000001',$,'W1',$,$,$,$,'RVT-101',.STANDARD.);
+#11=IFCWALL('0000000000000000000002',$,'W2',$,$,$,$,'RVT-102',.STANDARD.);
+#20=IFCMATERIAL('Generic Concrete',$,$);
+#21=IFCRELASSOCIATESMATERIAL('0000000000000000000003',$,'MaterialAssociation',$,(#10,#11),#20);
+ENDSEC;
+END-ISO-10303-21;"#;
+
+        let mut cat = StudioCatalog::default();
+        cat.compound_assemblies.insert(
+            1,
+            CompoundAssemblyRecord {
+                id: 1,
+                name: "Brownstone Wall".to_string(),
+                host_category: CompoundHostCategory::Wall,
+                layers: vec![CompoundLayerSpec {
+                    name: "Brick".to_string(),
+                    function: CompoundLayerFunction::Structure,
+                    function_priority: 1,
+                    material_name: "Brick".to_string(),
+                    thickness_mm: 200.0,
+                    thermal_conductivity_w_mk: 0.72,
+                    density_kg_m3: 1920.0,
+                    wraps: false,
+                    structural: true,
+                    variable: false,
+                }],
+                core_start_idx: 0,
+                core_end_idx: 0,
+                wrap_at_inserts: WrappingRule::None,
+                wrap_at_ends: WrappingRule::None,
+                total_thickness_mm: 200.0,
+                core_thickness_mm: 200.0,
+                r_value_m2k_w: 0.45,
+                u_value_w_m2k: 2.22,
+                area_mass_kg_m2: 384.0,
+                ifc_material_layer_set: "IfcMaterialLayerSet('Brownstone Wall')".to_string(),
+            },
+        );
+
+        // Case 1: Only #10 (RVT-101) assigned -> #21 rewritten to keep only (#11), #10 bound to compound usage
+        cat.element_compound_assignments.insert(101, 1);
+        let partial = enrich_ifc4_with_compound_assemblies(base_ifc, &cat);
+        assert!(
+            partial.contains("#21=IFCRELASSOCIATESMATERIAL('0000000000000000000003',$,'MaterialAssociation',$,(#11),#20);"),
+            "partial strip failed:
+{partial}"
+        );
+        assert!(
+            partial.contains("IFCRELASSOCIATESMATERIAL(") && partial.contains(",(#10),#"),
+            "compound rel missing:
+{partial}"
+        );
+
+        // Case 2: Both #10 and #11 assigned -> #21 dropped completely (no empty RelatedObjects ())
+        cat.element_compound_assignments.insert(102, 1);
+        let full = enrich_ifc4_with_compound_assemblies(base_ifc, &cat);
+        assert!(
+            !full.contains("#21=IFCRELASSOCIATESMATERIAL"),
+            "obsolete base rel #21 should be omitted:
+{full}"
+        );
+        assert!(
+            full.contains(",(#10,#11),#"),
+            "compound rel should bind both #10 and #11:
+{full}"
+        );
     }
 }

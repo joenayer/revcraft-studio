@@ -474,3 +474,121 @@ async fn wave4_tdd3_complete_qto_door_window_roof_space_base_quantities() {
     assert_eq!(validation["valid"].as_bool(), Some(true), "IFC4 must validate cleanly: {validation}");
     assert_eq!(validation["warnings"].as_array().map(Vec::len), Some(0));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wave4_compound_wall_enforces_max_one_material_association() {
+    let (addr, tok, _tmp) = spawn_studio().await;
+    mcp_ok(addr, &tok, "revcraft_reset_scene", json!({})).await;
+
+    let layout = mcp_ok(
+        addr,
+        &tok,
+        "revcraft_create_wall_layout",
+        json!({
+            "height_m": 3.0,
+            "thickness_m": 0.30,
+            "structural": true,
+            "segments": [
+                { "start_m": [0.0, 0.0], "end_m": [6.0, 0.0], "name": "Brownstone Front" },
+                { "start_m": [6.0, 0.0], "end_m": [6.0, 5.0], "name": "Unassigned Party Wall" }
+            ]
+        }),
+    )
+    .await;
+    let wall_ids: Vec<u64> = layout["created_wall_ids"].as_array().expect("wall_ids").iter().map(|v| v.as_u64().unwrap()).collect();
+    assert_eq!(wall_ids.len(), 2);
+
+    fn related_objects_refs(rhs: &str) -> Vec<u64> {
+        let open = rhs.find('(').expect("open paren");
+        let close = rhs.rfind(')').expect("close paren");
+        let inner = &rhs[open + 1..close];
+        let list_open = inner.find('(').expect("RelatedObjects open");
+        let list_close = inner.rfind(')').expect("RelatedObjects close");
+        extract_refs(&inner[list_open + 1..list_close])
+    }
+
+    // Assign compound assembly ONLY to wall 0 first (tests partial stripping of shared base IFCRELASSOCIATESMATERIAL)
+    mcp_ok(
+        addr,
+        &tok,
+        "revcraft_compound_assembly_upsert",
+        json!({
+            "name": "Exterior Brownstone Cavity",
+            "host_category": "Wall",
+            "core_start_idx": 1,
+            "core_end_idx": 1,
+            "apply_to_element_ids": [wall_ids[0]],
+            "layers": [
+                { "name": "Brownstone", "function": "Finish1", "material_name": "Brownstone", "thickness_mm": 100.0, "thermal_conductivity_w_mk": 1.45, "density_kg_m3": 2250.0 },
+                { "name": "CMU Core", "function": "Structure", "material_name": "CMU", "thickness_mm": 200.0, "thermal_conductivity_w_mk": 1.10, "density_kg_m3": 2100.0, "structural": true }
+            ]
+        }),
+    )
+    .await;
+
+    let exported = mcp_ok(addr, &tok, "revcraft_export_model", json!({ "format": "ifc4" })).await;
+    let step = exported["content"].as_str().expect("ifc4 content");
+    let entities = parse_entities(step);
+
+    let mut mat_rel_count: BTreeMap<u64, usize> = BTreeMap::new();
+    for (&rel_id, (etype, rhs)) in &entities {
+        if etype == "IFCRELASSOCIATESMATERIAL" {
+            let related = related_objects_refs(rhs);
+            assert!(!related.is_empty(), "IFCRELASSOCIATESMATERIAL #{rel_id} must not have empty RelatedObjects ()");
+            for elem_sid in related {
+                *mat_rel_count.entry(elem_sid).or_insert(0) += 1;
+            }
+        }
+    }
+    let wall_steps: Vec<u64> = entities.iter().filter(|(_, (t, _))| t == "IFCWALL").map(|(&id, _)| id).collect();
+    assert_eq!(wall_steps.len(), 2);
+    for ws in &wall_steps {
+        let c = mat_rel_count.get(ws).copied().unwrap_or(0);
+        assert!(c <= 1, "ISO 16739-1 MaxOneMaterialAssociation: wall #{ws} has {c} IFCRELASSOCIATESMATERIAL refs (expected <= 1)");
+    }
+    assert_eq!(mat_rel_count.values().copied().sum::<usize>(), 1, "assigned wall 0 must have exactly 1 material rel");
+
+    // Now assign ALL walls to the compound assembly (tests dropping the obsolete empty base IFCRELASSOCIATESMATERIAL)
+    mcp_ok(
+        addr,
+        &tok,
+        "revcraft_compound_assembly_upsert",
+        json!({
+            "id": 1,
+            "name": "Exterior Brownstone Cavity",
+            "host_category": "Wall",
+            "core_start_idx": 1,
+            "core_end_idx": 1,
+            "apply_to_element_ids": [wall_ids[0], wall_ids[1]],
+            "layers": [
+                { "name": "Brownstone", "function": "Finish1", "material_name": "Brownstone", "thickness_mm": 100.0, "thermal_conductivity_w_mk": 1.45, "density_kg_m3": 2250.0 },
+                { "name": "CMU Core", "function": "Structure", "material_name": "CMU", "thickness_mm": 200.0, "thermal_conductivity_w_mk": 1.10, "density_kg_m3": 2100.0, "structural": true }
+            ]
+        }),
+    )
+    .await;
+
+    let exported2 = mcp_ok(addr, &tok, "revcraft_export_model", json!({ "format": "ifc4" })).await;
+    let step2 = exported2["content"].as_str().expect("ifc4 content 2");
+    let entities2 = parse_entities(step2);
+
+    let mut mat_rel_count2: BTreeMap<u64, usize> = BTreeMap::new();
+    for (&rel_id, (etype, rhs)) in &entities2 {
+        if etype == "IFCRELASSOCIATESMATERIAL" {
+            let related = related_objects_refs(rhs);
+            assert!(!related.is_empty(), "IFCRELASSOCIATESMATERIAL #{rel_id} must not have empty RelatedObjects ()");
+            for elem_sid in related {
+                *mat_rel_count2.entry(elem_sid).or_insert(0) += 1;
+            }
+        }
+    }
+    for (&ws, (t, _)) in &entities2 {
+        if t == "IFCWALL" {
+            let c = mat_rel_count2.get(&ws).copied().unwrap_or(0);
+            assert_eq!(c, 1, "ISO 16739-1 MaxOneMaterialAssociation (all-assigned): wall #{ws} has {c} material rels");
+        }
+    }
+
+    let validation = mcp_ok(addr, &tok, "revcraft_validate_ifc4", json!({})).await;
+    assert_eq!(validation["valid"].as_bool(), Some(true), "IFC4 must validate cleanly: {validation}");
+}
