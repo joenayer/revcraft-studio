@@ -1290,6 +1290,12 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
     let mut raw_stair_rhs_by_sid: BTreeMap<u64, String> = BTreeMap::new();
     let mut qto_col_beam_ids: BTreeSet<u64> = BTreeSet::new();
     let mut pds_rep_refs_by_sid: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    let mut default_storey_sid: Option<u64> = None;
+    let mut elem_storey_by_sid: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut existing_nests_parents: BTreeSet<u64> = BTreeSet::new();
+    let mut existing_dist_sys_ids: BTreeSet<u64> = BTreeSet::new();
+    let mut rel_assigns_group_rows: Vec<(Vec<u64>, u64)> = Vec::new();
+    let mut existing_curtain_wall_tags: BTreeSet<String> = BTreeSet::new();
 
     let mut in_data = false;
     for raw_line in base.lines() {
@@ -1409,6 +1415,42 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             {
                 existing_opening_tags.insert(tag.to_string());
             }
+        } else if etype.eq_ignore_ascii_case("IFCBUILDINGSTOREY") {
+            if default_storey_sid.is_none() {
+                default_storey_sid = Some(sid);
+            }
+        } else if etype.eq_ignore_ascii_case("IFCRELCONTAINEDINSPATIALSTRUCTURE") {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(objs_arg) = args.get(4)
+                && let Some(storey_arg) = args.get(5)
+                && let Some(storey_sid) = parse_single_step_ref(storey_arg)
+            {
+                for r in extract_step_refs_quote_comment_aware(objs_arg) {
+                    elem_storey_by_sid.entry(r).or_insert(storey_sid);
+                }
+            }
+        } else if etype.eq_ignore_ascii_case("IFCRELNESTS") {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(parent_arg) = args.get(4)
+                && let Some(parent_sid) = parse_single_step_ref(parent_arg)
+            {
+                existing_nests_parents.insert(parent_sid);
+            }
+        } else if etype.eq_ignore_ascii_case("IFCDISTRIBUTIONSYSTEM") {
+            existing_dist_sys_ids.insert(sid);
+        } else if etype.eq_ignore_ascii_case("IFCRELASSIGNSTOGROUP") {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(objs_arg) = args.get(4)
+                && let Some(grp_arg) = args.get(6)
+                && let Some(grp_sid) = parse_single_step_ref(grp_arg)
+            {
+                rel_assigns_group_rows.push((extract_step_refs_quote_comment_aware(objs_arg), grp_sid));
+            }
+        } else if etype.eq_ignore_ascii_case("IFCCURTAINWALL")
+            && let Some(args) = split_step_top_level_args(rhs)
+            && let Some(tag) = args.get(7).and_then(|a| unquote_step_simple_str(a))
+        {
+            existing_curtain_wall_tags.insert(tag.to_string());
         }
 
         // Match RVT-<id> strictly from IfcElement.Tag (attr index 7)
@@ -1772,6 +1814,22 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         .flat_map(|s| std::iter::once((s.stair_element_id, s)).chain(s.run_ids.iter().map(move |&rid| (rid, s))))
         .collect();
 
+    // Helper: lookup MEP run record & exact segment centerline length for Duct / Pipe / CableTray
+    let mep_run_by_elem: BTreeMap<u32, (&crate::phase5::StudioMepRunRecord, f64)> =
+        cat.mep_runs.values().flat_map(|r| r.segments.iter().map(move |&(seg_eid, seg_len)| (seg_eid, (r, seg_len)))).collect();
+
+    // Helper: lookup curtain wall record for CurtainWallMullion / CurtainPanel children
+    let curtain_wall_by_elem: BTreeMap<u32, &crate::phase5::StudioCurtainWallRecord> =
+        cat.curtain_walls.values().flat_map(|cw| cw.mullion_ids.iter().chain(cw.panel_ids.iter()).map(move |&cid| (cid, cw))).collect();
+
+    // Track elements already assigned to an existing IFCDISTRIBUTIONSYSTEM (idempotency)
+    let mut existing_sys_members: BTreeSet<u64> = BTreeSet::new();
+    for (objs, grp_sid) in &rel_assigns_group_rows {
+        if existing_dist_sys_ids.contains(grp_sid) {
+            existing_sys_members.extend(objs.iter().copied());
+        }
+    }
+
     // Helper: unified, finite-guarded, bounded stair flight step dimensions used identically by
     // Pset_StairFlightCommon, Qto_StairFlightBaseQuantities, and stepped 3D IFCSTAIRFLIGHT export.
     // Returns (flight_len, extrude_w, n_risers, n_treads, riser_m, tread_m).
@@ -1833,7 +1891,7 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
     };
 
     // 4. Emit standard ISO 16739-1 Pset_*Common property sets for Wall, Floor, Roof, Door, Window,
-    //    Room, Column, Beam, Stair, and StairFlight.
+    //    Room, Column, Beam, Stair, StairFlight, Duct, Pipe, CableTray, Footing, Member, and Plate.
     for (&eid, el) in &elem_by_id {
         let Some(&elem_step) = elem_step_by_rvt_id.get(&eid) else {
             continue;
@@ -1849,6 +1907,12 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             CategoryId::Beam => "Pset_BeamCommon",
             CategoryId::Stair => "Pset_StairCommon",
             CategoryId::StairRun => "Pset_StairFlightCommon",
+            CategoryId::Duct => "Pset_DuctSegmentTypeCommon",
+            CategoryId::Pipe => "Pset_PipeSegmentTypeCommon",
+            CategoryId::CableTray => "Pset_CableCarrierSegmentTypeCommon",
+            CategoryId::StructuralFoundation => "Pset_FootingCommon",
+            CategoryId::CurtainWallMullion => "Pset_MemberCommon",
+            CategoryId::CurtainPanel => "Pset_PlateCommon",
             _ => continue,
         };
         if existing_elem_psets.get(&elem_step).is_some_and(|s| s.contains(pset_name)) {
@@ -1901,11 +1965,15 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 let hint = meta.map(|m| format!("{} {}", m.mark, m.comments)).unwrap_or_default();
                 has_any_word(&hint, &["ext", "exterior", "external", "facade", "perimeter", "stoop", "outdoor"])
             }
+            CategoryId::CurtainWallMullion | CategoryId::CurtainPanel => {
+                let hint = meta.map(|m| format!("{} {}", m.mark, m.comments)).unwrap_or_default();
+                !has_any_word(&hint, &["int", "interior", "internal", "partition"])
+            }
             _ => false,
         };
 
         let load_bearing = asm.map(|a| a.layers.iter().any(|l| l.structural)).unwrap_or_else(|| match el.category {
-            CategoryId::Floor | CategoryId::Column | CategoryId::StructuralColumn | CategoryId::Beam => {
+            CategoryId::Floor | CategoryId::Column | CategoryId::StructuralColumn | CategoryId::Beam | CategoryId::StructuralFoundation => {
                 let hint = meta.map(|m| format!("{} {}", m.mark, m.comments)).unwrap_or_default();
                 !has_any_word(&hint, &["nonstructural", "decorative", "ornamental"])
             }
@@ -1918,7 +1986,10 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             .push(format!("#{p_ref}=IFCPROPERTYSINGLEVALUE('Reference',$,IFCIDENTIFIER('{}'),$);", escape_step_string(&reference_str)));
         prop_ids.push(p_ref);
 
-        if el.category != CategoryId::StairRun {
+        if !matches!(
+            el.category,
+            CategoryId::StairRun | CategoryId::Duct | CategoryId::Pipe | CategoryId::CableTray | CategoryId::StructuralFoundation
+        ) {
             let p_ext = alloc();
             extra_lines.push(format!(
                 "#{p_ext}=IFCPROPERTYSINGLEVALUE('IsExternal',$,IFCBOOLEAN({}),$);",
@@ -1929,7 +2000,14 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
 
         if matches!(
             el.category,
-            CategoryId::Wall | CategoryId::Floor | CategoryId::Column | CategoryId::StructuralColumn | CategoryId::Beam
+            CategoryId::Wall
+                | CategoryId::Floor
+                | CategoryId::Column
+                | CategoryId::StructuralColumn
+                | CategoryId::Beam
+                | CategoryId::StructuralFoundation
+                | CategoryId::CurtainWallMullion
+                | CategoryId::CurtainPanel
         ) {
             let p_lb = alloc();
             extra_lines.push(format!(
@@ -1947,6 +2025,63 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 let p_span = alloc();
                 extra_lines.push(format!("#{p_span}=IFCPROPERTYSINGLEVALUE('Span',$,IFCPOSITIVELENGTHMEASURE({span_m:.4}),$);"));
                 prop_ids.push(p_span);
+            }
+        }
+
+        if el.category == CategoryId::CurtainWallMullion {
+            let dx = ft_to_m((el.bbox.max[0] - el.bbox.min[0]).abs());
+            let dy = ft_to_m((el.bbox.max[1] - el.bbox.min[1]).abs());
+            let dz = ft_to_m((el.bbox.max[2] - el.bbox.min[2]).abs());
+            let span_m = dx.max(dy).max(dz);
+            if span_m.is_finite() && span_m > 1e-4 {
+                let p_span = alloc();
+                extra_lines.push(format!("#{p_span}=IFCPROPERTYSINGLEVALUE('Span',$,IFCPOSITIVELENGTHMEASURE({span_m:.4}),$);"));
+                prop_ids.push(p_span);
+            }
+        }
+
+        if el.category == CategoryId::Duct {
+            let dx = ft_to_m((el.bbox.max[0] - el.bbox.min[0]).abs());
+            let dy = ft_to_m((el.bbox.max[1] - el.bbox.min[1]).abs());
+            let dz = ft_to_m((el.bbox.max[2] - el.bbox.min[2]).abs());
+            let mut s = [dx, dy, dz];
+            s.sort_by(|a, b| a.total_cmp(b));
+            let nom_w = mep_run_by_elem
+                .get(&eid)
+                .map(|(r, _)| r.width_m.max(r.equivalent_diameter_m))
+                .filter(|v| v.is_finite() && *v > 1e-4)
+                .unwrap_or(s[1]);
+            if nom_w.is_finite() && nom_w > 1e-4 {
+                let p_nw = alloc();
+                // IFC4 ADD2 TC1 Pset_DuctSegmentTypeCommon.NominalDiameterOrWidth is P_LISTVALUE
+                extra_lines
+                    .push(format!("#{p_nw}=IFCPROPERTYLISTVALUE('NominalDiameterOrWidth',$,(IFCPOSITIVELENGTHMEASURE({nom_w:.4})),$);"));
+                prop_ids.push(p_nw);
+            }
+        }
+
+        if el.category == CategoryId::Pipe {
+            let dx = ft_to_m((el.bbox.max[0] - el.bbox.min[0]).abs());
+            let dy = ft_to_m((el.bbox.max[1] - el.bbox.min[1]).abs());
+            let dz = ft_to_m((el.bbox.max[2] - el.bbox.min[2]).abs());
+            let mut s = [dx, dy, dz];
+            s.sort_by(|a, b| a.total_cmp(b));
+            let outer_d = mep_run_by_elem
+                .get(&eid)
+                .map(|(r, _)| r.equivalent_diameter_m.max(r.width_m))
+                .filter(|v| v.is_finite() && *v > 1e-4)
+                .unwrap_or(s[1]);
+            if outer_d.is_finite() && outer_d > 1e-4 {
+                let inner_d = (outer_d * 0.90).max(1e-4);
+                let p_nd = alloc();
+                extra_lines.push(format!("#{p_nd}=IFCPROPERTYSINGLEVALUE('NominalDiameter',$,IFCPOSITIVELENGTHMEASURE({outer_d:.4}),$);"));
+                prop_ids.push(p_nd);
+                let p_od = alloc();
+                extra_lines.push(format!("#{p_od}=IFCPROPERTYSINGLEVALUE('OuterDiameter',$,IFCPOSITIVELENGTHMEASURE({outer_d:.4}),$);"));
+                prop_ids.push(p_od);
+                let p_id = alloc();
+                extra_lines.push(format!("#{p_id}=IFCPROPERTYSINGLEVALUE('InnerDiameter',$,IFCPOSITIVELENGTHMEASURE({inner_d:.4}),$);"));
+                prop_ids.push(p_id);
             }
         }
 
@@ -2025,7 +2160,17 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             prop_ids.push(p_u);
         }
 
-        if !fire_rating.is_empty() && !matches!(el.category, CategoryId::Room | CategoryId::StairRun) {
+        if !fire_rating.is_empty()
+            && !matches!(
+                el.category,
+                CategoryId::Room
+                    | CategoryId::StairRun
+                    | CategoryId::Duct
+                    | CategoryId::Pipe
+                    | CategoryId::CableTray
+                    | CategoryId::StructuralFoundation
+            )
+        {
             let p_fr = alloc();
             extra_lines.push(format!("#{p_fr}=IFCPROPERTYSINGLEVALUE('FireRating',$,IFCLABEL('{}'),$);", escape_step_string(&fire_rating)));
             prop_ids.push(p_fr);
@@ -2082,6 +2227,12 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             CategoryId::Stair => 7,
             CategoryId::StairRun => 8,
             CategoryId::Railing => 9,
+            CategoryId::Duct => 10,
+            CategoryId::Pipe => 11,
+            CategoryId::CableTray => 12,
+            CategoryId::StructuralFoundation => 13,
+            CategoryId::CurtainWallMullion => 14,
+            CategoryId::CurtainPanel => 15,
             _ => continue,
         };
         let Some(&elem_step) = elem_step_by_rvt_id.get(&eid) else {
@@ -2119,6 +2270,38 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             && let Some(srec) = stair_rec_by_elem.get(&eid)
         {
             (format!("flight:{:.2}", srec.run_width_m), format!("Straight Flight - {:.2}m", srec.run_width_m), None, None)
+        } else if matches!(el.category, CategoryId::Duct | CategoryId::Pipe | CategoryId::CableTray)
+            && let Some((mrun, _)) = mep_run_by_elem.get(&eid)
+            && mrun.width_m.is_finite()
+            && mrun.height_m.is_finite()
+        {
+            (
+                format!("mep:{}:{:.3}x{:.3}", mrun.kind, mrun.width_m, mrun.height_m),
+                format!("{} {:.0}x{:.0}mm", mrun.kind, mrun.width_m * 1000.0, mrun.height_m * 1000.0),
+                None,
+                None,
+            )
+        } else if el.category == CategoryId::CurtainWallMullion
+            && let Some(cw) = curtain_wall_by_elem.get(&eid)
+            && cw.mullion_width_m.is_finite()
+            && cw.mullion_depth_m.is_finite()
+        {
+            (
+                format!("cw-mullion:{:.3}x{:.3}", cw.mullion_width_m, cw.mullion_depth_m),
+                format!("Curtain Wall Mullion {:.0}x{:.0}mm", cw.mullion_width_m * 1000.0, cw.mullion_depth_m * 1000.0),
+                None,
+                None,
+            )
+        } else if el.category == CategoryId::CurtainPanel
+            && let Some(cw) = curtain_wall_by_elem.get(&eid)
+            && cw.panel_thickness_m.is_finite()
+        {
+            (
+                format!("cw-panel:{:.3}", cw.panel_thickness_m),
+                format!("Curtain Wall Panel {:.0}mm", cw.panel_thickness_m * 1000.0),
+                None,
+                None,
+            )
         } else {
             (format!("cat:{cat_ord}"), format!("RevCraft {:?} Type", el.category), None, None)
         };
@@ -2175,7 +2358,7 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
 
             let tp_csv = tp_ids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
             let tpset_sid = alloc();
-            let tpset_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-type-pset-asm-{aid}"));
+            let tpset_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-type-pset-asm-{}-{aid}", key.cat_ord));
             // Non-Pset_ custom prefix per ISO 16739-1 / ifc-syntax-property-sets
             extra_lines.push(format!("#{tpset_sid}=IFCPROPERTYSET('{tpset_guid}',$,'RevCraft_AssemblyType',$,({tp_csv}));"));
             type_pset_refs.push(tpset_sid);
@@ -2189,7 +2372,7 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 escape_step_string(fam.fire_rating.trim())
             ));
             let tpset_sid = alloc();
-            let tpset_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-type-pset-fam-{tid}"));
+            let tpset_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-type-pset-fam-{}-{tid}", key.cat_ord));
             extra_lines.push(format!("#{tpset_sid}=IFCPROPERTYSET('{tpset_guid}',$,'RevCraft_FamilyType',$,(#{p_fr}));"));
             type_pset_refs.push(tpset_sid);
         }
@@ -2233,6 +2416,26 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             }
             CategoryId::Railing => {
                 format!("#{type_sid}=IFCRAILINGTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.GUARDRAIL.);")
+            }
+            CategoryId::Duct => {
+                format!("#{type_sid}=IFCDUCTSEGMENTTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.RIGIDSEGMENT.);")
+            }
+            CategoryId::Pipe => {
+                format!("#{type_sid}=IFCPIPESEGMENTTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.RIGIDSEGMENT.);")
+            }
+            CategoryId::CableTray => {
+                format!(
+                    "#{type_sid}=IFCCABLECARRIERSEGMENTTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.CABLETRAYSEGMENT.);"
+                )
+            }
+            CategoryId::StructuralFoundation => {
+                format!("#{type_sid}=IFCFOOTINGTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.PAD_FOOTING.);")
+            }
+            CategoryId::CurtainWallMullion => {
+                format!("#{type_sid}=IFCMEMBERTYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.MULLION.);")
+            }
+            CategoryId::CurtainPanel => {
+                format!("#{type_sid}=IFCPLATETYPE('{type_guid}',$,'{safe_type_name}',$,$,{has_psets_str},$,$,$,.CURTAIN_PANEL.);")
             }
             _ => continue,
         };
@@ -2487,6 +2690,226 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-qto-{qto_name}-e{eid}"));
                 extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{elem_step}),#{qto_sid});"));
             }
+            CategoryId::Duct => {
+                let qto_name = "Qto_DuctSegmentBaseQuantities";
+                if existing_elem_qtos.get(&elem_step).is_some_and(|s| s.contains(qto_name)) {
+                    continue;
+                }
+                let mut s = [dx, dy, dz];
+                s.sort_by(|a, b| a.total_cmp(b));
+                // Prefer exact run centerline length & profile dims over sorted AABB (prevents stub-segment axis swap)
+                let (length, w, h) = if let Some(&(mrun, seg_len)) = mep_run_by_elem.get(&eid)
+                    && seg_len.is_finite()
+                    && seg_len > 1e-4
+                    && mrun.width_m.is_finite()
+                    && mrun.width_m > 1e-4
+                    && mrun.height_m.is_finite()
+                    && mrun.height_m > 1e-4
+                {
+                    (seg_len, mrun.width_m, mrun.height_m)
+                } else {
+                    (s[2].max(0.0), s[1].max(0.0), s[0].max(0.0))
+                };
+                let gross_xs = (w * h).max(0.0);
+                // Fallback 0.96 net/gross cross-section heuristic when sheet-metal wall gauge is unspecified
+                let net_xs = (gross_xs * 0.96).max(0.0);
+                let outer_surf = (2.0 * (w + h) * length).max(0.0);
+                let ql = alloc();
+                let qgxs = alloc();
+                let qnxs = alloc();
+                let qos = alloc();
+                extra_lines.push(format!("#{ql}=IFCQUANTITYLENGTH('Length',$,$,{length:.4},$);"));
+                extra_lines.push(format!("#{qgxs}=IFCQUANTITYAREA('GrossCrossSectionArea',$,$,{gross_xs:.4},$);"));
+                extra_lines.push(format!("#{qnxs}=IFCQUANTITYAREA('NetCrossSectionArea',$,$,{net_xs:.4},$);"));
+                extra_lines.push(format!("#{qos}=IFCQUANTITYAREA('OuterSurfaceArea',$,$,{outer_surf:.4},$);"));
+                let qto_sid = alloc();
+                let qto_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-qto-{qto_name}-e{eid}"));
+                extra_lines.push(format!(
+                    "#{qto_sid}=IFCELEMENTQUANTITY('{qto_guid}',$,'{qto_name}',$,'RevCraft Studio',(#{ql},#{qgxs},#{qnxs},#{qos}));"
+                ));
+                let rel_sid = alloc();
+                let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-qto-{qto_name}-e{eid}"));
+                extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{elem_step}),#{qto_sid});"));
+            }
+            CategoryId::Pipe => {
+                let qto_name = "Qto_PipeSegmentBaseQuantities";
+                if existing_elem_qtos.get(&elem_step).is_some_and(|s| s.contains(qto_name)) {
+                    continue;
+                }
+                let mut s = [dx, dy, dz];
+                s.sort_by(|a, b| a.total_cmp(b));
+                let (length, d) = if let Some(&(mrun, seg_len)) = mep_run_by_elem.get(&eid)
+                    && seg_len.is_finite()
+                    && seg_len > 1e-4
+                {
+                    let nom_d = mrun.equivalent_diameter_m.max(mrun.width_m);
+                    let eff_d = if nom_d.is_finite() && nom_d > 1e-4 { nom_d } else { s[1].max(s[0]).max(0.0) };
+                    (seg_len, eff_d)
+                } else {
+                    (s[2].max(0.0), s[1].max(s[0]).max(0.0))
+                };
+                let r = 0.5 * d;
+                let gross_xs = (std::f64::consts::PI * r * r).max(0.0);
+                // Fallback 0.81 net/gross cross-section heuristic (r_in = 0.9 * r_out) when schedule wall thickness is unspecified
+                let net_xs = (gross_xs * 0.81).max(0.0);
+                let outer_surf = (std::f64::consts::PI * d * length).max(0.0);
+                let ql = alloc();
+                let qgxs = alloc();
+                let qnxs = alloc();
+                let qos = alloc();
+                extra_lines.push(format!("#{ql}=IFCQUANTITYLENGTH('Length',$,$,{length:.4},$);"));
+                extra_lines.push(format!("#{qgxs}=IFCQUANTITYAREA('GrossCrossSectionArea',$,$,{gross_xs:.4},$);"));
+                extra_lines.push(format!("#{qnxs}=IFCQUANTITYAREA('NetCrossSectionArea',$,$,{net_xs:.4},$);"));
+                extra_lines.push(format!("#{qos}=IFCQUANTITYAREA('OuterSurfaceArea',$,$,{outer_surf:.4},$);"));
+                let qto_sid = alloc();
+                let qto_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-qto-{qto_name}-e{eid}"));
+                extra_lines.push(format!(
+                    "#{qto_sid}=IFCELEMENTQUANTITY('{qto_guid}',$,'{qto_name}',$,'RevCraft Studio',(#{ql},#{qgxs},#{qnxs},#{qos}));"
+                ));
+                let rel_sid = alloc();
+                let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-qto-{qto_name}-e{eid}"));
+                extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{elem_step}),#{qto_sid});"));
+            }
+            CategoryId::CableTray => {
+                let qto_name = "Qto_CableCarrierSegmentBaseQuantities";
+                if existing_elem_qtos.get(&elem_step).is_some_and(|s| s.contains(qto_name)) {
+                    continue;
+                }
+                let mut s = [dx, dy, dz];
+                s.sort_by(|a, b| a.total_cmp(b));
+                let (length, w, h) = if let Some(&(mrun, seg_len)) = mep_run_by_elem.get(&eid)
+                    && seg_len.is_finite()
+                    && seg_len > 1e-4
+                    && mrun.width_m.is_finite()
+                    && mrun.width_m > 1e-4
+                    && mrun.height_m.is_finite()
+                    && mrun.height_m > 1e-4
+                {
+                    (seg_len, mrun.width_m, mrun.height_m)
+                } else {
+                    (s[2].max(0.0), s[1].max(0.0), s[0].max(0.0))
+                };
+                let xs = (w * h).max(0.0);
+                let outer_surf = (2.0 * (w + h) * length).max(0.0);
+                let ql = alloc();
+                let qxs = alloc();
+                let qos = alloc();
+                extra_lines.push(format!("#{ql}=IFCQUANTITYLENGTH('Length',$,$,{length:.4},$);"));
+                extra_lines.push(format!("#{qxs}=IFCQUANTITYAREA('CrossSectionArea',$,$,{xs:.4},$);"));
+                extra_lines.push(format!("#{qos}=IFCQUANTITYAREA('OuterSurfaceArea',$,$,{outer_surf:.4},$);"));
+                let qto_sid = alloc();
+                let qto_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-qto-{qto_name}-e{eid}"));
+                extra_lines
+                    .push(format!("#{qto_sid}=IFCELEMENTQUANTITY('{qto_guid}',$,'{qto_name}',$,'RevCraft Studio',(#{ql},#{qxs},#{qos}));"));
+                let rel_sid = alloc();
+                let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-qto-{qto_name}-e{eid}"));
+                extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{elem_step}),#{qto_sid});"));
+            }
+            CategoryId::StructuralFoundation => {
+                let qto_name = "Qto_FootingBaseQuantities";
+                if existing_elem_qtos.get(&elem_step).is_some_and(|s| s.contains(qto_name)) {
+                    continue;
+                }
+                let length = dx.max(dy).max(0.0);
+                let width = dx.min(dy).max(0.0);
+                let height = dz.max(0.0);
+                let xs_area = (length * width).max(0.0);
+                let outer_surf = (2.0 * (length + width) * height).max(0.0);
+                let gross_surf = (outer_surf + 2.0 * xs_area).max(0.0);
+                let gross_vol = (xs_area * height).max(0.0);
+                let mut qids = Vec::new();
+                for (name, kind, val) in [
+                    ("Length", "IFCQUANTITYLENGTH", length),
+                    ("Width", "IFCQUANTITYLENGTH", width),
+                    ("Height", "IFCQUANTITYLENGTH", height),
+                    ("CrossSectionArea", "IFCQUANTITYAREA", xs_area),
+                    ("OuterSurfaceArea", "IFCQUANTITYAREA", outer_surf),
+                    ("GrossSurfaceArea", "IFCQUANTITYAREA", gross_surf),
+                    ("GrossVolume", "IFCQUANTITYVOLUME", gross_vol),
+                    ("NetVolume", "IFCQUANTITYVOLUME", gross_vol),
+                ] {
+                    let qid = alloc();
+                    extra_lines.push(format!("#{qid}={kind}('{name}',$,$,{val:.4},$);"));
+                    qids.push(format!("#{qid}"));
+                }
+                let qto_sid = alloc();
+                let qto_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-qto-{qto_name}-e{eid}"));
+                extra_lines
+                    .push(format!("#{qto_sid}=IFCELEMENTQUANTITY('{qto_guid}',$,'{qto_name}',$,'RevCraft Studio',({}));", qids.join(",")));
+                let rel_sid = alloc();
+                let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-qto-{qto_name}-e{eid}"));
+                extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{elem_step}),#{qto_sid});"));
+            }
+            CategoryId::CurtainWallMullion => {
+                let qto_name = "Qto_MemberBaseQuantities";
+                if existing_elem_qtos.get(&elem_step).is_some_and(|s| s.contains(qto_name)) {
+                    continue;
+                }
+                let mut s = [dx, dy, dz];
+                s.sort_by(|a, b| a.total_cmp(b));
+                let length = s[2].max(0.0);
+                let w = s[1].max(0.0);
+                let h = s[0].max(0.0);
+                let xs_area = (w * h).max(0.0);
+                let outer_surf = (2.0 * (w + h) * length).max(0.0);
+                let gross_surf = (outer_surf + 2.0 * xs_area).max(0.0);
+                let gross_vol = (xs_area * length).max(0.0);
+                let mut qids = Vec::new();
+                for (name, kind, val) in [
+                    ("Length", "IFCQUANTITYLENGTH", length),
+                    ("CrossSectionArea", "IFCQUANTITYAREA", xs_area),
+                    ("OuterSurfaceArea", "IFCQUANTITYAREA", outer_surf),
+                    ("GrossSurfaceArea", "IFCQUANTITYAREA", gross_surf),
+                    ("NetSurfaceArea", "IFCQUANTITYAREA", gross_surf),
+                    ("GrossVolume", "IFCQUANTITYVOLUME", gross_vol),
+                    ("NetVolume", "IFCQUANTITYVOLUME", gross_vol),
+                ] {
+                    let qid = alloc();
+                    extra_lines.push(format!("#{qid}={kind}('{name}',$,$,{val:.4},$);"));
+                    qids.push(format!("#{qid}"));
+                }
+                let qto_sid = alloc();
+                let qto_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-qto-{qto_name}-e{eid}"));
+                extra_lines
+                    .push(format!("#{qto_sid}=IFCELEMENTQUANTITY('{qto_guid}',$,'{qto_name}',$,'RevCraft Studio',({}));", qids.join(",")));
+                let rel_sid = alloc();
+                let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-qto-{qto_name}-e{eid}"));
+                extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{elem_step}),#{qto_sid});"));
+            }
+            CategoryId::CurtainPanel => {
+                let qto_name = "Qto_PlateBaseQuantities";
+                if existing_elem_qtos.get(&elem_step).is_some_and(|s| s.contains(qto_name)) {
+                    continue;
+                }
+                let mut s = [dx, dy, dz];
+                s.sort_by(|a, b| a.total_cmp(b));
+                let thickness = s[0].max(0.0);
+                let dim_a = s[1].max(0.0);
+                let dim_b = s[2].max(0.0);
+                let perimeter = (2.0 * (dim_a + dim_b)).max(0.0);
+                let gross_area = (dim_a * dim_b).max(0.0);
+                let gross_vol = (gross_area * thickness).max(0.0);
+                let mut qids = Vec::new();
+                for (name, kind, val) in [
+                    ("Width", "IFCQUANTITYLENGTH", thickness),
+                    ("Perimeter", "IFCQUANTITYLENGTH", perimeter),
+                    ("GrossArea", "IFCQUANTITYAREA", gross_area),
+                    ("NetArea", "IFCQUANTITYAREA", gross_area),
+                    ("GrossVolume", "IFCQUANTITYVOLUME", gross_vol),
+                    ("NetVolume", "IFCQUANTITYVOLUME", gross_vol),
+                ] {
+                    let qid = alloc();
+                    extra_lines.push(format!("#{qid}={kind}('{name}',$,$,{val:.4},$);"));
+                    qids.push(format!("#{qid}"));
+                }
+                let qto_sid = alloc();
+                let qto_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-qto-{qto_name}-e{eid}"));
+                extra_lines
+                    .push(format!("#{qto_sid}=IFCELEMENTQUANTITY('{qto_guid}',$,'{qto_name}',$,'RevCraft Studio',({}));", qids.join(",")));
+                let rel_sid = alloc();
+                let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-qto-{qto_name}-e{eid}"));
+                extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYPROPERTIES('{rel_guid}',$,$,$,(#{elem_step}),#{qto_sid});"));
+            }
             _ => {}
         }
     }
@@ -2671,6 +3094,330 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 );
             }
         }
+    }
+
+    // 8. Wave 6: MEP Distribution Systems (IFCDISTRIBUTIONSYSTEM + IFCRELASSIGNSTOGROUP) &
+    //    Port Connectivity (IFCDISTRIBUTIONPORT + IFCRELNESTS + IFCRELCONNECTSPORTS).
+    let classify_mep_system = |category: CategoryId, sys_name_opt: Option<&str>| -> (&'static str, String) {
+        let raw = sys_name_opt.map(str::trim).filter(|s| !s.is_empty());
+        let lower = raw.unwrap_or("").to_ascii_lowercase();
+        match category {
+            CategoryId::Duct => {
+                let enum_lit = if lower.contains("exhaust") {
+                    ".EXHAUST."
+                } else if lower.contains("ac") || lower.contains("cooling") || lower.contains("air conditioning") {
+                    ".AIRCONDITIONING."
+                } else {
+                    ".VENTILATION."
+                };
+                let label = raw.unwrap_or("Supply Ventilation").to_string();
+                (enum_lit, label)
+            }
+            CategoryId::Pipe => {
+                let enum_lit = if lower.contains("hot") {
+                    ".DOMESTICHOTWATER."
+                } else if lower.contains("drain") || lower.contains("sanitary") || lower.contains("waste") {
+                    ".DRAINAGE."
+                } else if lower.contains("fire") || lower.contains("sprinkler") {
+                    ".FIREPROTECTION."
+                } else if lower.contains("heat") || lower.contains("hydronic") {
+                    ".HEATING."
+                } else {
+                    ".DOMESTICCOLDWATER."
+                };
+                let label = raw.unwrap_or("Domestic Cold Water").to_string();
+                (enum_lit, label)
+            }
+            CategoryId::CableTray => {
+                let enum_lit = if lower.contains("light") { ".LIGHTING." } else { ".ELECTRICAL." };
+                let label = raw.unwrap_or("Electrical Power").to_string();
+                (enum_lit, label)
+            }
+            _ => (".NOTDEFINED.", raw.unwrap_or("Distribution System").to_string()),
+        }
+    };
+
+    struct MepSegmentPorts {
+        eid: u32,
+        category: CategoryId,
+        sys_key: (&'static str, String),
+        in_port: u64,
+        out_port: u64,
+        p_in: [f64; 3],
+        p_out: [f64; 3],
+    }
+
+    let mut sys_groups: BTreeMap<(&'static str, String), Vec<u64>> = BTreeMap::new();
+    let mut mep_ports_by_eid: BTreeMap<u32, MepSegmentPorts> = BTreeMap::new();
+
+    for (&eid, el) in &elem_by_id {
+        if !matches!(el.category, CategoryId::Duct | CategoryId::Pipe | CategoryId::CableTray) {
+            continue;
+        }
+        let Some(&elem_step) = elem_step_by_rvt_id.get(&eid) else {
+            continue;
+        };
+        let sys_hint = mep_run_by_elem
+            .get(&eid)
+            .map(|(r, _)| r.system_name.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| cat.element_meta.get(&eid).map(|m| m.comments.as_str()).filter(|s| !s.trim().is_empty()));
+        let (sys_enum, sys_label) = classify_mep_system(el.category, sys_hint);
+
+        if !existing_sys_members.contains(&elem_step) {
+            sys_groups.entry((sys_enum, sys_label.clone())).or_default().push(elem_step);
+        }
+
+        if !existing_nests_parents.contains(&elem_step) {
+            let bmin = [ft_to_m(el.bbox.min[0]), ft_to_m(el.bbox.min[1]), ft_to_m(el.bbox.min[2])];
+            let bmax = [ft_to_m(el.bbox.max[0]), ft_to_m(el.bbox.max[1]), ft_to_m(el.bbox.max[2])];
+            if !bbox_arr_finite(bmin, bmax) {
+                continue;
+            }
+            let dx = (bmax[0] - bmin[0]).abs();
+            let dy = (bmax[1] - bmin[1]).abs();
+            let dz = (bmax[2] - bmin[2]).abs();
+            let mid = [0.5 * (bmin[0] + bmax[0]), 0.5 * (bmin[1] + bmax[1]), 0.5 * (bmin[2] + bmax[2])];
+            let (p_in, p_out) = if dx >= dy && dx >= dz {
+                ([bmin[0], mid[1], mid[2]], [bmax[0], mid[1], mid[2]])
+            } else if dy >= dx && dy >= dz {
+                ([mid[0], bmin[1], mid[2]], [mid[0], bmax[1], mid[2]])
+            } else {
+                ([mid[0], mid[1], bmin[2]], [mid[0], mid[1], bmax[2]])
+            };
+            let port_type = match el.category {
+                CategoryId::Duct => ".DUCT.",
+                CategoryId::Pipe => ".PIPE.",
+                CategoryId::CableTray => ".CABLECARRIER.",
+                _ => ".NOTDEFINED.",
+            };
+            let mut emit_port_pl = |pt: [f64; 3]| -> String {
+                if let Some(bldg_pl) = bldg_pl_id {
+                    let pt_id = alloc();
+                    extra_lines.push(format!("#{pt_id}=IFCCARTESIANPOINT(({:.4},{:.4},{:.4}));", pt[0], pt[1], pt[2]));
+                    let ax_id = alloc();
+                    extra_lines.push(format!("#{ax_id}=IFCAXIS2PLACEMENT3D(#{pt_id},$,$);"));
+                    let lp_id = alloc();
+                    extra_lines.push(format!("#{lp_id}=IFCLOCALPLACEMENT(#{bldg_pl},#{ax_id});"));
+                    format!("#{lp_id}")
+                } else {
+                    "$".to_string()
+                }
+            };
+            let in_pl = emit_port_pl(p_in);
+            let out_pl = emit_port_pl(p_out);
+            let in_sid = alloc();
+            let in_guid = deterministic_compound_ifc_guid(eid, &format!("revcraft-port-in-e{eid}"));
+            extra_lines.push(format!(
+                "#{in_sid}=IFCDISTRIBUTIONPORT('{in_guid}',$,'Inlet-RVT-{eid}',$,$,{in_pl},$,.SINK.,{port_type},{sys_enum});"
+            ));
+            let out_sid = alloc();
+            let out_guid = deterministic_compound_ifc_guid(eid, &format!("revcraft-port-out-e{eid}"));
+            extra_lines.push(format!(
+                "#{out_sid}=IFCDISTRIBUTIONPORT('{out_guid}',$,'Outlet-RVT-{eid}',$,$,{out_pl},$,.SOURCE.,{port_type},{sys_enum});"
+            ));
+            let nest_sid = alloc();
+            let nest_guid = deterministic_compound_ifc_guid(eid, &format!("revcraft-nests-ports-e{eid}"));
+            extra_lines.push(format!("#{nest_sid}=IFCRELNESTS('{nest_guid}',$,'SegmentPorts',$,#{elem_step},(#{in_sid},#{out_sid}));"));
+            mep_ports_by_eid.insert(
+                eid,
+                MepSegmentPorts {
+                    eid,
+                    category: el.category,
+                    sys_key: (sys_enum, sys_label),
+                    in_port: in_sid,
+                    out_port: out_sid,
+                    p_in,
+                    p_out,
+                },
+            );
+        }
+    }
+
+    for ((sys_enum, sys_label), mut members) in sys_groups {
+        members.sort_unstable();
+        members.dedup();
+        if members.is_empty() {
+            continue;
+        }
+        let sys_sid = alloc();
+        let sys_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-distsys-{sys_enum}-{sys_label}"));
+        let safe_label = escape_step_string(&sys_label);
+        extra_lines.push(format!("#{sys_sid}=IFCDISTRIBUTIONSYSTEM('{sys_guid}',$,'{safe_label}',$,$,'{safe_label}',{sys_enum});"));
+        let rel_sid = alloc();
+        let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-distsys-{sys_enum}-{sys_label}"));
+        let members_csv = members.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+        // RelatedObjectsType = $ (deprecated in IFC4)
+        extra_lines.push(format!("#{rel_sid}=IFCRELASSIGNSTOGROUP('{rel_guid}',$,'SystemAssignment',$,({members_csv}),$,#{sys_sid});"));
+    }
+
+    // 1-to-1 IFCRELCONNECTSPORTS between consecutive run segments, then same-system SOURCE->SINK proximity fallback
+    let mut used_ports: BTreeSet<u64> = BTreeSet::new();
+    for mrun in cat.mep_runs.values() {
+        for pair in mrun.segments.windows(2) {
+            let (eid_a, _) = pair[0];
+            let (eid_b, _) = pair[1];
+            if eid_a == eid_b {
+                continue;
+            }
+            if let (Some(pa_info), Some(pb_info)) = (mep_ports_by_eid.get(&eid_a), mep_ports_by_eid.get(&eid_b))
+                && pa_info.out_port != pb_info.in_port
+                && !used_ports.contains(&pa_info.out_port)
+                && !used_ports.contains(&pb_info.in_port)
+            {
+                let cp_sid = alloc();
+                let cp_guid = deterministic_compound_ifc_guid(eid_a, &format!("revcraft-port-conn-e{eid_a}-e{eid_b}"));
+                extra_lines.push(format!(
+                    "#{cp_sid}=IFCRELCONNECTSPORTS('{cp_guid}',$,'RunPortConnection',$,#{},#{},$);",
+                    pa_info.out_port, pb_info.in_port
+                ));
+                used_ports.insert(pa_info.out_port);
+                used_ports.insert(pb_info.in_port);
+            }
+        }
+    }
+
+    let mep_port_vec: Vec<&MepSegmentPorts> = mep_ports_by_eid.values().collect();
+    let pt_dist = |a: [f64; 3], b: [f64; 3]| -> f64 {
+        let dx = a[0] - b[0];
+        let dy = a[1] - b[1];
+        let dz = a[2] - b[2];
+        (dx * dx + dy * dy + dz * dz).sqrt()
+    };
+    for (i, seg_i) in mep_port_vec.iter().enumerate() {
+        for seg_j in &mep_port_vec[(i + 1)..] {
+            // Require identical category AND identical distribution system (prevents cross-connecting e.g. Hot vs Cold water)
+            if seg_i.category != seg_j.category || seg_i.sys_key != seg_j.sys_key {
+                continue;
+            }
+            // Pair strictly SOURCE (out) -> SINK (in)
+            let candidates = [
+                (seg_i.out_port, seg_j.in_port, pt_dist(seg_i.p_out, seg_j.p_in)),
+                (seg_j.out_port, seg_i.in_port, pt_dist(seg_j.p_out, seg_i.p_in)),
+            ];
+            if let Some((pa, pb, _)) = candidates
+                .into_iter()
+                .filter(|&(pa, pb, d)| pa != pb && d.is_finite() && d <= 0.15 && !used_ports.contains(&pa) && !used_ports.contains(&pb))
+                .min_by(|a, b| a.2.total_cmp(&b.2))
+            {
+                let cp_sid = alloc();
+                let cp_guid = deterministic_compound_ifc_guid(seg_i.eid, &format!("revcraft-port-prox-e{}-e{}", seg_i.eid, seg_j.eid));
+                extra_lines.push(format!("#{cp_sid}=IFCRELCONNECTSPORTS('{cp_guid}',$,'ProximityPortConnection',$,#{pa},#{pb},$);"));
+                used_ports.insert(pa);
+                used_ports.insert(pb);
+            }
+        }
+    }
+
+    // 9. Wave 6: IFCCURTAINWALL Assembly Aggregation (IFCRELAGGREGATES -> IFCMEMBER mullions +
+    //    IFCPLATE panels with ISO 16739-1 spatial containment exclusivity) + IFCCURTAINWALLTYPE +
+    //    Pset_CurtainWallCommon + Qto_CurtainWallQuantities.
+    for cw in cat.curtain_walls.values() {
+        let cw_tag = format!("CW-{}", cw.id);
+        if existing_curtain_wall_tags.contains(&cw_tag) {
+            continue;
+        }
+        let mut child_steps: Vec<u64> =
+            cw.mullion_ids.iter().chain(cw.panel_ids.iter()).filter_map(|cid| elem_step_by_rvt_id.get(cid).copied()).collect();
+        child_steps.sort_unstable();
+        child_steps.dedup();
+        if child_steps.is_empty() {
+            continue;
+        }
+        let host_storey_sid = child_steps.iter().find_map(|cs| elem_storey_by_sid.get(cs).copied()).or(default_storey_sid);
+        let cw_z_raw = cw
+            .mullion_ids
+            .iter()
+            .chain(cw.panel_ids.iter())
+            .filter_map(|cid| elem_by_id.get(cid))
+            .map(|e| ft_to_m(e.bbox.min[2]))
+            .filter(|z| z.is_finite())
+            .fold(f64::INFINITY, f64::min);
+        let cw_z_m = if cw_z_raw.is_finite() { cw_z_raw } else { 0.0 };
+        let cw_pl = if let Some(bldg_pl) = bldg_pl_id
+            && cw.start_m.iter().all(|v| v.is_finite())
+        {
+            let pt_id = alloc();
+            extra_lines.push(format!("#{pt_id}=IFCCARTESIANPOINT(({:.4},{:.4},{:.4}));", cw.start_m[0], cw.start_m[1], cw_z_m));
+            let ax_id = alloc();
+            extra_lines.push(format!("#{ax_id}=IFCAXIS2PLACEMENT3D(#{pt_id},$,$);"));
+            let lp_id = alloc();
+            extra_lines.push(format!("#{lp_id}=IFCLOCALPLACEMENT(#{bldg_pl},#{ax_id});"));
+            format!("#{lp_id}")
+        } else {
+            "$".to_string()
+        };
+        let cw_name = if cw.name.trim().is_empty() { format!("Curtain Wall {}", cw.id) } else { cw.name.clone() };
+        let safe_cw_name = escape_step_string(&cw_name);
+        let cw_ref = if cw.mark.trim().is_empty() { cw_tag.clone() } else { cw.mark.clone() };
+        let cw_sid = alloc();
+        let cw_guid = deterministic_compound_ifc_guid(cw.id, &format!("revcraft-curtainwall-{}", cw.id));
+        extra_lines.push(format!("#{cw_sid}=IFCCURTAINWALL('{cw_guid}',$,'{safe_cw_name}',$,$,{cw_pl},$,'{cw_tag}',.NOTDEFINED.);"));
+
+        if let Some(storey_sid) = host_storey_sid {
+            let cont_sid = alloc();
+            let cont_guid = deterministic_compound_ifc_guid(cw.id, &format!("revcraft-cw-contain-{}", cw.id));
+            extra_lines.push(format!(
+                "#{cont_sid}=IFCRELCONTAINEDINSPATIALSTRUCTURE('{cont_guid}',$,'CurtainWallContainment',$,(#{cw_sid}),#{storey_sid});"
+            ));
+        }
+
+        let agg_sid = alloc();
+        let agg_guid = deterministic_compound_ifc_guid(cw.id, &format!("revcraft-cw-agg-{}", cw.id));
+        let children_csv = child_steps.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+        extra_lines.push(format!("#{agg_sid}=IFCRELAGGREGATES('{agg_guid}',$,'CurtainWallAssembly',$,#{cw_sid},({children_csv}));"));
+        for &cstep in &child_steps {
+            spatial_containment_removals.insert(cstep);
+        }
+
+        let cwt_sid = alloc();
+        let cwt_guid = deterministic_compound_ifc_guid(cw.id, &format!("revcraft-cw-type-{}", cw.id));
+        extra_lines.push(format!("#{cwt_sid}=IFCCURTAINWALLTYPE('{cwt_guid}',$,'{safe_cw_name} Type',$,$,$,$,$,$,.NOTDEFINED.);"));
+        let rt_sid = alloc();
+        let rt_guid = deterministic_compound_ifc_guid(cw.id, &format!("revcraft-cw-reltype-{}", cw.id));
+        extra_lines.push(format!("#{rt_sid}=IFCRELDEFINESBYTYPE('{rt_guid}',$,$,$,(#{cw_sid}),#{cwt_sid});"));
+
+        let p_ref = alloc();
+        extra_lines.push(format!("#{p_ref}=IFCPROPERTYSINGLEVALUE('Reference',$,IFCIDENTIFIER('{}'),$);", escape_step_string(&cw_ref)));
+        let p_ext = alloc();
+        extra_lines.push(format!("#{p_ext}=IFCPROPERTYSINGLEVALUE('IsExternal',$,IFCBOOLEAN(.T.),$);"));
+        let pset_sid = alloc();
+        let pset_guid = deterministic_compound_ifc_guid(cw.id, &format!("revcraft-cw-pset-{}", cw.id));
+        extra_lines.push(format!("#{pset_sid}=IFCPROPERTYSET('{pset_guid}',$,'Pset_CurtainWallCommon',$,(#{p_ref},#{p_ext}));"));
+        let rp_sid = alloc();
+        let rp_guid = deterministic_compound_ifc_guid(cw.id, &format!("revcraft-cw-relpset-{}", cw.id));
+        extra_lines.push(format!("#{rp_sid}=IFCRELDEFINESBYPROPERTIES('{rp_guid}',$,$,$,(#{cw_sid}),#{pset_sid});"));
+
+        let cw_len = if cw.start_m.iter().all(|v| v.is_finite()) && cw.end_m.iter().all(|v| v.is_finite()) {
+            (cw.end_m[0] - cw.start_m[0]).hypot(cw.end_m[1] - cw.start_m[1]).max(0.0)
+        } else {
+            0.0
+        };
+        let cw_h = if cw.height_m.is_finite() { cw.height_m.max(0.0) } else { 0.0 };
+        let cw_w = if cw.mullion_depth_m.is_finite() && cw.panel_thickness_m.is_finite() {
+            cw.mullion_depth_m.max(cw.panel_thickness_m).max(0.0)
+        } else {
+            0.0
+        };
+        let cw_area = (cw_len * cw_h).max(0.0);
+        let ql = alloc();
+        let qh = alloc();
+        let qw = alloc();
+        let qga = alloc();
+        let qna = alloc();
+        extra_lines.push(format!("#{ql}=IFCQUANTITYLENGTH('Length',$,$,{cw_len:.4},$);"));
+        extra_lines.push(format!("#{qh}=IFCQUANTITYLENGTH('Height',$,$,{cw_h:.4},$);"));
+        extra_lines.push(format!("#{qw}=IFCQUANTITYLENGTH('Width',$,$,{cw_w:.4},$);"));
+        extra_lines.push(format!("#{qga}=IFCQUANTITYAREA('GrossSideArea',$,$,{cw_area:.4},$);"));
+        extra_lines.push(format!("#{qna}=IFCQUANTITYAREA('NetSideArea',$,$,{cw_area:.4},$);"));
+        let qto_sid = alloc();
+        let qto_guid = deterministic_compound_ifc_guid(cw.id, &format!("revcraft-cw-qto-{}", cw.id));
+        extra_lines.push(format!(
+            "#{qto_sid}=IFCELEMENTQUANTITY('{qto_guid}',$,'Qto_CurtainWallQuantities',$,'RevCraft Studio',(#{ql},#{qh},#{qw},#{qga},#{qna}));"
+        ));
+        let rq_sid = alloc();
+        let rq_guid = deterministic_compound_ifc_guid(cw.id, &format!("revcraft-cw-relqto-{}", cw.id));
+        extra_lines.push(format!("#{rq_sid}=IFCRELDEFINESBYPROPERTIES('{rq_guid}',$,$,$,(#{cw_sid}),#{qto_sid});"));
     }
 
     // Reference-counted pruning of superseded IFCPRODUCTDEFINITIONSHAPE and their

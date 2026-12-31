@@ -16932,8 +16932,10 @@ mod tests {
         let (st_ifc, _, b_ifc) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
         assert_eq!(st_ifc, StatusCode::OK);
         let ifc_text = String::from_utf8_lossy(&b_ifc);
-        assert_eq!(ifc_text.matches(",.MULLION.);").count(), 13, "expected 13 IFCMEMBER .MULLION. in IFC4 export");
-        assert_eq!(ifc_text.matches(",.CURTAIN_PANEL.);").count(), 6, "expected 6 IFCPLATE .CURTAIN_PANEL. in IFC4 export");
+        let mullion_count = ifc_text.lines().filter(|l| l.contains("=IFCMEMBER(") && l.ends_with(",.MULLION.);")).count();
+        let panel_count = ifc_text.lines().filter(|l| l.contains("=IFCPLATE(") && l.ends_with(",.CURTAIN_PANEL.);")).count();
+        assert_eq!(mullion_count, 13, "expected 13 IFCMEMBER .MULLION. in IFC4 export");
+        assert_eq!(panel_count, 6, "expected 6 IFCPLATE .CURTAIN_PANEL. in IFC4 export");
 
         // 6. Native .rvt export succeeds with curtain wall mullions & panels
         let (st_rvt, _, b_rvt) = http_call(s.addr, Method::GET, "/api/studio/export/rvt", Some(&s.viewer_tok), None).await;
