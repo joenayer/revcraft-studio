@@ -1408,11 +1408,14 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
     let mut origin_pt3d_sids: BTreeSet<u64> = BTreeSet::new();
     let mut identity_ax3d_sids: BTreeSet<u64> = BTreeSet::new();
     let mut existing_world_identity_pl_sid: Option<u64> = None;
-    // Wave 14 scanner state: Building Pads, Revision Clouds, MEP Hydraulics, Point Clouds, Title Blocks & 2D Annotations
+    // Wave 14/15 scanner state: Building Pads, Revision Clouds, MEP Hydraulics, Point Clouds, Title Blocks, 2D Annotations, Electrical Panels & Constraints
     let mut existing_wave14_tags: BTreeSet<String> = BTreeSet::new();
     let mut existing_annotation_names_lc: BTreeSet<String> = BTreeSet::new();
     let mut existing_doc_info_sid_by_id: BTreeMap<String, u64> = BTreeMap::new();
     let mut existing_doc_ref_sid_by_id: BTreeMap<String, u64> = BTreeMap::new();
+    let mut existing_wave15_panel_tags: BTreeSet<String> = BTreeSet::new();
+    let mut existing_dist_sys_names_lc: BTreeSet<String> = BTreeSet::new();
+    let mut existing_metric_names_lc: BTreeSet<String> = BTreeSet::new();
 
     let mut in_data = false;
     for raw_line in base.lines() {
@@ -1444,6 +1447,19 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             && (tag.starts_with("REVCRAFT_PAD:") || tag.starts_with("REVCRAFT_PC:"))
         {
             existing_wave14_tags.insert(tag.to_string());
+        }
+        if etype.eq_ignore_ascii_case("IFCELECTRICDISTRIBUTIONBOARD")
+            && let Some(args) = split_step_top_level_args(rhs)
+            && let Some(tag) = args.get(7).and_then(|a| unquote_step_simple_str(a))
+            && tag.to_ascii_lowercase().starts_with("revcraft_panel:")
+        {
+            existing_wave15_panel_tags.insert(tag.to_ascii_lowercase());
+        }
+        if etype.eq_ignore_ascii_case("IFCMETRIC")
+            && let Some(args) = split_step_top_level_args(rhs)
+            && let Some(mname) = args.first().and_then(|a| unquote_step_simple_str(a))
+        {
+            existing_metric_names_lc.insert(mname.to_ascii_lowercase());
         }
         if etype.eq_ignore_ascii_case("IFCLOCALPLACEMENT") {
             local_placement_ids.insert(sid);
@@ -1632,9 +1648,14 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 8
             };
             if let Some(args) = split_step_top_level_args(rhs) {
-                let is_w14_pc = etype.eq_ignore_ascii_case("IFCGEOGRAPHICELEMENT")
-                    && args.get(7).and_then(|a| unquote_step_simple_str(a)).is_some_and(|t| t.starts_with("REVCRAFT_PC:"));
-                if !is_w14_pc {
+                let is_synthetic_w14_w15 = (etype.eq_ignore_ascii_case("IFCGEOGRAPHICELEMENT")
+                    && args.get(7).and_then(|a| unquote_step_simple_str(a)).is_some_and(|t| t.starts_with("REVCRAFT_PC:")))
+                    || (etype.eq_ignore_ascii_case("IFCELECTRICDISTRIBUTIONBOARD")
+                        && args
+                            .get(7)
+                            .and_then(|a| unquote_step_simple_str(a))
+                            .is_some_and(|t| t.to_ascii_lowercase().starts_with("revcraft_panel:")));
+                if !is_synthetic_w14_w15 {
                     let raw_predef = args.get(predef_idx).map(|a| a.trim().to_string()).unwrap_or_else(|| ".NOTDEFINED.".to_string());
                     let predef = if raw_predef == "$" { ".NOTDEFINED.".to_string() } else { raw_predef };
                     raw_typed_occ_rhs_by_sid.insert(sid, (rhs.to_string(), predef_idx));
@@ -1883,10 +1904,13 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             }
         } else if etype.eq_ignore_ascii_case("IFCDISTRIBUTIONSYSTEM") {
             existing_dist_sys_ids.insert(sid);
-            if let Some(args) = split_step_top_level_args(rhs)
-                && let Some(penum) = args.get(6)
-            {
-                dist_sys_sid_by_enum.entry(penum.trim().to_string()).or_insert(sid);
+            if let Some(args) = split_step_top_level_args(rhs) {
+                if let Some(dname) = args.get(2).and_then(|a| unquote_step_simple_str(a)) {
+                    existing_dist_sys_names_lc.insert(dname.to_ascii_lowercase());
+                }
+                if let Some(penum) = args.get(6) {
+                    dist_sys_sid_by_enum.entry(penum.trim().to_string()).or_insert(sid);
+                }
             }
         } else if etype.eq_ignore_ascii_case("IFCRELASSIGNSTOGROUP") {
             if let Some(args) = split_step_top_level_args(rhs)
@@ -1905,15 +1929,18 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         }
 
         let etype_upper = etype.to_ascii_uppercase();
-        let is_wave14_synthetic_elem = matches!(etype_upper.as_str(), "IFCSLAB" | "IFCGEOGRAPHICELEMENT")
-            && split_step_top_level_args(rhs)
-                .and_then(|a| {
-                    a.get(7)
-                        .and_then(|t| unquote_step_simple_str(t))
-                        .map(|s| s.starts_with("REVCRAFT_PAD:") || s.starts_with("REVCRAFT_PC:"))
-                })
-                .unwrap_or(false);
-        if !is_wave14_synthetic_elem
+        let is_wave14_15_synthetic_elem =
+            matches!(etype_upper.as_str(), "IFCSLAB" | "IFCGEOGRAPHICELEMENT" | "IFCELECTRICDISTRIBUTIONBOARD")
+                && split_step_top_level_args(rhs)
+                    .and_then(|a| {
+                        a.get(7).and_then(|t| unquote_step_simple_str(t)).map(|s| {
+                            s.starts_with("REVCRAFT_PAD:")
+                                || s.starts_with("REVCRAFT_PC:")
+                                || s.to_ascii_lowercase().starts_with("revcraft_panel:")
+                        })
+                    })
+                    .unwrap_or(false);
+        if !is_wave14_15_synthetic_elem
             && matches!(
                 etype_upper.as_str(),
                 "IFCWALL"
@@ -8910,6 +8937,27 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 }
             }
 
+            let dedup_2d_pts = |pts: &[[f64; 2]]| -> Vec<[f64; 2]> {
+                let mut out: Vec<[f64; 2]> = Vec::new();
+                for &p in pts {
+                    if !p[0].is_finite() || !p[1].is_finite() {
+                        continue;
+                    }
+                    if out.last().is_some_and(|prev| (prev[0] - p[0]).abs() <= 1e-9 && (prev[1] - p[1]).abs() <= 1e-9) {
+                        continue;
+                    }
+                    out.push(p);
+                }
+                if out.len() >= 2
+                    && let (Some(f), Some(l)) = (out.first(), out.last())
+                    && (f[0] - l[0]).abs() <= 1e-9
+                    && (f[1] - l[1]).abs() <= 1e-9
+                {
+                    out.pop();
+                }
+                out
+            };
+
             // 22. Wave 14: Building Pads (3D IfcSlab .BASESLAB.), Revision Clouds (IfcAnnotation + Curve2D),
             //     MEP Fitting Hydraulics (RevCraft_MepFittingHydraulics + Pressure/Velocity units),
             //     Scan-to-BIM Point Clouds (3D IfcGeographicElement + IfcDocumentInformation/Reference),
@@ -8937,26 +8985,6 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 let vel_scale_from_mps = {
                     let s = len_scale_from_m / time_scale_from_s;
                     if s.is_finite() && s > 0.0 { s } else { 1.0 }
-                };
-                let dedup_2d_pts = |pts: &[[f64; 2]]| -> Vec<[f64; 2]> {
-                    let mut out: Vec<[f64; 2]> = Vec::new();
-                    for &p in pts {
-                        if !p[0].is_finite() || !p[1].is_finite() {
-                            continue;
-                        }
-                        if out.last().is_some_and(|prev| (prev[0] - p[0]).abs() <= 1e-9 && (prev[1] - p[1]).abs() <= 1e-9) {
-                            continue;
-                        }
-                        out.push(p);
-                    }
-                    if out.len() >= 2
-                        && let (Some(f), Some(l)) = (out.first(), out.last())
-                        && (f[0] - l[0]).abs() <= 1e-9
-                        && (f[1] - l[1]).abs() <= 1e-9
-                    {
-                        out.pop();
-                    }
-                    out
                 };
                 let mut w14_dir_z_sid: Option<u64> = None;
                 let mut w14_origin_ax_sid: Option<u64> = None;
@@ -9673,6 +9701,1123 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                     let rel = alloc();
                     let rguid = alloc_unique_guid(new_annot_sids[0] as u32, "revcraft-w14-annot-contain");
                     extra_lines.push(format!("#{rel}=IFCRELCONTAINEDINSPATIALSTRUCTURE('{rguid}',$,'Annotations',$,({csv}),#{c_sid});"));
+                }
+            }
+
+            // 23. Wave 15 (~92% -> ~95% Revit parity):
+            //     23a Electrical Panels & Circuit Loads (IfcElectricDistributionBoard 3D + IfcDistributionSystem .ELECTRICAL. + NEC 80% summary & circuit groups),
+            //     23b 2D Detailing & Graphics (FilledRegion / DetailLine / DetailComponent IfcAnnotation + Curve2D footprints),
+            //     23c Views, Sheets (IfcDocumentInformation/Reference WR1), View Templates, View Filters, Color Fill Schemes & Coordination Views,
+            //     23d Custom Schedules (RevCraft_ScheduleDefinition),
+            //     23e Parametric Family Formulas & Constraints (ISO 16739-1 IfcMetric + IfcRelAssociatesConstraint).
+            if !writer.electrical_circuit_loads.is_empty()
+                || !writer.filled_regions.is_empty()
+                || !writer.detail_lines.is_empty()
+                || !writer.detail_components.is_empty()
+                || !writer.views.is_empty()
+                || !writer.sheets.is_empty()
+                || !writer.view_templates.is_empty()
+                || !writer.view_filters.is_empty()
+                || !writer.color_fill_schemes.is_empty()
+                || !writer.coordination_views.is_empty()
+                || !writer.schedules.is_empty()
+                || !writer.family_formulas.is_empty()
+                || !writer.family_constraints.is_empty()
+            {
+                let len_scale_from_m = match existing_si_unit_by_type.get(".LENGTHUNIT.") {
+                    Some((_, pre, nm)) if nm.eq_ignore_ascii_case(".METRE.") => {
+                        let s = 1.0 / si_prefix_factor(pre);
+                        if s.is_finite() && s > 0.0 { s } else { 1.0 }
+                    }
+                    _ => 1.0,
+                };
+                let area_scale_from_m2 = match existing_si_unit_by_type.get(".AREAUNIT.") {
+                    Some((_, pre, nm)) if nm.eq_ignore_ascii_case(".SQUARE_METRE.") => {
+                        let pf = si_prefix_factor(pre);
+                        let s = 1.0 / (pf * pf);
+                        if s.is_finite() && s > 0.0 { s } else { 1.0 }
+                    }
+                    _ => {
+                        let s = len_scale_from_m * len_scale_from_m;
+                        if s.is_finite() && s > 0.0 { s } else { 1.0 }
+                    }
+                };
+                let fnv1a_u32 = |s: &str| -> u32 {
+                    let mut h: u32 = 0x811c_9dc5;
+                    for b in s.as_bytes() {
+                        h ^= *b as u32;
+                        h = h.wrapping_mul(0x0100_0193);
+                    }
+                    h.max(1)
+                };
+
+                // 23a. Electrical Panels & Circuit Loads (NEC 80% continuous-load check)
+                if !writer.electrical_circuit_loads.is_empty() {
+                    ensure_si_unit_prefixed(
+                        ".ELECTRICCURRENTUNIT.",
+                        "$",
+                        ".AMPERE.",
+                        &mut alloc,
+                        &mut extra_lines,
+                        &mut line_replacements,
+                        &mut existing_si_unit_by_type,
+                    );
+                    ensure_si_unit_prefixed(
+                        ".ELECTRICVOLTAGEUNIT.",
+                        "$",
+                        ".VOLT.",
+                        &mut alloc,
+                        &mut extra_lines,
+                        &mut line_replacements,
+                        &mut existing_si_unit_by_type,
+                    );
+                    ensure_si_unit_prefixed(
+                        ".POWERUNIT.",
+                        "$",
+                        ".WATT.",
+                        &mut alloc,
+                        &mut extra_lines,
+                        &mut line_replacements,
+                        &mut existing_si_unit_by_type,
+                    );
+                    let current_scale_from_a = match existing_si_unit_by_type.get(".ELECTRICCURRENTUNIT.") {
+                        Some((_, pre, nm)) if nm.eq_ignore_ascii_case(".AMPERE.") => {
+                            let s = 1.0 / si_prefix_factor(pre);
+                            if s.is_finite() && s > 0.0 { s } else { 1.0 }
+                        }
+                        _ => 1.0,
+                    };
+                    let voltage_scale_from_v = match existing_si_unit_by_type.get(".ELECTRICVOLTAGEUNIT.") {
+                        Some((_, pre, nm)) if nm.eq_ignore_ascii_case(".VOLT.") => {
+                            let s = 1.0 / si_prefix_factor(pre);
+                            if s.is_finite() && s > 0.0 { s } else { 1.0 }
+                        }
+                        _ => 1.0,
+                    };
+                    let power_scale_from_w = match existing_si_unit_by_type.get(".POWERUNIT.") {
+                        Some((_, pre, nm)) if nm.eq_ignore_ascii_case(".WATT.") => {
+                            let s = 1.0 / si_prefix_factor(pre);
+                            if s.is_finite() && s > 0.0 { s } else { 1.0 }
+                        }
+                        _ => 1.0,
+                    };
+                    let scale_finite = |val: f64, factor: f64| -> f64 {
+                        let v = val * factor;
+                        if v.is_finite() { v } else { 0.0 }
+                    };
+
+                    let mut panels: BTreeMap<String, (String, Vec<&revcraft_rvt_writer::ElectricalCircuitLoadSpec>)> = BTreeMap::new();
+                    for c in &writer.electrical_circuit_loads {
+                        let trimmed = c.panel_name.trim();
+                        let lc = trimmed.to_ascii_lowercase();
+                        panels.entry(lc).or_insert_with(|| (trimmed.to_string(), Vec::new())).1.push(c);
+                    }
+                    let panel_container_sid = default_storey_sid.or(bldg_sid).or(site_sid);
+                    let mut new_panel_sids: Vec<u64> = Vec::new();
+                    let mut first_panel_seed: Option<u32> = None;
+                    let rel_pl_tok = default_storey_pl_id.or(bldg_pl_id).map(|id| format!("#{id}")).unwrap_or_else(|| "$".to_string());
+
+                    for (panel_idx, (panel_lc, (panel_name, circuits))) in panels.into_iter().enumerate() {
+                        let panel_tag_lc = format!("revcraft_panel:{panel_lc}");
+                        if existing_wave15_panel_tags.contains(&panel_tag_lc) {
+                            continue;
+                        }
+                        let panel_tag = format!("REVCRAFT_PANEL:{panel_lc}");
+                        let safe_panel = escape_step_string(&panel_name);
+                        let safe_tag = escape_step_string(&panel_tag);
+                        let seed = circuits.first().map(|c| c.id).unwrap_or(panel_idx as u32 + 1);
+                        if first_panel_seed.is_none() {
+                            first_panel_seed = Some(seed);
+                        }
+
+                        let (pl_arg, pds_arg) = if let Some(ctx_id) = geom_ctx_id {
+                            let px = (panel_idx as f64) * 1.2 * len_scale_from_m;
+                            let py = 0.0_f64;
+                            let pz = 1.2 * len_scale_from_m;
+                            let w_dim = 0.50 * len_scale_from_m;
+                            let d_dim = 0.15 * len_scale_from_m;
+                            let h_dim = 0.90 * len_scale_from_m;
+                            if px.is_finite() && pz.is_finite() && w_dim.is_finite() && d_dim.is_finite() && h_dim.is_finite() {
+                                let pt = alloc();
+                                let ax3 = alloc();
+                                let pl = alloc();
+                                let prof = alloc();
+                                let dir = alloc();
+                                let solid = alloc();
+                                let rep = alloc();
+                                let pds = alloc();
+                                extra_lines.push(format!("#{pt}=IFCCARTESIANPOINT(({px:.4},{py:.4},{pz:.4}));"));
+                                extra_lines.push(format!("#{ax3}=IFCAXIS2PLACEMENT3D(#{pt},$,$);"));
+                                extra_lines.push(format!("#{pl}=IFCLOCALPLACEMENT({rel_pl_tok},#{ax3});"));
+                                extra_lines.push(format!("#{prof}=IFCRECTANGLEPROFILEDEF(.AREA.,'{safe_panel}',$,{w_dim:.4},{d_dim:.4});"));
+                                extra_lines.push(format!("#{dir}=IFCDIRECTION((0.,0.,1.));"));
+                                extra_lines.push(format!("#{solid}=IFCEXTRUDEDAREASOLID(#{prof},$,#{dir},{h_dim:.4});"));
+                                extra_lines.push(format!("#{rep}=IFCSHAPEREPRESENTATION(#{ctx_id},'Body','SweptSolid',(#{solid}));"));
+                                extra_lines.push(format!("#{pds}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{rep}));"));
+                                (format!("#{pl}"), format!("#{pds}"))
+                            } else {
+                                ("$".to_string(), "$".to_string())
+                            }
+                        } else {
+                            ("$".to_string(), "$".to_string())
+                        };
+
+                        let board_sid = alloc();
+                        let bguid = alloc_unique_guid(seed, "revcraft-w15-panelboard");
+                        extra_lines.push(format!(
+                            "#{board_sid}=IFCELECTRICDISTRIBUTIONBOARD('{bguid}',$,'Panel {safe_panel}','Electrical Panelboard','Panelboard',{pl_arg},{pds_arg},'{safe_tag}',.DISTRIBUTIONBOARD.);"
+                        ));
+                        existing_wave15_panel_tags.insert(panel_tag_lc);
+                        new_panel_sids.push(board_sid);
+
+                        let sys_name = format!("Electrical Panel {panel_name}");
+                        let sys_name_lc = sys_name.to_ascii_lowercase();
+                        if !existing_dist_sys_names_lc.contains(&sys_name_lc) {
+                            let safe_sys = escape_step_string(&sys_name);
+                            let sys_sid = alloc();
+                            let sguid = alloc_unique_guid(seed, "revcraft-w15-elec-sys");
+                            let rel_sys = alloc();
+                            let rsguid = alloc_unique_guid(seed, "revcraft-w15-elec-sys-rel");
+                            extra_lines.push(format!(
+                                "#{sys_sid}=IFCDISTRIBUTIONSYSTEM('{sguid}',$,'{safe_sys}','NEC Panel Distribution',$,'{safe_sys}',.ELECTRICAL.);"
+                            ));
+                            extra_lines.push(format!(
+                                "#{rel_sys}=IFCRELASSIGNSTOGROUP('{rsguid}',$,'PanelToElectricalSystem',$,(#{board_sid}),$,#{sys_sid});"
+                            ));
+                            existing_dist_sys_names_lc.insert(sys_name_lc);
+                        }
+
+                        let mut total_connected_va = 0.0_f64;
+                        let mut total_demand_va = 0.0_f64;
+                        let mut total_real_w = 0.0_f64;
+                        let mut overloaded_count: usize = 0;
+
+                        for c in &circuits {
+                            let apparent =
+                                if c.apparent_load_va.is_finite() && c.apparent_load_va >= 0.0 { c.apparent_load_va } else { 0.0 };
+                            let df = if c.demand_factor.is_finite() && c.demand_factor >= 0.0 && c.demand_factor <= 1.0 {
+                                c.demand_factor
+                            } else {
+                                1.0
+                            };
+                            let pf = if c.power_factor.is_finite() && c.power_factor > 0.0 && c.power_factor <= 1.0 {
+                                c.power_factor
+                            } else {
+                                1.0
+                            };
+                            let demand_va = {
+                                let v = apparent * df;
+                                if v.is_finite() { v } else { 0.0 }
+                            };
+                            let real_w = {
+                                let v = demand_va * pf;
+                                if v.is_finite() { v } else { 0.0 }
+                            };
+                            let denom = if c.phases == 3 { c.voltage_v * 3.0_f64.sqrt() } else { c.voltage_v };
+                            let current_a = if denom.is_finite() && denom > 0.0 {
+                                let v = demand_va / denom;
+                                if v.is_finite() { v } else { 0.0 }
+                            } else {
+                                0.0
+                            };
+                            let util_pct = if c.breaker_rating_a.is_finite() && c.breaker_rating_a > 0.0 {
+                                let u = (current_a / c.breaker_rating_a) * 100.0;
+                                if u.is_finite() { u } else { 0.0 }
+                            } else {
+                                0.0
+                            };
+                            let overload = util_pct > 80.0;
+                            if overload {
+                                overloaded_count += 1;
+                            }
+                            if (total_connected_va + apparent).is_finite() {
+                                total_connected_va += apparent;
+                            }
+                            if (total_demand_va + demand_va).is_finite() {
+                                total_demand_va += demand_va;
+                            }
+                            if (total_real_w + real_w).is_finite() {
+                                total_real_w += real_w;
+                            }
+
+                            let cname = format!("Electrical Circuit {} ({})", c.id, c.circuit_number.trim());
+                            let cname_lc = cname.to_ascii_lowercase();
+                            if existing_group_names_lc.contains(&cname_lc) {
+                                continue;
+                            }
+                            let safe_cname = escape_step_string(&cname);
+                            let safe_cnum = escape_step_string(c.circuit_number.trim());
+                            let safe_desc = escape_step_string(c.description.trim());
+                            let safe_awg = escape_step_string(c.wire_size_awg.trim());
+                            let volts = if c.voltage_v.is_finite() && c.voltage_v > 0.0 { c.voltage_v } else { 0.0 };
+                            let brk = if c.breaker_rating_a.is_finite() && c.breaker_rating_a > 0.0 { c.breaker_rating_a } else { 0.0 };
+                            let ov_bool = if overload { ".T." } else { ".F." };
+                            let volts_out = scale_finite(volts, voltage_scale_from_v);
+                            let apparent_out = scale_finite(apparent, power_scale_from_w);
+                            let demand_out = scale_finite(demand_va, power_scale_from_w);
+                            let real_w_out = scale_finite(real_w, power_scale_from_w);
+                            let current_out = scale_finite(current_a, current_scale_from_a);
+                            let brk_out = scale_finite(brk, current_scale_from_a);
+
+                            let gsid = alloc();
+                            let gguid = alloc_unique_guid(c.id, "revcraft-w15-circuit-grp");
+                            let rgrp = alloc();
+                            let rgguid = alloc_unique_guid(c.id, "revcraft-w15-circuit-assign");
+                            extra_lines.push(format!("#{gsid}=IFCGROUP('{gguid}',$,'{safe_cname}','{safe_desc}','ElectricalCircuit');"));
+                            extra_lines.push(format!(
+                                "#{rgrp}=IFCRELASSIGNSTOGROUP('{rgguid}',$,'CircuitPanelBoard',$,(#{board_sid}),$,#{gsid});"
+                            ));
+                            existing_group_names_lc.insert(cname_lc);
+
+                            let p1 = alloc();
+                            let p2 = alloc();
+                            let p3 = alloc();
+                            let p4 = alloc();
+                            let p5 = alloc();
+                            let p6 = alloc();
+                            let p7 = alloc();
+                            let p8 = alloc();
+                            let p9 = alloc();
+                            let p10 = alloc();
+                            let p11 = alloc();
+                            let p12 = alloc();
+                            let p13 = alloc();
+                            let psid = alloc();
+                            let pguid = alloc_unique_guid(c.id, "revcraft-w15-circuit-pset");
+                            let prel = alloc();
+                            let prguid = alloc_unique_guid(c.id, "revcraft-w15-circuit-relpset");
+                            extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('CircuitId',$,IFCINTEGER({}),$);", c.id));
+                            extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('PanelName',$,IFCLABEL('{safe_panel}'),$);"));
+                            extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('CircuitNumber',$,IFCIDENTIFIER('{safe_cnum}'),$);"));
+                            extra_lines
+                                .push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('VoltageV',$,IFCELECTRICVOLTAGEMEASURE({volts_out:.2}),$);"));
+                            extra_lines.push(format!("#{p5}=IFCPROPERTYSINGLEVALUE('Phases',$,IFCINTEGER({}),$);", c.phases));
+                            extra_lines.push(format!("#{p6}=IFCPROPERTYSINGLEVALUE('PowerFactor',$,IFCREAL({pf:.4}),$);"));
+                            extra_lines
+                                .push(format!("#{p7}=IFCPROPERTYSINGLEVALUE('ApparentLoadVA',$,IFCPOWERMEASURE({apparent_out:.2}),$);"));
+                            extra_lines.push(format!("#{p8}=IFCPROPERTYSINGLEVALUE('DemandVA',$,IFCPOWERMEASURE({demand_out:.2}),$);"));
+                            extra_lines.push(format!("#{p9}=IFCPROPERTYSINGLEVALUE('RealLoadW',$,IFCPOWERMEASURE({real_w_out:.2}),$);"));
+                            extra_lines.push(format!(
+                                "#{p10}=IFCPROPERTYSINGLEVALUE('CurrentA',$,IFCELECTRICCURRENTMEASURE({current_out:.3}),$);"
+                            ));
+                            extra_lines.push(format!(
+                                "#{p11}=IFCPROPERTYSINGLEVALUE('BreakerRatingA',$,IFCELECTRICCURRENTMEASURE({brk_out:.2}),$);"
+                            ));
+                            extra_lines.push(format!("#{p12}=IFCPROPERTYSINGLEVALUE('ContinuousOverload',$,IFCBOOLEAN({ov_bool}),$);"));
+                            extra_lines.push(format!("#{p13}=IFCPROPERTYSINGLEVALUE('WireSizeAWG',$,IFCLABEL('{safe_awg}'),$);"));
+                            extra_lines.push(format!(
+                                "#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_ElectricalCircuit',$,(#{p1},#{p2},#{p3},#{p4},#{p5},#{p6},#{p7},#{p8},#{p9},#{p10},#{p11},#{p12},#{p13}));"
+                            ));
+                            extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{gsid}),#{psid});"));
+                        }
+
+                        let tot_conn_out = scale_finite(total_connected_va, power_scale_from_w);
+                        let tot_dem_out = scale_finite(total_demand_va, power_scale_from_w);
+                        let tot_real_out = scale_finite(total_real_w, power_scale_from_w);
+                        let sp1 = alloc();
+                        let sp2 = alloc();
+                        let sp3 = alloc();
+                        let sp4 = alloc();
+                        let sp5 = alloc();
+                        let spsid = alloc();
+                        let spguid = alloc_unique_guid(seed, "revcraft-w15-panel-pset");
+                        let sprel = alloc();
+                        let sprguid = alloc_unique_guid(seed, "revcraft-w15-panel-relpset");
+                        extra_lines.push(format!("#{sp1}=IFCPROPERTYSINGLEVALUE('CircuitCount',$,IFCCOUNTMEASURE({}),$);", circuits.len()));
+                        extra_lines
+                            .push(format!("#{sp2}=IFCPROPERTYSINGLEVALUE('TotalConnectedVA',$,IFCPOWERMEASURE({tot_conn_out:.2}),$);"));
+                        extra_lines.push(format!("#{sp3}=IFCPROPERTYSINGLEVALUE('TotalDemandVA',$,IFCPOWERMEASURE({tot_dem_out:.2}),$);"));
+                        extra_lines
+                            .push(format!("#{sp4}=IFCPROPERTYSINGLEVALUE('TotalRealLoadW',$,IFCPOWERMEASURE({tot_real_out:.2}),$);"));
+                        extra_lines.push(format!(
+                            "#{sp5}=IFCPROPERTYSINGLEVALUE('OverloadedCircuitCount',$,IFCCOUNTMEASURE({overloaded_count}),$);"
+                        ));
+                        extra_lines.push(format!(
+                            "#{spsid}=IFCPROPERTYSET('{spguid}',$,'RevCraft_ElectricalPanelSummary',$,(#{sp1},#{sp2},#{sp3},#{sp4},#{sp5}));"
+                        ));
+                        extra_lines.push(format!("#{sprel}=IFCRELDEFINESBYPROPERTIES('{sprguid}',$,$,$,(#{board_sid}),#{spsid});"));
+                    }
+
+                    if !new_panel_sids.is_empty()
+                        && let Some(c_sid) = panel_container_sid
+                    {
+                        let csv = new_panel_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                        let rel = alloc();
+                        let rguid = alloc_unique_guid(first_panel_seed.unwrap_or(1), "revcraft-w15-panel-contain");
+                        extra_lines
+                            .push(format!("#{rel}=IFCRELCONTAINEDINSPATIALSTRUCTURE('{rguid}',$,'ElectricalPanels',$,({csv}),#{c_sid});"));
+                    }
+                }
+
+                // 23b. 2D Detailing & Graphics (Filled Regions, Detail Lines, Detail Components)
+                let annot_container_sid_w15 = default_storey_sid.or(bldg_sid).or(site_sid);
+                let mut new_w15_annot_sids: Vec<u64> = Vec::new();
+                let mut first_annot_domain_id: Option<u32> = None;
+                let rel_pl_tok_w15 = default_storey_pl_id.or(bldg_pl_id).map(|id| format!("#{id}")).unwrap_or_else(|| "$".to_string());
+                let mut w15_shared_annot_pl_sid: Option<u64> = None;
+                let mut ensure_w15_annot_pl = |alloc: &mut dyn FnMut() -> u64, extra_lines: &mut Vec<String>| -> u64 {
+                    if let Some(pl) = w15_shared_annot_pl_sid {
+                        return pl;
+                    }
+                    let orig = alloc();
+                    let ax3 = alloc();
+                    let pl = alloc();
+                    extra_lines.push(format!("#{orig}=IFCCARTESIANPOINT((0.,0.,0.));"));
+                    extra_lines.push(format!("#{ax3}=IFCAXIS2PLACEMENT3D(#{orig},$,$);"));
+                    extra_lines.push(format!("#{pl}=IFCLOCALPLACEMENT({rel_pl_tok_w15},#{ax3});"));
+                    w15_shared_annot_pl_sid = Some(pl);
+                    pl
+                };
+
+                for fr in &writer.filled_regions {
+                    let prefix = if fr.is_masking { "Masking Region" } else { "Filled Region" };
+                    let aname = format!("{prefix} {}", fr.id);
+                    let aname_lc = aname.to_ascii_lowercase();
+                    if existing_annotation_names_lc.contains(&aname_lc) {
+                        continue;
+                    }
+                    let safe_aname = escape_step_string(&aname);
+                    let safe_name = escape_step_string(fr.name.trim());
+                    let safe_pat = escape_step_string(fr.pattern_name.trim());
+                    let obj_type = if fr.is_masking { "MaskingRegion" } else { "FilledRegion" };
+                    let pat_kind = format!("{:?}", fr.pattern_kind);
+                    let mask_b = if fr.is_masking { ".T." } else { ".F." };
+                    let opaq_b = if fr.background_opaque { ".T." } else { ".F." };
+                    let fg_hex = format!("#{:02X}{:02X}{:02X}", fr.foreground_color[0], fr.foreground_color[1], fr.foreground_color[2]);
+
+                    let outer = dedup_2d_pts(&fr.outer_loop_xy_m);
+                    let mut outer_area_m2 = 0.0_f64;
+                    if outer.len() >= 3 {
+                        let mut acc = 0.0_f64;
+                        for i in 0..outer.len() {
+                            let a = outer[i];
+                            let b = outer[(i + 1) % outer.len()];
+                            acc += a[0] * b[1] - b[0] * a[1];
+                        }
+                        let a = 0.5 * acc.abs();
+                        if a.is_finite() {
+                            outer_area_m2 = a;
+                        }
+                    }
+                    let outer_area_scaled = {
+                        let v = outer_area_m2 * area_scale_from_m2;
+                        if v.is_finite() { v } else { 0.0 }
+                    };
+
+                    let mut emitted_void_count: usize = 0;
+                    let (pl_arg, pds_arg) = if outer.len() >= 3
+                        && let Some(ctx_id) = geom_ctx_id
+                    {
+                        let mut poly_sids: Vec<u64> = Vec::new();
+                        let mut emit_loop = |pts: &[[f64; 2]]| -> bool {
+                            if pts.len() < 3 {
+                                return false;
+                            }
+                            let mut scaled: Vec<[f64; 2]> = Vec::with_capacity(pts.len());
+                            for p in pts {
+                                let sx = p[0] * len_scale_from_m;
+                                let sy = p[1] * len_scale_from_m;
+                                if !sx.is_finite() || !sy.is_finite() {
+                                    return false;
+                                }
+                                scaled.push([sx, sy]);
+                            }
+                            let mut cp_sids: Vec<u64> = Vec::with_capacity(scaled.len() + 1);
+                            for [sx, sy] in scaled {
+                                let cid = alloc();
+                                extra_lines.push(format!("#{cid}=IFCCARTESIANPOINT(({sx:.4},{sy:.4}));"));
+                                cp_sids.push(cid);
+                            }
+                            if let Some(&first) = cp_sids.first() {
+                                cp_sids.push(first);
+                                let csv = cp_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                                let plid = alloc();
+                                extra_lines.push(format!("#{plid}=IFCPOLYLINE(({csv}));"));
+                                poly_sids.push(plid);
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if emit_loop(&outer) {
+                            for vl in &fr.void_loops_xy_m {
+                                let vpts = dedup_2d_pts(vl);
+                                if emit_loop(&vpts) {
+                                    emitted_void_count += 1;
+                                }
+                            }
+                        }
+                        if !poly_sids.is_empty() {
+                            let pl = ensure_w15_annot_pl(&mut alloc, &mut extra_lines);
+                            let rep = alloc();
+                            let pds = alloc();
+                            let items_csv = poly_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                            extra_lines.push(format!("#{rep}=IFCSHAPEREPRESENTATION(#{ctx_id},'FootPrint','Curve2D',({items_csv}));"));
+                            extra_lines.push(format!("#{pds}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{rep}));"));
+                            (format!("#{pl}"), format!("#{pds}"))
+                        } else {
+                            ("$".to_string(), "$".to_string())
+                        }
+                    } else {
+                        ("$".to_string(), "$".to_string())
+                    };
+
+                    let asid = alloc();
+                    let aguid = alloc_unique_guid(fr.id, "revcraft-w15-filled-region");
+                    extra_lines
+                        .push(format!("#{asid}=IFCANNOTATION('{aguid}',$,'{safe_aname}','{safe_name}','{obj_type}',{pl_arg},{pds_arg});"));
+                    existing_annotation_names_lc.insert(aname_lc);
+                    new_w15_annot_sids.push(asid);
+                    if first_annot_domain_id.is_none() {
+                        first_annot_domain_id = Some(fr.id);
+                    }
+
+                    let p1 = alloc();
+                    let p2 = alloc();
+                    let p3 = alloc();
+                    let p4 = alloc();
+                    let p5 = alloc();
+                    let p6 = alloc();
+                    let p7 = alloc();
+                    let p8 = alloc();
+                    let p9 = alloc();
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(fr.id, "revcraft-w15-fr-pset");
+                    let prel = alloc();
+                    let prguid = alloc_unique_guid(fr.id, "revcraft-w15-fr-rel");
+                    extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('RegionId',$,IFCINTEGER({}),$);", fr.id));
+                    extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('ViewId',$,IFCINTEGER({}),$);", fr.view_id));
+                    extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('IsMasking',$,IFCBOOLEAN({mask_b}),$);"));
+                    extra_lines.push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('PatternKind',$,IFCLABEL('{pat_kind}'),$);"));
+                    extra_lines.push(format!("#{p5}=IFCPROPERTYSINGLEVALUE('PatternName',$,IFCLABEL('{safe_pat}'),$);"));
+                    extra_lines.push(format!("#{p6}=IFCPROPERTYSINGLEVALUE('BackgroundOpaque',$,IFCBOOLEAN({opaq_b}),$);"));
+                    extra_lines.push(format!("#{p7}=IFCPROPERTYSINGLEVALUE('OuterArea',$,IFCAREAMEASURE({outer_area_scaled:.4}),$);"));
+                    extra_lines.push(format!("#{p8}=IFCPROPERTYSINGLEVALUE('VoidLoopCount',$,IFCCOUNTMEASURE({emitted_void_count}),$);"));
+                    extra_lines.push(format!("#{p9}=IFCPROPERTYSINGLEVALUE('ForegroundRGB',$,IFCLABEL('{fg_hex}'),$);"));
+                    extra_lines.push(format!(
+                        "#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_FilledRegion',$,(#{p1},#{p2},#{p3},#{p4},#{p5},#{p6},#{p7},#{p8},#{p9}));"
+                    ));
+                    extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{asid}),#{psid});"));
+                }
+
+                for dl in &writer.detail_lines {
+                    let aname = format!("Detail Line {}", dl.id);
+                    let aname_lc = aname.to_ascii_lowercase();
+                    if existing_annotation_names_lc.contains(&aname_lc) {
+                        continue;
+                    }
+                    let safe_aname = escape_step_string(&aname);
+                    let style_str = format!("{:?}", dl.style);
+                    let pts_valid = dl.start_xy_m[0].is_finite()
+                        && dl.start_xy_m[1].is_finite()
+                        && dl.end_xy_m[0].is_finite()
+                        && dl.end_xy_m[1].is_finite();
+                    let raw_len_m = if pts_valid { dl.length_m() } else { 0.0 };
+                    let len_scaled = {
+                        let v = raw_len_m * len_scale_from_m;
+                        if v.is_finite() { v } else { 0.0 }
+                    };
+
+                    let (pl_arg, pds_arg) = if pts_valid
+                        && raw_len_m > 1e-9
+                        && let Some(ctx_id) = geom_ctx_id
+                    {
+                        let sx0 = dl.start_xy_m[0] * len_scale_from_m;
+                        let sy0 = dl.start_xy_m[1] * len_scale_from_m;
+                        let sx1 = dl.end_xy_m[0] * len_scale_from_m;
+                        let sy1 = dl.end_xy_m[1] * len_scale_from_m;
+                        if sx0.is_finite() && sy0.is_finite() && sx1.is_finite() && sy1.is_finite() {
+                            let c0 = alloc();
+                            let c1 = alloc();
+                            let poly = alloc();
+                            let pl = ensure_w15_annot_pl(&mut alloc, &mut extra_lines);
+                            let rep = alloc();
+                            let pds = alloc();
+                            extra_lines.push(format!("#{c0}=IFCCARTESIANPOINT(({sx0:.4},{sy0:.4}));"));
+                            extra_lines.push(format!("#{c1}=IFCCARTESIANPOINT(({sx1:.4},{sy1:.4}));"));
+                            extra_lines.push(format!("#{poly}=IFCPOLYLINE((#{c0},#{c1}));"));
+                            extra_lines.push(format!("#{rep}=IFCSHAPEREPRESENTATION(#{ctx_id},'FootPrint','Curve2D',(#{poly}));"));
+                            extra_lines.push(format!("#{pds}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{rep}));"));
+                            (format!("#{pl}"), format!("#{pds}"))
+                        } else {
+                            ("$".to_string(), "$".to_string())
+                        }
+                    } else {
+                        ("$".to_string(), "$".to_string())
+                    };
+
+                    let asid = alloc();
+                    let aguid = alloc_unique_guid(dl.id, "revcraft-w15-detail-line");
+                    extra_lines.push(format!(
+                        "#{asid}=IFCANNOTATION('{aguid}',$,'{safe_aname}','{style_str} Detail Line','DetailLine',{pl_arg},{pds_arg});"
+                    ));
+                    existing_annotation_names_lc.insert(aname_lc);
+                    new_w15_annot_sids.push(asid);
+                    if first_annot_domain_id.is_none() {
+                        first_annot_domain_id = Some(dl.id);
+                    }
+
+                    let p1 = alloc();
+                    let p2 = alloc();
+                    let p3 = alloc();
+                    let p4 = alloc();
+                    let mut p_list = vec![p1, p2, p3, p4];
+                    extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('DetailLineId',$,IFCINTEGER({}),$);", dl.id));
+                    extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('ViewId',$,IFCINTEGER({}),$);", dl.view_id));
+                    extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('Style',$,IFCLABEL('{style_str}'),$);"));
+                    extra_lines.push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('Length',$,IFCLENGTHMEASURE({len_scaled:.4}),$);"));
+                    if let Some(lw) = dl.line_weight {
+                        let p5 = alloc();
+                        extra_lines.push(format!("#{p5}=IFCPROPERTYSINGLEVALUE('LineWeight',$,IFCINTEGER({lw}),$);"));
+                        p_list.push(p5);
+                    }
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(dl.id, "revcraft-w15-dl-pset");
+                    let prel = alloc();
+                    let prguid = alloc_unique_guid(dl.id, "revcraft-w15-dl-rel");
+                    let pcsv = p_list.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                    extra_lines.push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_DetailLine',$,({pcsv}));"));
+                    extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{asid}),#{psid});"));
+                }
+
+                for dc in &writer.detail_components {
+                    let aname = format!("Detail Component {}", dc.id);
+                    let aname_lc = aname.to_ascii_lowercase();
+                    if existing_annotation_names_lc.contains(&aname_lc) {
+                        continue;
+                    }
+                    let safe_aname = escape_step_string(&aname);
+                    let safe_fam = escape_step_string(dc.family_name.trim());
+                    let safe_type = escape_step_string(dc.type_name.trim());
+                    let mir_b = if dc.mirrored { ".T." } else { ".F." };
+                    let w_scaled = if dc.width_m.is_finite() && dc.width_m > 0.0 {
+                        let v = dc.width_m * len_scale_from_m;
+                        if v.is_finite() { v } else { 0.0 }
+                    } else {
+                        0.0
+                    };
+                    let h_scaled = if dc.height_m.is_finite() && dc.height_m > 0.0 {
+                        let v = dc.height_m * len_scale_from_m;
+                        if v.is_finite() { v } else { 0.0 }
+                    } else {
+                        0.0
+                    };
+                    let rot_deg = if dc.rotation_deg.is_finite() { dc.rotation_deg } else { 0.0 };
+
+                    let (pl_arg, pds_arg) = if dc.origin_m[0].is_finite()
+                        && dc.origin_m[1].is_finite()
+                        && w_scaled > 1e-9
+                        && h_scaled > 1e-9
+                        && let Some(ctx_id) = geom_ctx_id
+                    {
+                        let ox = dc.origin_m[0] * len_scale_from_m;
+                        let oy = dc.origin_m[1] * len_scale_from_m;
+                        let hw = 0.5 * w_scaled;
+                        let hh = 0.5 * h_scaled;
+                        let rad = rot_deg.to_radians();
+                        let (sn, cs) = rad.sin_cos();
+                        let local = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]];
+                        let mut corners: Vec<[f64; 2]> = Vec::with_capacity(4);
+                        if ox.is_finite() && oy.is_finite() {
+                            for [lx, ly] in local {
+                                let gx = ox + lx * cs - ly * sn;
+                                let gy = oy + lx * sn + ly * cs;
+                                if !gx.is_finite() || !gy.is_finite() {
+                                    corners.clear();
+                                    break;
+                                }
+                                corners.push([gx, gy]);
+                            }
+                        }
+                        if corners.len() == 4 {
+                            let mut cp_sids: Vec<u64> = Vec::with_capacity(5);
+                            for [gx, gy] in corners {
+                                let cid = alloc();
+                                extra_lines.push(format!("#{cid}=IFCCARTESIANPOINT(({gx:.4},{gy:.4}));"));
+                                cp_sids.push(cid);
+                            }
+                            cp_sids.push(cp_sids[0]);
+                            let csv = cp_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                            let poly = alloc();
+                            let pl = ensure_w15_annot_pl(&mut alloc, &mut extra_lines);
+                            let rep = alloc();
+                            let pds = alloc();
+                            extra_lines.push(format!("#{poly}=IFCPOLYLINE(({csv}));"));
+                            extra_lines.push(format!("#{rep}=IFCSHAPEREPRESENTATION(#{ctx_id},'FootPrint','Curve2D',(#{poly}));"));
+                            extra_lines.push(format!("#{pds}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{rep}));"));
+                            (format!("#{pl}"), format!("#{pds}"))
+                        } else {
+                            ("$".to_string(), "$".to_string())
+                        }
+                    } else {
+                        ("$".to_string(), "$".to_string())
+                    };
+
+                    let asid = alloc();
+                    let aguid = alloc_unique_guid(dc.id, "revcraft-w15-detail-comp");
+                    extra_lines.push(format!(
+                        "#{asid}=IFCANNOTATION('{aguid}',$,'{safe_aname}','{safe_fam}: {safe_type}','DetailComponent',{pl_arg},{pds_arg});"
+                    ));
+                    existing_annotation_names_lc.insert(aname_lc);
+                    new_w15_annot_sids.push(asid);
+                    if first_annot_domain_id.is_none() {
+                        first_annot_domain_id = Some(dc.id);
+                    }
+
+                    let p1 = alloc();
+                    let p2 = alloc();
+                    let p3 = alloc();
+                    let p4 = alloc();
+                    let p5 = alloc();
+                    let p6 = alloc();
+                    let p7 = alloc();
+                    let p8 = alloc();
+                    let p9 = alloc();
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(dc.id, "revcraft-w15-dc-pset");
+                    let prel = alloc();
+                    let prguid = alloc_unique_guid(dc.id, "revcraft-w15-dc-rel");
+                    extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('ComponentId',$,IFCINTEGER({}),$);", dc.id));
+                    extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('ViewId',$,IFCINTEGER({}),$);", dc.view_id));
+                    extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('FamilyName',$,IFCLABEL('{safe_fam}'),$);"));
+                    extra_lines.push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('TypeName',$,IFCLABEL('{safe_type}'),$);"));
+                    extra_lines.push(format!("#{p5}=IFCPROPERTYSINGLEVALUE('Width',$,IFCLENGTHMEASURE({w_scaled:.4}),$);"));
+                    extra_lines.push(format!("#{p6}=IFCPROPERTYSINGLEVALUE('Height',$,IFCLENGTHMEASURE({h_scaled:.4}),$);"));
+                    extra_lines.push(format!("#{p7}=IFCPROPERTYSINGLEVALUE('RotationDeg',$,IFCREAL({rot_deg:.2}),$);"));
+                    extra_lines.push(format!("#{p8}=IFCPROPERTYSINGLEVALUE('Mirrored',$,IFCBOOLEAN({mir_b}),$);"));
+                    extra_lines.push(format!("#{p9}=IFCPROPERTYSINGLEVALUE('DrawOrder',$,IFCINTEGER({}),$);", dc.draw_order));
+                    extra_lines.push(format!(
+                        "#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_DetailComponent',$,(#{p1},#{p2},#{p3},#{p4},#{p5},#{p6},#{p7},#{p8},#{p9}));"
+                    ));
+                    extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{asid}),#{psid});"));
+                }
+
+                if !new_w15_annot_sids.is_empty()
+                    && let Some(c_sid) = annot_container_sid_w15
+                {
+                    let csv = new_w15_annot_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                    let rel = alloc();
+                    let rguid = alloc_unique_guid(first_annot_domain_id.unwrap_or(1), "revcraft-w15-annot-contain");
+                    extra_lines
+                        .push(format!("#{rel}=IFCRELCONTAINEDINSPATIALSTRUCTURE('{rguid}',$,'DetailingAnnotations',$,({csv}),#{c_sid});"));
+                }
+
+                // 23c. Sheets (IfcDocumentInformation/Reference WR1), Views, View Templates, View Filters, Color Fill Schemes & Coordination Views
+                let doc_owner_sid = bldg_sid.or(project_sid).or(site_sid);
+                for sht in &writer.sheets {
+                    let gname = format!("Sheet {} - {}", sht.sheet_number.trim(), sht.sheet_name.trim());
+                    let gname_lc = gname.to_ascii_lowercase();
+                    if existing_group_names_lc.contains(&gname_lc) {
+                        continue;
+                    }
+                    let safe_gname = escape_step_string(&gname);
+                    let safe_snum = escape_step_string(sht.sheet_number.trim());
+                    let safe_sname = escape_step_string(sht.sheet_name.trim());
+                    let safe_tb = escape_step_string(sht.title_block_name.trim());
+                    let w_mm = if sht.width_mm.is_finite() && sht.width_mm >= 0.0 { sht.width_mm } else { 0.0 };
+                    let h_mm = if sht.height_mm.is_finite() && sht.height_mm >= 0.0 { sht.height_mm } else { 0.0 };
+
+                    let doc_key = format!("SHT-{}", sht.id);
+                    let dref_sid = if let Some(&existing_ref) = existing_doc_ref_sid_by_id.get(&doc_key) {
+                        existing_ref
+                    } else {
+                        let dinfo = if let Some(&existing_info) = existing_doc_info_sid_by_id.get(&doc_key) {
+                            existing_info
+                        } else {
+                            let id = alloc();
+                            extra_lines.push(format!(
+                                "#{id}=IFCDOCUMENTINFORMATION('{doc_key}','{safe_gname}','Drawing Sheet {safe_snum}',$,$,$,$,$,$,$,$,$,$,$,$,$,$);"
+                            ));
+                            existing_doc_info_sid_by_id.insert(doc_key.clone(), id);
+                            id
+                        };
+                        let dref = alloc();
+                        // IFC4 IfcDocumentReference WR1: Name MUST be $ when ReferencedDocument is set.
+                        extra_lines.push(format!("#{dref}=IFCDOCUMENTREFERENCE($,'{doc_key}',$,'{safe_gname}',#{dinfo});"));
+                        existing_doc_ref_sid_by_id.insert(doc_key.clone(), dref);
+                        dref
+                    };
+
+                    let gsid = alloc();
+                    let gguid = alloc_unique_guid(sht.id, "revcraft-w15-sheet-grp");
+                    extra_lines.push(format!("#{gsid}=IFCGROUP('{gguid}',$,'{safe_gname}','{safe_tb}','DrawingSheet');"));
+                    existing_group_names_lc.insert(gname_lc);
+
+                    let drel = alloc();
+                    let drguid = alloc_unique_guid(sht.id, "revcraft-w15-sheet-docrel");
+                    if let Some(owner) = doc_owner_sid {
+                        extra_lines.push(format!(
+                            "#{drel}=IFCRELASSOCIATESDOCUMENT('{drguid}',$,'DrawingSheetDocument',$,(#{gsid},#{owner}),#{dref_sid});"
+                        ));
+                    } else {
+                        extra_lines.push(format!(
+                            "#{drel}=IFCRELASSOCIATESDOCUMENT('{drguid}',$,'DrawingSheetDocument',$,(#{gsid}),#{dref_sid});"
+                        ));
+                    }
+
+                    let p1 = alloc();
+                    let p2 = alloc();
+                    let p3 = alloc();
+                    let p4 = alloc();
+                    let p5 = alloc();
+                    let p6 = alloc();
+                    let p7 = alloc();
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(sht.id, "revcraft-w15-sheet-pset");
+                    let prel = alloc();
+                    let prguid = alloc_unique_guid(sht.id, "revcraft-w15-sheet-relpset");
+                    extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('SheetId',$,IFCINTEGER({}),$);", sht.id));
+                    extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('SheetNumber',$,IFCIDENTIFIER('{safe_snum}'),$);"));
+                    extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('SheetName',$,IFCLABEL('{safe_sname}'),$);"));
+                    extra_lines.push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('TitleBlockName',$,IFCLABEL('{safe_tb}'),$);"));
+                    extra_lines.push(format!("#{p5}=IFCPROPERTYSINGLEVALUE('WidthMm',$,IFCREAL({w_mm:.2}),$);"));
+                    extra_lines.push(format!("#{p6}=IFCPROPERTYSINGLEVALUE('HeightMm',$,IFCREAL({h_mm:.2}),$);"));
+                    extra_lines
+                        .push(format!("#{p7}=IFCPROPERTYSINGLEVALUE('ViewportCount',$,IFCCOUNTMEASURE({}),$);", sht.viewports.len()));
+                    extra_lines.push(format!(
+                        "#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_Sheet',$,(#{p1},#{p2},#{p3},#{p4},#{p5},#{p6},#{p7}));"
+                    ));
+                    extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{gsid}),#{psid});"));
+                }
+
+                for vw in &writer.views {
+                    let gname = format!("View {} - {}", vw.id, vw.name.trim());
+                    let gname_lc = gname.to_ascii_lowercase();
+                    if existing_group_names_lc.contains(&gname_lc) {
+                        continue;
+                    }
+                    let safe_gname = escape_step_string(&gname);
+                    let safe_vname = escape_step_string(vw.name.trim());
+                    let kind_str = format!("{:?}", vw.kind);
+                    let disc_str = format!("{:?}", vw.discipline);
+                    let crop_b = if vw.crop_box_m.is_some() { ".T." } else { ".F." };
+
+                    let gsid = alloc();
+                    let gguid = alloc_unique_guid(vw.id, "revcraft-w15-view-grp");
+                    extra_lines.push(format!("#{gsid}=IFCGROUP('{gguid}',$,'{safe_gname}','{kind_str} ({disc_str})','RevitView');"));
+                    existing_group_names_lc.insert(gname_lc);
+
+                    let p1 = alloc();
+                    let p2 = alloc();
+                    let p3 = alloc();
+                    let p4 = alloc();
+                    let p5 = alloc();
+                    let p6 = alloc();
+                    let mut plist = vec![p1, p2, p3, p4, p5, p6];
+                    extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('ViewId',$,IFCINTEGER({}),$);", vw.id));
+                    extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('ViewName',$,IFCLABEL('{safe_vname}'),$);"));
+                    extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('ViewKind',$,IFCLABEL('{kind_str}'),$);"));
+                    extra_lines.push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('Discipline',$,IFCLABEL('{disc_str}'),$);"));
+                    extra_lines.push(format!("#{p5}=IFCPROPERTYSINGLEVALUE('Scale',$,IFCINTEGER({}),$);", vw.scale));
+                    extra_lines.push(format!("#{p6}=IFCPROPERTYSINGLEVALUE('HasCropBox',$,IFCBOOLEAN({crop_b}),$);"));
+                    if let Some(lid) = vw.level_id {
+                        let pl = alloc();
+                        extra_lines.push(format!("#{pl}=IFCPROPERTYSINGLEVALUE('LevelId',$,IFCINTEGER({lid}),$);"));
+                        plist.push(pl);
+                    }
+                    if let Some(pid) = vw.phase_id {
+                        let pp = alloc();
+                        extra_lines.push(format!("#{pp}=IFCPROPERTYSINGLEVALUE('PhaseId',$,IFCINTEGER({pid}),$);"));
+                        plist.push(pp);
+                    }
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(vw.id, "revcraft-w15-view-pset");
+                    let prel = alloc();
+                    let prguid = alloc_unique_guid(vw.id, "revcraft-w15-view-relpset");
+                    let pcsv = plist.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                    extra_lines.push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_View',$,({pcsv}));"));
+                    extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{gsid}),#{psid});"));
+                }
+
+                for vt in &writer.view_templates {
+                    let gname = format!("View Template {} - {}", vt.id, vt.name.trim());
+                    let gname_lc = gname.to_ascii_lowercase();
+                    if existing_group_names_lc.contains(&gname_lc) {
+                        continue;
+                    }
+                    let safe_gname = escape_step_string(&gname);
+                    let dl_str = format!("{:?}", vt.detail_level);
+                    let vs_str = format!("{:?}", vt.visual_style);
+                    let gsid = alloc();
+                    let gguid = alloc_unique_guid(vt.id, "revcraft-w15-vt-grp");
+                    extra_lines.push(format!("#{gsid}=IFCGROUP('{gguid}',$,'{safe_gname}','{dl_str} / {vs_str}','ViewTemplate');"));
+                    existing_group_names_lc.insert(gname_lc);
+
+                    let p1 = alloc();
+                    let p2 = alloc();
+                    let p3 = alloc();
+                    let p4 = alloc();
+                    let p5 = alloc();
+                    let p6 = alloc();
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(vt.id, "revcraft-w15-vt-pset");
+                    let prel = alloc();
+                    let prguid = alloc_unique_guid(vt.id, "revcraft-w15-vt-relpset");
+                    extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('TemplateId',$,IFCINTEGER({}),$);", vt.id));
+                    extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('Scale',$,IFCINTEGER({}),$);", vt.scale));
+                    extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('DetailLevel',$,IFCLABEL('{dl_str}'),$);"));
+                    extra_lines.push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('VisualStyle',$,IFCLABEL('{vs_str}'),$);"));
+                    extra_lines.push(format!("#{p5}=IFCPROPERTYSINGLEVALUE('FilterCount',$,IFCCOUNTMEASURE({}),$);", vt.filter_ids.len()));
+                    extra_lines.push(format!(
+                        "#{p6}=IFCPROPERTYSINGLEVALUE('AppliedViewCount',$,IFCCOUNTMEASURE({}),$);",
+                        vt.applied_view_ids.len()
+                    ));
+                    extra_lines.push(format!(
+                        "#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_ViewTemplate',$,(#{p1},#{p2},#{p3},#{p4},#{p5},#{p6}));"
+                    ));
+                    extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{gsid}),#{psid});"));
+                }
+
+                for vf in &writer.view_filters {
+                    let gname = format!("View Filter {} - {}", vf.id, vf.name.trim());
+                    let gname_lc = gname.to_ascii_lowercase();
+                    if existing_group_names_lc.contains(&gname_lc) {
+                        continue;
+                    }
+                    let safe_gname = escape_step_string(&gname);
+                    let match_b = if vf.match_all { ".T." } else { ".F." };
+                    let gsid = alloc();
+                    let gguid = alloc_unique_guid(vf.id, "revcraft-w15-vf-grp");
+                    extra_lines.push(format!("#{gsid}=IFCGROUP('{gguid}',$,'{safe_gname}','View Filter','ViewFilter');"));
+                    existing_group_names_lc.insert(gname_lc);
+
+                    let p1 = alloc();
+                    let p2 = alloc();
+                    let p3 = alloc();
+                    let p4 = alloc();
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(vf.id, "revcraft-w15-vf-pset");
+                    let prel = alloc();
+                    let prguid = alloc_unique_guid(vf.id, "revcraft-w15-vf-relpset");
+                    extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('FilterId',$,IFCINTEGER({}),$);", vf.id));
+                    extra_lines
+                        .push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('CategoryCount',$,IFCCOUNTMEASURE({}),$);", vf.categories.len()));
+                    extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('RuleCount',$,IFCCOUNTMEASURE({}),$);", vf.rules.len()));
+                    extra_lines.push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('MatchAll',$,IFCBOOLEAN({match_b}),$);"));
+                    extra_lines.push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_ViewFilter',$,(#{p1},#{p2},#{p3},#{p4}));"));
+                    extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{gsid}),#{psid});"));
+                }
+
+                for cf in &writer.color_fill_schemes {
+                    let gname = format!("Color Fill Scheme {} - {}", cf.id, cf.name.trim());
+                    let gname_lc = gname.to_ascii_lowercase();
+                    if existing_group_names_lc.contains(&gname_lc) {
+                        continue;
+                    }
+                    let safe_gname = escape_step_string(&gname);
+                    let safe_param = escape_step_string(cf.parameter_name.trim());
+                    let cat_str = format!("{:?}", cf.category);
+                    let gsid = alloc();
+                    let gguid = alloc_unique_guid(cf.id, "revcraft-w15-cf-grp");
+                    extra_lines.push(format!("#{gsid}=IFCGROUP('{gguid}',$,'{safe_gname}','{cat_str} Color Fill','ColorFillScheme');"));
+                    existing_group_names_lc.insert(gname_lc);
+
+                    let p1 = alloc();
+                    let p2 = alloc();
+                    let p3 = alloc();
+                    let p4 = alloc();
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(cf.id, "revcraft-w15-cf-pset");
+                    let prel = alloc();
+                    let prguid = alloc_unique_guid(cf.id, "revcraft-w15-cf-relpset");
+                    extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('SchemeId',$,IFCINTEGER({}),$);", cf.id));
+                    extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('Category',$,IFCLABEL('{cat_str}'),$);"));
+                    extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('ParameterName',$,IFCLABEL('{safe_param}'),$);"));
+                    extra_lines.push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('SwatchCount',$,IFCCOUNTMEASURE({}),$);", cf.swatches.len()));
+                    extra_lines
+                        .push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_ColorFillScheme',$,(#{p1},#{p2},#{p3},#{p4}));"));
+                    extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{gsid}),#{psid});"));
+                }
+
+                for cv in &writer.coordination_views {
+                    let gname = format!("Coordination View {} - {}", cv.id, cv.name.trim());
+                    let gname_lc = gname.to_ascii_lowercase();
+                    if existing_group_names_lc.contains(&gname_lc) {
+                        continue;
+                    }
+                    let safe_gname = escape_step_string(&gname);
+                    let tol_scaled = if cv.clearance_tolerance_m.is_finite() && cv.clearance_tolerance_m >= 0.0 {
+                        let v = cv.clearance_tolerance_m * len_scale_from_m;
+                        if v.is_finite() { v } else { 0.0 }
+                    } else {
+                        0.0
+                    };
+                    let gsid = alloc();
+                    let gguid = alloc_unique_guid(cv.id, "revcraft-w15-cv-grp");
+                    extra_lines.push(format!("#{gsid}=IFCGROUP('{gguid}',$,'{safe_gname}','BIM Coordination View','CoordinationView');"));
+                    existing_group_names_lc.insert(gname_lc);
+
+                    let p1 = alloc();
+                    let p2 = alloc();
+                    let p3 = alloc();
+                    let p4 = alloc();
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(cv.id, "revcraft-w15-cv-pset");
+                    let prel = alloc();
+                    let prguid = alloc_unique_guid(cv.id, "revcraft-w15-cv-relpset");
+                    extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('CoordinationViewId',$,IFCINTEGER({}),$);", cv.id));
+                    extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('ViewId',$,IFCINTEGER({}),$);", cv.view_id));
+                    extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('ClearanceTolerance',$,IFCLENGTHMEASURE({tol_scaled:.4}),$);"));
+                    extra_lines.push(format!(
+                        "#{p4}=IFCPROPERTYSINGLEVALUE('DisciplineCategoryCount',$,IFCCOUNTMEASURE({}),$);",
+                        cv.discipline_categories.len()
+                    ));
+                    extra_lines
+                        .push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_CoordinationView',$,(#{p1},#{p2},#{p3},#{p4}));"));
+                    extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{gsid}),#{psid});"));
+                }
+
+                // 23d. Custom Schedules (RevCraft_ScheduleDefinition)
+                for sch in &writer.schedules {
+                    let gname = format!("Schedule {} - {}", sch.id, sch.name.trim());
+                    let gname_lc = gname.to_ascii_lowercase();
+                    if existing_group_names_lc.contains(&gname_lc) {
+                        continue;
+                    }
+                    let safe_gname = escape_step_string(&gname);
+                    let safe_sname = escape_step_string(sch.name.trim());
+                    let cat_str = format!("{:?}", sch.target_category);
+                    let field_keys = sch.fields.iter().map(|f| f.key.trim()).collect::<Vec<_>>().join(", ");
+                    let safe_keys = escape_step_string(&field_keys);
+                    let itemize_b = if sch.itemize_every_instance { ".T." } else { ".F." };
+                    let totals_b = if sch.show_grand_totals { ".T." } else { ".F." };
+
+                    let gsid = alloc();
+                    let gguid = alloc_unique_guid(sch.id, "revcraft-w15-sched-grp");
+                    extra_lines.push(format!("#{gsid}=IFCGROUP('{gguid}',$,'{safe_gname}','{cat_str} Schedule','ScheduleDefinition');"));
+                    existing_group_names_lc.insert(gname_lc);
+
+                    let p1 = alloc();
+                    let p2 = alloc();
+                    let p3 = alloc();
+                    let p4 = alloc();
+                    let p5 = alloc();
+                    let p6 = alloc();
+                    let p7 = alloc();
+                    let p8 = alloc();
+                    let p9 = alloc();
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(sch.id, "revcraft-w15-sched-pset");
+                    let prel = alloc();
+                    let prguid = alloc_unique_guid(sch.id, "revcraft-w15-sched-relpset");
+                    extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('ScheduleId',$,IFCINTEGER({}),$);", sch.id));
+                    extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('ScheduleName',$,IFCLABEL('{safe_sname}'),$);"));
+                    extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('TargetCategory',$,IFCLABEL('{cat_str}'),$);"));
+                    extra_lines.push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('FieldCount',$,IFCCOUNTMEASURE({}),$);", sch.fields.len()));
+                    extra_lines.push(format!("#{p5}=IFCPROPERTYSINGLEVALUE('FieldKeys',$,IFCTEXT('{safe_keys}'),$);"));
+                    extra_lines.push(format!("#{p6}=IFCPROPERTYSINGLEVALUE('FilterCount',$,IFCCOUNTMEASURE({}),$);", sch.filters.len()));
+                    extra_lines.push(format!("#{p7}=IFCPROPERTYSINGLEVALUE('SortCount',$,IFCCOUNTMEASURE({}),$);", sch.sort_by.len()));
+                    extra_lines.push(format!("#{p8}=IFCPROPERTYSINGLEVALUE('ItemizeEveryInstance',$,IFCBOOLEAN({itemize_b}),$);"));
+                    extra_lines.push(format!("#{p9}=IFCPROPERTYSINGLEVALUE('ShowGrandTotals',$,IFCBOOLEAN({totals_b}),$);"));
+                    extra_lines.push(format!(
+                        "#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_ScheduleDefinition',$,(#{p1},#{p2},#{p3},#{p4},#{p5},#{p6},#{p7},#{p8},#{p9}));"
+                    ));
+                    extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{gsid}),#{psid});"));
+                }
+
+                // 23e. Parametric Family Formulas & Constraints (ISO 16739-1 IfcMetric + IfcRelAssociatesConstraint)
+                let fallback_constraint_owner = bldg_sid.or(project_sid).or(site_sid);
+                for f in &writer.family_formulas {
+                    let mname = format!("Formula:{}", f.parameter_name.trim());
+                    let mname_lc = mname.to_ascii_lowercase();
+                    if existing_metric_names_lc.contains(&mname_lc) {
+                        continue;
+                    }
+                    let safe_mname = escape_step_string(&mname);
+                    let safe_expr = escape_step_string(f.expression.trim());
+                    let safe_unit = escape_step_string(f.unit_label.trim());
+                    let unit_tok = if safe_unit.is_empty() { "$".to_string() } else { format!("'{safe_unit}'") };
+                    let msid = alloc();
+                    extra_lines.push(format!(
+                        "#{msid}=IFCMETRIC('{safe_mname}','{safe_expr}',.HARD.,'RevCraft Family Formula',$,$,$,.EQUALTO.,{unit_tok},IFCTEXT('{safe_expr}'),$);"
+                    ));
+                    existing_metric_names_lc.insert(mname_lc.clone());
+                    if let Some(owner) = fallback_constraint_owner {
+                        let rel = alloc();
+                        let rguid = alloc_unique_guid(fnv1a_u32(&mname_lc), "revcraft-w15-formula-rel");
+                        extra_lines.push(format!(
+                            "#{rel}=IFCRELASSOCIATESCONSTRAINT('{rguid}',$,'ParametricFormula',$,(#{owner}),'ParametricFormula',#{msid});"
+                        ));
+                    }
+                }
+
+                for fc in &writer.family_constraints {
+                    let base_mname = format!("Constraint:{}:{}", fc.id, fc.name.trim());
+                    let safe_param = escape_step_string(fc.parameter_name.trim());
+                    let kind_str = format!("{:?}", fc.kind);
+                    let grade = if fc.locked { ".HARD." } else { ".ADVISORY." };
+                    let mut targets: Vec<u64> =
+                        fc.target_element_ids.iter().filter_map(|tid| elem_step_by_rvt_id.get(tid).copied()).collect();
+                    targets.sort_unstable();
+                    targets.dedup();
+                    if targets.is_empty()
+                        && let Some(owner) = fallback_constraint_owner
+                    {
+                        targets.push(owner);
+                    }
+                    let targets_csv = targets.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+
+                    let specs: Vec<(String, &str, String, &str)> = match fc.kind {
+                        revcraft_rvt_writer::FamilyConstraintKind::MinMaxBound => {
+                            let lo = fc.min_value.filter(|v| v.is_finite());
+                            let hi = fc.max_value.filter(|v| v.is_finite());
+                            match (lo, hi) {
+                                (Some(min_v), Some(max_v)) => vec![
+                                    (
+                                        format!("{base_mname}:Min"),
+                                        ".GREATERTHANOREQUALTO.",
+                                        format!("IFCREAL({min_v:.4})"),
+                                        "revcraft-w15-constraint-min-rel",
+                                    ),
+                                    (
+                                        format!("{base_mname}:Max"),
+                                        ".LESSTHANOREQUALTO.",
+                                        format!("IFCREAL({max_v:.4})"),
+                                        "revcraft-w15-constraint-max-rel",
+                                    ),
+                                ],
+                                (Some(min_v), None) => {
+                                    vec![(
+                                        base_mname,
+                                        ".GREATERTHANOREQUALTO.",
+                                        format!("IFCREAL({min_v:.4})"),
+                                        "revcraft-w15-constraint-rel",
+                                    )]
+                                }
+                                (None, Some(max_v)) => {
+                                    vec![(base_mname, ".LESSTHANOREQUALTO.", format!("IFCREAL({max_v:.4})"), "revcraft-w15-constraint-rel")]
+                                }
+                                (None, None) => {
+                                    vec![(base_mname, ".EQUALTO.", "$".to_string(), "revcraft-w15-constraint-rel")]
+                                }
+                            }
+                        }
+                        _ => {
+                            let dv =
+                                fc.locked_value.filter(|v| v.is_finite()).map_or_else(|| "$".to_string(), |lv| format!("IFCREAL({lv:.4})"));
+                            vec![(base_mname, ".EQUALTO.", dv, "revcraft-w15-constraint-rel")]
+                        }
+                    };
+
+                    for (mname, bench, data_val, guid_tag) in specs {
+                        let mname_lc = mname.to_ascii_lowercase();
+                        if existing_metric_names_lc.contains(&mname_lc) {
+                            continue;
+                        }
+                        let safe_mname = escape_step_string(&mname);
+                        let msid = alloc();
+                        extra_lines.push(format!(
+                            "#{msid}=IFCMETRIC('{safe_mname}','{kind_str} on {safe_param}',{grade},'RevCraft Family Constraint',$,$,$,{bench},'{safe_param}',{data_val},$);"
+                        ));
+                        existing_metric_names_lc.insert(mname_lc);
+                        if !targets.is_empty() {
+                            let rel = alloc();
+                            let rguid = alloc_unique_guid(fc.id, guid_tag);
+                            extra_lines.push(format!(
+                                "#{rel}=IFCRELASSOCIATESCONSTRAINT('{rguid}',$,'ParametricConstraint',$,({targets_csv}),'{kind_str}',#{msid});"
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -11652,5 +12797,333 @@ END-ISO-10303-21;"#;
             "pre-existing PC-502 doc ref must link to 3D scan element"
         );
         assert!(!p1.contains("=IFCBUILDINGELEMENTPROXY("), "zero IFCBUILDINGELEMENTPROXY fallback");
+    }
+
+    #[test]
+    fn wave15_electrical_detailing_views_schedules_formulas_and_idempotency() {
+        use revcraft_rvt_writer::{
+            CategoryId, ColorFillSchemeSpec, ColorFillSwatchSpec, CoordinationViewSpec, DetailComponentSpec, DetailLevel, DetailLineSpec,
+            DetailLineStyle, ElectricalCircuitLoadSpec, FamilyConstraintKind, FamilyConstraintSpec, FamilyFormulaSpec, FillPatternKind,
+            FilledRegionSpec, GraphicOverrideSpec, RvtWriter, ScheduleAggregate, ScheduleFieldSpec, ScheduleSpec, SheetSpec,
+            ViewDiscipline, ViewFilterRuleOp, ViewFilterRuleSpec, ViewFilterSpec, ViewKind, ViewSpec, ViewTemplateSpec, VisualStyle,
+        };
+        let mut writer = RvtWriter::new_project(2024, "wave15_unit.rvt");
+        let base_ifc = writer.export_ifc4().expect("base ifc4").step_text;
+        writer.add_electrical_circuit_load(ElectricalCircuitLoadSpec {
+            id: 601,
+            system_id: None,
+            panel_name: "MDP-1".to_string(),
+            circuit_number: "1,3,5".to_string(),
+            description: "Main Chiller".to_string(),
+            voltage_v: 480.0,
+            phases: 3,
+            power_factor: 0.90,
+            apparent_load_va: 30_000.0,
+            demand_factor: 0.80,
+            breaker_rating_a: 35.0, // 24000/(480*1.732)=28.87A -> 82.5% > 80% overload
+            wire_size_awg: "#8 AWG".to_string(),
+            partition_id: None,
+        });
+        writer.filled_regions.push(FilledRegionSpec {
+            id: 602,
+            view_id: 610,
+            name: "Hatch A".to_string(),
+            is_masking: false,
+            pattern_kind: FillPatternKind::Solid,
+            pattern_name: "Solid".to_string(),
+            foreground_color: [10, 20, 30],
+            background_opaque: true,
+            outer_loop_xy_m: vec![[0.0, 0.0], [2.0, 0.0], [2.0, 3.0], [0.0, 3.0]],
+            void_loops_xy_m: vec![],
+            partition_id: None,
+        });
+        writer.detail_lines.push(DetailLineSpec {
+            id: 603,
+            view_id: 610,
+            start_xy_m: [0.0, 0.0],
+            end_xy_m: [0.0, 2.5],
+            style: DetailLineStyle::ThinLines,
+            line_weight: Some(2),
+            color: None,
+            partition_id: None,
+        });
+        writer.detail_components.push(DetailComponentSpec {
+            id: 604,
+            view_id: 610,
+            family_name: "Batt Insulation".to_string(),
+            type_name: "150mm".to_string(),
+            origin_m: [1.0, 1.0],
+            width_m: 1.0,
+            height_m: 0.15,
+            rotation_deg: 0.0,
+            mirrored: false,
+            draw_order: 1,
+            partition_id: None,
+        });
+        writer.views.push(ViewSpec {
+            id: 610,
+            name: "L1 Plan".to_string(),
+            kind: ViewKind::FloorPlan,
+            discipline: ViewDiscipline::Architectural,
+            scale: 100,
+            level_id: Some(1),
+            phase_id: None,
+            crop_box_m: None,
+        });
+        writer.sheets.push(SheetSpec {
+            id: 611,
+            sheet_number: "E101".to_string(),
+            sheet_name: "Power Plan".to_string(),
+            title_block_name: "ISO A1".to_string(),
+            width_mm: 841.0,
+            height_mm: 594.0,
+            viewports: vec![],
+        });
+        writer.view_filters.push(ViewFilterSpec {
+            id: 612,
+            name: "MEP Filter".to_string(),
+            categories: vec![CategoryId::Duct],
+            rules: vec![ViewFilterRuleSpec { field_name: "System".to_string(), op: ViewFilterRuleOp::Equals, value: "Supply".to_string() }],
+            match_all: true,
+            overrides: GraphicOverrideSpec::base_effective(),
+        });
+        writer.view_templates.push(ViewTemplateSpec {
+            id: 613,
+            name: "MEP Template".to_string(),
+            scale: 50,
+            detail_level: DetailLevel::Medium,
+            visual_style: VisualStyle::Wireframe,
+            category_overrides: vec![],
+            filter_ids: vec![612],
+            applied_view_ids: vec![610],
+        });
+        writer.color_fill_schemes.push(ColorFillSchemeSpec {
+            id: 614,
+            name: "Room Type".to_string(),
+            category: CategoryId::Room,
+            parameter_name: "Name".to_string(),
+            swatches: vec![ColorFillSwatchSpec {
+                label: "Office".to_string(),
+                match_value: "Office".to_string(),
+                color_rgb: [200, 200, 255],
+            }],
+        });
+        writer.coordination_views.push(CoordinationViewSpec {
+            id: 615,
+            name: "Coord L1".to_string(),
+            view_id: 610,
+            phase_id: None,
+            clearance_tolerance_m: 0.025,
+            discipline_categories: vec![CategoryId::Wall, CategoryId::Pipe],
+        });
+        writer.schedules.push(ScheduleSpec {
+            id: 616,
+            name: "Door Schedule".to_string(),
+            target_category: CategoryId::Door,
+            fields: vec![ScheduleFieldSpec {
+                key: "ElementId".to_string(),
+                heading: "ID".to_string(),
+                aggregate: ScheduleAggregate::None,
+                hidden: false,
+                column_width_mm: None,
+            }],
+            filters: vec![],
+            sort_by: vec![],
+            itemize_every_instance: true,
+            show_grand_totals: false,
+            phase_id: None,
+            partition_id: None,
+        });
+        writer.add_family_formula(FamilyFormulaSpec {
+            parameter_name: "NetWidth".to_string(),
+            expression: "Width - 0.1".to_string(),
+            unit_label: "m".to_string(),
+        });
+        writer.add_family_constraint(FamilyConstraintSpec {
+            id: 617,
+            name: "FixedWidth".to_string(),
+            kind: FamilyConstraintKind::DimensionLock,
+            parameter_name: "Width".to_string(),
+            target_element_ids: vec![],
+            min_value: None,
+            max_value: None,
+            locked_value: Some(1.2),
+            locked: true,
+            partition_id: None,
+        });
+
+        let cat = StudioCatalog::default();
+        let pass1 = enrich_ifc4_with_studio_semantics(&base_ifc, &writer, &cat);
+        let pass2 = enrich_ifc4_with_studio_semantics(&pass1, &writer, &cat);
+        assert_eq!(pass1, pass2, "Wave 15 double enrichment must be strictly byte-identical");
+        assert!(pass1.contains("'REVCRAFT_PANEL:mdp-1',.DISTRIBUTIONBOARD.)"));
+        assert!(pass1.contains("'OverloadedCircuitCount',$,IFCCOUNTMEASURE(1)"));
+        assert!(pass1.contains("'OuterArea',$,IFCAREAMEASURE(6.0000)"));
+        assert!(pass1.contains("'Length',$,IFCLENGTHMEASURE(2.5000)"));
+        assert!(pass1.contains("IFCDOCUMENTREFERENCE($,'SHT-611',$,"), "WR1 Name=$ required");
+        assert!(pass1.contains("IFCMETRIC('Formula:NetWidth'"));
+        assert!(pass1.contains("IFCMETRIC('Constraint:617:FixedWidth'"));
+        assert!(!pass1.contains("=IFCBUILDINGELEMENTPROXY("));
+    }
+
+    #[test]
+    fn wave15_mm_scaling_and_degenerate_edge_cases() {
+        use revcraft_rvt_writer::{
+            CategoryId, CoordinationViewSpec, DetailComponentSpec, DetailLineSpec, DetailLineStyle, ElectricalCircuitLoadSpec,
+            FamilyConstraintKind, FamilyConstraintSpec, FillPatternKind, FilledRegionSpec, RvtWriter, SheetSpec,
+        };
+        let mut writer = RvtWriter::new_project(2024, "wave15_edge.rvt");
+        let base_ifc = writer.export_ifc4().expect("base ifc4").step_text;
+        // Mixed-case panel names ("LP-EDGE" & "lp-edge") must merge into one panel; demand_factor=0.0 stays 0.0
+        writer.add_electrical_circuit_load(ElectricalCircuitLoadSpec {
+            id: 701,
+            system_id: None,
+            panel_name: "LP-EDGE".to_string(),
+            circuit_number: "1".to_string(),
+            description: "Non-finite guard test".to_string(),
+            voltage_v: f64::NAN,
+            phases: 1,
+            power_factor: f64::INFINITY,
+            apparent_load_va: f64::NAN,
+            demand_factor: 1.0,
+            breaker_rating_a: 0.0,
+            wire_size_awg: "#12".to_string(),
+            partition_id: None,
+        });
+        writer.add_electrical_circuit_load(ElectricalCircuitLoadSpec {
+            id: 705,
+            system_id: None,
+            panel_name: "lp-edge".to_string(),
+            circuit_number: "2".to_string(),
+            description: "Spare zero-demand circuit".to_string(),
+            voltage_v: 120.0,
+            phases: 1,
+            power_factor: 1.0,
+            apparent_load_va: 2_000.0,
+            demand_factor: 0.0,
+            breaker_rating_a: 20.0,
+            wire_size_awg: "#12".to_string(),
+            partition_id: None,
+        });
+        // Valid outer loop with 1 degenerate void loop (must report VoidLoopCount = 0) + 1 mid-loop NaN region
+        writer.filled_regions.push(FilledRegionSpec {
+            id: 702,
+            view_id: 1,
+            name: "Degenerate Region".to_string(),
+            is_masking: true,
+            pattern_kind: FillPatternKind::Solid,
+            pattern_name: "Mask".to_string(),
+            foreground_color: [255, 255, 255],
+            background_opaque: true,
+            outer_loop_xy_m: vec![[0.0, 0.0], [1.0, 0.0], [f64::NAN, 1.0]],
+            void_loops_xy_m: vec![vec![[0.1, 0.1], [0.1, 0.1]]],
+            partition_id: None,
+        });
+        // Valid 2m x 1m FilledRegion to verify .MILLI. .SQUARE_METRE. scales 2 m^2 -> 2_000_000 mm^2 (1/(pf*pf))
+        writer.filled_regions.push(FilledRegionSpec {
+            id: 705,
+            view_id: 1,
+            name: "Metric Area Check".to_string(),
+            is_masking: false,
+            pattern_kind: FillPatternKind::Solid,
+            pattern_name: "Solid".to_string(),
+            foreground_color: [100, 120, 140],
+            background_opaque: true,
+            outer_loop_xy_m: vec![[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0]],
+            void_loops_xy_m: vec![],
+            partition_id: None,
+        });
+        writer.detail_lines.push(DetailLineSpec {
+            id: 703,
+            view_id: 1,
+            start_xy_m: [0.0, 0.0],
+            end_xy_m: [1.5, 0.0],
+            style: DetailLineStyle::WideLines,
+            line_weight: None,
+            color: None,
+            partition_id: None,
+        });
+        writer.detail_components.push(DetailComponentSpec {
+            id: 704,
+            view_id: 1,
+            family_name: "Tag".to_string(),
+            type_name: "Std".to_string(),
+            origin_m: [0.0, 0.0],
+            width_m: 0.5,
+            height_m: 0.25,
+            rotation_deg: 0.0,
+            mirrored: false,
+            draw_order: 0,
+            partition_id: None,
+        });
+        writer.coordination_views.push(CoordinationViewSpec {
+            id: 706,
+            view_id: 1,
+            phase_id: None,
+            name: "Coord mm".to_string(),
+            clearance_tolerance_m: 0.05,
+            discipline_categories: vec![CategoryId::Wall],
+        });
+        writer.sheets.push(SheetSpec {
+            id: 707,
+            sheet_number: "A0".to_string(),
+            sheet_name: "Neg Guard".to_string(),
+            title_block_name: "Std".to_string(),
+            width_mm: -10.0,
+            height_mm: f64::NAN,
+            viewports: vec![],
+        });
+        writer.add_family_constraint(FamilyConstraintSpec {
+            id: 708,
+            name: "DualBound".to_string(),
+            kind: FamilyConstraintKind::MinMaxBound,
+            parameter_name: "Thickness".to_string(),
+            target_element_ids: vec![],
+            min_value: Some(0.15),
+            max_value: Some(0.45),
+            locked_value: None,
+            locked: true,
+            partition_id: None,
+        });
+        let with_mm = base_ifc
+            .replace("IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);", "IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);")
+            .replace("IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.);", "IFCSIUNIT(*,.AREAUNIT.,.MILLI.,.SQUARE_METRE.);")
+            .replace(
+                "IFCSIUNIT(*,.VOLUMEUNIT.,$,.CUBIC_METRE.);",
+                "IFCSIUNIT(*,.VOLUMEUNIT.,$,.CUBIC_METRE.);\n#99950=IFCSIUNIT(*,.POWERUNIT.,.KILO.,.WATT.);",
+            );
+        let cat = StudioCatalog::default();
+        let p1 = enrich_ifc4_with_studio_semantics(&with_mm, &writer, &cat);
+        let p2 = enrich_ifc4_with_studio_semantics(&p1, &writer, &cat);
+        assert_eq!(p1, p2, "Wave 15 mm/edge-case double enrichment must be byte-identical");
+        assert!(!p1.contains("NaN") && !p1.contains("(inf)") && !p1.contains(",inf,"), "no NaN/inf in STEP");
+        assert_eq!(p1.matches("=IFCELECTRICDISTRIBUTIONBOARD(").count(), 1, "mixed-case LP-EDGE and lp-edge must merge into 1 board");
+        assert!(p1.contains("'CircuitCount',$,IFCCOUNTMEASURE(2)"), "merged board must count both circuits");
+        assert!(p1.contains("'TotalConnectedVA',$,IFCPOWERMEASURE(2.00)"), "2000VA must scale to 2.00 under .KILO. .WATT.");
+        assert!(p1.contains("'TotalDemandVA',$,IFCPOWERMEASURE(0.00)"), "demand_factor=0.0 must stay 0.0 (not coerced to 1.0)");
+        assert!(p1.contains("'Length',$,IFCLENGTHMEASURE(1500.0000)"), "1.5m detail line must scale to 1500.0000mm");
+        assert!(p1.contains("'Width',$,IFCLENGTHMEASURE(500.0000)"), "0.5m detail component must scale to 500.0000mm");
+        assert!(p1.contains("'ClearanceTolerance',$,IFCLENGTHMEASURE(50.0000)"), "0.05m coordination tolerance must scale to 50.0000mm");
+        assert!(
+            p1.contains("'WidthMm',$,IFCREAL(0.00)") && p1.contains("'HeightMm',$,IFCREAL(0.00)"),
+            "negative/NaN sheet dims clamp to 0"
+        );
+        assert!(p1.contains("'VoidLoopCount',$,IFCCOUNTMEASURE(0)"), "degenerate void loop must not be counted");
+        assert!(
+            p1.contains("'OuterArea',$,IFCAREAMEASURE(2000000.0000)"),
+            "2m^2 filled region must scale to 2000000.0000 mm^2 under .MILLI. .SQUARE_METRE."
+        );
+        assert!(
+            p1.contains("'Masking Region 702','Degenerate Region','MaskingRegion',$,$)"),
+            "degenerate masking region must emit valid non-geometric IfcAnnotation"
+        );
+        assert!(
+            p1.contains("IFCMETRIC('Constraint:708:DualBound:Min',") && p1.contains(".GREATERTHANOREQUALTO.,'Thickness',IFCREAL(0.1500)"),
+            "MinMaxBound with both bounds must emit :Min metric"
+        );
+        assert!(
+            p1.contains("IFCMETRIC('Constraint:708:DualBound:Max',") && p1.contains(".LESSTHANOREQUALTO.,'Thickness',IFCREAL(0.4500)"),
+            "MinMaxBound with both bounds must emit :Max metric"
+        );
     }
 }
