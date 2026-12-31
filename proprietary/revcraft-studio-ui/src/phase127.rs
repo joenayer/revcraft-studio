@@ -1392,6 +1392,17 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
     let mut existing_si_unit_by_type: BTreeMap<String, (u64, String, String)> = BTreeMap::new();
     let mut existing_derived_unit_types: BTreeSet<String> = BTreeSet::new();
     let mut maintainable_type_rows: Vec<(u64, String, String)> = Vec::new();
+    // Wave 12 scanner state: Rebar, Steel Connections, Assemblies, Model Groups, Site TIN Terrain
+    let mut site_sid: Option<u64> = None;
+    let mut existing_rel_connects_elements: BTreeSet<(u64, u64)> = BTreeSet::new();
+    let mut existing_group_names_lc: BTreeSet<String> = BTreeSet::new();
+    let mut existing_tess_shape_rep_sids: BTreeSet<u64> = BTreeSet::new();
+    let mut pds_rep_refs: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    let mut assembly_sid_by_code_uc: BTreeMap<String, u64> = BTreeMap::new();
+    let mut assembly_sid_by_name_lc: BTreeMap<String, u64> = BTreeMap::new();
+    let mut origin_pt3d_sids: BTreeSet<u64> = BTreeSet::new();
+    let mut identity_ax3d_sids: BTreeSet<u64> = BTreeSet::new();
+    let mut existing_world_identity_pl_sid: Option<u64> = None;
 
     let mut in_data = false;
     for raw_line in base.lines() {
@@ -1886,6 +1897,62 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         }
 
         if let Some(args) = split_step_top_level_args(rhs) {
+            if site_sid.is_none() && etype.eq_ignore_ascii_case("IFCSITE") {
+                site_sid = Some(sid);
+            } else if etype.eq_ignore_ascii_case("IFCCARTESIANPOINT") {
+                if let Some(coords_arg) = args.first() {
+                    let trimmed = coords_arg.trim().trim_start_matches('(').trim_end_matches(')');
+                    let nums: Vec<f64> = trimmed.split(',').filter_map(|p| p.trim().parse::<f64>().ok()).collect();
+                    if nums.len() == 3 && nums.iter().all(|v| v.abs() <= 1e-9) {
+                        origin_pt3d_sids.insert(sid);
+                    }
+                }
+            } else if etype.eq_ignore_ascii_case("IFCAXIS2PLACEMENT3D") {
+                if args.first().and_then(|a| parse_single_step_ref(a)).is_some_and(|p| origin_pt3d_sids.contains(&p))
+                    && args.get(1).is_some_and(|a| a.trim() == "$")
+                    && args.get(2).is_some_and(|a| a.trim() == "$")
+                {
+                    identity_ax3d_sids.insert(sid);
+                }
+            } else if existing_world_identity_pl_sid.is_none() && etype.eq_ignore_ascii_case("IFCLOCALPLACEMENT") {
+                if args.first().is_some_and(|a| a.trim() == "$")
+                    && args.get(1).and_then(|a| parse_single_step_ref(a)).is_some_and(|ax| identity_ax3d_sids.contains(&ax))
+                {
+                    existing_world_identity_pl_sid = Some(sid);
+                }
+            } else if etype.eq_ignore_ascii_case("IFCRELCONNECTSELEMENTS") {
+                if let (Some(r1), Some(r2)) =
+                    (args.get(5).and_then(|a| parse_single_step_ref(a)), args.get(6).and_then(|a| parse_single_step_ref(a)))
+                {
+                    existing_rel_connects_elements.insert((r1, r2));
+                    existing_rel_connects_elements.insert((r2, r1));
+                }
+            } else if etype.eq_ignore_ascii_case("IFCGROUP") {
+                if let Some(gname) = args.get(2).and_then(|a| unquote_step_str_unescaped(a)) {
+                    existing_group_names_lc.insert(gname.trim().to_ascii_lowercase());
+                }
+            } else if etype.eq_ignore_ascii_case("IFCSHAPEREPRESENTATION") {
+                if args.get(2).and_then(|a| unquote_step_simple_str(a)).is_some_and(|rt| rt.eq_ignore_ascii_case("Tessellation")) {
+                    existing_tess_shape_rep_sids.insert(sid);
+                }
+            } else if etype.eq_ignore_ascii_case("IFCPRODUCTDEFINITIONSHAPE") {
+                if let Some(rep_arg) = args.get(2) {
+                    pds_rep_refs.insert(sid, extract_step_refs_quote_comment_aware(rep_arg));
+                }
+            } else if etype.eq_ignore_ascii_case("IFCELEMENTASSEMBLY") {
+                if let Some(tag) = args.get(7).and_then(|a| unquote_step_str_unescaped(a)) {
+                    let k = tag.trim().to_ascii_uppercase();
+                    if !k.is_empty() {
+                        assembly_sid_by_code_uc.entry(k).or_insert(sid);
+                    }
+                }
+                if let Some(aname) = args.get(2).and_then(|a| unquote_step_str_unescaped(a)) {
+                    let k = aname.trim().to_ascii_lowercase();
+                    if !k.is_empty() {
+                        assembly_sid_by_name_lc.entry(k).or_insert(sid);
+                    }
+                }
+            }
             if matches!(
                 etype.to_ascii_uppercase().as_str(),
                 "IFCCOLUMN" | "IFCBEAM" | "IFCMEMBER" | "IFCDOOR" | "IFCWINDOW" | "IFCCURTAINWALL"
@@ -7566,6 +7633,617 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 extra_lines.extend(sam_lines);
             }
         }
+
+        // 20. Wave 12: IFC4 Reinforcing Bars, Structural Steel Connections/Assemblies/Model Groups,
+        //     and True 3D TIN Toposurface Tessellation + Site Quantities.
+        {
+            // Map IFC4 IfcSIPrefix enum to decimal multiplier so emitted mass/force values
+            // always match any pre-existing IFCSIUNIT prefix (e.g. .GRAM. vs .KILO. .GRAM., .KILO. .NEWTON.).
+            let si_prefix_factor = |prefix: &str| -> f64 {
+                match prefix.trim().to_ascii_uppercase().as_str() {
+                    ".EXA." => 1e18,
+                    ".PETA." => 1e15,
+                    ".TERA." => 1e12,
+                    ".GIGA." => 1e9,
+                    ".MEGA." => 1e6,
+                    ".KILO." => 1e3,
+                    ".HECTO." => 1e2,
+                    ".DECA." => 1e1,
+                    ".DECI." => 1e-1,
+                    ".CENTI." => 1e-2,
+                    ".MILLI." => 1e-3,
+                    ".MICRO." => 1e-6,
+                    ".NANO." => 1e-9,
+                    _ => 1.0,
+                }
+            };
+            let mass_scale_from_kg = match existing_si_unit_by_type.get(".MASSUNIT.") {
+                Some((_, pre, nm)) if nm.eq_ignore_ascii_case(".GRAM.") => 1000.0 / si_prefix_factor(pre),
+                _ => 1.0,
+            };
+            let force_scale_from_n = match existing_si_unit_by_type.get(".FORCEUNIT.") {
+                Some((_, pre, nm)) if nm.eq_ignore_ascii_case(".NEWTON.") => 1.0 / si_prefix_factor(pre),
+                _ => 1.0,
+            };
+
+            // Helper to ensure an SI unit with optional prefix (e.g. .KILO. .GRAM. for MASSUNIT) is registered.
+            let ensure_si_unit_prefixed = |unit_type: &str,
+                                           prefix: &str,
+                                           unit_name: &str,
+                                           alloc: &mut dyn FnMut() -> u64,
+                                           extra_lines: &mut Vec<String>,
+                                           line_replacements: &mut BTreeMap<u64, String>,
+                                           existing_si_unit_by_type: &mut BTreeMap<String, (u64, String, String)>|
+             -> u64 {
+                if let Some(&(sid, _, _)) = existing_si_unit_by_type.get(unit_type) {
+                    return sid;
+                }
+                let sid = alloc();
+                extra_lines.push(format!("#{sid}=IFCSIUNIT(*,{unit_type},{prefix},{unit_name});"));
+                existing_si_unit_by_type.insert(unit_type.to_string(), (sid, prefix.to_string(), unit_name.to_string()));
+                append_unit_to_assignment(sid, line_replacements);
+                sid
+            };
+
+            let mut need_mass_unit = false;
+            let mut need_force_unit = false;
+
+            // 20a. Reinforcing Bar Engineering Enrichment (IfcReinforcingBar + Qto_ReinforcingElementBaseQuantities
+            //      + Pset_ReinforcingBarPitchOfSteel + IfcRelConnectsElements to concrete host)
+            let bar_type_by_id: BTreeMap<u32, &revcraft_rvt_writer::RebarBarTypeSpec> =
+                writer.rebar_bar_types.iter().map(|bt| (bt.id, bt)).collect();
+            for rb in &writer.rebars {
+                let Some(&rb_sid) = elem_step_by_rvt_id.get(&rb.id) else {
+                    continue;
+                };
+                let bar_type = bar_type_by_id.get(&rb.bar_type_id).copied();
+                let diam_mm = bar_type.map(|bt| bt.bar_diameter_mm).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(16.0);
+                let d_m = (diam_mm / 1000.0).clamp(0.004, 0.100);
+                let area_m2 = std::f64::consts::PI * (d_m * 0.5) * (d_m * 0.5);
+                let bend_d_m = bar_type
+                    .map(|bt| bt.standard_bend_diameter_mm / 1000.0)
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .unwrap_or(d_m * 6.0)
+                    .clamp(d_m * 2.0, d_m * 20.0);
+                let grade_str = bar_type.map(|bt| bt.grade.trim()).filter(|s| !s.is_empty()).unwrap_or("ASTM A615 Gr 60");
+
+                // Compute single-bar length from finite centerline polyline + start/end hook extensions
+                let mut bar_len_m = 0.0_f64;
+                for w in rb.centerline_pts_m.windows(2) {
+                    let (a, b) = (w[0], w[1]);
+                    if a.iter().all(|v| v.is_finite()) && b.iter().all(|v| v.is_finite()) {
+                        let seg = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
+                        if seg.is_finite() {
+                            bar_len_m += seg;
+                        }
+                    }
+                }
+                if let Some(h) = rb.start_hook
+                    && h.extension_mm.is_finite()
+                    && h.extension_mm > 0.0
+                {
+                    bar_len_m += h.extension_mm / 1000.0;
+                }
+                if let Some(h) = rb.end_hook
+                    && h.extension_mm.is_finite()
+                    && h.extension_mm > 0.0
+                {
+                    bar_len_m += h.extension_mm / 1000.0;
+                }
+                let safe_bar_len_m = if bar_len_m.is_finite() && bar_len_m > 0.0 { bar_len_m.max(0.001) } else { 1.0 };
+
+                let safe_arr_m = if rb.array_length_m.is_finite() && rb.array_length_m > 0.0 { rb.array_length_m } else { 0.0 };
+                let (bar_count, bar_spacing_m): (u32, f64) = match rb.layout {
+                    revcraft_rvt_writer::RebarLayoutRule::Single => (1, 0.0),
+                    revcraft_rvt_writer::RebarLayoutRule::FixedNumber { count } => {
+                        let c = count.clamp(1, 10_000);
+                        let sp = if c > 1 && safe_arr_m > 0.0 { safe_arr_m / ((c - 1) as f64) } else { 0.0 };
+                        (c, sp)
+                    }
+                    revcraft_rvt_writer::RebarLayoutRule::MaximumSpacing { spacing_mm } => {
+                        let sp_m = if spacing_mm.is_finite() && spacing_mm > 0.0 { (spacing_mm / 1000.0).max(0.005) } else { 0.20 };
+                        let c = if safe_arr_m > 0.0 { ((safe_arr_m / sp_m).ceil().clamp(0.0, 9_999.0) as u32) + 1 } else { 1 };
+                        (c, sp_m)
+                    }
+                    revcraft_rvt_writer::RebarLayoutRule::NumberWithSpacing { count, spacing_mm } => {
+                        let c = count.clamp(1, 10_000);
+                        let sp_m = if spacing_mm.is_finite() && spacing_mm > 0.0 { spacing_mm / 1000.0 } else { 0.0 };
+                        (c, sp_m)
+                    }
+                };
+
+                // Populate missing engineering fields on IFCREINFORCINGBAR row (only when '$' so double enrichment is byte-identical)
+                if let Some((orig_rhs, _)) = raw_typed_occ_rhs_by_sid.get(&rb_sid) {
+                    let cur_rhs = line_replacements
+                        .get(&rb_sid)
+                        .and_then(|l| l.split_once('=').map(|(_, r)| r))
+                        .unwrap_or(orig_rhs.as_str())
+                        .to_string();
+                    if let Some(args) = split_step_top_level_args(&cur_rhs)
+                        && args.len() == 14
+                    {
+                        let mut rebuilt: Vec<String> = args.iter().map(|a| a.trim().to_string()).collect();
+                        let mut changed = false;
+                        if rebuilt[8] == "$" {
+                            rebuilt[8] = format!("'{}'", escape_step_string(grade_str));
+                            changed = true;
+                        }
+                        if rebuilt[9] == "$" {
+                            rebuilt[9] = format!("{d_m:.4}");
+                            changed = true;
+                        }
+                        if rebuilt[10] == "$" {
+                            rebuilt[10] = format!("{area_m2:.8}");
+                            changed = true;
+                        }
+                        if rebuilt[11] == "$" {
+                            rebuilt[11] = format!("{safe_bar_len_m:.4}");
+                            changed = true;
+                        }
+                        if rebuilt[13] == "$" {
+                            rebuilt[13] = ".TEXTURED.".to_string();
+                            changed = true;
+                        }
+                        if changed {
+                            line_replacements.insert(rb_sid, format!("#{rb_sid}=IFCREINFORCINGBAR({});", rebuilt.join(",")));
+                        }
+                    }
+                }
+
+                // Qto_ReinforcingElementBaseQuantities (Length in m, Weight in project mass unit at 7850 kg/m^3)
+                if !existing_elem_qtos.get(&rb_sid).is_some_and(|s| s.contains("Qto_ReinforcingElementBaseQuantities")) {
+                    let total_len_raw = safe_bar_len_m * (bar_count as f64);
+                    let total_len_m = if total_len_raw.is_finite() { total_len_raw.max(0.0) } else { 0.0 };
+                    let weight_raw = total_len_m * area_m2 * 7850.0 * mass_scale_from_kg;
+                    let weight_val = if weight_raw.is_finite() { weight_raw.max(0.0) } else { 0.0 };
+                    let ql = alloc();
+                    let qw = alloc();
+                    let qsid = alloc();
+                    let qguid = alloc_unique_guid(rb.id, "revcraft-w12-rebar-qto");
+                    extra_lines.push(format!("#{ql}=IFCQUANTITYLENGTH('Length',$,$,{total_len_m:.4},$);"));
+                    extra_lines.push(format!("#{qw}=IFCQUANTITYWEIGHT('Weight',$,$,{weight_val:.4},$);"));
+                    extra_lines
+                        .push(format!("#{qsid}=IFCELEMENTQUANTITY('{qguid}',$,'Qto_ReinforcingElementBaseQuantities',$,$,(#{ql},#{qw}));"));
+                    let rel = alloc();
+                    let rguid = alloc_unique_guid(rb.id, "revcraft-w12-rebar-relqto");
+                    extra_lines.push(format!("#{rel}=IFCRELDEFINESBYPROPERTIES('{rguid}',$,$,$,(#{rb_sid}),#{qsid});"));
+                    existing_elem_qtos.entry(rb_sid).or_default().insert("Qto_ReinforcingElementBaseQuantities".to_string());
+                    need_mass_unit = true;
+                }
+
+                // Pset_ReinforcingBarPitchOfSteel
+                if !existing_elem_psets.get(&rb_sid).is_some_and(|s| s.contains("Pset_ReinforcingBarPitchOfSteel")) {
+                    let cover_m = if rb.cover_mm.is_finite() && rb.cover_mm >= 0.0 { rb.cover_mm / 1000.0 } else { 0.04 };
+                    let mut props: Vec<u64> = Vec::new();
+                    let p_cnt = alloc();
+                    extra_lines.push(format!("#{p_cnt}=IFCPROPERTYSINGLEVALUE('BarCount',$,IFCCOUNTMEASURE({bar_count}),$);"));
+                    props.push(p_cnt);
+                    if bar_spacing_m.is_finite() && bar_spacing_m >= 0.0001 {
+                        let p_sp = alloc();
+                        extra_lines.push(format!(
+                            "#{p_sp}=IFCPROPERTYSINGLEVALUE('BarSpacing',$,IFCPOSITIVELENGTHMEASURE({bar_spacing_m:.4}),$);"
+                        ));
+                        props.push(p_sp);
+                    }
+                    let p_cov = alloc();
+                    extra_lines.push(format!("#{p_cov}=IFCPROPERTYSINGLEVALUE('ConcreteCover',$,IFCLENGTHMEASURE({cover_m:.4}),$);"));
+                    props.push(p_cov);
+                    let p_bd = alloc();
+                    extra_lines
+                        .push(format!("#{p_bd}=IFCPROPERTYSINGLEVALUE('BendDiameter',$,IFCPOSITIVELENGTHMEASURE({bend_d_m:.4}),$);"));
+                    props.push(p_bd);
+                    let p_gr = alloc();
+                    extra_lines
+                        .push(format!("#{p_gr}=IFCPROPERTYSINGLEVALUE('SteelGrade',$,IFCLABEL('{}'),$);", escape_step_string(grade_str)));
+                    props.push(p_gr);
+                    let pcsv = props.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(rb.id, "revcraft-w12-rebar-pset");
+                    extra_lines.push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'Pset_ReinforcingBarPitchOfSteel',$,({pcsv}));"));
+                    let rel = alloc();
+                    let rguid = alloc_unique_guid(rb.id, "revcraft-w12-rebar-relpset");
+                    extra_lines.push(format!("#{rel}=IFCRELDEFINESBYPROPERTIES('{rguid}',$,$,$,(#{rb_sid}),#{psid});"));
+                    existing_elem_psets.entry(rb_sid).or_default().insert("Pset_ReinforcingBarPitchOfSteel".to_string());
+                }
+
+                // Link rebar to its concrete host element via IfcRelConnectsElements
+                if let Some(&host_sid) = elem_step_by_rvt_id.get(&rb.host_element_id)
+                    && host_sid != rb_sid
+                    && !existing_rel_connects_elements.contains(&(host_sid, rb_sid))
+                {
+                    let rel = alloc();
+                    let rguid = alloc_unique_guid(rb.id, "revcraft-w12-rebar-host");
+                    extra_lines.push(format!("#{rel}=IFCRELCONNECTSELEMENTS('{rguid}',$,'RebarHost',$,$,#{host_sid},#{rb_sid});"));
+                    existing_rel_connects_elements.insert((host_sid, rb_sid));
+                    existing_rel_connects_elements.insert((rb_sid, host_sid));
+                }
+            }
+
+            // 20b. Structural Steel Connections (IfcMechanicalFastener + Pset_MechanicalFastenerBolt + IfcRelConnectsElements),
+            //      Prefabrication Assemblies (Pset_ElementAssemblyCommon), and Model Groups (IfcGroup + IfcRelAssignsToGroup)
+            for sc in &writer.structural_connections {
+                let Some(&sc_sid) = elem_step_by_rvt_id.get(&sc.id) else {
+                    continue;
+                };
+                let bolt_d_m = if sc.bolt_diameter_mm.is_finite() && sc.bolt_diameter_mm > 0.0 {
+                    (sc.bolt_diameter_mm / 1000.0).clamp(0.006, 0.064)
+                } else {
+                    0.020
+                };
+                let plate_t_m = if sc.plate_thickness_mm.is_finite() && sc.plate_thickness_mm > 0.0 {
+                    (sc.plate_thickness_mm / 1000.0).clamp(0.003, 0.150)
+                } else {
+                    0.012
+                };
+                let weld_m =
+                    if sc.weld_size_mm.is_finite() && sc.weld_size_mm >= 0.0 { (sc.weld_size_mm / 1000.0).clamp(0.0, 0.050) } else { 0.0 };
+                let nom_len_m = (2.0 * plate_t_m + 0.04).clamp(0.02, 0.50);
+
+                // Populate NominalDiameter (args[8]) and NominalLength (args[9]) on IFCMECHANICALFASTENER when '$'
+                if let Some((orig_rhs, _)) = raw_typed_occ_rhs_by_sid.get(&sc_sid) {
+                    let cur_rhs = line_replacements
+                        .get(&sc_sid)
+                        .and_then(|l| l.split_once('=').map(|(_, r)| r))
+                        .unwrap_or(orig_rhs.as_str())
+                        .to_string();
+                    if let Some(args) = split_step_top_level_args(&cur_rhs)
+                        && args.len() == 11
+                    {
+                        let mut rebuilt: Vec<String> = args.iter().map(|a| a.trim().to_string()).collect();
+                        let mut changed = false;
+                        if rebuilt[8] == "$" {
+                            rebuilt[8] = format!("{bolt_d_m:.4}");
+                            changed = true;
+                        }
+                        if rebuilt[9] == "$" {
+                            rebuilt[9] = format!("{nom_len_m:.4}");
+                            changed = true;
+                        }
+                        if changed {
+                            line_replacements.insert(sc_sid, format!("#{sc_sid}=IFCMECHANICALFASTENER({});", rebuilt.join(",")));
+                        }
+                    }
+                }
+
+                if !existing_elem_psets.get(&sc_sid).is_some_and(|s| s.contains("Pset_MechanicalFastenerBolt")) {
+                    let grade_lbl = match sc.bolt_grade {
+                        revcraft_rvt_writer::BoltGrade::A325 => "A325",
+                        revcraft_rvt_writer::BoltGrade::A490 => "A490",
+                        revcraft_rvt_writer::BoltGrade::Iso8_8 => "ISO 8.8",
+                        revcraft_rvt_writer::BoltGrade::Iso10_9 => "ISO 10.9",
+                    };
+                    let shear_val = if sc.design_shear_kn.is_finite() && sc.design_shear_kn >= 0.0 {
+                        let v = sc.design_shear_kn * 1000.0 * force_scale_from_n;
+                        if v.is_finite() { v } else { 0.0 }
+                    } else {
+                        0.0
+                    };
+                    let tens_val = if sc.design_tension_kn.is_finite() && sc.design_tension_kn >= 0.0 {
+                        let v = sc.design_tension_kn * 1000.0 * force_scale_from_n;
+                        if v.is_finite() { v } else { 0.0 }
+                    } else {
+                        0.0
+                    };
+                    let p_d = alloc();
+                    let p_g = alloc();
+                    let p_c = alloc();
+                    let p_k = alloc();
+                    let p_pt = alloc();
+                    let p_w = alloc();
+                    let p_sh = alloc();
+                    let p_tn = alloc();
+                    extra_lines
+                        .push(format!("#{p_d}=IFCPROPERTYSINGLEVALUE('NominalDiameter',$,IFCPOSITIVELENGTHMEASURE({bolt_d_m:.4}),$);"));
+                    extra_lines.push(format!("#{p_g}=IFCPROPERTYSINGLEVALUE('BoltGrade',$,IFCLABEL('{grade_lbl}'),$);"));
+                    extra_lines.push(format!("#{p_c}=IFCPROPERTYSINGLEVALUE('BoltCount',$,IFCCOUNTMEASURE({}),$);", sc.bolt_count.max(1)));
+                    extra_lines.push(format!(
+                        "#{p_k}=IFCPROPERTYSINGLEVALUE('ConnectionKind',$,IFCLABEL('{}'),$);",
+                        escape_step_string(sc.kind.label())
+                    ));
+                    extra_lines
+                        .push(format!("#{p_pt}=IFCPROPERTYSINGLEVALUE('PlateThickness',$,IFCPOSITIVELENGTHMEASURE({plate_t_m:.4}),$);"));
+                    extra_lines.push(format!("#{p_w}=IFCPROPERTYSINGLEVALUE('WeldSize',$,IFCLENGTHMEASURE({weld_m:.4}),$);"));
+                    extra_lines.push(format!("#{p_sh}=IFCPROPERTYSINGLEVALUE('DesignShear',$,IFCFORCEMEASURE({shear_val:.2}),$);"));
+                    extra_lines.push(format!("#{p_tn}=IFCPROPERTYSINGLEVALUE('DesignTension',$,IFCFORCEMEASURE({tens_val:.2}),$);"));
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(sc.id, "revcraft-w12-conn-bolt");
+                    extra_lines.push(format!(
+                        "#{psid}=IFCPROPERTYSET('{pguid}',$,'Pset_MechanicalFastenerBolt',$,(#{p_d},#{p_g},#{p_c},#{p_k},#{p_pt},#{p_w},#{p_sh},#{p_tn}));"
+                    ));
+                    let rel = alloc();
+                    let rguid = alloc_unique_guid(sc.id, "revcraft-w12-conn-relbolt");
+                    extra_lines.push(format!("#{rel}=IFCRELDEFINESBYPROPERTIES('{rguid}',$,$,$,(#{sc_sid}),#{psid});"));
+                    existing_elem_psets.entry(sc_sid).or_default().insert("Pset_MechanicalFastenerBolt".to_string());
+                    need_force_unit = true;
+                }
+
+                // Connect primary and secondary structural members via IfcRelConnectsElements (undirected dedup)
+                if let Some(sec_id) = sc.secondary_member_id
+                    && let (Some(&p_sid), Some(&s_sid)) = (elem_step_by_rvt_id.get(&sc.primary_member_id), elem_step_by_rvt_id.get(&sec_id))
+                    && p_sid != s_sid
+                    && !existing_rel_connects_elements.contains(&(p_sid, s_sid))
+                {
+                    let rel = alloc();
+                    let rguid = alloc_unique_guid(sc.id, "revcraft-w12-conn-members");
+                    let safe_cname = escape_step_string(&sc.name);
+                    extra_lines.push(format!("#{rel}=IFCRELCONNECTSELEMENTS('{rguid}',$,'{safe_cname}',$,$,#{p_sid},#{s_sid});"));
+                    existing_rel_connects_elements.insert((p_sid, s_sid));
+                    existing_rel_connects_elements.insert((s_sid, p_sid));
+                }
+            }
+
+            // Prefabrication Assemblies: Pset_ElementAssemblyCommon
+            for asm in &writer.assemblies {
+                let asm_sid_opt = elem_step_by_rvt_id
+                    .get(&asm.id)
+                    .copied()
+                    .or_else(|| assembly_sid_by_code_uc.get(&asm.assembly_code.trim().to_ascii_uppercase()).copied())
+                    .or_else(|| assembly_sid_by_name_lc.get(&asm.name.trim().to_ascii_lowercase()).copied());
+                let Some(asm_sid) = asm_sid_opt else {
+                    continue;
+                };
+                if !existing_elem_psets.get(&asm_sid).is_some_and(|s| s.contains("Pset_ElementAssemblyCommon")) {
+                    let mass_val = if asm.estimated_mass_kg.is_finite() && asm.estimated_mass_kg >= 0.0 {
+                        let v = asm.estimated_mass_kg * mass_scale_from_kg;
+                        if v.is_finite() { v } else { 0.0 }
+                    } else {
+                        0.0
+                    };
+                    let asm_ref =
+                        if asm.assembly_code.trim().is_empty() { format!("ASM-{}", asm.id) } else { asm.assembly_code.trim().to_string() };
+                    let p_ref = alloc();
+                    let p_mass = alloc();
+                    let p_cnt = alloc();
+                    extra_lines.push(format!(
+                        "#{p_ref}=IFCPROPERTYSINGLEVALUE('Reference',$,IFCIDENTIFIER('{}'),$);",
+                        escape_step_string(&asm_ref)
+                    ));
+                    extra_lines.push(format!("#{p_mass}=IFCPROPERTYSINGLEVALUE('TotalWeight',$,IFCMASSMEASURE({mass_val:.2}),$);"));
+                    extra_lines
+                        .push(format!("#{p_cnt}=IFCPROPERTYSINGLEVALUE('MemberCount',$,IFCCOUNTMEASURE({}),$);", asm.member_ids.len()));
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(asm.id, "revcraft-w12-asm-common");
+                    extra_lines
+                        .push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'Pset_ElementAssemblyCommon',$,(#{p_ref},#{p_mass},#{p_cnt}));"));
+                    let rel = alloc();
+                    let rguid = alloc_unique_guid(asm.id, "revcraft-w12-asm-relcommon");
+                    extra_lines.push(format!("#{rel}=IFCRELDEFINESBYPROPERTIES('{rguid}',$,$,$,(#{asm_sid}),#{psid});"));
+                    existing_elem_psets.entry(asm_sid).or_default().insert("Pset_ElementAssemblyCommon".to_string());
+                    need_mass_unit = true;
+                }
+            }
+
+            // Model Groups (ModelGroupInstanceSpec + ModelGroupTypeSpec -> IfcGroup + IfcRelAssignsToGroup)
+            let group_type_by_id: BTreeMap<u32, &revcraft_rvt_writer::ModelGroupTypeSpec> =
+                writer.model_group_types.iter().map(|gt| (gt.id, gt)).collect();
+            for mgi in &writer.model_group_instances {
+                let Some(gt) = group_type_by_id.get(&mgi.group_type_id).copied() else {
+                    continue;
+                };
+                let base_gname = gt.name.trim();
+                let gname =
+                    if base_gname.is_empty() { format!("Model Group (#{})", mgi.id) } else { format!("{base_gname} (#{})", mgi.id) };
+                let gkey = gname.to_ascii_lowercase();
+                if existing_group_names_lc.contains(&gkey) {
+                    continue;
+                }
+                let mut member_sids: Vec<u64> = Vec::new();
+                for &mid in &gt.member_ids {
+                    if let Some(&msid) = elem_step_by_rvt_id.get(&mid)
+                        && !member_sids.contains(&msid)
+                    {
+                        member_sids.push(msid);
+                    }
+                }
+                if member_sids.is_empty() {
+                    continue;
+                }
+                let gsid = alloc();
+                let gguid = alloc_unique_guid(mgi.id, "revcraft-w12-model-grp");
+                let safe_gname = escape_step_string(&gname);
+                extra_lines.push(format!("#{gsid}=IFCGROUP('{gguid}',$,'{safe_gname}','RevCraft Model Group','ModelGroup');"));
+                existing_group_names_lc.insert(gkey);
+                let rel = alloc();
+                let rguid = alloc_unique_guid(mgi.id, "revcraft-w12-model-grp-rel");
+                let mcsv = member_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                extra_lines.push(format!("#{rel}=IFCRELASSIGNSTOGROUP('{rguid}',$,'ModelGroupMembers',$,({mcsv}),$,#{gsid});"));
+            }
+
+            // 20c. True 3D TIN Toposurface Tessellation (IfcTriangulatedFaceSet) + Site Quantities & Pset_SiteCommon
+            //      Uses a confirmed world-origin identity IFCLOCALPLACEMENT (lazily allocated only when upgrading
+            //      a non-tessellated toposurface so pass1 == pass2 with zero orphan placements, and never shifted
+            //      by a non-origin building placement).
+            let mut total_tin_area_m2 = 0.0_f64;
+            let mut total_tin_perim_m = 0.0_f64;
+            let mut world_identity_pl_sid = existing_world_identity_pl_sid;
+
+            for topo in &writer.toposurfaces {
+                let Ok(tris) = topo.compute_triangles() else {
+                    continue;
+                };
+                if tris.is_empty() || topo.points_m.iter().any(|p| !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite()) {
+                    continue;
+                }
+                let npts = topo.points_m.len();
+                let mut valid_tris: Vec<[u32; 3]> = Vec::with_capacity(tris.len());
+                let mut edge_counts: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+                for &[i0, i1, i2] in &tris {
+                    if i0 == i1 || i1 == i2 || i0 == i2 || (i0 as usize) >= npts || (i1 as usize) >= npts || (i2 as usize) >= npts {
+                        continue;
+                    }
+                    let (a, b, c) = (topo.points_m[i0 as usize], topo.points_m[i1 as usize], topo.points_m[i2 as usize]);
+                    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                    let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                    let cx = ab[1] * ac[2] - ab[2] * ac[1];
+                    let cy = ab[2] * ac[0] - ab[0] * ac[2];
+                    let cz = ab[0] * ac[1] - ab[1] * ac[0];
+                    let tri_area = 0.5 * (cx * cx + cy * cy + cz * cz).sqrt();
+                    if !tri_area.is_finite() || tri_area <= 1e-12 {
+                        continue;
+                    }
+                    total_tin_area_m2 += tri_area;
+                    valid_tris.push([i0, i1, i2]);
+                    for (u, v) in [(i0, i1), (i1, i2), (i2, i0)] {
+                        let key = if u < v { (u, v) } else { (v, u) };
+                        *edge_counts.entry(key).or_insert(0) += 1;
+                    }
+                }
+                if valid_tris.is_empty() {
+                    continue;
+                }
+                for ((u, v), cnt) in edge_counts {
+                    if cnt == 1 {
+                        let (a, b) = (topo.points_m[u as usize], topo.points_m[v as usize]);
+                        let elen = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
+                        if elen.is_finite() {
+                            total_tin_perim_m += elen;
+                        }
+                    }
+                }
+
+                // Upgrade IFCGEOGRAPHICELEMENT bbox representation to true 3D IfcTriangulatedFaceSet
+                if let (Some(&geo_sid), Some(ctx_sid)) = (elem_step_by_rvt_id.get(&topo.id), geom_ctx_id)
+                    && let Some((orig_rhs, _)) = raw_typed_occ_rhs_by_sid.get(&geo_sid)
+                {
+                    let cur_rhs = line_replacements
+                        .get(&geo_sid)
+                        .and_then(|l| l.split_once('=').map(|(_, r)| r))
+                        .unwrap_or(orig_rhs.as_str())
+                        .to_string();
+                    if let Some(args) = split_step_top_level_args(&cur_rhs)
+                        && args.len() == 9
+                    {
+                        let old_pds_opt = parse_single_step_ref(args[6]);
+                        let already_tess = old_pds_opt.is_some_and(|pid| {
+                            pds_rep_refs.get(&pid).is_some_and(|reps| reps.iter().any(|r| existing_tess_shape_rep_sids.contains(r)))
+                        });
+                        if !already_tess {
+                            let wpl = match world_identity_pl_sid {
+                                Some(pl) => pl,
+                                None => {
+                                    let pt = alloc();
+                                    let ax = alloc();
+                                    let pl = alloc();
+                                    extra_lines.push(format!("#{pt}=IFCCARTESIANPOINT((0.,0.,0.));"));
+                                    extra_lines.push(format!("#{ax}=IFCAXIS2PLACEMENT3D(#{pt},$,$);"));
+                                    extra_lines.push(format!("#{pl}=IFCLOCALPLACEMENT($,#{ax});"));
+                                    world_identity_pl_sid = Some(pl);
+                                    pl
+                                }
+                            };
+                            let coords_csv = topo
+                                .points_m
+                                .iter()
+                                .map(|p| format!("({:.4},{:.4},{:.4})", p[0], p[1], p[2]))
+                                .collect::<Vec<_>>()
+                                .join(",");
+                            let faces_csv = valid_tris
+                                .iter()
+                                .map(|t| format!("({},{},{})", t[0] + 1, t[1] + 1, t[2] + 1))
+                                .collect::<Vec<_>>()
+                                .join(",");
+                            let ptlist = alloc();
+                            let tfs = alloc();
+                            let srep = alloc();
+                            let pds = alloc();
+                            extra_lines.push(format!("#{ptlist}=IFCCARTESIANPOINTLIST3D(({coords_csv}));"));
+                            extra_lines.push(format!("#{tfs}=IFCTRIANGULATEDFACESET(#{ptlist},$,.F.,({faces_csv}),$);"));
+                            extra_lines.push(format!("#{srep}=IFCSHAPEREPRESENTATION(#{ctx_sid},'Body','Tessellation',(#{tfs}));"));
+                            extra_lines.push(format!("#{pds}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{srep}));"));
+                            existing_tess_shape_rep_sids.insert(srep);
+                            pds_rep_refs.insert(pds, vec![srep]);
+
+                            let mut rebuilt: Vec<String> = args.iter().map(|a| a.trim().to_string()).collect();
+                            rebuilt[5] = format!("#{wpl}");
+                            rebuilt[6] = format!("#{pds}");
+                            line_replacements.insert(geo_sid, format!("#{geo_sid}=IFCGEOGRAPHICELEMENT({});", rebuilt.join(",")));
+                            if let Some(old_pds) = old_pds_opt {
+                                candidate_superseded_pds.insert(old_pds);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Compute total building pad footprint area (shoelace formula; assumes simple non-self-intersecting polygons)
+            let mut pad_area_m2 = 0.0_f64;
+            for pad in &writer.building_pads {
+                if pad.boundary_xy_m.len() >= 3 && pad.boundary_xy_m.iter().all(|p| p[0].is_finite() && p[1].is_finite()) {
+                    let n = pad.boundary_xy_m.len();
+                    let mut acc = 0.0_f64;
+                    for i in 0..n {
+                        let a = pad.boundary_xy_m[i];
+                        let b = pad.boundary_xy_m[(i + 1) % n];
+                        acc += a[0] * b[1] - b[0] * a[1];
+                    }
+                    let pa = 0.5 * acc.abs();
+                    if pa.is_finite() {
+                        pad_area_m2 += pa;
+                    }
+                }
+            }
+
+            if let Some(s_sid) = site_sid
+                && (total_tin_area_m2 > 0.0 || pad_area_m2 > 0.0)
+            {
+                let gross_area = if total_tin_area_m2 > 0.0 { total_tin_area_m2 } else { pad_area_m2 };
+                if !existing_elem_qtos.get(&s_sid).is_some_and(|s| s.contains("Qto_SiteBaseQuantities")) {
+                    let mut qrefs: Vec<u64> = Vec::new();
+                    let qa = alloc();
+                    extra_lines.push(format!("#{qa}=IFCQUANTITYAREA('GrossArea',$,$,{gross_area:.4},$);"));
+                    qrefs.push(qa);
+                    if total_tin_perim_m > 0.0 {
+                        let qp = alloc();
+                        extra_lines.push(format!("#{qp}=IFCQUANTITYLENGTH('GrossPerimeter',$,$,{total_tin_perim_m:.4},$);"));
+                        qrefs.push(qp);
+                    }
+                    let qcsv = qrefs.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                    let qsid = alloc();
+                    let qguid = alloc_unique_guid(0, "revcraft-w12-site-qto");
+                    extra_lines.push(format!("#{qsid}=IFCELEMENTQUANTITY('{qguid}',$,'Qto_SiteBaseQuantities',$,$,({qcsv}));"));
+                    let rel = alloc();
+                    let rguid = alloc_unique_guid(0, "revcraft-w12-site-relqto");
+                    extra_lines.push(format!("#{rel}=IFCRELDEFINESBYPROPERTIES('{rguid}',$,$,$,(#{s_sid}),#{qsid});"));
+                    existing_elem_qtos.entry(s_sid).or_default().insert("Qto_SiteBaseQuantities".to_string());
+                }
+                if !existing_elem_psets.get(&s_sid).is_some_and(|s| s.contains("Pset_SiteCommon")) {
+                    let buildable = if pad_area_m2 > 0.0 { pad_area_m2 } else { gross_area };
+                    let p_ref = alloc();
+                    let p_ba = alloc();
+                    extra_lines.push(format!("#{p_ref}=IFCPROPERTYSINGLEVALUE('Reference',$,IFCIDENTIFIER('SITE-01'),$);"));
+                    extra_lines.push(format!("#{p_ba}=IFCPROPERTYSINGLEVALUE('BuildableArea',$,IFCAREAMEASURE({buildable:.4}),$);"));
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(0, "revcraft-w12-site-common");
+                    extra_lines.push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'Pset_SiteCommon',$,(#{p_ref},#{p_ba}));"));
+                    let rel = alloc();
+                    let rguid = alloc_unique_guid(0, "revcraft-w12-site-relcommon");
+                    extra_lines.push(format!("#{rel}=IFCRELDEFINESBYPROPERTIES('{rguid}',$,$,$,(#{s_sid}),#{psid});"));
+                    existing_elem_psets.entry(s_sid).or_default().insert("Pset_SiteCommon".to_string());
+                }
+            }
+
+            if need_mass_unit {
+                ensure_si_unit_prefixed(
+                    ".MASSUNIT.",
+                    ".KILO.",
+                    ".GRAM.",
+                    &mut alloc,
+                    &mut extra_lines,
+                    &mut line_replacements,
+                    &mut existing_si_unit_by_type,
+                );
+            }
+            if need_force_unit {
+                ensure_si_unit(
+                    ".FORCEUNIT.",
+                    ".NEWTON.",
+                    &mut alloc,
+                    &mut extra_lines,
+                    &mut line_replacements,
+                    &mut existing_si_unit_by_type,
+                );
+            }
+        }
     }
 
     // Reference-counted pruning of superseded IFCPRODUCTDEFINITIONSHAPE and their
@@ -8728,5 +9406,285 @@ END-ISO-10303-21;"#;
         assert!(pass1.contains("IFCPOWERMEASURE(0.00)"), "negative/NaN heat gain must clamp to 0.00");
         assert!(pass1.contains("IFCVOLUMETRICFLOWRATEMEASURE(0.000000)"), "double-negative ventilation must clamp to 0.000000");
         assert!(!pass1.contains("NaN") && !pass1.contains("inf"));
+    }
+
+    #[test]
+    fn wave12_double_enrichment_is_strictly_idempotent() {
+        use revcraft_rvt_writer::{
+            AssemblySpec, BoltGrade, BuildingPadSpec, ElementSpec, FeetBox, LevelSpec, ModelGroupInstanceSpec, ModelGroupTypeSpec,
+            RebarBarTypeSpec, RebarHookSpec, RebarLayoutRule, RebarSpec, RvtWriter, SteelConnectionKind, StructuralConnectionSpec,
+            ToposurfaceSpec, Transform3D,
+        };
+        let mut writer = RvtWriter::new_project(2025, "wave12_double_enrich.rvt");
+        writer.add_level(LevelSpec::from_meters(100, "Level 1", 0.0).unwrap());
+        writer.add_element(ElementSpec {
+            id: 200,
+            category: CategoryId::StructuralColumn,
+            placed: true,
+            bbox: FeetBox { min: [0.0, 0.0, 0.0], max: [1.5, 1.5, 12.0] },
+            refs: vec![],
+        });
+        writer.add_element(ElementSpec {
+            id: 201,
+            category: CategoryId::Beam,
+            placed: true,
+            bbox: FeetBox { min: [0.0, 0.0, 11.0], max: [18.0, 1.2, 12.0] },
+            refs: vec![],
+        });
+        writer.rebar_bar_types.push(RebarBarTypeSpec {
+            id: 300,
+            name: "#5 (16M)".to_string(),
+            grade: "ASTM A615 Gr 60".to_string(),
+            bar_diameter_mm: 16.0,
+            standard_bend_diameter_mm: 96.0,
+            standard_hook_bend_diameter_mm: 96.0,
+            material_id: None,
+        });
+        writer.rebars.push(RebarSpec {
+            id: 310,
+            bar_type_id: 300,
+            host_element_id: 200,
+            centerline_pts_m: vec![[0.2, 0.2, 0.1], [0.2, 0.2, 3.5]],
+            distribution_dir: [1.0, 0.0, 0.0],
+            array_length_m: 0.3,
+            layout: RebarLayoutRule::FixedNumber { count: 4 },
+            start_hook: Some(RebarHookSpec { angle_deg: 90.0, extension_mm: 200.0 }),
+            end_hook: Some(RebarHookSpec { angle_deg: 90.0, extension_mm: 200.0 }),
+            cover_mm: 40.0,
+            partition_id: None,
+        });
+        writer.structural_connections.push(StructuralConnectionSpec {
+            id: 400,
+            name: "Moment End Plate C1".to_string(),
+            kind: SteelConnectionKind::MomentEndPlate,
+            primary_member_id: 200,
+            secondary_member_id: Some(201),
+            origin_m: [0.25, 0.25, 3.4],
+            bolt_grade: BoltGrade::A490,
+            bolt_diameter_mm: 22.0,
+            bolt_count: 8,
+            plate_thickness_mm: 25.0,
+            weld_size_mm: 10.0,
+            design_shear_kn: 180.0,
+            design_tension_kn: 120.0,
+            partition_id: None,
+        });
+        writer.assemblies.push(AssemblySpec {
+            id: 500,
+            name: "Portal Frame Bay 1".to_string(),
+            assembly_code: "PF-01".to_string(),
+            member_ids: vec![200, 201],
+            origin_m: [0.0, 0.0, 0.0],
+            estimated_mass_kg: 1420.5,
+            sheet_id: None,
+            partition_id: None,
+        });
+        writer.model_group_types.push(ModelGroupTypeSpec {
+            id: 600,
+            name: "Typical Structural Bay".to_string(),
+            member_ids: vec![200, 201],
+        });
+        writer.model_group_instances.push(ModelGroupInstanceSpec {
+            id: 610,
+            group_type_id: 600,
+            level_id: 100,
+            transform: Transform3D::identity(),
+            partition_id: None,
+        });
+        writer.toposurfaces.push(ToposurfaceSpec {
+            id: 700,
+            name: "Main Site TIN".to_string(),
+            points_m: vec![[0.0, 0.0, 0.0], [20.0, 0.0, 0.4], [20.0, 15.0, 1.1], [0.0, 15.0, 0.2]],
+            triangles: vec![],
+            material_id: None,
+            partition_id: None,
+        });
+        writer.building_pads.push(BuildingPadSpec {
+            id: 710,
+            name: "Main Pad".to_string(),
+            toposurface_id: 700,
+            level_id: 100,
+            elevation_offset_m: 0.0,
+            thickness_m: 0.3,
+            boundary_xy_m: vec![[2.0, 2.0], [12.0, 2.0], [12.0, 10.0], [2.0, 10.0]],
+            material_id: None,
+            partition_id: None,
+        });
+
+        let cat = StudioCatalog::default();
+        let base = writer.export_ifc4().unwrap();
+        let pass1 = enrich_ifc4_with_studio_semantics(&base.step_text, &writer, &cat);
+        let pass2 = enrich_ifc4_with_studio_semantics(&pass1, &writer, &cat);
+
+        assert_eq!(pass1, pass2, "Wave 12 double enrichment must be strictly byte-identical");
+        assert!(pass1.contains("'ASTM A615 Gr 60'"), "missing rebar steel grade");
+        assert!(pass1.contains("'Qto_ReinforcingElementBaseQuantities'"));
+        assert!(pass1.contains("'Pset_ReinforcingBarPitchOfSteel'"));
+        assert!(pass1.contains("'Pset_MechanicalFastenerBolt'"));
+        assert!(pass1.contains("'Pset_ElementAssemblyCommon'"));
+        assert!(pass1.contains("=IFCGROUP("), "missing model group IfcGroup");
+        assert!(pass1.contains("=IFCRELCONNECTSELEMENTS("), "missing IfcRelConnectsElements");
+        assert!(pass1.contains("=IFCTRIANGULATEDFACESET("), "missing TIN IfcTriangulatedFaceSet");
+        assert!(pass1.contains("'Qto_SiteBaseQuantities'"));
+        assert!(pass1.contains("'Pset_SiteCommon'"));
+        assert!(pass1.contains(".MASSUNIT.,.KILO.,.GRAM."), "missing kg SI mass unit");
+        assert!(pass1.contains(".FORCEUNIT.,$,.NEWTON."), "missing N SI force unit");
+    }
+
+    #[test]
+    fn wave12_edge_cases_oob_tris_degenerate_nan_units_and_no_bldg_placement() {
+        use revcraft_rvt_writer::{
+            AssemblySpec, BoltGrade, ElementSpec, FeetBox, LevelSpec, ModelGroupInstanceSpec, ModelGroupTypeSpec, RebarBarTypeSpec,
+            RebarHookSpec, RebarLayoutRule, RebarSpec, RvtWriter, SteelConnectionKind, StructuralConnectionSpec, ToposurfaceSpec,
+            Transform3D,
+        };
+        let mut writer = RvtWriter::new_project(2025, "wave12_edges.rvt");
+        writer.add_level(LevelSpec::from_meters(100, "Level 1", 0.0).unwrap());
+        writer.add_element(ElementSpec {
+            id: 200,
+            category: CategoryId::StructuralColumn,
+            placed: true,
+            bbox: FeetBox { min: [0.0, 0.0, 0.0], max: [1.5, 1.5, 12.0] },
+            refs: vec![],
+        });
+        writer.add_element(ElementSpec {
+            id: 201,
+            category: CategoryId::Beam,
+            placed: true,
+            bbox: FeetBox { min: [0.0, 0.0, 11.0], max: [18.0, 1.2, 12.0] },
+            refs: vec![],
+        });
+        writer.rebar_bar_types.push(RebarBarTypeSpec {
+            id: 300,
+            name: "Bad".to_string(),
+            grade: "   ".to_string(),
+            bar_diameter_mm: 16.0,
+            standard_bend_diameter_mm: 96.0,
+            standard_hook_bend_diameter_mm: 96.0,
+            material_id: None,
+        });
+        writer.rebars.push(RebarSpec {
+            id: 310,
+            bar_type_id: 300,
+            host_element_id: 200,
+            centerline_pts_m: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 2.0]],
+            distribution_dir: [1.0, 0.0, 0.0],
+            array_length_m: 0.0,
+            layout: RebarLayoutRule::Single,
+            start_hook: Some(RebarHookSpec { angle_deg: 90.0, extension_mm: 100.0 }),
+            end_hook: None,
+            cover_mm: 40.0,
+            partition_id: None,
+        });
+        writer.rebars.push(RebarSpec {
+            id: 311,
+            bar_type_id: 300,
+            host_element_id: 200,
+            centerline_pts_m: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 2.0]],
+            distribution_dir: [1.0, 0.0, 0.0],
+            array_length_m: 0.5,
+            layout: RebarLayoutRule::NumberWithSpacing { count: 3, spacing_mm: 150.0 },
+            start_hook: None,
+            end_hook: None,
+            cover_mm: 40.0,
+            partition_id: None,
+        });
+        writer.structural_connections.push(StructuralConnectionSpec {
+            id: 400,
+            name: "Conn".to_string(),
+            kind: SteelConnectionKind::ShearTab,
+            primary_member_id: 200,
+            secondary_member_id: Some(201),
+            origin_m: [0.0, 0.0, 3.0],
+            bolt_grade: BoltGrade::Iso10_9,
+            bolt_diameter_mm: 20.0,
+            bolt_count: 0,
+            plate_thickness_mm: 20.0,
+            weld_size_mm: 8.0,
+            design_shear_kn: 100.0,
+            design_tension_kn: 50.0,
+            partition_id: None,
+        });
+        writer.assemblies.push(AssemblySpec {
+            id: 500,
+            name: "Anon Assembly".to_string(),
+            assembly_code: "   ".to_string(),
+            member_ids: vec![200],
+            origin_m: [0.0, 0.0, 0.0],
+            estimated_mass_kg: 50.0,
+            sheet_id: None,
+            partition_id: None,
+        });
+        writer.model_group_types.push(ModelGroupTypeSpec { id: 600, name: "  ".to_string(), member_ids: vec![200] });
+        writer.model_group_instances.push(ModelGroupInstanceSpec {
+            id: 610,
+            group_type_id: 600,
+            level_id: 100,
+            transform: Transform3D::identity(),
+            partition_id: None,
+        });
+        // Valid right triangle (50 m^2) + separate OOB toposurface to prove safe skip without panic
+        writer.toposurfaces.push(ToposurfaceSpec {
+            id: 700,
+            name: "Edge TIN".to_string(),
+            points_m: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
+            triangles: vec![[0, 1, 2]],
+            material_id: None,
+            partition_id: None,
+        });
+        // Out-of-bounds triangle index must never panic or emit invalid CoordIndex
+        writer.toposurfaces.push(ToposurfaceSpec {
+            id: 701,
+            name: "OOB TIN".to_string(),
+            points_m: vec![[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [0.0, 5.0, 0.0]],
+            triangles: vec![[0, 1, 99]],
+            material_id: None,
+            partition_id: None,
+        });
+
+        let cat = StudioCatalog::default();
+        let base = writer.export_ifc4().unwrap();
+        // Inject non-finite / negative values post-base-export to verify phase127 enrichment guards directly
+        writer.rebar_bar_types[0].bar_diameter_mm = f64::NAN;
+        writer.rebar_bar_types[0].standard_bend_diameter_mm = f64::INFINITY;
+        writer.rebar_bar_types[0].standard_hook_bend_diameter_mm = -10.0;
+        writer.rebars[0].start_hook = Some(RebarHookSpec { angle_deg: 90.0, extension_mm: f64::NAN });
+        writer.rebars[0].cover_mm = f64::INFINITY;
+        writer.structural_connections[0].bolt_diameter_mm = f64::NAN;
+        writer.structural_connections[0].plate_thickness_mm = f64::INFINITY;
+        writer.structural_connections[0].weld_size_mm = -5.0;
+        writer.structural_connections[0].design_tension_kn = f64::NAN;
+        // Inject pre-existing .MASSUNIT. in GRAMS and .FORCEUNIT. in KILONEWTONS to verify exact unit scaling
+        let custom_units = base.step_text.replace(
+            "IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);",
+            "IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);\n#9901=IFCSIUNIT(*,.MASSUNIT.,$,.GRAM.);\n#9902=IFCSIUNIT(*,.FORCEUNIT.,.KILO.,.NEWTON.);",
+        );
+        let pass1 = enrich_ifc4_with_studio_semantics(&custom_units, &writer, &cat);
+        let pass2 = enrich_ifc4_with_studio_semantics(&pass1, &writer, &cat);
+        assert_eq!(pass1, pass2, "edge-case double enrichment must be byte-identical");
+        assert!(
+            !pass1.contains("NaN")
+                && !pass1.contains("(inf)")
+                && !pass1.contains(",inf,")
+                && !pass1.contains("(-inf)")
+                && !pass1.contains("Infinity"),
+            "no NaN/inf allowed in STEP"
+        );
+        assert!(pass1.contains("IFCIDENTIFIER('ASM-500')"), "empty assembly_code should fall back to ASM-500");
+        assert!(pass1.contains("'Model Group (#610)'"), "empty group name should fall back to Model Group (#610)");
+        // 50 kg assembly in GRAMS must be 50000.00
+        assert!(pass1.contains("IFCMASSMEASURE(50000.00)"), "MASSUNIT .GRAM. must scale 50 kg -> 50000.00 g");
+        // 100 kN shear in KILONEWTONS must be 100.00
+        assert!(pass1.contains("IFCFORCEMEASURE(100.00)"), "FORCEUNIT .KILO. .NEWTON. must scale 100 kN -> 100.00 kN");
+        // Only the 1 valid triangle (1,2,3) survives; area = 50.0000 m^2, and OOB 701 emits no CoordIndex
+        assert!(pass1.contains("IFCTRIANGULATEDFACESET("), "valid triangle must still tessellate");
+        assert!(pass1.contains("((1,2,3))"), "only valid triangle (1,2,3) should survive collinear filter");
+        assert!(pass1.contains("IFCQUANTITYAREA('GrossArea',$,$,50.0000,$)"), "filtered TIN area must be exact 50.0000 m^2");
+
+        // Also test bldg_pl_candidate == None path: remove IFCBUILDING so world_identity_pl_sid allocates lazily and stays idempotent
+        let no_bldg = base.step_text.replace("IFCBUILDING(", "IFCNOTBUILDING(");
+        let nb1 = enrich_ifc4_with_studio_semantics(&no_bldg, &writer, &cat);
+        let nb2 = enrich_ifc4_with_studio_semantics(&nb1, &writer, &cat);
+        assert_eq!(nb1, nb2, "bldg_pl_candidate == None double enrichment must be strictly byte-identical");
     }
 }
