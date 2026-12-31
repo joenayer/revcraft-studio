@@ -1319,7 +1319,10 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
     let mut existing_opening_tags: BTreeSet<String> = BTreeSet::new();
     let mut local_placement_ids: BTreeSet<u64> = BTreeSet::new();
     let mut geom_ctx_id: Option<u64> = None;
+    let mut project_sid: Option<u64> = None;
+    let mut bldg_sid: Option<u64> = None;
     let mut bldg_pl_candidate: Option<u64> = None;
+    let mut default_storey_pl_candidate: Option<u64> = None;
     let mut qto_wall_ids: BTreeSet<u64> = BTreeSet::new();
     let mut qto_existing_qty_refs: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     let mut qty_entity_names: BTreeMap<u64, String> = BTreeMap::new();
@@ -1348,6 +1351,19 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
     let mut existing_rel_type_by_relating: BTreeMap<u64, (u64, String)> = BTreeMap::new();
     let mut existing_rel_group_by_group: BTreeMap<u64, (u64, String)> = BTreeMap::new();
     let mut existing_rel_agg_by_parent: BTreeMap<u64, (u64, String)> = BTreeMap::new();
+    // Wave 8 scanner state: Grids, Railings, Ramps, Mapped Types, Classifications
+    let mut existing_grid_count: usize = 0;
+    let mut existing_wave8_tags: BTreeSet<String> = BTreeSet::new();
+    let mut existing_railing_sids: Vec<(u64, String, String)> = Vec::new();
+    let mut existing_mapped_typed_sids: BTreeMap<(String, String), Vec<u64>> = BTreeMap::new();
+    let mut raw_typed_occ_rhs_by_sid: BTreeMap<u64, (String, usize)> = BTreeMap::new();
+    let mut existing_penum_element_status_sid: Option<u64> = None;
+    let mut existing_classification_sid: Option<u64> = None;
+    let mut existing_cls_ref_by_code: BTreeMap<String, u64> = BTreeMap::new();
+    let mut existing_classified_objects: BTreeSet<u64> = BTreeSet::new();
+    let mut existing_rel_cls_by_ref: BTreeMap<u64, (u64, String)> = BTreeMap::new();
+    let mut existing_rel_cls_pairs: BTreeSet<(u64, u64)> = BTreeSet::new();
+    let mut all_classifiable_products: Vec<(u64, String)> = Vec::new();
 
     let mut in_data = false;
     for raw_line in base.lines() {
@@ -1375,15 +1391,28 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         let etype = rhs.split_once('(').map(|(t, _)| t.trim()).unwrap_or("");
         if etype.eq_ignore_ascii_case("IFCLOCALPLACEMENT") {
             local_placement_ids.insert(sid);
+        } else if project_sid.is_none() && etype.eq_ignore_ascii_case("IFCPROJECT") {
+            project_sid = Some(sid);
         } else if geom_ctx_id.is_none() && etype.eq_ignore_ascii_case("IFCGEOMETRICREPRESENTATIONCONTEXT") {
             geom_ctx_id = Some(sid);
-        } else if bldg_pl_candidate.is_none() && etype.eq_ignore_ascii_case("IFCBUILDING") {
+        } else if etype.eq_ignore_ascii_case("IFCBUILDING") {
+            if bldg_sid.is_none() {
+                bldg_sid = Some(sid);
+            }
             // IFCBUILDING(GlobalId, OwnerHistory, Name, Description, ObjectType, ObjectPlacement, ...)
-            if let Some(args) = split_step_top_level_args(rhs)
+            if bldg_pl_candidate.is_none()
+                && let Some(args) = split_step_top_level_args(rhs)
                 && let Some(pl_arg) = args.get(5)
                 && let Some(pl) = parse_single_step_ref(pl_arg)
             {
                 bldg_pl_candidate = Some(pl);
+            }
+        } else if etype.eq_ignore_ascii_case("IFCPROPERTYENUMERATION") {
+            if existing_penum_element_status_sid.is_none()
+                && let Some(args) = split_step_top_level_args(rhs)
+                && args.first().and_then(|a| unquote_step_simple_str(a)) == Some("PEnum_ElementStatus")
+            {
+                existing_penum_element_status_sid = Some(sid);
             }
         } else if etype.eq_ignore_ascii_case("IFCELEMENTQUANTITY") {
             if let Some(args) = split_step_top_level_args(rhs)
@@ -1477,14 +1506,94 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             || etype.eq_ignore_ascii_case("IFCAIRTERMINALTYPE")
             || etype.eq_ignore_ascii_case("IFCSANITARYTERMINALTYPE")
             || etype.eq_ignore_ascii_case("IFCLIGHTFIXTURETYPE")
+            || etype.eq_ignore_ascii_case("IFCFIRESUPPRESSIONTERMINALTYPE")
             || etype.eq_ignore_ascii_case("IFCSLABTYPE")
             || etype.eq_ignore_ascii_case("IFCCOVERINGTYPE")
             || etype.eq_ignore_ascii_case("IFCSPACETYPE")
+            || etype.eq_ignore_ascii_case("IFCRAILINGTYPE")
+            || etype.eq_ignore_ascii_case("IFCRAMPTYPE")
+            || etype.eq_ignore_ascii_case("IFCRAMPFLIGHTTYPE")
+            || etype.eq_ignore_ascii_case("IFCFURNITURETYPE")
+            || etype.eq_ignore_ascii_case("IFCUNITARYEQUIPMENTTYPE")
+            || etype.eq_ignore_ascii_case("IFCELECTRICDISTRIBUTIONBOARDTYPE")
+            || etype.eq_ignore_ascii_case("IFCREINFORCINGBARTYPE")
+            || etype.eq_ignore_ascii_case("IFCMECHANICALFASTENERTYPE")
+            || etype.eq_ignore_ascii_case("IFCGEOGRAPHICELEMENTTYPE")
+            || etype.eq_ignore_ascii_case("IFCELEMENTASSEMBLYTYPE")
+            || etype.eq_ignore_ascii_case("IFCDUCTSEGMENTTYPE")
+            || etype.eq_ignore_ascii_case("IFCPIPESEGMENTTYPE")
+            || etype.eq_ignore_ascii_case("IFCMEMBERTYPE")
         {
+            let predef_idx = if etype.eq_ignore_ascii_case("IFCFURNITURETYPE") { 10 } else { 9 };
             if let Some(args) = split_step_top_level_args(rhs)
-                && let Some(predef) = args.get(9)
+                && let Some(predef) = args.get(predef_idx)
             {
                 existing_type_by_entity_predef.entry((etype.to_ascii_uppercase(), predef.trim().to_string())).or_insert(sid);
+            }
+        } else if etype.eq_ignore_ascii_case("IFCGRID") {
+            existing_grid_count += 1;
+        } else if etype.eq_ignore_ascii_case("IFCRAILING") {
+            if let Some(args) = split_step_top_level_args(rhs) {
+                let name = args.get(2).and_then(|a| unquote_step_str_unescaped(a)).unwrap_or_else(|| format!("Railing {sid}"));
+                let predef = args.get(8).map(|a| a.trim().to_string()).unwrap_or_else(|| ".GUARDRAIL.".to_string());
+                if let Some(tag) = args.get(7).and_then(|a| unquote_step_str_unescaped(a)) {
+                    existing_wave8_tags.insert(tag);
+                }
+                raw_typed_occ_rhs_by_sid.insert(sid, (rhs.to_string(), 8));
+                existing_railing_sids.push((sid, name, predef));
+            }
+        } else if etype.eq_ignore_ascii_case("IFCRAMP") || etype.eq_ignore_ascii_case("IFCRAMPFLIGHT") {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(tag) = args.get(7).and_then(|a| unquote_step_str_unescaped(a))
+            {
+                existing_wave8_tags.insert(tag);
+            }
+        } else if etype.eq_ignore_ascii_case("IFCFURNITURE")
+            || etype.eq_ignore_ascii_case("IFCUNITARYEQUIPMENT")
+            || etype.eq_ignore_ascii_case("IFCELECTRICDISTRIBUTIONBOARD")
+            || etype.eq_ignore_ascii_case("IFCREINFORCINGBAR")
+            || etype.eq_ignore_ascii_case("IFCMECHANICALFASTENER")
+            || etype.eq_ignore_ascii_case("IFCGEOGRAPHICELEMENT")
+            || etype.eq_ignore_ascii_case("IFCELEMENTASSEMBLY")
+            || etype.eq_ignore_ascii_case("IFCDUCTSEGMENT")
+            || etype.eq_ignore_ascii_case("IFCPIPESEGMENT")
+            || etype.eq_ignore_ascii_case("IFCMEMBER")
+        {
+            let predef_idx = if etype.eq_ignore_ascii_case("IFCREINFORCINGBAR") {
+                12
+            } else if etype.eq_ignore_ascii_case("IFCMECHANICALFASTENER") {
+                10
+            } else if etype.eq_ignore_ascii_case("IFCELEMENTASSEMBLY") {
+                9
+            } else {
+                8
+            };
+            if let Some(args) = split_step_top_level_args(rhs) {
+                let raw_predef = args.get(predef_idx).map(|a| a.trim().to_string()).unwrap_or_else(|| ".NOTDEFINED.".to_string());
+                let predef = if raw_predef == "$" { ".NOTDEFINED.".to_string() } else { raw_predef };
+                raw_typed_occ_rhs_by_sid.insert(sid, (rhs.to_string(), predef_idx));
+                existing_mapped_typed_sids.entry((etype.to_ascii_uppercase(), predef)).or_default().push(sid);
+            }
+        } else if etype.eq_ignore_ascii_case("IFCCLASSIFICATION") {
+            if existing_classification_sid.is_none() {
+                existing_classification_sid = Some(sid);
+            }
+        } else if etype.eq_ignore_ascii_case("IFCCLASSIFICATIONREFERENCE") {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(code) = args.get(1).and_then(|a| unquote_step_str_unescaped(a))
+            {
+                existing_cls_ref_by_code.entry(code).or_insert(sid);
+            }
+        } else if etype.eq_ignore_ascii_case("IFCRELASSOCIATESCLASSIFICATION") {
+            if let Some(args) = split_step_top_level_args(rhs) {
+                let objs = args.get(4).map(|a| extract_step_refs_quote_comment_aware(a)).unwrap_or_default();
+                existing_classified_objects.extend(objs.iter().copied());
+                if let Some(cls_ref_sid) = args.get(5).and_then(|a| parse_single_step_ref(a)) {
+                    for &obj_id in &objs {
+                        existing_rel_cls_pairs.insert((obj_id, cls_ref_sid));
+                    }
+                    existing_rel_cls_by_ref.entry(cls_ref_sid).or_insert_with(|| (sid, line.to_string()));
+                }
             }
         } else if etype.eq_ignore_ascii_case("IFCQUANTITYAREA")
             || etype.eq_ignore_ascii_case("IFCQUANTITYVOLUME")
@@ -1515,6 +1624,12 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         } else if etype.eq_ignore_ascii_case("IFCBUILDINGSTOREY") {
             if default_storey_sid.is_none() {
                 default_storey_sid = Some(sid);
+                if let Some(args) = split_step_top_level_args(rhs)
+                    && let Some(pl_arg) = args.get(5)
+                    && let Some(pl) = parse_single_step_ref(pl_arg)
+                {
+                    default_storey_pl_candidate = Some(pl);
+                }
             }
         } else if etype.eq_ignore_ascii_case("IFCRELCONTAINEDINSPATIALSTRUCTURE") {
             if let Some(args) = split_step_top_level_args(rhs)
@@ -1556,6 +1671,49 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             existing_curtain_wall_tags.insert(tag.to_string());
         }
 
+        let etype_upper = etype.to_ascii_uppercase();
+        if matches!(
+            etype_upper.as_str(),
+            "IFCWALL"
+                | "IFCSLAB"
+                | "IFCROOF"
+                | "IFCCOVERING"
+                | "IFCDOOR"
+                | "IFCWINDOW"
+                | "IFCCOLUMN"
+                | "IFCBEAM"
+                | "IFCFOOTING"
+                | "IFCSTAIR"
+                | "IFCSTAIRFLIGHT"
+                | "IFCRAMP"
+                | "IFCRAMPFLIGHT"
+                | "IFCRAILING"
+                | "IFCMEMBER"
+                | "IFCPLATE"
+                | "IFCCURTAINWALL"
+                | "IFCDUCTSEGMENT"
+                | "IFCDUCTFITTING"
+                | "IFCAIRTERMINAL"
+                | "IFCUNITARYEQUIPMENT"
+                | "IFCPIPESEGMENT"
+                | "IFCPIPEFITTING"
+                | "IFCSANITARYTERMINAL"
+                | "IFCFIRESUPPRESSIONTERMINAL"
+                | "IFCCABLECARRIERSEGMENT"
+                | "IFCCABLECARRIERFITTING"
+                | "IFCLIGHTFIXTURE"
+                | "IFCELECTRICDISTRIBUTIONBOARD"
+                | "IFCDISTRIBUTIONCONTROLELEMENT"
+                | "IFCFURNITURE"
+                | "IFCREINFORCINGBAR"
+                | "IFCMECHANICALFASTENER"
+                | "IFCELEMENTASSEMBLY"
+                | "IFCGEOGRAPHICELEMENT"
+                | "IFCSPACE"
+        ) {
+            all_classifiable_products.push((sid, etype_upper));
+        }
+
         if let Some(args) = split_step_top_level_args(rhs) {
             if let Some(g) = args.first().and_then(|a| unquote_step_simple_str(a))
                 && g.len() == 22
@@ -1577,6 +1735,7 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
     }
 
     let bldg_pl_id = bldg_pl_candidate.filter(|id| local_placement_ids.contains(id));
+    let default_storey_pl_id = default_storey_pl_candidate.filter(|id| local_placement_ids.contains(id));
 
     // Map each wall step ID -> (rel_sid, qto_id, is_shared_qto_clone_needed)
     // If multiple walls share one Qto_WallBaseQuantities, wall #1 keeps the original qto_sid
@@ -2607,6 +2766,7 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         let rel_sid = alloc();
         let rel_guid = deterministic_compound_ifc_guid(0, &format!("revcraft-rel-type-{}-{}", key.cat_ord, key.source_key));
         extra_lines.push(format!("#{rel_sid}=IFCRELDEFINESBYTYPE('{rel_guid}',$,$,$,({occ_csv}),#{type_sid});"));
+        existing_typed_occurrences.extend(group.occ_steps.iter().copied());
     }
 
     // 6. Emit complete standard IFC4 Qto_*BaseQuantities for Door, Window, Roof, and Space
@@ -3682,6 +3842,7 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                     extra_lines.push(format!("#{rtsid}=IFCRELDEFINESBYTYPE('{rtguid}',$,$,$,({csv}),#{tsid});"));
                     extra_rel_type_idx_by_type.insert(tsid, idx);
                 }
+                existing_typed_occurrences.extend(occs.iter().copied());
             }
         }};
     }
@@ -4450,6 +4611,675 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         }
     }
 
+    // -----------------------------------------------------------------------
+    // SECTION 11 (Wave 8): IFC4 Architectural & Structural Completeness +
+    // Classification & Grids
+    // 11A. IfcGrid / IfcGridAxis (from writer.grids)
+    // 11B. IfcRailing + IfcRailingType + Pset_RailingCommon + Qto_RailingBaseQuantities
+    // 11C. IfcRamp / IfcRampFlight decomposition + Types + Psets + Qto_RampFlightBaseQuantities
+    // 11D. Type objects for eliminated proxy categories
+    // 11E. OmniClass Table 21 IfcClassification + IfcClassificationReference + IfcRelAssociatesClassification
+    // -----------------------------------------------------------------------
+
+    // Helper: lazily emit or reuse PEnum_ElementStatus (IFC4 Pset_*Common Status enumeration)
+    macro_rules! ensure_penum_element_status {
+        () => {{
+            if let Some(eid) = existing_penum_element_status_sid {
+                eid
+            } else {
+                let eid = alloc();
+                extra_lines.push(format!(
+                    "#{eid}=IFCPROPERTYENUMERATION('PEnum_ElementStatus',(IFCLABEL('NEW'),IFCLABEL('EXISTING'),IFCLABEL('DEMOLISH'),IFCLABEL('TEMPORARY'),IFCLABEL('OTHER'),IFCLABEL('NOTKNOWN'),IFCLABEL('UNSET')),$);"
+                ));
+                existing_penum_element_status_sid = Some(eid);
+                eid
+            }
+        }};
+    }
+
+    // Helper: clear redundant occurrence PredefinedType -> $ when bound to a non-NOTDEFINED Ifc*Type
+    let clear_typed_occ_predefined_type = |occ_sids: &[u64], type_predef: &str, line_replacements: &mut BTreeMap<u64, String>| {
+        if type_predef == ".NOTDEFINED." || type_predef == "$" {
+            return;
+        }
+        for &occ_sid in occ_sids {
+            if let Some((raw_rhs, predef_idx)) = raw_typed_occ_rhs_by_sid.get(&occ_sid)
+                && let Some((ent_head, _)) = raw_rhs.split_once('(')
+                && let Some(args) = split_step_top_level_args(raw_rhs)
+                && args.len() > *predef_idx
+                && args[*predef_idx].trim() != "$"
+                && args[*predef_idx].trim() != ".NOTDEFINED."
+            {
+                let mut rebuilt: Vec<&str> = args.into_iter().collect();
+                rebuilt[*predef_idx] = "$";
+                line_replacements.insert(occ_sid, format!("#{occ_sid}={}({});", ent_head.trim(), rebuilt.join(",")));
+            }
+        }
+    };
+
+    // 11A. IfcGrid / IfcGridAxis
+    if existing_grid_count == 0
+        && !writer.grids.is_empty()
+        && let Some((grid_container_sid, grid_parent_pl)) =
+            bldg_sid.zip(bldg_pl_id).or_else(|| default_storey_sid.zip(default_storey_pl_id.or(bldg_pl_id)))
+    {
+        let mut u_axes: Vec<u64> = Vec::new();
+        let mut v_axes: Vec<u64> = Vec::new();
+        let mut first_straight: Option<([f64; 2], [f64; 2])> = None;
+        let mut first_arc: Option<([f64; 2], f64, f64, f64)> = None;
+
+        for grid in &writer.grids {
+            let label = escape_step_string(grid.label.trim());
+            match grid.curve {
+                revcraft_rvt_writer::GridCurve::Straight { start_m, end_m } => {
+                    if !start_m[0].is_finite() || !start_m[1].is_finite() || !end_m[0].is_finite() || !end_m[1].is_finite() {
+                        continue;
+                    }
+                    let dx = end_m[0] - start_m[0];
+                    let dy = end_m[1] - start_m[1];
+                    if dx.hypot(dy) < 1e-4 {
+                        continue;
+                    }
+                    if first_straight.is_none() {
+                        first_straight = Some((start_m, end_m));
+                    }
+                    let p1 = alloc();
+                    let p2 = alloc();
+                    let poly = alloc();
+                    let axis = alloc();
+                    extra_lines.push(format!("#{p1}=IFCCARTESIANPOINT(({:.4},{:.4}));", start_m[0], start_m[1]));
+                    extra_lines.push(format!("#{p2}=IFCCARTESIANPOINT(({:.4},{:.4}));", end_m[0], end_m[1]));
+                    extra_lines.push(format!("#{poly}=IFCPOLYLINE((#{p1},#{p2}));"));
+                    extra_lines.push(format!("#{axis}=IFCGRIDAXIS('{label}',#{poly},.T.);"));
+                    if dx.abs() >= dy.abs() {
+                        u_axes.push(axis);
+                    } else {
+                        v_axes.push(axis);
+                    }
+                }
+                revcraft_rvt_writer::GridCurve::Arc { center_m, radius_m, start_angle_rad, end_angle_rad } => {
+                    if !center_m[0].is_finite()
+                        || !center_m[1].is_finite()
+                        || !radius_m.is_finite()
+                        || radius_m < 1e-3
+                        || !start_angle_rad.is_finite()
+                        || !end_angle_rad.is_finite()
+                    {
+                        continue;
+                    }
+                    if first_arc.is_none() {
+                        first_arc = Some((center_m, radius_m, start_angle_rad, end_angle_rad));
+                    }
+                    let steps = 8usize;
+                    let mut pt_refs = Vec::with_capacity(steps + 1);
+                    for i in 0..=steps {
+                        let t = (i as f64) / (steps as f64);
+                        let ang = start_angle_rad + (end_angle_rad - start_angle_rad) * t;
+                        let px = center_m[0] + radius_m * ang.cos();
+                        let py = center_m[1] + radius_m * ang.sin();
+                        let pt = alloc();
+                        extra_lines.push(format!("#{pt}=IFCCARTESIANPOINT(({px:.4},{py:.4}));"));
+                        pt_refs.push(format!("#{pt}"));
+                    }
+                    let poly = alloc();
+                    let axis = alloc();
+                    extra_lines.push(format!("#{poly}=IFCPOLYLINE(({}));", pt_refs.join(",")));
+                    extra_lines.push(format!("#{axis}=IFCGRIDAXIS('{label}',#{poly},.T.);"));
+                    if u_axes.len() <= v_axes.len() {
+                        u_axes.push(axis);
+                    } else {
+                        v_axes.push(axis);
+                    }
+                }
+            }
+        }
+
+        // IFC4 EXPRESS: IfcGrid.UAxes and IfcGrid.VAxes are both mandatory LIST [1:?] OF UNIQUE IfcGridAxis.
+        if u_axes.is_empty() && v_axes.len() >= 2 {
+            if let Some(a) = v_axes.pop() {
+                u_axes.push(a);
+            }
+        } else if v_axes.is_empty() && u_axes.len() >= 2 {
+            if let Some(a) = u_axes.pop() {
+                v_axes.push(a);
+            }
+        } else if u_axes.is_empty() ^ v_axes.is_empty() {
+            // Single-axis fallback: synthesize one perpendicular/radial reference axis through midpoint.
+            let (rp1, rp2) = if let Some((s, e)) = first_straight {
+                let mx = 0.5 * (s[0] + e[0]);
+                let my = 0.5 * (s[1] + e[1]);
+                let dx = e[0] - s[0];
+                let dy = e[1] - s[1];
+                ([mx - 0.5 * dy, my + 0.5 * dx], [mx + 0.5 * dy, my - 0.5 * dx])
+            } else if let Some((c, r, a0, a1)) = first_arc {
+                let theta_mid = a0 + 0.5 * (a1 - a0);
+                let (ct, st) = (theta_mid.cos(), theta_mid.sin());
+                ([c[0] + (r * 0.5) * ct, c[1] + (r * 0.5) * st], [c[0] + (r * 1.5) * ct, c[1] + (r * 1.5) * st])
+            } else {
+                ([5.0, 5.0], [5.0, -5.0])
+            };
+            let p1 = alloc();
+            let p2 = alloc();
+            let poly = alloc();
+            let axis = alloc();
+            extra_lines.push(format!("#{p1}=IFCCARTESIANPOINT(({:.4},{:.4}));", rp1[0], rp1[1]));
+            extra_lines.push(format!("#{p2}=IFCCARTESIANPOINT(({:.4},{:.4}));", rp2[0], rp2[1]));
+            extra_lines.push(format!("#{poly}=IFCPOLYLINE((#{p1},#{p2}));"));
+            extra_lines.push(format!("#{axis}=IFCGRIDAXIS('REF',#{poly},.T.);"));
+            if u_axes.is_empty() {
+                u_axes.push(axis);
+            } else {
+                v_axes.push(axis);
+            }
+        }
+
+        if !u_axes.is_empty() && !v_axes.is_empty() {
+            let g_orig = alloc();
+            let g_ax = alloc();
+            let g_lp = alloc();
+            extra_lines.push(format!("#{g_orig}=IFCCARTESIANPOINT((0.0000,0.0000,0.0000));"));
+            extra_lines.push(format!("#{g_ax}=IFCAXIS2PLACEMENT3D(#{g_orig},$,$);"));
+            extra_lines.push(format!("#{g_lp}=IFCLOCALPLACEMENT(#{grid_parent_pl},#{g_ax});"));
+            let grid_sid = alloc();
+            let grid_guid = alloc_unique_guid(0, "revcraft-w8-grid");
+            let u_csv = u_axes.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+            let v_csv = v_axes.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+            extra_lines
+                .push(format!("#{grid_sid}=IFCGRID('{grid_guid}',$,'Structural Grid',$,$,#{g_lp},$,({u_csv}),({v_csv}),$,.RECTANGULAR.);"));
+            let rel_sid = alloc();
+            let rel_guid = alloc_unique_guid(0, "revcraft-w8-grid-contain");
+            extra_lines.push(format!(
+                "#{rel_sid}=IFCRELCONTAINEDINSPATIALSTRUCTURE('{rel_guid}',$,'GridContainment',$,(#{grid_sid}),#{grid_container_sid});"
+            ));
+        }
+    }
+
+    // 11B. IfcRailing (placed IFCRAILING + catalog cat.circulation_railings)
+    {
+        let mut railings_to_enrich: Vec<(u64, String, String, f64, f64)> = Vec::new();
+        for (sid, name, predef) in &existing_railing_sids {
+            let (mut len_m, mut h_m) = (3.0_f64, 1.07_f64);
+            for el in &writer.elements {
+                if el.category == CategoryId::Railing && elem_step_by_rvt_id.get(&el.id) == Some(sid) {
+                    let dx = ft_to_m((el.bbox.max[0] - el.bbox.min[0]).abs());
+                    let dy = ft_to_m((el.bbox.max[1] - el.bbox.min[1]).abs());
+                    let dz = ft_to_m((el.bbox.max[2] - el.bbox.min[2]).abs());
+                    if dx.is_finite() && dy.is_finite() {
+                        len_m = dx.max(dy).max(0.1);
+                    }
+                    if dz.is_finite() && dz > 0.05 {
+                        h_m = dz;
+                    }
+                    break;
+                }
+            }
+            railings_to_enrich.push((*sid, name.clone(), predef.clone(), len_m, h_m));
+        }
+
+        if let (Some(geom_ctx), Some(storey_pl), Some(storey_sid)) = (geom_ctx_id, default_storey_pl_id.or(bldg_pl_id), default_storey_sid)
+        {
+            let mut new_railing_sids: Vec<u64> = Vec::new();
+            for (idx, rl) in cat.circulation_railings.iter().enumerate() {
+                let tag = format!("RC-RL-{}", rl.id);
+                if existing_wave8_tags.contains(&tag) {
+                    continue;
+                }
+                let len_m = if rl.length_m.is_finite() && rl.length_m > 0.05 { rl.length_m } else { 3.0 };
+                let h_m = if rl.height_m.is_finite() && rl.height_m > 0.05 { rl.height_m } else { 1.07 };
+                let predef = match rl.railing_kind.to_ascii_lowercase().as_str() {
+                    "handrail" => ".HANDRAIL.",
+                    "glass_balustrade" | "balustrade" => ".BALUSTRADE.",
+                    _ => ".GUARDRAIL.",
+                };
+                let cx = 1.0 + len_m * 0.5;
+                let cy = -2.0 - (idx as f64) * 0.6;
+                let (lp, pds) = emit_opening_geom(
+                    [cx, cy, 0.0],
+                    [len_m, 0.06, h_m],
+                    0.0,
+                    geom_ctx,
+                    storey_pl,
+                    &mut shared_geom,
+                    &mut extra_lines,
+                    &mut alloc,
+                );
+                let sid = alloc();
+                let guid = alloc_unique_guid(rl.id, "revcraft-w8-railing");
+                let safe_name = escape_step_string(&rl.name);
+                // Occurrence PredefinedType is $ because IFCRAILINGTYPE carries the non-NOTDEFINED PredefinedType.
+                extra_lines.push(format!("#{sid}=IFCRAILING('{guid}',$,'{safe_name}',$,$,#{lp},#{pds},'{tag}',$);"));
+                new_railing_sids.push(sid);
+                all_classifiable_products.push((sid, "IFCRAILING".to_string()));
+                railings_to_enrich.push((sid, rl.name.clone(), predef.to_string(), len_m, h_m));
+            }
+            if !new_railing_sids.is_empty() {
+                let rel_sid = alloc();
+                let rel_guid = alloc_unique_guid(0, "revcraft-w8-railing-contain");
+                let csv = new_railing_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                extra_lines.push(format!(
+                    "#{rel_sid}=IFCRELCONTAINEDINSPATIALSTRUCTURE('{rel_guid}',$,'RailingContainment',$,({csv}),#{storey_sid});"
+                ));
+            }
+        }
+
+        let mut railings_by_predef: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+        for (sid, name, predef, len_m, h_m) in &railings_to_enrich {
+            if !existing_typed_occurrences.contains(sid) {
+                let eff_predef = if predef == "$" { ".GUARDRAIL.".to_string() } else { predef.clone() };
+                railings_by_predef.entry(eff_predef).or_default().push(*sid);
+            }
+            if !existing_elem_psets.get(sid).is_some_and(|s| s.contains("Pset_RailingCommon")) {
+                let penum_sid = ensure_penum_element_status!();
+                let p_ref = alloc();
+                let p_stat = alloc();
+                let p_h = alloc();
+                let p_diam = alloc();
+                let p_ext = alloc();
+                extra_lines
+                    .push(format!("#{p_ref}=IFCPROPERTYSINGLEVALUE('Reference',$,IFCIDENTIFIER('{}'),$);", escape_step_string(name)));
+                extra_lines.push(format!("#{p_stat}=IFCPROPERTYENUMERATEDVALUE('Status',$,(IFCLABEL('NEW')),#{penum_sid});"));
+                extra_lines.push(format!("#{p_h}=IFCPROPERTYSINGLEVALUE('Height',$,IFCPOSITIVELENGTHMEASURE({h_m:.4}),$);"));
+                extra_lines.push(format!("#{p_diam}=IFCPROPERTYSINGLEVALUE('Diameter',$,IFCPOSITIVELENGTHMEASURE(0.0450),$);"));
+                extra_lines.push(format!("#{p_ext}=IFCPROPERTYSINGLEVALUE('IsExternal',$,IFCBOOLEAN(.F.),$);"));
+                let psid = alloc();
+                let pguid = alloc_unique_guid(0, &format!("revcraft-w8-rl-pset-s{sid}"));
+                extra_lines.push(format!(
+                    "#{psid}=IFCPROPERTYSET('{pguid}',$,'Pset_RailingCommon',$,(#{p_ref},#{p_stat},#{p_h},#{p_diam},#{p_ext}));"
+                ));
+                let rpsid = alloc();
+                let rpguid = alloc_unique_guid(0, &format!("revcraft-w8-rl-relpset-s{sid}"));
+                extra_lines.push(format!("#{rpsid}=IFCRELDEFINESBYPROPERTIES('{rpguid}',$,$,$,(#{sid}),#{psid});"));
+                existing_elem_psets.entry(*sid).or_default().insert("Pset_RailingCommon".to_string());
+            }
+            if !existing_elem_qtos.get(sid).is_some_and(|s| s.contains("Qto_RailingBaseQuantities")) {
+                let ql = alloc();
+                extra_lines.push(format!("#{ql}=IFCQUANTITYLENGTH('Length',$,$,{len_m:.4},$);"));
+                let qsid = alloc();
+                let qguid = alloc_unique_guid(0, &format!("revcraft-w8-rl-qto-s{sid}"));
+                extra_lines
+                    .push(format!("#{qsid}=IFCELEMENTQUANTITY('{qguid}',$,'Qto_RailingBaseQuantities',$,'RevCraft Studio',(#{ql}));"));
+                let rqsid = alloc();
+                let rqguid = alloc_unique_guid(0, &format!("revcraft-w8-rl-relqto-s{sid}"));
+                extra_lines.push(format!("#{rqsid}=IFCRELDEFINESBYPROPERTIES('{rqguid}',$,$,$,(#{sid}),#{qsid});"));
+                existing_elem_qtos.entry(*sid).or_default().insert("Qto_RailingBaseQuantities".to_string());
+            }
+        }
+        for (predef, sids) in railings_by_predef {
+            let type_key = ("IFCRAILINGTYPE".to_string(), predef.clone());
+            let tsid = if let Some(&existing_tid) = existing_type_by_entity_predef.get(&type_key) {
+                existing_tid
+            } else {
+                let tid = alloc();
+                let tguid = alloc_unique_guid(0, &format!("revcraft-w8-rltype-{predef}"));
+                let label = predef.trim_matches('.');
+                extra_lines.push(format!("#{tid}=IFCRAILINGTYPE('{tguid}',$,'Railing Type ({label})',$,$,$,$,$,$,{predef});"));
+                existing_type_by_entity_predef.insert(type_key, tid);
+                tid
+            };
+            clear_typed_occ_predefined_type(&sids, &predef, &mut line_replacements);
+            bind_type_occurrences!(tsid, sids, 0, &format!("revcraft-w8-rl-reltype-{predef}"));
+        }
+    }
+
+    // 11C. IfcRamp + IfcRampFlight Decomposition (from cat.circulation_ramps)
+    if let (Some(geom_ctx), Some(storey_pl), Some(storey_sid)) = (geom_ctx_id, default_storey_pl_id.or(bldg_pl_id), default_storey_sid)
+        && !cat.circulation_ramps.is_empty()
+    {
+        let mut ramp_sids_by_predef: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+        let mut flight_sids_by_predef: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+        let mut new_ramp_parent_sids: Vec<u64> = Vec::new();
+
+        for (idx, ramp) in cat.circulation_ramps.iter().enumerate() {
+            let rtag = format!("RC-RAMP-{}", ramp.id);
+            if existing_wave8_tags.contains(&rtag) {
+                continue;
+            }
+            let (ramp_predef, flight_predef) = match ramp.ramp_kind.to_ascii_lowercase().as_str() {
+                "switchback" => (".TWO_STRAIGHT_RUN_RAMP.", ".STRAIGHT."),
+                "curved" | "spiral" => (".SPIRAL_RAMP.", ".SPIRAL."),
+                _ => (".STRAIGHT_RUN_RAMP.", ".STRAIGHT."),
+            };
+            let run_len = if ramp.run_length_m.is_finite() && ramp.run_length_m > 0.2 { ramp.run_length_m } else { 4.0 };
+            let width = if ramp.width_m.is_finite() && ramp.width_m > 0.3 { ramp.width_m } else { 1.2 };
+            let rise = if ramp.total_rise_m.is_finite() && ramp.total_rise_m > 0.01 { ramp.total_rise_m } else { 0.5 };
+            let base_z = if ramp.base_level_m.is_finite() { ramp.base_level_m } else { 0.0 };
+            let slope_rad = (rise / run_len).atan();
+            let slab_t = 0.20_f64;
+            let gross_area = run_len * width;
+            let gross_vol = gross_area * slab_t;
+
+            // Parent IfcRamp: Representation = $, placed relative to storey_pl & contained in storey_sid
+            let r_pt = alloc();
+            let r_ax = alloc();
+            let r_lp = alloc();
+            let ox = 2.0;
+            let oy = -5.0 - (idx as f64) * (width + 1.0);
+            extra_lines.push(format!("#{r_pt}=IFCCARTESIANPOINT(({ox:.4},{oy:.4},{base_z:.4}));"));
+            extra_lines.push(format!("#{r_ax}=IFCAXIS2PLACEMENT3D(#{r_pt},$,$);"));
+            extra_lines.push(format!("#{r_lp}=IFCLOCALPLACEMENT(#{storey_pl},#{r_ax});"));
+            let ramp_sid = alloc();
+            let ramp_guid = alloc_unique_guid(ramp.id, "revcraft-w8-ramp");
+            let safe_rname = escape_step_string(&ramp.name);
+            extra_lines.push(format!("#{ramp_sid}=IFCRAMP('{ramp_guid}',$,'{safe_rname}',$,$,#{r_lp},$,'{rtag}',$);"));
+            new_ramp_parent_sids.push(ramp_sid);
+            all_classifiable_products.push((ramp_sid, "IFCRAMP".to_string()));
+            ramp_sids_by_predef.entry(ramp_predef.to_string()).or_default().push(ramp_sid);
+
+            // Child IfcRampFlight: placed relative to parent IfcRamp, NOT in spatial containment
+            let (f_lp, f_pds) = emit_opening_geom(
+                [run_len * 0.5, width * 0.5, 0.0],
+                [run_len, width, rise.max(0.15)],
+                0.0,
+                geom_ctx,
+                r_lp,
+                &mut shared_geom,
+                &mut extra_lines,
+                &mut alloc,
+            );
+            let flight_sid = alloc();
+            let flight_guid = alloc_unique_guid(ramp.id, "revcraft-w8-rampflight-1");
+            let ftag = format!("RC-RAMPFLIGHT-{}-1", ramp.id);
+            extra_lines
+                .push(format!("#{flight_sid}=IFCRAMPFLIGHT('{flight_guid}',$,'{safe_rname} Flight 1',$,$,#{f_lp},#{f_pds},'{ftag}',$);"));
+            all_classifiable_products.push((flight_sid, "IFCRAMPFLIGHT".to_string()));
+            flight_sids_by_predef.entry(flight_predef.to_string()).or_default().push(flight_sid);
+
+            // Decomposition: IfcRelAggregates(parent IfcRamp -> child IfcRampFlight)
+            let agg_sid = alloc();
+            let agg_guid = alloc_unique_guid(ramp.id, "revcraft-w8-ramp-agg");
+            extra_lines.push(format!("#{agg_sid}=IFCRELAGGREGATES('{agg_guid}',$,'RampDecomposition',$,#{ramp_sid},(#{flight_sid}));"));
+
+            // Pset_RampCommon on parent IfcRamp
+            let penum_sid = ensure_penum_element_status!();
+            let p_ref = alloc();
+            let p_stat = alloc();
+            let p_head = alloc();
+            let p_slope = alloc();
+            let p_ada = alloc();
+            let p_skid = alloc();
+            let p_fire = alloc();
+            let p_ext = alloc();
+            let ada_b = if ramp.ada_compliant { ".T." } else { ".F." };
+            extra_lines.push(format!("#{p_ref}=IFCPROPERTYSINGLEVALUE('Reference',$,IFCIDENTIFIER('{safe_rname}'),$);"));
+            extra_lines.push(format!("#{p_stat}=IFCPROPERTYENUMERATEDVALUE('Status',$,(IFCLABEL('NEW')),#{penum_sid});"));
+            extra_lines.push(format!("#{p_head}=IFCPROPERTYSINGLEVALUE('RequiredHeadroom',$,IFCPOSITIVELENGTHMEASURE(2.1000),$);"));
+            extra_lines.push(format!("#{p_slope}=IFCPROPERTYSINGLEVALUE('RequiredSlope',$,IFCPLANEANGLEMEASURE({slope_rad:.4}),$);"));
+            extra_lines.push(format!("#{p_ada}=IFCPROPERTYSINGLEVALUE('HandicapAccessible',$,IFCBOOLEAN({ada_b}),$);"));
+            extra_lines.push(format!("#{p_skid}=IFCPROPERTYSINGLEVALUE('HasNonSkidSurface',$,IFCBOOLEAN(.T.),$);"));
+            extra_lines.push(format!("#{p_fire}=IFCPROPERTYSINGLEVALUE('FireExit',$,IFCBOOLEAN(.F.),$);"));
+            extra_lines.push(format!("#{p_ext}=IFCPROPERTYSINGLEVALUE('IsExternal',$,IFCBOOLEAN(.F.),$);"));
+            let r_psid = alloc();
+            let r_pguid = alloc_unique_guid(ramp.id, "revcraft-w8-ramp-pset");
+            extra_lines.push(format!(
+                "#{r_psid}=IFCPROPERTYSET('{r_pguid}',$,'Pset_RampCommon',$,(#{p_ref},#{p_stat},#{p_head},#{p_slope},#{p_ada},#{p_skid},#{p_fire},#{p_ext}));"
+            ));
+            let r_rpsid = alloc();
+            let r_rpguid = alloc_unique_guid(ramp.id, "revcraft-w8-ramp-relpset");
+            extra_lines.push(format!("#{r_rpsid}=IFCRELDEFINESBYPROPERTIES('{r_rpguid}',$,$,$,(#{ramp_sid}),#{r_psid});"));
+
+            // Pset_RampFlightCommon on child IfcRampFlight
+            let fp_ref = alloc();
+            let fp_stat = alloc();
+            let fp_head = alloc();
+            let fp_cw = alloc();
+            let fp_sl = alloc();
+            extra_lines.push(format!("#{fp_ref}=IFCPROPERTYSINGLEVALUE('Reference',$,IFCIDENTIFIER('{safe_rname} Flight 1'),$);"));
+            extra_lines.push(format!("#{fp_stat}=IFCPROPERTYENUMERATEDVALUE('Status',$,(IFCLABEL('NEW')),#{penum_sid});"));
+            extra_lines.push(format!("#{fp_head}=IFCPROPERTYSINGLEVALUE('Headroom',$,IFCPOSITIVELENGTHMEASURE(2.1000),$);"));
+            extra_lines.push(format!("#{fp_cw}=IFCPROPERTYSINGLEVALUE('ClearWidth',$,IFCPOSITIVELENGTHMEASURE({width:.4}),$);"));
+            extra_lines.push(format!("#{fp_sl}=IFCPROPERTYSINGLEVALUE('Slope',$,IFCPLANEANGLEMEASURE({slope_rad:.4}),$);"));
+            let f_psid = alloc();
+            let f_pguid = alloc_unique_guid(ramp.id, "revcraft-w8-rflight-pset");
+            extra_lines.push(format!(
+                "#{f_psid}=IFCPROPERTYSET('{f_pguid}',$,'Pset_RampFlightCommon',$,(#{fp_ref},#{fp_stat},#{fp_head},#{fp_cw},#{fp_sl}));"
+            ));
+            let f_rpsid = alloc();
+            let f_rpguid = alloc_unique_guid(ramp.id, "revcraft-w8-rflight-relpset");
+            extra_lines.push(format!("#{f_rpsid}=IFCRELDEFINESBYPROPERTIES('{f_rpguid}',$,$,$,(#{flight_sid}),#{f_psid});"));
+
+            // Qto_RampFlightBaseQuantities on child IfcRampFlight
+            let ql = alloc();
+            let qw = alloc();
+            let qga = alloc();
+            let qna = alloc();
+            let qgv = alloc();
+            let qnv = alloc();
+            extra_lines.push(format!("#{ql}=IFCQUANTITYLENGTH('Length',$,$,{run_len:.4},$);"));
+            extra_lines.push(format!("#{qw}=IFCQUANTITYLENGTH('Width',$,$,{width:.4},$);"));
+            extra_lines.push(format!("#{qga}=IFCQUANTITYAREA('GrossArea',$,$,{gross_area:.4},$);"));
+            extra_lines.push(format!("#{qna}=IFCQUANTITYAREA('NetArea',$,$,{gross_area:.4},$);"));
+            extra_lines.push(format!("#{qgv}=IFCQUANTITYVOLUME('GrossVolume',$,$,{gross_vol:.4},$);"));
+            extra_lines.push(format!("#{qnv}=IFCQUANTITYVOLUME('NetVolume',$,$,{gross_vol:.4},$);"));
+            let fq_sid = alloc();
+            let fq_guid = alloc_unique_guid(ramp.id, "revcraft-w8-rflight-qto");
+            extra_lines.push(format!(
+                "#{fq_sid}=IFCELEMENTQUANTITY('{fq_guid}',$,'Qto_RampFlightBaseQuantities',$,'RevCraft Studio',(#{ql},#{qw},#{qga},#{qna},#{qgv},#{qnv}));"
+            ));
+            let fq_rel = alloc();
+            let fq_rguid = alloc_unique_guid(ramp.id, "revcraft-w8-rflight-relqto");
+            extra_lines.push(format!("#{fq_rel}=IFCRELDEFINESBYPROPERTIES('{fq_rguid}',$,$,$,(#{flight_sid}),#{fq_sid});"));
+        }
+
+        if !new_ramp_parent_sids.is_empty() {
+            let rel_sid = alloc();
+            let rel_guid = alloc_unique_guid(0, "revcraft-w8-ramp-contain");
+            let csv = new_ramp_parent_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+            extra_lines
+                .push(format!("#{rel_sid}=IFCRELCONTAINEDINSPATIALSTRUCTURE('{rel_guid}',$,'RampContainment',$,({csv}),#{storey_sid});"));
+        }
+
+        for (predef, sids) in ramp_sids_by_predef {
+            let type_key = ("IFCRAMPTYPE".to_string(), predef.clone());
+            let tsid = if let Some(&existing_tid) = existing_type_by_entity_predef.get(&type_key) {
+                existing_tid
+            } else {
+                let tid = alloc();
+                let tguid = alloc_unique_guid(0, &format!("revcraft-w8-ramptype-{predef}"));
+                let label = predef.trim_matches('.');
+                extra_lines.push(format!("#{tid}=IFCRAMPTYPE('{tguid}',$,'Ramp Type ({label})',$,$,$,$,$,$,{predef});"));
+                existing_type_by_entity_predef.insert(type_key, tid);
+                tid
+            };
+            bind_type_occurrences!(tsid, sids, 0, &format!("revcraft-w8-ramp-reltype-{predef}"));
+        }
+        for (predef, sids) in flight_sids_by_predef {
+            let type_key = ("IFCRAMPFLIGHTTYPE".to_string(), predef.clone());
+            let tsid = if let Some(&existing_tid) = existing_type_by_entity_predef.get(&type_key) {
+                existing_tid
+            } else {
+                let tid = alloc();
+                let tguid = alloc_unique_guid(0, &format!("revcraft-w8-rftype-{predef}"));
+                let label = predef.trim_matches('.');
+                extra_lines.push(format!("#{tid}=IFCRAMPFLIGHTTYPE('{tguid}',$,'Ramp Flight Type ({label})',$,$,$,$,$,$,{predef});"));
+                existing_type_by_entity_predef.insert(type_key, tid);
+                tid
+            };
+            bind_type_occurrences!(tsid, sids, 0, &format!("revcraft-w8-rf-reltype-{predef}"));
+        }
+    }
+
+    // 11D. Type Objects for Eliminated Proxy Categories
+    for ((ent_upper, predef), sids) in &existing_mapped_typed_sids {
+        let untyped: Vec<u64> = sids.iter().copied().filter(|id| !existing_typed_occurrences.contains(id)).collect();
+        if untyped.is_empty() {
+            continue;
+        }
+        let type_entity = match ent_upper.as_str() {
+            "IFCFURNITURE" => "IFCFURNITURETYPE",
+            "IFCUNITARYEQUIPMENT" => "IFCUNITARYEQUIPMENTTYPE",
+            "IFCELECTRICDISTRIBUTIONBOARD" => "IFCELECTRICDISTRIBUTIONBOARDTYPE",
+            "IFCREINFORCINGBAR" => "IFCREINFORCINGBARTYPE",
+            "IFCMECHANICALFASTENER" => "IFCMECHANICALFASTENERTYPE",
+            "IFCGEOGRAPHICELEMENT" => "IFCGEOGRAPHICELEMENTTYPE",
+            "IFCELEMENTASSEMBLY" => "IFCELEMENTASSEMBLYTYPE",
+            "IFCDUCTSEGMENT" => "IFCDUCTSEGMENTTYPE",
+            "IFCPIPESEGMENT" => "IFCPIPESEGMENTTYPE",
+            "IFCMEMBER" => "IFCMEMBERTYPE",
+            _ => continue,
+        };
+        let type_key = (type_entity.to_string(), predef.clone());
+        let tsid = if let Some(&existing_tid) = existing_type_by_entity_predef.get(&type_key) {
+            existing_tid
+        } else {
+            let tid = alloc();
+            let tguid = alloc_unique_guid(0, &format!("revcraft-w8-type-{type_entity}-{predef}"));
+            let label = predef.trim_matches('.');
+            let line = match type_entity {
+                "IFCFURNITURETYPE" => {
+                    format!("#{tid}=IFCFURNITURETYPE('{tguid}',$,'Furniture Type ({label})',$,$,$,$,$,$,.NOTDEFINED.,{predef});")
+                }
+                "IFCREINFORCINGBARTYPE" => {
+                    format!("#{tid}=IFCREINFORCINGBARTYPE('{tguid}',$,'Reinforcing Bar Type ({label})',$,$,$,$,$,$,{predef},$,$,$,$,$,$);")
+                }
+                "IFCMECHANICALFASTENERTYPE" => {
+                    format!("#{tid}=IFCMECHANICALFASTENERTYPE('{tguid}',$,'Mechanical Fastener Type ({label})',$,$,$,$,$,$,{predef},$,$);")
+                }
+                _ => format!("#{tid}={type_entity}('{tguid}',$,'{type_entity} ({label})',$,$,$,$,$,$,{predef});"),
+            };
+            extra_lines.push(line);
+            existing_type_by_entity_predef.insert(type_key, tid);
+            tid
+        };
+        clear_typed_occ_predefined_type(&untyped, predef, &mut line_replacements);
+        bind_type_occurrences!(tsid, untyped, 0, &format!("revcraft-w8-reltype-{type_entity}-{predef}"));
+    }
+
+    // 11E. OmniClass Table 21 IfcClassification + IfcClassificationReference + IfcRelAssociatesClassification
+    {
+        // Also collect any newly emitted Wave 6/7/8 product entities from extra_lines that weren't in base
+        let mut seen_prod: BTreeSet<u64> = all_classifiable_products.iter().map(|(id, _)| *id).collect();
+        for extra in &extra_lines {
+            if let Some(rest) = extra.strip_prefix('#')
+                && let Some((id_s, rhs)) = rest.split_once('=')
+                && let Ok(sid) = id_s.trim().parse::<u64>()
+                && !seen_prod.contains(&sid)
+            {
+                let et = rhs.split_once('(').map(|(t, _)| t.trim().to_ascii_uppercase()).unwrap_or_default();
+                if matches!(
+                    et.as_str(),
+                    "IFCSLAB"
+                        | "IFCCOVERING"
+                        | "IFCMEMBER"
+                        | "IFCPLATE"
+                        | "IFCCURTAINWALL"
+                        | "IFCDUCTFITTING"
+                        | "IFCPIPEFITTING"
+                        | "IFCCABLECARRIERFITTING"
+                        | "IFCAIRTERMINAL"
+                        | "IFCSANITARYTERMINAL"
+                        | "IFCLIGHTFIXTURE"
+                        | "IFCFIRESUPPRESSIONTERMINAL"
+                        | "IFCDISTRIBUTIONCONTROLELEMENT"
+                        | "IFCSPACE"
+                ) {
+                    seen_prod.insert(sid);
+                    all_classifiable_products.push((sid, et));
+                }
+            }
+        }
+
+        let mut grouped_by_omniclass: BTreeMap<(&'static str, &'static str), Vec<u64>> = BTreeMap::new();
+        for (sid, et) in &all_classifiable_products {
+            if existing_classified_objects.contains(sid) {
+                continue;
+            }
+            let pair = match et.as_str() {
+                "IFCWALL" => ("21-02 10 10", "Exterior and Interior Walls"),
+                "IFCSLAB" => ("21-02 10 20", "Floor and Roof Slabs"),
+                "IFCROOF" => ("21-02 30 10", "Roofing Assemblies"),
+                "IFCCOVERING" => ("21-03 10 50", "Ceiling and Surface Finishes"),
+                "IFCDOOR" => ("21-02 20 20", "Doors"),
+                "IFCWINDOW" => ("21-02 20 10", "Windows"),
+                "IFCCOLUMN" => ("21-01 20 10", "Structural Columns"),
+                "IFCBEAM" => ("21-01 20 20", "Structural Beams"),
+                "IFCFOOTING" => ("21-01 10 10", "Foundations"),
+                "IFCSTAIR" | "IFCSTAIRFLIGHT" => ("21-03 20 10", "Stairs"),
+                "IFCRAMP" | "IFCRAMPFLIGHT" => ("21-03 20 20", "Ramps"),
+                "IFCRAILING" => ("21-03 20 30", "Railings and Guardrails"),
+                "IFCMEMBER" | "IFCPLATE" | "IFCCURTAINWALL" => ("21-02 20 30", "Curtain Wall and Framing"),
+                "IFCDUCTSEGMENT" | "IFCDUCTFITTING" | "IFCAIRTERMINAL" | "IFCUNITARYEQUIPMENT" => {
+                    ("21-04 30 10", "HVAC Distribution and Equipment")
+                }
+                "IFCPIPESEGMENT" | "IFCPIPEFITTING" | "IFCSANITARYTERMINAL" => ("21-04 20 10", "Plumbing Systems"),
+                "IFCFIRESUPPRESSIONTERMINAL" => ("21-04 40 10", "Fire Protection"),
+                "IFCCABLECARRIERSEGMENT"
+                | "IFCCABLECARRIERFITTING"
+                | "IFCLIGHTFIXTURE"
+                | "IFCELECTRICDISTRIBUTIONBOARD"
+                | "IFCDISTRIBUTIONCONTROLELEMENT" => ("21-04 50 10", "Electrical and Controls"),
+                "IFCFURNITURE" => ("21-05 20 10", "Furnishings and Casework"),
+                "IFCREINFORCINGBAR" | "IFCMECHANICALFASTENER" | "IFCELEMENTASSEMBLY" => {
+                    ("21-01 20 90", "Structural Reinforcement and Assemblies")
+                }
+                "IFCGEOGRAPHICELEMENT" => ("21-07 10 10", "Site Earthwork and Grading"),
+                "IFCSPACE" => ("13-11 00 00", "Spaces"),
+                _ => continue,
+            };
+            grouped_by_omniclass.entry(pair).or_default().push(*sid);
+        }
+
+        if !grouped_by_omniclass.is_empty() {
+            let cls_sid = if let Some(existing_csid) = existing_classification_sid {
+                existing_csid
+            } else {
+                let csid = alloc();
+                extra_lines.push(format!(
+                    "#{csid}=IFCCLASSIFICATION('CSI / OCCS','2012','2012-05-16','OmniClass','Construction Classification System Table 21 - Elements','https://www.csiresources.org/standards/omniclass',('-',' '));"
+                ));
+                csid
+            };
+            if let Some(proj_sid) = project_sid
+                && !existing_rel_cls_pairs.contains(&(proj_sid, cls_sid))
+            {
+                let proj_rel_sid = alloc();
+                let proj_rel_guid = alloc_unique_guid(0, "revcraft-w8-cls-project");
+                extra_lines.push(format!(
+                    "#{proj_rel_sid}=IFCRELASSOCIATESCLASSIFICATION('{proj_rel_guid}',$,'OmniClass',$,(#{proj_sid}),#{cls_sid});"
+                ));
+                existing_rel_cls_pairs.insert((proj_sid, cls_sid));
+            }
+
+            for ((code, title), obj_sids) in grouped_by_omniclass {
+                let ref_sid = if let Some(&existing_rsid) = existing_cls_ref_by_code.get(code) {
+                    existing_rsid
+                } else {
+                    let rsid = alloc();
+                    extra_lines.push(format!("#{rsid}=IFCCLASSIFICATIONREFERENCE($,'{code}','{title}',#{cls_sid},$,$);"));
+                    existing_cls_ref_by_code.insert(code.to_string(), rsid);
+                    rsid
+                };
+
+                if let Some((existing_rel_sid, existing_rel_line)) = existing_rel_cls_by_ref.get(&ref_sid).cloned()
+                    && let Some((_, rhs)) = existing_rel_line.split_once('=')
+                    && let Some(args) = split_step_top_level_args(rhs)
+                    && args.len() >= 6
+                {
+                    let mut merged = extract_step_refs_quote_comment_aware(args[4]);
+                    for id in &obj_sids {
+                        if !merged.contains(id) {
+                            merged.push(*id);
+                        }
+                    }
+                    let csv = merged.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                    let updated = format!(
+                        "#{existing_rel_sid}=IFCRELASSOCIATESCLASSIFICATION({},{},{},{},({csv}),{});",
+                        args[0], args[1], args[2], args[3], args[5]
+                    );
+                    line_replacements.insert(existing_rel_sid, updated.clone());
+                    existing_rel_cls_by_ref.insert(ref_sid, (existing_rel_sid, updated));
+                } else {
+                    let rel_sid = alloc();
+                    let rel_guid = alloc_unique_guid(0, &format!("revcraft-w8-cls-{code}"));
+                    let csv = obj_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                    let rel_line = format!("#{rel_sid}=IFCRELASSOCIATESCLASSIFICATION('{rel_guid}',$,'{code}',$,({csv}),#{ref_sid});");
+                    extra_lines.push(rel_line.clone());
+                    existing_rel_cls_by_ref.insert(ref_sid, (rel_sid, rel_line));
+                }
+                existing_classified_objects.extend(obj_sids);
+            }
+        }
+    }
+
     // Reference-counted pruning of superseded IFCPRODUCTDEFINITIONSHAPE and their
     // IFCSHAPEREPRESENTATIONs: only drop an entity when zero remaining STEP lines reference it.
     let mut superseded_pds_ids: BTreeSet<u64> = BTreeSet::new();
@@ -4869,5 +5699,148 @@ END-ISO-10303-21;"#;
             "compound rel should bind both #10 and #11:
 {full}"
         );
+    }
+
+    #[test]
+    fn wave8_double_enrichment_is_strictly_idempotent() {
+        use crate::phase25::validate_ifc4_step_text;
+        use crate::phase72::{RailingRecord, RampRecord};
+        use revcraft_rvt_writer::{ElementSpec, FeetBox, GridCurve, GridSpec, LevelSpec, RvtWriter};
+
+        let mut writer = RvtWriter::new_project(2025, "wave8_double_enrich.rvt");
+        writer.add_level(LevelSpec::from_meters(10, "Level 1", 0.0).unwrap());
+        writer.grids = vec![GridSpec {
+            id: 901,
+            label: "ARC-1".to_string(),
+            curve: GridCurve::Arc {
+                center_m: [10.0, 5.0],
+                radius_m: 6.0,
+                start_angle_rad: 0.0,
+                end_angle_rad: std::f64::consts::FRAC_PI_2,
+            },
+            bottom_m: 0.0,
+            top_m: 10.0,
+            start_bubble: true,
+            end_bubble: true,
+            partition_id: None,
+        }];
+
+        for (idx, cat_id) in [CategoryId::Railing, CategoryId::Furniture, CategoryId::Rebar, CategoryId::Assembly, CategoryId::StairSupport]
+            .iter()
+            .enumerate()
+        {
+            let x = 3.0 + (idx as f64) * 5.0;
+            writer.add_element(ElementSpec {
+                id: 500 + (idx as u32),
+                category: *cat_id,
+                placed: true,
+                bbox: FeetBox { min: [x, 3.0, 0.0], max: [x + 3.0, 5.0, 3.0] },
+                refs: vec![],
+            });
+        }
+
+        let mut cat = StudioCatalog::default();
+        cat.circulation_ramps.push(RampRecord {
+            id: 701,
+            name: "Main ADA Ramp".to_string(),
+            ramp_kind: "straight".to_string(),
+            base_level_m: 0.0,
+            top_level_m: 0.5,
+            total_rise_m: 0.5,
+            run_length_m: 6.0,
+            width_m: 1.2,
+            slope_ratio: 12.0,
+            slope_percent: 8.33,
+            ada_compliant: true,
+            material: "Concrete".to_string(),
+            locked: false,
+        });
+        cat.circulation_railings.push(RailingRecord {
+            id: 702,
+            name: "Main Handrail".to_string(),
+            host_stair_id: None,
+            host_ramp_id: Some(701),
+            railing_kind: "handrail".to_string(),
+            height_m: 0.91,
+            length_m: 6.0,
+            post_spacing_m: 1.2,
+            post_count: 6,
+            ibc_guard_compliant: true,
+            material: "Steel".to_string(),
+            locked: false,
+        });
+
+        let base = writer.export_ifc4().unwrap();
+        let pass1 = enrich_ifc4_with_studio_semantics(&base.step_text, &writer, &cat);
+        let pass2 = enrich_ifc4_with_studio_semantics(&pass1, &writer, &cat);
+
+        let v1 = validate_ifc4_step_text(&pass1);
+        let v2 = validate_ifc4_step_text(&pass2);
+        assert!(v1.valid && v1.warning_count == 0, "pass1 invalid: {v1:?}");
+        assert!(v2.valid && v2.warning_count == 0, "pass2 invalid: {v2:?}");
+
+        let count_entity = |text: &str, name: &str| -> usize {
+            let needle = format!("={name}(");
+            text.lines().filter(|l| l.contains(&needle)).count()
+        };
+
+        for etype in [
+            "IFCGRID",
+            "IFCGRIDAXIS",
+            "IFCRAMP",
+            "IFCRAMPFLIGHT",
+            "IFCRAILING",
+            "IFCPROPERTYENUMERATION",
+            "IFCPROPERTYENUMERATEDVALUE",
+            "IFCCLASSIFICATION",
+            "IFCCLASSIFICATIONREFERENCE",
+            "IFCRELASSOCIATESCLASSIFICATION",
+            "IFCRELDEFINESBYTYPE",
+            "IFCELEMENTASSEMBLYTYPE",
+            "IFCFURNITURETYPE",
+            "IFCREINFORCINGBARTYPE",
+            "IFCMEMBERTYPE",
+        ] {
+            let c1 = count_entity(&pass1, etype);
+            let c2 = count_entity(&pass2, etype);
+            assert_eq!(c1, c2, "sequential double-enrichment count drift for {etype}: pass1={c1} pass2={c2}");
+            assert!(c1 >= 1, "expected >= 1 {etype} in pass1");
+        }
+        assert_eq!(
+            count_entity(&pass2, "IFCPROPERTYENUMERATION"),
+            1,
+            "PEnum_ElementStatus must be reused as a single IFCPROPERTYENUMERATION"
+        );
+        // Verify single-arc grid synthesized radial REF axis through arc midpoint (theta_mid = pi/4)
+        assert!(pass1.contains("IFCGRIDAXIS('REF',"), "single-arc grid must synthesize REF axis");
+        assert!(
+            pass1.contains("IFCCARTESIANPOINT((12.1213,7.1213))") && pass1.contains("IFCCARTESIANPOINT((16.3640,11.3640))"),
+            "single-arc REF axis must be radial through theta_mid=pi/4:\n{pass1}"
+        );
+        // Verify IfcRoot.UR1 GlobalId uniqueness and IfcTypeObject.Types SET [0:1] in pass2
+        let mut guids = std::collections::BTreeSet::new();
+        let mut rels_per_type: std::collections::BTreeMap<u64, usize> = std::collections::BTreeMap::new();
+        for line in pass2.lines() {
+            let t = line.trim();
+            if let Some((_, rhs)) = t.split_once('=')
+                && let Some(args) = split_step_top_level_args(rhs)
+            {
+                if let Some(a0) = args.first()
+                    && a0.starts_with('\'')
+                    && a0.ends_with('\'')
+                    && a0.len() == 24
+                {
+                    assert!(guids.insert(a0.to_string()), "duplicate GlobalId in pass2: {a0}");
+                }
+                if rhs.starts_with("IFCRELDEFINESBYTYPE(")
+                    && let Some(tid) = args.get(5).and_then(|a| parse_single_step_ref(a))
+                {
+                    *rels_per_type.entry(tid).or_insert(0) += 1;
+                }
+            }
+        }
+        for (tid, cnt) in rels_per_type {
+            assert_eq!(cnt, 1, "IfcTypeObject.Types SET [0:1] violated in pass2 for #{tid}: {cnt}");
+        }
     }
 }

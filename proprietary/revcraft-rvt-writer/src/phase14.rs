@@ -932,6 +932,47 @@ impl RvtWriter {
                 CategoryId::Sprinkler => {
                     format!("#{step_id}=IFCFIRESUPPRESSIONTERMINAL('{guid}',$,'Sprinkler {}',$,$,#{lp},#{pds},'{tag}',.SPRINKLER.);", el.id)
                 }
+                CategoryId::Furniture => {
+                    format!("#{step_id}=IFCFURNITURE('{guid}',$,'Furniture {}',$,$,#{lp},#{pds},'{tag}',.TABLE.);", el.id)
+                }
+                CategoryId::Casework => {
+                    format!("#{step_id}=IFCFURNITURE('{guid}',$,'Casework {}',$,$,#{lp},#{pds},'{tag}',.SHELF.);", el.id)
+                }
+                CategoryId::MechanicalEquipment => {
+                    format!(
+                        "#{step_id}=IFCUNITARYEQUIPMENT('{guid}',$,'MechanicalEquipment {}',$,$,#{lp},#{pds},'{tag}',.AIRHANDLER.);",
+                        el.id
+                    )
+                }
+                CategoryId::ElectricalEquipment => format!(
+                    "#{step_id}=IFCELECTRICDISTRIBUTIONBOARD('{guid}',$,'ElectricalEquipment {}',$,$,#{lp},#{pds},'{tag}',.DISTRIBUTIONBOARD.);",
+                    el.id
+                ),
+                CategoryId::Rebar => {
+                    format!("#{step_id}=IFCREINFORCINGBAR('{guid}',$,'Rebar {}',$,$,#{lp},#{pds},'{tag}',$,$,$,$,.MAIN.,$);", el.id)
+                }
+                CategoryId::StructuralConnection => format!(
+                    "#{step_id}=IFCMECHANICALFASTENER('{guid}',$,'StructuralConnection {}',$,$,#{lp},#{pds},'{tag}',$,$,.BOLT.);",
+                    el.id
+                ),
+                CategoryId::Topography | CategoryId::BuildingPad => {
+                    format!("#{step_id}=IFCGEOGRAPHICELEMENT('{guid}',$,'SiteElement {}',$,$,#{lp},#{pds},'{tag}',.TERRAIN.);", el.id)
+                }
+                CategoryId::Assembly => format!(
+                    "#{step_id}=IFCELEMENTASSEMBLY('{guid}',$,'Assembly {}',$,$,#{lp},#{pds},'{tag}',.FACTORY.,.NOTDEFINED.);",
+                    el.id
+                ),
+                CategoryId::FabricationDuctwork => format!(
+                    "#{step_id}=IFCDUCTSEGMENT('{guid}',$,'FabricationDuctwork {}',$,$,#{lp},#{pds},'{tag}',.RIGIDSEGMENT.);",
+                    el.id
+                ),
+                CategoryId::FabricationPipework => format!(
+                    "#{step_id}=IFCPIPESEGMENT('{guid}',$,'FabricationPipework {}',$,$,#{lp},#{pds},'{tag}',.RIGIDSEGMENT.);",
+                    el.id
+                ),
+                CategoryId::StairSupport => {
+                    format!("#{step_id}=IFCMEMBER('{guid}',$,'StairSupport {}',$,$,#{lp},#{pds},'{tag}',.STRINGER.);", el.id)
+                }
                 _ => format!("#{step_id}=IFCBUILDINGELEMENTPROXY('{guid}',$,'Element {}',$,$,#{lp},#{pds},'{tag}',.NOTDEFINED.);", el.id),
             };
             lines.push(line);
