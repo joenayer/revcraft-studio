@@ -1384,6 +1384,14 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
     let mut existing_cost_value_rows: Vec<(u64, String)> = Vec::new();
     let mut existing_cost_item_rows: Vec<(u64, String)> = Vec::new();
     let mut existing_rel_ctrl_by_target: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    // Wave 11 scanner state: BEM Space Boundaries, COBie Assets/Docs, Structural Analytical Model
+    let mut existing_space_boundaries: BTreeSet<(u64, u64)> = BTreeSet::new();
+    let mut existing_asset_names: BTreeSet<String> = BTreeSet::new();
+    let mut existing_doc_ref_ids: BTreeSet<String> = BTreeSet::new();
+    let mut has_structural_analysis_model = false;
+    let mut existing_si_unit_by_type: BTreeMap<String, (u64, String, String)> = BTreeMap::new();
+    let mut existing_derived_unit_types: BTreeSet<String> = BTreeSet::new();
+    let mut maintainable_type_rows: Vec<(u64, String, String)> = Vec::new();
 
     let mut in_data = false;
     for raw_line in base.lines() {
@@ -1595,13 +1603,22 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 existing_mapped_typed_sids.entry((etype.to_ascii_uppercase(), predef)).or_default().push(sid);
             }
         } else if etype.eq_ignore_ascii_case("IFCSIUNIT") {
-            if length_unit_sid.is_none()
-                && let Some(args) = split_step_top_level_args(rhs)
-                && args.get(1).map(|a| a.trim()) == Some(".LENGTHUNIT.")
-                && args.get(2).map(|a| a.trim()) == Some("$")
-                && args.get(3).map(|a| a.trim()) == Some(".METRE.")
+            if let Some(args) = split_step_top_level_args(rhs) {
+                let ut = args.get(1).map(|a| a.trim().to_ascii_uppercase()).unwrap_or_default();
+                let pre = args.get(2).map(|a| a.trim().to_ascii_uppercase()).unwrap_or_else(|| "$".to_string());
+                let nm = args.get(3).map(|a| a.trim().to_ascii_uppercase()).unwrap_or_default();
+                if length_unit_sid.is_none() && ut == ".LENGTHUNIT." && pre == "$" && nm == ".METRE." {
+                    length_unit_sid = Some(sid);
+                }
+                if !ut.is_empty() {
+                    existing_si_unit_by_type.entry(ut).or_insert((sid, pre, nm));
+                }
+            }
+        } else if etype.eq_ignore_ascii_case("IFCDERIVEDUNIT") {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(ut) = args.get(1).map(|a| a.trim().to_ascii_uppercase())
             {
-                length_unit_sid = Some(sid);
+                existing_derived_unit_types.insert(ut);
             }
         } else if etype.eq_ignore_ascii_case("IFCPROJECTEDCRS") {
             if existing_projected_crs.is_none() {
@@ -1649,6 +1666,50 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             {
                 existing_monetary_unit_by_curr.entry(curr.to_ascii_uppercase()).or_insert(sid);
             }
+        } else if etype.eq_ignore_ascii_case("IFCRELSPACEBOUNDARY") {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(sp_ref) = args.get(4).and_then(|a| parse_single_step_ref(a))
+                && let Some(el_ref) = args.get(5).and_then(|a| parse_single_step_ref(a))
+            {
+                existing_space_boundaries.insert((sp_ref, el_ref));
+            }
+        } else if etype.eq_ignore_ascii_case("IFCASSET") {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(aname) = args.get(2).and_then(|a| unquote_step_str_unescaped(a))
+            {
+                existing_asset_names.insert(aname.trim().to_ascii_lowercase());
+            }
+        } else if etype.eq_ignore_ascii_case("IFCDOCUMENTREFERENCE") {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(doc_id) = args.get(1).and_then(|a| unquote_step_str_unescaped(a))
+            {
+                existing_doc_ref_ids.insert(doc_id.trim().to_ascii_uppercase());
+            }
+        } else if etype.eq_ignore_ascii_case("IFCDOCUMENTINFORMATION") {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(doc_id) = args.first().and_then(|a| unquote_step_str_unescaped(a))
+            {
+                existing_doc_ref_ids.insert(doc_id.trim().to_ascii_uppercase());
+            }
+        } else if etype.eq_ignore_ascii_case("IFCSTRUCTURALANALYSISMODEL") {
+            has_structural_analysis_model = true;
+        } else if matches!(
+            etype.to_ascii_uppercase().as_str(),
+            "IFCAIRTERMINALTYPE"
+                | "IFCSANITARYTERMINALTYPE"
+                | "IFCLIGHTFIXTURETYPE"
+                | "IFCELECTRICDISTRIBUTIONBOARDTYPE"
+                | "IFCSENSORTYPE"
+                | "IFCDOORTYPE"
+                | "IFCWINDOWTYPE"
+                | "IFCBOILERTYPE"
+                | "IFCCHILLERTYPE"
+                | "IFCPUMPTYPE"
+                | "IFCFANTYPE"
+                | "IFCVALVETYPE"
+                | "IFCDAMPERTYPE"
+        ) {
+            maintainable_type_rows.push((sid, etype.to_ascii_uppercase(), rhs.to_string()));
         } else if etype.eq_ignore_ascii_case("IFCBUILDINGSYSTEM") {
             if let Some(args) = split_step_top_level_args(rhs)
                 && let Some(predef) = args.get(5).map(|a| a.trim().to_ascii_uppercase())
@@ -4698,6 +4759,107 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 extra_lines.push(format!("#{rqsid}=IFCRELDEFINESBYPROPERTIES('{rqguid}',$,$,$,(#{sp_sid}),#{qsid});"));
                 existing_elem_qtos.entry(*sp_sid).or_default().insert("Qto_SpaceBaseQuantities".to_string());
             }
+
+            // Wave 11A: Pset_SpaceThermalDesign & Pset_SpaceOccupancyRequirements from EnergySpaceSpec
+            if let Some(esp) = energy_by_num.get(sp_name.as_str()) {
+                let thermo_is_celsius = existing_si_unit_by_type
+                    .get(".THERMODYNAMICTEMPERATUREUNIT.")
+                    .is_some_and(|(_, pre, nm)| pre == "$" && nm == ".DEGREE_CELSIUS.");
+                if !existing_elem_psets.get(sp_sid).is_some_and(|s| s.contains("Pset_SpaceThermalDesign")) {
+                    const OCCUPANT_SENSIBLE_W_PER_PERSON: f64 = 75.0;
+                    let cool_val = if esp.cooling_setpoint_c.is_finite() {
+                        if thermo_is_celsius {
+                            esp.cooling_setpoint_c.clamp(-50.0, 80.0)
+                        } else {
+                            (esp.cooling_setpoint_c + 273.15).max(200.0)
+                        }
+                    } else if thermo_is_celsius {
+                        24.0
+                    } else {
+                        297.15
+                    };
+                    let heat_val = if esp.heating_setpoint_c.is_finite() {
+                        if thermo_is_celsius {
+                            esp.heating_setpoint_c.clamp(-50.0, 80.0)
+                        } else {
+                            (esp.heating_setpoint_c + 273.15).max(200.0)
+                        }
+                    } else if thermo_is_celsius {
+                        21.0
+                    } else {
+                        294.15
+                    };
+                    let lit = if esp.lighting_w_m2.is_finite() { esp.lighting_w_m2.max(0.0) } else { 0.0 };
+                    let eqp = if esp.equipment_w_m2.is_finite() { esp.equipment_w_m2.max(0.0) } else { 0.0 };
+                    let safe_area = if area_m2.is_finite() { area_m2.max(0.0) } else { 0.0 };
+                    let oa = if esp.outdoor_air_l_s_person.is_finite() { esp.outdoor_air_l_s_person.max(0.0) } else { 0.0 };
+                    let occ = if esp.occupant_count.is_finite() { esp.occupant_count.max(0.0) } else { 0.0 };
+                    let gain_w_raw = (lit + eqp) * safe_area + occ * OCCUPANT_SENSIBLE_W_PER_PERSON;
+                    let gain_w = if gain_w_raw.is_finite() { gain_w_raw.max(0.0) } else { 0.0 };
+                    let vent_m3s_raw = (oa * occ) / 1000.0;
+                    let vent_m3s = if vent_m3s_raw.is_finite() { vent_m3s_raw.max(0.0) } else { 0.0 };
+
+                    let p_cool = alloc();
+                    let p_heat = alloc();
+                    let p_gain = alloc();
+                    let p_vent = alloc();
+                    extra_lines.push(format!(
+                        "#{p_cool}=IFCPROPERTYSINGLEVALUE('CoolingDryBulb',$,IFCTHERMODYNAMICTEMPERATUREMEASURE({cool_val:.2}),$);"
+                    ));
+                    extra_lines.push(format!(
+                        "#{p_heat}=IFCPROPERTYSINGLEVALUE('HeatingDryBulb',$,IFCTHERMODYNAMICTEMPERATUREMEASURE({heat_val:.2}),$);"
+                    ));
+                    extra_lines
+                        .push(format!("#{p_gain}=IFCPROPERTYSINGLEVALUE('TotalSensibleHeatGain',$,IFCPOWERMEASURE({gain_w:.2}),$);"));
+                    extra_lines.push(format!(
+                        "#{p_vent}=IFCPROPERTYSINGLEVALUE('VentilationAirFlowrate',$,IFCVOLUMETRICFLOWRATEMEASURE({vent_m3s:.6}),$);"
+                    ));
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(esp.id, &format!("revcraft-w11-space-thermal-s{sp_sid}"));
+                    extra_lines.push(format!(
+                        "#{psid}=IFCPROPERTYSET('{pguid}',$,'Pset_SpaceThermalDesign',$,(#{p_cool},#{p_heat},#{p_gain},#{p_vent}));"
+                    ));
+                    let rpsid = alloc();
+                    let rpguid = alloc_unique_guid(esp.id, &format!("revcraft-w11-space-relthermal-s{sp_sid}"));
+                    extra_lines.push(format!("#{rpsid}=IFCRELDEFINESBYPROPERTIES('{rpguid}',$,$,$,(#{sp_sid}),#{psid});"));
+                    existing_elem_psets.entry(*sp_sid).or_default().insert("Pset_SpaceThermalDesign".to_string());
+                }
+                if !existing_elem_psets.get(sp_sid).is_some_and(|s| s.contains("Pset_SpaceOccupancyRequirements")) {
+                    let occ_type = match esp.condition {
+                        revcraft_rvt_writer::SpaceConditionKind::Conditioned => "Conditioned",
+                        revcraft_rvt_writer::SpaceConditionKind::Unconditioned => "Unconditioned",
+                        revcraft_rvt_writer::SpaceConditionKind::Plenum => "Plenum",
+                        revcraft_rvt_writer::SpaceConditionKind::Vented => "Vented",
+                    };
+                    let occ_num = if esp.occupant_count.is_finite() { esp.occupant_count.max(0.0) } else { 0.0 };
+                    let mut props: Vec<u64> = Vec::new();
+                    let p_type = alloc();
+                    extra_lines.push(format!(
+                        "#{p_type}=IFCPROPERTYSINGLEVALUE('OccupancyType',$,IFCLABEL('{}'),$);",
+                        escape_step_string(occ_type)
+                    ));
+                    props.push(p_type);
+                    let p_num = alloc();
+                    extra_lines.push(format!("#{p_num}=IFCPROPERTYSINGLEVALUE('OccupancyNumber',$,IFCCOUNTMEASURE({occ_num:.2}),$);"));
+                    props.push(p_num);
+                    if occ_num > 0.0 && area_m2.is_finite() && area_m2 > 0.0 {
+                        let p_apo = alloc();
+                        extra_lines.push(format!(
+                            "#{p_apo}=IFCPROPERTYSINGLEVALUE('AreaPerOccupant',$,IFCAREAMEASURE({:.4}),$);",
+                            area_m2 / occ_num
+                        ));
+                        props.push(p_apo);
+                    }
+                    let p_csv = props.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(esp.id, &format!("revcraft-w11-space-occ-s{sp_sid}"));
+                    extra_lines.push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'Pset_SpaceOccupancyRequirements',$,({p_csv}));"));
+                    let rpsid = alloc();
+                    let rpguid = alloc_unique_guid(esp.id, &format!("revcraft-w11-space-relocc-s{sp_sid}"));
+                    extra_lines.push(format!("#{rpsid}=IFCRELDEFINESBYPROPERTIES('{rpguid}',$,$,$,(#{sp_sid}),#{psid});"));
+                    existing_elem_psets.entry(*sp_sid).or_default().insert("Pset_SpaceOccupancyRequirements".to_string());
+                }
+            }
         }
         if !untyped_spaces.is_empty() {
             let type_key = ("IFCSPACETYPE".to_string(), ".SPACE.".to_string());
@@ -4715,7 +4877,57 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         }
 
         let mut zones_to_enrich: Vec<(u64, String, f64)> = Vec::new();
-        if all_zone_sids.is_empty() {
+        let mut existing_zone_names_lc: BTreeSet<String> = all_zone_sids.iter().map(|(_, n)| n.trim().to_ascii_lowercase()).collect();
+        let mut space_sid_by_name_map: BTreeMap<&str, u64> = BTreeMap::new();
+        for (sp_sid, sp_name, _) in &all_space_sids {
+            space_sid_by_name_map.entry(sp_name.as_str()).or_insert(*sp_sid);
+        }
+        let mut energy_num_by_id: BTreeMap<u32, &str> = BTreeMap::new();
+        for esp in &writer.energy_spaces {
+            energy_num_by_id.insert(esp.id, esp.number.as_str());
+        }
+        let mut emitted_named_hvac_zone = false;
+        for hz in &writer.hvac_zones {
+            let zkey = hz.name.trim().to_ascii_lowercase();
+            if zkey.is_empty() || existing_zone_names_lc.contains(&zkey) {
+                continue;
+            }
+            let mut member_sids: Vec<u64> = Vec::new();
+            for &esp_id in &hz.space_ids {
+                if let Some(&sp_num) = energy_num_by_id.get(&esp_id)
+                    && let Some(&sp_sid) = space_sid_by_name_map.get(sp_num)
+                {
+                    if !member_sids.contains(&sp_sid) {
+                        member_sids.push(sp_sid);
+                    }
+                } else {
+                    let room_label = format!("Room {esp_id}");
+                    if let Some(&sp_sid) = space_sid_by_name_map.get(room_label.as_str())
+                        && !member_sids.contains(&sp_sid)
+                    {
+                        member_sids.push(sp_sid);
+                    }
+                }
+            }
+            if member_sids.is_empty() {
+                continue;
+            }
+            let zsid = alloc();
+            let zguid = alloc_unique_guid(hz.id, "revcraft-w11-hvac-zone");
+            let safe_zname = escape_step_string(&hz.name);
+            let svc = escape_step_string(hz.service_kind.label());
+            extra_lines.push(format!("#{zsid}=IFCZONE('{zguid}',$,'{safe_zname}','{svc} HVAC Zone','Conditioned','{safe_zname}');"));
+            existing_zone_names_lc.insert(zkey);
+            let rel_sid = alloc();
+            let rel_guid = alloc_unique_guid(hz.id, "revcraft-w11-hvac-zone-assign");
+            let s_csv = member_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+            extra_lines.push(format!("#{rel_sid}=IFCRELASSIGNSTOGROUP('{rel_guid}',$,'ZoneSpaces',$,({s_csv}),$,#{zsid});"));
+            let z_area: f64 = member_sids.iter().filter_map(|id| space_area_by_sid.get(id).copied()).filter(|v| v.is_finite()).sum();
+            let safe_z_area = if z_area.is_finite() { z_area.max(0.0) } else { 0.0 };
+            zones_to_enrich.push((zsid, hz.name.clone(), safe_z_area));
+            emitted_named_hvac_zone = true;
+        }
+        if all_zone_sids.is_empty() && !emitted_named_hvac_zone {
             let zsid = alloc();
             let zguid = alloc_unique_guid(0, "revcraft-w7-default-zone");
             extra_lines.push(format!("#{zsid}=IFCZONE('{zguid}',$,'Building Thermal Zone',$,'Conditioned',$);"));
@@ -6592,6 +6804,770 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         }
     }
 
+    // 19. Wave 11: IFC4 BEM Thermal Space Boundaries, COBie 2.4 Assets & Document References,
+    //     and Structural Analytical Model (IfcStructuralAnalysisModel).
+    {
+        // Shared helper to register an SI/derived/monetary unit in IFCUNITASSIGNMENT without overwriting prior updates.
+        let append_unit_to_assignment = |unit_sid: u64, line_replacements: &mut BTreeMap<u64, String>| {
+            if let Some((ua_sid, ref ua_rhs)) = unit_assignment_row {
+                let cur_rhs =
+                    line_replacements.get(&ua_sid).and_then(|l| l.split_once('=').map(|(_, r)| r)).unwrap_or(ua_rhs.as_str()).to_string();
+                if let Some(args) = split_step_top_level_args(&cur_rhs)
+                    && let Some(units_arg) = args.first()
+                {
+                    let mut u_refs = extract_step_refs_quote_comment_aware(units_arg);
+                    if !u_refs.contains(&unit_sid) {
+                        u_refs.push(unit_sid);
+                        let u_csv = u_refs.iter().map(|u| format!("#{u}")).collect::<Vec<_>>().join(",");
+                        line_replacements.insert(ua_sid, format!("#{ua_sid}=IFCUNITASSIGNMENT(({u_csv}));"));
+                    }
+                }
+            }
+        };
+
+        // Helper to ensure an IFCSIUNIT exists (by UnitType) and is registered in IFCUNITASSIGNMENT.
+        let ensure_si_unit = |unit_type: &str,
+                              unit_name: &str,
+                              alloc: &mut dyn FnMut() -> u64,
+                              extra_lines: &mut Vec<String>,
+                              line_replacements: &mut BTreeMap<u64, String>,
+                              existing_si_unit_by_type: &mut BTreeMap<String, (u64, String, String)>|
+         -> u64 {
+            if let Some(&(sid, _, _)) = existing_si_unit_by_type.get(unit_type) {
+                return sid;
+            }
+            let sid = alloc();
+            extra_lines.push(format!("#{sid}=IFCSIUNIT(*,{unit_type},$,{unit_name});"));
+            existing_si_unit_by_type.insert(unit_type.to_string(), (sid, "$".to_string(), unit_name.to_string()));
+            append_unit_to_assignment(sid, line_replacements);
+            sid
+        };
+
+        // Ensure SI & derived units for Pset_SpaceThermalDesign (Kelvin only when no temperature unit exists,
+        // plus Power W, Area m2, and VolumetricFlowRate m3/s).
+        if existing_elem_psets.values().any(|s| s.contains("Pset_SpaceThermalDesign")) {
+            let has_any_temp_unit = existing_si_unit_by_type.contains_key(".THERMODYNAMICTEMPERATUREUNIT.");
+            if !has_any_temp_unit {
+                ensure_si_unit(
+                    ".THERMODYNAMICTEMPERATUREUNIT.",
+                    ".KELVIN.",
+                    &mut alloc,
+                    &mut extra_lines,
+                    &mut line_replacements,
+                    &mut existing_si_unit_by_type,
+                );
+            }
+            ensure_si_unit(".POWERUNIT.", ".WATT.", &mut alloc, &mut extra_lines, &mut line_replacements, &mut existing_si_unit_by_type);
+            ensure_si_unit(
+                ".AREAUNIT.",
+                ".SQUARE_METRE.",
+                &mut alloc,
+                &mut extra_lines,
+                &mut line_replacements,
+                &mut existing_si_unit_by_type,
+            );
+            if !existing_derived_unit_types.contains(".VOLUMETRICFLOWRATEUNIT.") {
+                let vol_sid = ensure_si_unit(
+                    ".VOLUMEUNIT.",
+                    ".CUBIC_METRE.",
+                    &mut alloc,
+                    &mut extra_lines,
+                    &mut line_replacements,
+                    &mut existing_si_unit_by_type,
+                );
+                let time_sid = ensure_si_unit(
+                    ".TIMEUNIT.",
+                    ".SECOND.",
+                    &mut alloc,
+                    &mut extra_lines,
+                    &mut line_replacements,
+                    &mut existing_si_unit_by_type,
+                );
+                let e_vol = alloc();
+                let e_time = alloc();
+                let du_sid = alloc();
+                extra_lines.push(format!("#{e_vol}=IFCDERIVEDUNITELEMENT(#{vol_sid},1);"));
+                extra_lines.push(format!("#{e_time}=IFCDERIVEDUNITELEMENT(#{time_sid},-1);"));
+                extra_lines.push(format!("#{du_sid}=IFCDERIVEDUNIT((#{e_vol},#{e_time}),.VOLUMETRICFLOWRATEUNIT.,$);"));
+                existing_derived_unit_types.insert(".VOLUMETRICFLOWRATEUNIT.".to_string());
+                append_unit_to_assignment(du_sid, &mut line_replacements);
+            }
+        }
+
+        // 19a. 1st-level BEM Space Boundaries (IfcRelSpaceBoundary)
+        if !all_space_sids.is_empty() {
+            let min_storey_elev_m =
+                writer.levels.iter().map(|l| l.elevation_feet * 0.3048).filter(|z| z.is_finite()).fold(f64::INFINITY, f64::min);
+            let ground_z_m = if min_storey_elev_m.is_finite() { min_storey_elev_m } else { 0.0 };
+            let mut space_storey_by_sid: BTreeMap<u64, u64> = BTreeMap::new();
+            for (&parent_sid, children) in &existing_agg_children_by_parent {
+                for &child_sid in children {
+                    space_storey_by_sid.entry(child_sid).or_insert(parent_sid);
+                }
+            }
+            let norm_bbox = |a: [f64; 3], b: [f64; 3]| -> ([f64; 3], [f64; 3]) {
+                ([a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])], [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])])
+            };
+            let mut energy_bbox_by_num: BTreeMap<&str, ([f64; 3], [f64; 3])> = BTreeMap::new();
+            for esp in &writer.energy_spaces {
+                if bbox_arr_finite(esp.bbox_min_m, esp.bbox_max_m) {
+                    energy_bbox_by_num.insert(esp.number.as_str(), norm_bbox(esp.bbox_min_m, esp.bbox_max_m));
+                }
+            }
+            let mut elem_bbox_m_by_rvt_id: BTreeMap<u32, ([f64; 3], [f64; 3])> = BTreeMap::new();
+            for el in &writer.elements {
+                let bmin = [el.bbox.min[0] * 0.3048, el.bbox.min[1] * 0.3048, el.bbox.min[2] * 0.3048];
+                let bmax = [el.bbox.max[0] * 0.3048, el.bbox.max[1] * 0.3048, el.bbox.max[2] * 0.3048];
+                if bbox_arr_finite(bmin, bmax) {
+                    elem_bbox_m_by_rvt_id.insert(el.id, norm_bbox(bmin, bmax));
+                }
+            }
+            let bounding_candidates: Vec<(u64, &str)> = all_classifiable_products
+                .iter()
+                .filter_map(|(sid, et)| {
+                    let u = et.as_str();
+                    if matches!(u, "IFCWALL" | "IFCWALLSTANDARDCASE" | "IFCCURTAINWALL" | "IFCSLAB" | "IFCROOF" | "IFCWINDOW" | "IFCDOOR") {
+                        Some((*sid, u))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
+            for (sp_sid, sp_name, _) in &all_space_sids {
+                let sp_storey = space_storey_by_sid.get(sp_sid).copied();
+                let sp_bbox = energy_bbox_by_num.get(sp_name.as_str()).copied();
+                let mut emitted_for_space = 0usize;
+                for &(el_sid, etype) in &bounding_candidates {
+                    if emitted_for_space >= 64 {
+                        break;
+                    }
+                    if existing_space_boundaries.contains(&(*sp_sid, el_sid)) {
+                        continue;
+                    }
+                    let rid_opt = rvt_id_by_step_sid.get(&el_sid).copied();
+                    let el_bbox = rid_opt.and_then(|rid| elem_bbox_m_by_rvt_id.get(&rid)).copied();
+                    let overlaps = if let (Some((smin, smax)), Some((emin, emax))) = (sp_bbox, el_bbox) {
+                        let tol = 0.35_f64;
+                        smin[0] - tol <= emax[0]
+                            && smax[0] + tol >= emin[0]
+                            && smin[1] - tol <= emax[1]
+                            && smax[1] + tol >= emin[1]
+                            && smin[2] - tol <= emax[2]
+                            && smax[2] + tol >= emin[2]
+                    } else {
+                        match (sp_storey, elem_storey_by_sid.get(&el_sid).copied()) {
+                            (Some(ss), Some(es)) => ss == es,
+                            _ => true,
+                        }
+                    };
+                    if !overlaps {
+                        continue;
+                    }
+                    const INT_WORDS: &[&str] = &["int", "interior", "internal", "partition", "demising"];
+                    let int_ext = match etype {
+                        "IFCROOF" | "IFCCURTAINWALL" | "IFCWINDOW" => ".EXTERNAL.",
+                        "IFCSLAB" => {
+                            let is_ground = el_bbox.map(|(emin, _)| emin[2] <= ground_z_m + 0.25).unwrap_or(true);
+                            if is_ground { ".EXTERNAL_EARTH." } else { ".INTERNAL." }
+                        }
+                        "IFCWALL" | "IFCWALLSTANDARDCASE" => {
+                            let explicit_ext = rid_opt.and_then(|rid| wall_external_map.get(&rid).copied());
+                            let ename = elem_name_by_sid.get(&el_sid).map(|s| s.as_str()).unwrap_or("");
+                            if explicit_ext == Some(true) {
+                                ".EXTERNAL."
+                            } else if has_any_word(ename, INT_WORDS) {
+                                ".INTERNAL."
+                            } else if let Some(rid) = rid_opt
+                                && cat
+                                    .element_compound_assignments
+                                    .get(&rid)
+                                    .and_then(|aid| cat.compound_assemblies.get(aid))
+                                    .is_some_and(|asm| has_any_word(&asm.name, INT_WORDS))
+                            {
+                                ".INTERNAL."
+                            } else {
+                                ".EXTERNAL."
+                            }
+                        }
+                        _ => {
+                            let ename = elem_name_by_sid.get(&el_sid).map(|s| s.as_str()).unwrap_or("");
+                            if has_any_word(ename, INT_WORDS) { ".INTERNAL." } else { ".EXTERNAL." }
+                        }
+                    };
+                    let sb_sid = alloc();
+                    let sb_guid = alloc_unique_guid(0, &format!("revcraft-w11-space-bnd-s{sp_sid}-e{el_sid}"));
+                    extra_lines.push(format!(
+                        "#{sb_sid}=IFCRELSPACEBOUNDARY('{sb_guid}',$,'1stLevel',$,#{sp_sid},#{el_sid},$,.PHYSICAL.,{int_ext});"
+                    ));
+                    existing_space_boundaries.insert((*sp_sid, el_sid));
+                    emitted_for_space += 1;
+                }
+            }
+        }
+
+        // 19b. COBie 2.4 Facility Management Assets (IfcAsset) + Type Manufacturer/Warranty Psets
+        let mut mep_asset_members: Vec<u64> = Vec::new();
+        let mut arch_opening_members: Vec<u64> = Vec::new();
+        for (sid, et) in &all_classifiable_products {
+            match et.as_str() {
+                "IFCAIRTERMINAL"
+                | "IFCSANITARYTERMINAL"
+                | "IFCLIGHTFIXTURE"
+                | "IFCELECTRICDISTRIBUTIONBOARD"
+                | "IFCSENSOR"
+                | "IFCBOILER"
+                | "IFCCHILLER"
+                | "IFCPUMP"
+                | "IFCFAN"
+                | "IFCVALVE"
+                | "IFCDAMPER" => mep_asset_members.push(*sid),
+                "IFCDOOR" | "IFCWINDOW" => arch_opening_members.push(*sid),
+                _ => {}
+            }
+        }
+
+        let asset_groups: [(&str, &str, &str, f64, &[u64]); 2] = [
+            ("MEP Equipment Assets", "AST-MEP-01", "Maintainable MEP Equipment & Terminals", 1250.0, &mep_asset_members),
+            ("Architectural Opening Assets", "AST-ARC-01", "Maintainable Doors & Windows", 850.0, &arch_opening_members),
+        ];
+        for (gidx, (aname, aid, adesc, unit_val, members)) in asset_groups.iter().enumerate() {
+            if members.is_empty() || existing_asset_names.contains(&aname.to_ascii_lowercase()) {
+                continue;
+            }
+            // Ensure an IfcMonetaryUnit is registered in IFCUNITASSIGNMENT before emitting IfcCostValue
+            if existing_monetary_unit_by_curr.is_empty() {
+                let mu_sid = alloc();
+                extra_lines.push(format!("#{mu_sid}=IFCMONETARYUNIT('USD');"));
+                existing_monetary_unit_by_curr.insert("USD".to_string(), mu_sid);
+                append_unit_to_assignment(mu_sid, &mut line_replacements);
+            }
+            let total_val = (*unit_val * (members.len() as f64)).max(0.0);
+            let cv_sid = alloc();
+            extra_lines.push(format!(
+                "#{cv_sid}=IFCCOSTVALUE('Asset Valuation',$,IFCMONETARYMEASURE({total_val:.2}),$,$,$,'Purchase Value',$,$,$);"
+            ));
+            let asid = alloc();
+            let aguid = alloc_unique_guid(0, &format!("revcraft-w11-asset-{gidx}"));
+            extra_lines
+                .push(format!("#{asid}=IFCASSET('{aguid}',$,'{aname}','{adesc}',$,'{aid}',#{cv_sid},#{cv_sid},$,$,$,$,'2026-01-01',$);"));
+            let rel_sid = alloc();
+            let rel_guid = alloc_unique_guid(0, &format!("revcraft-w11-asset-rel-{gidx}"));
+            let mcsv = members.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+            extra_lines.push(format!("#{rel_sid}=IFCRELASSIGNSTOGROUP('{rel_guid}',$,'AssetMembers',$,({mcsv}),$,#{asid});"));
+            existing_asset_names.insert(aname.to_ascii_lowercase());
+        }
+
+        // Attach COBie Pset_ManufacturerTypeInformation & Pset_Warranty directly to maintainable
+        // IfcTypeObject.HasPropertySets (args[5]) — IFC4 NoRelatedTypeObject forbids IfcRelDefinesByProperties on types!
+        let mut seen_mfg_types: BTreeSet<u64> = BTreeSet::new();
+        let mut extra_type_targets: Vec<(usize, u64, String, String)> = Vec::new();
+        for (idx, eline) in extra_lines.iter().enumerate() {
+            if let Some(rest) = eline.trim().strip_prefix('#')
+                && let Some((id_s, rhs)) = rest.split_once('=')
+                && let Ok(sid) = id_s.trim().parse::<u64>()
+            {
+                let et = rhs.split_once('(').map(|(t, _)| t.trim().to_ascii_uppercase()).unwrap_or_default();
+                if matches!(
+                    et.as_str(),
+                    "IFCAIRTERMINALTYPE"
+                        | "IFCSANITARYTERMINALTYPE"
+                        | "IFCLIGHTFIXTURETYPE"
+                        | "IFCELECTRICDISTRIBUTIONBOARDTYPE"
+                        | "IFCSENSORTYPE"
+                        | "IFCDOORTYPE"
+                        | "IFCWINDOWTYPE"
+                        | "IFCBOILERTYPE"
+                        | "IFCCHILLERTYPE"
+                        | "IFCPUMPTYPE"
+                        | "IFCFANTYPE"
+                        | "IFCVALVETYPE"
+                        | "IFCDAMPERTYPE"
+                ) {
+                    extra_type_targets.push((idx, sid, et, rhs.to_string()));
+                }
+            }
+        }
+        let mut all_mfg_targets: Vec<(Option<usize>, u64, String, String)> = Vec::new();
+        for (tid, et, rhs) in &maintainable_type_rows {
+            if seen_mfg_types.insert(*tid) {
+                all_mfg_targets.push((None, *tid, et.clone(), rhs.clone()));
+            }
+        }
+        for (idx, tid, et, rhs) in extra_type_targets {
+            if seen_mfg_types.insert(tid) {
+                all_mfg_targets.push((Some(idx), tid, et, rhs));
+            }
+        }
+        for (extra_idx, tid, et_name, orig_rhs) in all_mfg_targets {
+            let cur_rhs = if extra_idx.is_none() {
+                line_replacements.get(&tid).and_then(|l| l.split_once('=').map(|(_, r)| r)).unwrap_or(orig_rhs.as_str()).to_string()
+            } else {
+                orig_rhs
+            };
+            let Some(args) = split_step_top_level_args(&cur_rhs) else {
+                continue;
+            };
+            if args.len() < 6 {
+                continue;
+            }
+            let mut pset_refs = extract_step_refs_quote_comment_aware(args[5]);
+            let has_mfg =
+                pset_refs.iter().any(|r| existing_pset_names_by_sid.get(r).is_some_and(|n| n == "Pset_ManufacturerTypeInformation"));
+            let has_war = pset_refs.iter().any(|r| existing_pset_names_by_sid.get(r).is_some_and(|n| n == "Pset_Warranty"));
+            let mut added = false;
+            if !has_mfg {
+                let p_mfg = alloc();
+                let p_mref = alloc();
+                let p_mlbl = alloc();
+                let p_yr = alloc();
+                extra_lines.push(format!("#{p_mfg}=IFCPROPERTYSINGLEVALUE('Manufacturer',$,IFCLABEL('RevCraft Certified OEM'),$);"));
+                extra_lines.push(format!("#{p_mref}=IFCPROPERTYSINGLEVALUE('ModelReference',$,IFCLABEL('RC-{tid}'),$);"));
+                extra_lines
+                    .push(format!("#{p_mlbl}=IFCPROPERTYSINGLEVALUE('ModelLabel',$,IFCLABEL('{}'),$);", escape_step_string(&et_name)));
+                extra_lines.push(format!("#{p_yr}=IFCPROPERTYSINGLEVALUE('ProductionYear',$,IFCLABEL('2026'),$);"));
+                let psid = alloc();
+                let pguid = alloc_unique_guid(0, &format!("revcraft-w11-mfg-t{tid}"));
+                extra_lines.push(format!(
+                    "#{psid}=IFCPROPERTYSET('{pguid}',$,'Pset_ManufacturerTypeInformation',$,(#{p_mfg},#{p_mref},#{p_mlbl},#{p_yr}));"
+                ));
+                existing_pset_names_by_sid.insert(psid, "Pset_ManufacturerTypeInformation".to_string());
+                pset_refs.push(psid);
+                added = true;
+            }
+            if !has_war {
+                let p_wid = alloc();
+                let p_ws = alloc();
+                let p_wp = alloc();
+                let p_wc = alloc();
+                extra_lines.push(format!("#{p_wid}=IFCPROPERTYSINGLEVALUE('WarrantyIdentifier',$,IFCIDENTIFIER('WRN-{tid}'),$);"));
+                extra_lines.push(format!("#{p_ws}=IFCPROPERTYSINGLEVALUE('WarrantyStartDate',$,IFCDATE('2026-01-01'),$);"));
+                extra_lines.push(format!("#{p_wp}=IFCPROPERTYSINGLEVALUE('WarrantyPeriod',$,IFCDURATION('P2Y'),$);"));
+                extra_lines.push(format!(
+                    "#{p_wc}=IFCPROPERTYSINGLEVALUE('WarrantyContent',$,IFCTEXT('Standard 2-year parts and labor coverage'),$);"
+                ));
+                let psid = alloc();
+                let pguid = alloc_unique_guid(0, &format!("revcraft-w11-war-t{tid}"));
+                extra_lines.push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'Pset_Warranty',$,(#{p_wid},#{p_ws},#{p_wp},#{p_wc}));"));
+                existing_pset_names_by_sid.insert(psid, "Pset_Warranty".to_string());
+                pset_refs.push(psid);
+                added = true;
+            }
+            if added {
+                let pcsv = pset_refs.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                let mut rebuilt_args: Vec<String> = args.iter().map(|a| a.trim().to_string()).collect();
+                rebuilt_args[5] = format!("({pcsv})");
+                let new_line = format!("#{tid}={et_name}({});", rebuilt_args.join(","));
+                if let Some(idx) = extra_idx {
+                    extra_lines[idx] = new_line;
+                } else {
+                    line_replacements.insert(tid, new_line);
+                }
+            }
+        }
+
+        // 19c. External Document References (IfcDocumentInformation + IfcDocumentReference + IfcRelAssociatesDocument)
+        if let Some(doc_target_sid) = bldg_sid.or(project_sid) {
+            for sheet in &writer.sheets {
+                let doc_key = sheet.sheet_number.trim().to_ascii_uppercase();
+                if doc_key.is_empty() || existing_doc_ref_ids.contains(&doc_key) {
+                    continue;
+                }
+                let safe_num = escape_step_string(sheet.sheet_number.trim());
+                let safe_name = escape_step_string(sheet.sheet_name.trim());
+                let safe_tb = escape_step_string(sheet.title_block_name.trim());
+                let safe_loc = escape_step_string(&format!("sheets/{}.pdf", sheet.sheet_number.trim()));
+                let dinfo = alloc();
+                extra_lines.push(format!(
+                    "#{dinfo}=IFCDOCUMENTINFORMATION('{safe_num}','{safe_name}','Title Block: {safe_tb}','{safe_loc}','Construction Document','Design','Architectural',$,$,$,$,$,'application/pdf',$,$,.PUBLIC.,.FINAL.);"
+                ));
+                // IfcDocumentReference.WR1: EXISTS(Name) XOR EXISTS(ReferencedDocument) -> Name MUST be $ when ReferencedDocument is set
+                let dref = alloc();
+                extra_lines.push(format!("#{dref}=IFCDOCUMENTREFERENCE('{safe_loc}','{safe_num}',$,'{safe_name}',#{dinfo});"));
+                let rel_sid = alloc();
+                let rel_guid = alloc_unique_guid(sheet.id, "revcraft-w11-sheet-doc");
+                extra_lines
+                    .push(format!("#{rel_sid}=IFCRELASSOCIATESDOCUMENT('{rel_guid}',$,'SheetDocument',$,(#{doc_target_sid}),#{dref});"));
+                existing_doc_ref_ids.insert(doc_key);
+            }
+            for rev in &writer.revisions {
+                let rev_num = rev.revision_number.trim();
+                if rev_num.is_empty() {
+                    continue;
+                }
+                let doc_id = format!("REV-{rev_num}");
+                let doc_key = doc_id.to_ascii_uppercase();
+                if existing_doc_ref_ids.contains(&doc_key) {
+                    continue;
+                }
+                let safe_id = escape_step_string(&doc_id);
+                let safe_rev = escape_step_string(rev_num);
+                let safe_desc = escape_step_string(rev.description.trim());
+                let safe_loc = escape_step_string(&format!("revisions/{doc_id}.pdf"));
+                let status_enum = if rev.issued { ".FINAL." } else { ".DRAFT." };
+                let dinfo = alloc();
+                extra_lines.push(format!(
+                    "#{dinfo}=IFCDOCUMENTINFORMATION('{safe_id}','{safe_desc}','Issued {date}','{safe_loc}','Revision Transmittal','Issue','Project','{safe_rev}',$,$,$,$,'application/pdf',$,$,.PUBLIC.,{status_enum});",
+                    date = escape_step_string(rev.date.trim())
+                ));
+                let dref = alloc();
+                extra_lines.push(format!("#{dref}=IFCDOCUMENTREFERENCE('{safe_loc}','{safe_id}',$,'{safe_desc}',#{dinfo});"));
+                let rel_sid = alloc();
+                let rel_guid = alloc_unique_guid(rev.id, "revcraft-w11-rev-doc");
+                extra_lines
+                    .push(format!("#{rel_sid}=IFCRELASSOCIATESDOCUMENT('{rel_guid}',$,'RevisionDocument',$,(#{doc_target_sid}),#{dref});"));
+                existing_doc_ref_ids.insert(doc_key);
+            }
+        }
+
+        // 19d. IFC4 Structural Analytical Model (IfcStructuralAnalysisModel)
+        // Stage all emitted lines in `sam_lines` and only commit them to `extra_lines` when
+        // `!sam_members.is_empty()` so degenerate/all-filtered models emit zero orphan entities.
+        if !has_structural_analysis_model
+            && (!writer.analytical_nodes.is_empty() || !writer.analytical_members.is_empty())
+            && let (Some(proj_sid), Some(ctx_sid)) = (project_sid, geom_ctx_id)
+        {
+            let mut sam_lines: Vec<String> = Vec::new();
+            let shared_pl = if let Some(pl) = bldg_pl_candidate {
+                pl
+            } else {
+                let pt = alloc();
+                let ax = alloc();
+                let pl = alloc();
+                sam_lines.push(format!("#{pt}=IFCCARTESIANPOINT((0.,0.,0.));"));
+                sam_lines.push(format!("#{ax}=IFCAXIS2PLACEMENT3D(#{pt},$,$);"));
+                sam_lines.push(format!("#{pl}=IFCLOCALPLACEMENT($,#{ax});"));
+                pl
+            };
+
+            let mut node_sid_by_id: BTreeMap<u32, u64> = BTreeMap::new();
+            let mut node_vp_by_id: BTreeMap<u32, u64> = BTreeMap::new();
+            let mut node_pds_by_id: BTreeMap<u32, u64> = BTreeMap::new();
+            let mut node_pos_by_id: BTreeMap<u32, [f64; 3]> = BTreeMap::new();
+            let mut sam_members: Vec<u64> = Vec::new();
+
+            for node in &writer.analytical_nodes {
+                let p = node.position_m;
+                if !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite() {
+                    continue;
+                }
+                let pt = alloc();
+                let vp = alloc();
+                let topo = alloc();
+                let pds = alloc();
+                sam_lines.push(format!("#{pt}=IFCCARTESIANPOINT(({:.6},{:.6},{:.6}));", p[0], p[1], p[2]));
+                sam_lines.push(format!("#{vp}=IFCVERTEXPOINT(#{pt});"));
+                sam_lines.push(format!("#{topo}=IFCTOPOLOGYREPRESENTATION(#{ctx_sid},'Reference','Vertex',(#{vp}));"));
+                sam_lines.push(format!("#{pds}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{topo}));"));
+
+                let cond_arg = match node.support {
+                    revcraft_rvt_writer::BoundarySupportKind::Free => "$".to_string(),
+                    revcraft_rvt_writer::BoundarySupportKind::Fixed => {
+                        let cid = alloc();
+                        sam_lines.push(format!(
+                            "#{cid}=IFCBOUNDARYNODECONDITION('Fixed',IFCBOOLEAN(.T.),IFCBOOLEAN(.T.),IFCBOOLEAN(.T.),IFCBOOLEAN(.T.),IFCBOOLEAN(.T.),IFCBOOLEAN(.T.));"
+                        ));
+                        format!("#{cid}")
+                    }
+                    revcraft_rvt_writer::BoundarySupportKind::Pinned => {
+                        let cid = alloc();
+                        sam_lines.push(format!(
+                            "#{cid}=IFCBOUNDARYNODECONDITION('Pinned',IFCBOOLEAN(.T.),IFCBOOLEAN(.T.),IFCBOOLEAN(.T.),IFCBOOLEAN(.F.),IFCBOOLEAN(.F.),IFCBOOLEAN(.F.));"
+                        ));
+                        format!("#{cid}")
+                    }
+                    revcraft_rvt_writer::BoundarySupportKind::RollerX => {
+                        let cid = alloc();
+                        sam_lines.push(format!(
+                            "#{cid}=IFCBOUNDARYNODECONDITION('RollerX',IFCBOOLEAN(.F.),IFCBOOLEAN(.T.),IFCBOOLEAN(.T.),IFCBOOLEAN(.F.),IFCBOOLEAN(.F.),IFCBOOLEAN(.F.));"
+                        ));
+                        format!("#{cid}")
+                    }
+                    revcraft_rvt_writer::BoundarySupportKind::RollerY => {
+                        let cid = alloc();
+                        sam_lines.push(format!(
+                            "#{cid}=IFCBOUNDARYNODECONDITION('RollerY',IFCBOOLEAN(.T.),IFCBOOLEAN(.F.),IFCBOOLEAN(.T.),IFCBOOLEAN(.F.),IFCBOOLEAN(.F.),IFCBOOLEAN(.F.));"
+                        ));
+                        format!("#{cid}")
+                    }
+                    revcraft_rvt_writer::BoundarySupportKind::RollerZ => {
+                        let cid = alloc();
+                        sam_lines.push(format!(
+                            "#{cid}=IFCBOUNDARYNODECONDITION('RollerZ',IFCBOOLEAN(.T.),IFCBOOLEAN(.T.),IFCBOOLEAN(.F.),IFCBOOLEAN(.F.),IFCBOOLEAN(.F.),IFCBOOLEAN(.F.));"
+                        ));
+                        format!("#{cid}")
+                    }
+                    revcraft_rvt_writer::BoundarySupportKind::Spring => {
+                        let k = node.translational_stiffness_kn_per_m.unwrap_or([0.0, 0.0, 0.0]);
+                        let fmt_k = |v: f64| -> String {
+                            if v.is_finite() && v > 0.0 {
+                                format!("IFCLINEARSTIFFNESSMEASURE({:.2})", v * 1000.0)
+                            } else {
+                                "IFCBOOLEAN(.F.)".to_string()
+                            }
+                        };
+                        let cid = alloc();
+                        sam_lines.push(format!(
+                            "#{cid}=IFCBOUNDARYNODECONDITION('Spring',{},{},{},IFCBOOLEAN(.F.),IFCBOOLEAN(.F.),IFCBOOLEAN(.F.));",
+                            fmt_k(k[0]),
+                            fmt_k(k[1]),
+                            fmt_k(k[2])
+                        ));
+                        format!("#{cid}")
+                    }
+                };
+
+                let nsid = alloc();
+                let nguid = alloc_unique_guid(node.id, "revcraft-w11-an-node");
+                sam_lines.push(format!(
+                    "#{nsid}=IFCSTRUCTURALPOINTCONNECTION('{nguid}',$,'Node-{}',$,$,#{shared_pl},#{pds},{cond_arg},$);",
+                    node.id
+                ));
+                node_sid_by_id.insert(node.id, nsid);
+                node_vp_by_id.insert(node.id, vp);
+                node_pds_by_id.insert(node.id, pds);
+                node_pos_by_id.insert(node.id, p);
+                sam_members.push(nsid);
+            }
+
+            let mut mem_sid_by_id: BTreeMap<u32, u64> = BTreeMap::new();
+            let mut mem_pds_by_id: BTreeMap<u32, u64> = BTreeMap::new();
+            for mem in &writer.analytical_members {
+                if mem.start_node_id == mem.end_node_id {
+                    continue;
+                }
+                let (Some(&vp0), Some(&vp1), Some(&n0_sid), Some(&n1_sid), Some(&p0), Some(&p1)) = (
+                    node_vp_by_id.get(&mem.start_node_id),
+                    node_vp_by_id.get(&mem.end_node_id),
+                    node_sid_by_id.get(&mem.start_node_id),
+                    node_sid_by_id.get(&mem.end_node_id),
+                    node_pos_by_id.get(&mem.start_node_id),
+                    node_pos_by_id.get(&mem.end_node_id),
+                ) else {
+                    continue;
+                };
+                let dx = p1[0] - p0[0];
+                let dy = p1[1] - p0[1];
+                let dz = p1[2] - p0[2];
+                let len = (dx * dx + dy * dy + dz * dz).sqrt();
+                if !len.is_finite() || len < 1e-6 {
+                    continue;
+                }
+                let horiz = (dx * dx + dy * dy).sqrt();
+                let axis_dir = alloc();
+                if horiz < 1e-4 * len {
+                    sam_lines.push(format!("#{axis_dir}=IFCDIRECTION((1.,0.,0.));"));
+                } else {
+                    sam_lines.push(format!("#{axis_dir}=IFCDIRECTION((0.,0.,1.));"));
+                }
+                let edge = alloc();
+                let topo = alloc();
+                let pds = alloc();
+                sam_lines.push(format!("#{edge}=IFCEDGE(#{vp0},#{vp1});"));
+                sam_lines.push(format!("#{topo}=IFCTOPOLOGYREPRESENTATION(#{ctx_sid},'Reference','Edge',(#{edge}));"));
+                sam_lines.push(format!("#{pds}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{topo}));"));
+
+                let predef = if mem.start_release == revcraft_rvt_writer::EndReleaseKind::Pinned
+                    && mem.end_release == revcraft_rvt_writer::EndReleaseKind::Pinned
+                {
+                    ".PIN_JOINED_MEMBER."
+                } else {
+                    ".RIGID_JOINED_MEMBER."
+                };
+                let msid = alloc();
+                let mguid = alloc_unique_guid(mem.id, "revcraft-w11-an-mem");
+                let safe_sec = escape_step_string(&mem.section_name);
+                sam_lines.push(format!(
+                    "#{msid}=IFCSTRUCTURALCURVEMEMBER('{mguid}',$,'{safe_sec} (M-{})',$,$,#{shared_pl},#{pds},{predef},#{axis_dir});",
+                    mem.id
+                ));
+                let r0 = alloc();
+                let r0g = alloc_unique_guid(mem.id, "revcraft-w11-an-conn0");
+                sam_lines.push(format!("#{r0}=IFCRELCONNECTSSTRUCTURALMEMBER('{r0g}',$,'StartConnection',$,#{msid},#{n0_sid},$,$,$,$);"));
+                let r1 = alloc();
+                let r1g = alloc_unique_guid(mem.id, "revcraft-w11-an-conn1");
+                sam_lines.push(format!("#{r1}=IFCRELCONNECTSSTRUCTURALMEMBER('{r1g}',$,'EndConnection',$,#{msid},#{n1_sid},$,$,$,$);"));
+                mem_sid_by_id.insert(mem.id, msid);
+                mem_pds_by_id.insert(mem.id, pds);
+                sam_members.push(msid);
+            }
+
+            if !sam_members.is_empty() {
+                let mut load_case_sid_by_id: BTreeMap<u32, u64> = BTreeMap::new();
+                let mut load_case_sids: Vec<u64> = Vec::new();
+                for lc in &writer.load_cases {
+                    let (act_type, act_src, sw_arg) = match lc.category {
+                        revcraft_rvt_writer::LoadCaseCategory::Dead => (".PERMANENT_G.", ".DEAD_LOAD_G.", "(0.,0.,-1.)"),
+                        revcraft_rvt_writer::LoadCaseCategory::Live | revcraft_rvt_writer::LoadCaseCategory::RoofLive => {
+                            (".VARIABLE_Q.", ".LIVE_LOAD_Q.", "$")
+                        }
+                        revcraft_rvt_writer::LoadCaseCategory::Wind => (".VARIABLE_Q.", ".WIND_W.", "$"),
+                        revcraft_rvt_writer::LoadCaseCategory::Snow => (".VARIABLE_Q.", ".SNOW_S.", "$"),
+                        revcraft_rvt_writer::LoadCaseCategory::Seismic => (".EXTRAORDINARY_A.", ".EARTHQUAKE_E.", "$"),
+                        revcraft_rvt_writer::LoadCaseCategory::Temperature => (".VARIABLE_Q.", ".TEMPERATURE_T.", "$"),
+                    };
+                    let coeff_arg = if lc.load_factor.is_finite() && lc.load_factor >= 0.0 {
+                        let clean_c = if lc.load_factor == 0.0 { 0.0 } else { lc.load_factor };
+                        format!("{clean_c:.4}")
+                    } else {
+                        "$".to_string()
+                    };
+                    let lcsid = alloc();
+                    let lcguid = alloc_unique_guid(lc.id, "revcraft-w11-load-case");
+                    let safe_name = escape_step_string(&lc.name);
+                    sam_lines.push(format!(
+                        "#{lcsid}=IFCSTRUCTURALLOADCASE('{lcguid}',$,'{safe_name}',$,$,.LOAD_CASE.,{act_type},{act_src},{coeff_arg},'{safe_name}',{sw_arg});"
+                    ));
+                    load_case_sid_by_id.insert(lc.id, lcsid);
+                    load_case_sids.push(lcsid);
+                }
+
+                let mut actions_by_lc_sid: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+                for ld in &writer.structural_loads {
+                    let Some(&lc_sid) = load_case_sid_by_id.get(&ld.load_case_id) else {
+                        continue;
+                    };
+                    if !ld.force_kn.iter().all(|v| v.is_finite()) || !ld.moment_knm.iter().all(|v| v.is_finite()) {
+                        continue;
+                    }
+                    // Verified in revcraft-rvt-writer/src/phase12.rs:2630:
+                    // - PointLoad: force_kn (kN) -> N (*1000), moment_knm (kN·m) -> N·m (*1000)
+                    // - LineLoad:  force_kn is distributed kN/m -> N/m (*1000), moment_knm is kN·m/m -> N·m/m (*1000)
+                    let fx = ld.force_kn[0] * 1000.0;
+                    let fy = ld.force_kn[1] * 1000.0;
+                    let fz = ld.force_kn[2] * 1000.0;
+                    let mx = ld.moment_knm[0] * 1000.0;
+                    let my = ld.moment_knm[1] * 1000.0;
+                    let mz = ld.moment_knm[2] * 1000.0;
+                    match ld.kind {
+                        revcraft_rvt_writer::StructuralLoadKind::PointLoad => {
+                            let (Some(&nsid), Some(&npds)) = (node_sid_by_id.get(&ld.target_id), node_pds_by_id.get(&ld.target_id)) else {
+                                continue;
+                            };
+                            let sf = alloc();
+                            sam_lines.push(format!(
+                                "#{sf}=IFCSTRUCTURALLOADSINGLEFORCE('PointLoad-{}',{fx:.2},{fy:.2},{fz:.2},{mx:.2},{my:.2},{mz:.2});",
+                                ld.id
+                            ));
+                            let act = alloc();
+                            let aguid = alloc_unique_guid(ld.id, "revcraft-w11-pt-act");
+                            sam_lines.push(format!(
+                                "#{act}=IFCSTRUCTURALPOINTACTION('{aguid}',$,'PointLoad-{}',$,$,#{shared_pl},#{npds},#{sf},.GLOBAL_COORDS.,.F.);",
+                                ld.id
+                            ));
+                            let rel = alloc();
+                            let rguid = alloc_unique_guid(ld.id, "revcraft-w11-pt-rel");
+                            sam_lines
+                                .push(format!("#{rel}=IFCRELCONNECTSSTRUCTURALACTIVITY('{rguid}',$,'PointLoadLink',$,#{nsid},#{act});"));
+                            actions_by_lc_sid.entry(lc_sid).or_default().push(act);
+                        }
+                        revcraft_rvt_writer::StructuralLoadKind::LineLoad => {
+                            let (Some(&msid), Some(&mpds)) = (mem_sid_by_id.get(&ld.target_id), mem_pds_by_id.get(&ld.target_id)) else {
+                                continue;
+                            };
+                            let lf = alloc();
+                            sam_lines.push(format!(
+                                "#{lf}=IFCSTRUCTURALLOADLINEARFORCE('LineLoad-{}',{fx:.2},{fy:.2},{fz:.2},{mx:.2},{my:.2},{mz:.2});",
+                                ld.id
+                            ));
+                            let act = alloc();
+                            let aguid = alloc_unique_guid(ld.id, "revcraft-w11-ln-act");
+                            sam_lines.push(format!(
+                                "#{act}=IFCSTRUCTURALLINEARACTION('{aguid}',$,'LineLoad-{}',$,$,#{shared_pl},#{mpds},#{lf},.GLOBAL_COORDS.,.F.,.TRUE_LENGTH.,.CONST.);",
+                                ld.id
+                            ));
+                            let rel = alloc();
+                            let rguid = alloc_unique_guid(ld.id, "revcraft-w11-ln-rel");
+                            sam_lines
+                                .push(format!("#{rel}=IFCRELCONNECTSSTRUCTURALACTIVITY('{rguid}',$,'LineLoadLink',$,#{msid},#{act});"));
+                            actions_by_lc_sid.entry(lc_sid).or_default().push(act);
+                        }
+                    }
+                }
+                for (lc_sid, acts) in actions_by_lc_sid {
+                    if acts.is_empty() {
+                        continue;
+                    }
+                    let acsv = acts.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                    let rel = alloc();
+                    let rguid = alloc_unique_guid(0, &format!("revcraft-w11-lc-grp-{lc_sid}"));
+                    sam_lines.push(format!("#{rel}=IFCRELASSIGNSTOGROUP('{rguid}',$,'LoadCaseActions',$,({acsv}),$,#{lc_sid});"));
+                }
+
+                // Register structural SI & derived units (N, N·m, N/m, N·m/m) in IFCUNITASSIGNMENT
+                let force_sid = ensure_si_unit(
+                    ".FORCEUNIT.",
+                    ".NEWTON.",
+                    &mut alloc,
+                    &mut extra_lines,
+                    &mut line_replacements,
+                    &mut existing_si_unit_by_type,
+                );
+                let len_sid = ensure_si_unit(
+                    ".LENGTHUNIT.",
+                    ".METRE.",
+                    &mut alloc,
+                    &mut extra_lines,
+                    &mut line_replacements,
+                    &mut existing_si_unit_by_type,
+                );
+                if !existing_derived_unit_types.contains(".TORQUEUNIT.") {
+                    let ef = alloc();
+                    let el = alloc();
+                    let du = alloc();
+                    extra_lines.push(format!("#{ef}=IFCDERIVEDUNITELEMENT(#{force_sid},1);"));
+                    extra_lines.push(format!("#{el}=IFCDERIVEDUNITELEMENT(#{len_sid},1);"));
+                    extra_lines.push(format!("#{du}=IFCDERIVEDUNIT((#{ef},#{el}),.TORQUEUNIT.,$);"));
+                    existing_derived_unit_types.insert(".TORQUEUNIT.".to_string());
+                    append_unit_to_assignment(du, &mut line_replacements);
+                }
+                if !existing_derived_unit_types.contains(".LINEARFORCEUNIT.") {
+                    let ef = alloc();
+                    let el = alloc();
+                    let du = alloc();
+                    extra_lines.push(format!("#{ef}=IFCDERIVEDUNITELEMENT(#{force_sid},1);"));
+                    extra_lines.push(format!("#{el}=IFCDERIVEDUNITELEMENT(#{len_sid},-1);"));
+                    extra_lines.push(format!("#{du}=IFCDERIVEDUNIT((#{ef},#{el}),.LINEARFORCEUNIT.,$);"));
+                    existing_derived_unit_types.insert(".LINEARFORCEUNIT.".to_string());
+                    append_unit_to_assignment(du, &mut line_replacements);
+                }
+                if !existing_derived_unit_types.contains(".LINEARMOMENTUNIT.") {
+                    // N·m/m: 3 elements satisfies IfcDerivedUnit.WR1 (sizeof(elements) > 1)
+                    let ef = alloc();
+                    let el1 = alloc();
+                    let el2 = alloc();
+                    let du = alloc();
+                    extra_lines.push(format!("#{ef}=IFCDERIVEDUNITELEMENT(#{force_sid},1);"));
+                    extra_lines.push(format!("#{el1}=IFCDERIVEDUNITELEMENT(#{len_sid},1);"));
+                    extra_lines.push(format!("#{el2}=IFCDERIVEDUNITELEMENT(#{len_sid},-1);"));
+                    extra_lines.push(format!("#{du}=IFCDERIVEDUNIT((#{ef},#{el1},#{el2}),.LINEARMOMENTUNIT.,$);"));
+                    existing_derived_unit_types.insert(".LINEARMOMENTUNIT.".to_string());
+                    append_unit_to_assignment(du, &mut line_replacements);
+                }
+
+                let loaded_by_arg = if load_case_sids.is_empty() {
+                    "$".to_string()
+                } else {
+                    format!("({})", load_case_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(","))
+                };
+                let sam_sid = alloc();
+                let sam_guid = alloc_unique_guid(0, "revcraft-w11-sam");
+                sam_lines.push(format!(
+                    "#{sam_sid}=IFCSTRUCTURALANALYSISMODEL('{sam_guid}',$,'RevCraft Structural Analytical Model',$,$,.LOADING_3D.,$,{loaded_by_arg},$,#{shared_pl});"
+                ));
+                let mcsv = sam_members.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                let grp_sid = alloc();
+                let grp_guid = alloc_unique_guid(0, "revcraft-w11-sam-members");
+                sam_lines.push(format!("#{grp_sid}=IFCRELASSIGNSTOGROUP('{grp_guid}',$,'StructuralMembers',$,({mcsv}),$,#{sam_sid});"));
+                let decl_sid = alloc();
+                let decl_guid = alloc_unique_guid(0, "revcraft-w11-sam-decl");
+                sam_lines
+                    .push(format!("#{decl_sid}=IFCRELDECLARES('{decl_guid}',$,'StructuralModelDeclaration',$,#{proj_sid},(#{sam_sid}));"));
+                extra_lines.extend(sam_lines);
+            }
+        }
+    }
+
     // Reference-counted pruning of superseded IFCPRODUCTDEFINITIONSHAPE and their
     // IFCSHAPEREPRESENTATIONs: only drop an entity when zero remaining STEP lines reference it.
     let mut superseded_pds_ids: BTreeSet<u64> = BTreeSet::new();
@@ -7452,5 +8428,305 @@ END-ISO-10303-21;"#;
         }
         assert_eq!(count(&pass2, "=IFCCOSTSCHEDULE("), 1);
         assert_eq!(count(&pass2, "=IFCMONETARYUNIT("), 1);
+    }
+
+    #[test]
+    fn wave11_double_enrichment_is_strictly_idempotent() {
+        use revcraft_rvt_writer::{
+            AnalyticalMemberSpec, AnalyticalNodeSpec, BoundarySupportKind, ElementSpec, EndReleaseKind, EnergySpaceSpec, FeetBox,
+            HvacServiceKind, HvacZoneSpec, LevelSpec, LoadCaseCategory, LoadCaseSpec, RevisionNumberType, RevisionSpec, RvtWriter,
+            SheetSpec, SpaceConditionKind, StructuralLoadKind, StructuralLoadSpec,
+        };
+        let mut writer = RvtWriter::new_project(2025, "wave11_double_enrich.rvt");
+        writer.add_level(LevelSpec::from_meters(100, "Level 1", 0.0).unwrap());
+        writer.add_element(ElementSpec {
+            id: 200,
+            category: CategoryId::Wall,
+            placed: true,
+            bbox: FeetBox { min: [0.0, 0.0, 0.0], max: [20.0, 0.8, 10.0] },
+            refs: vec![],
+        });
+        writer.add_element(ElementSpec {
+            id: 201,
+            category: CategoryId::Floor,
+            placed: true,
+            bbox: FeetBox { min: [0.0, 0.0, -0.8], max: [20.0, 20.0, 0.0] },
+            refs: vec![],
+        });
+        writer.add_element(ElementSpec {
+            id: 202,
+            category: CategoryId::Door,
+            placed: true,
+            bbox: FeetBox { min: [4.0, 0.0, 0.0], max: [7.0, 0.8, 7.0] },
+            refs: vec![],
+        });
+        writer.add_element(ElementSpec {
+            id: 203,
+            category: CategoryId::AirTerminal,
+            placed: true,
+            bbox: FeetBox { min: [6.0, 6.0, 9.0], max: [8.0, 8.0, 9.5] },
+            refs: vec![],
+        });
+        writer.energy_spaces.push(EnergySpaceSpec {
+            id: 300,
+            name: "Main Office".to_string(),
+            number: "101".to_string(),
+            level_id: 100,
+            room_id: None,
+            condition: SpaceConditionKind::Conditioned,
+            floor_area_m2: 36.0,
+            volume_m3: 108.0,
+            occupant_count: 6.0,
+            lighting_w_m2: 8.5,
+            equipment_w_m2: 12.0,
+            outdoor_air_l_s_person: 10.0,
+            heating_setpoint_c: 21.0,
+            cooling_setpoint_c: 24.0,
+            infiltration_ach: 0.35,
+            envelope_surfaces: vec![],
+            bbox_min_m: [0.0, 0.0, 0.0],
+            bbox_max_m: [6.0, 6.0, 3.0],
+            partition_id: None,
+        });
+        writer.hvac_zones.push(HvacZoneSpec {
+            id: 310,
+            name: "North VAV Zone".to_string(),
+            service_kind: HvacServiceKind::Vav,
+            space_ids: vec![300],
+            design_supply_airflow_l_s: 300.0,
+            cooling_capacity_w: 4000.0,
+            heating_capacity_w: 3500.0,
+            partition_id: None,
+        });
+        writer.sheets.push(SheetSpec {
+            id: 400,
+            sheet_number: "A101".to_string(),
+            sheet_name: "Floor Plan".to_string(),
+            title_block_name: "ARCH D".to_string(),
+            width_mm: 914.4,
+            height_mm: 609.6,
+            viewports: vec![],
+        });
+        writer.revisions.push(RevisionSpec {
+            id: 401,
+            sequence_number: 1,
+            revision_number: "1".to_string(),
+            date: "2026-12-31".to_string(),
+            description: "IFC Issue".to_string(),
+            issued_to: "GC".to_string(),
+            issued_by: "RevCraft".to_string(),
+            issued: true,
+            number_type: RevisionNumberType::Numeric,
+        });
+        writer.analytical_nodes.push(AnalyticalNodeSpec {
+            id: 500,
+            position_m: [0.0, 0.0, 0.0],
+            support: BoundarySupportKind::Fixed,
+            translational_stiffness_kn_per_m: None,
+            partition_id: None,
+        });
+        writer.analytical_nodes.push(AnalyticalNodeSpec {
+            id: 501,
+            position_m: [0.0, 0.0, 3.0],
+            support: BoundarySupportKind::Pinned,
+            translational_stiffness_kn_per_m: None,
+            partition_id: None,
+        });
+        writer.analytical_members.push(AnalyticalMemberSpec {
+            id: 510,
+            physical_element_id: None,
+            start_node_id: 500,
+            end_node_id: 501,
+            section_name: "W12x40".to_string(),
+            area_cm2: 76.1,
+            ix_cm4: 12900.0,
+            iy_cm4: 1840.0,
+            elastic_modulus_mpa: 200_000.0,
+            start_release: EndReleaseKind::Fixed,
+            end_release: EndReleaseKind::Fixed,
+            partition_id: None,
+        });
+        writer.load_cases.push(LoadCaseSpec { id: 520, name: "DL1".to_string(), category: LoadCaseCategory::Dead, load_factor: 1.2 });
+        writer.structural_loads.push(StructuralLoadSpec {
+            id: 530,
+            load_case_id: 520,
+            target_id: 501,
+            kind: StructuralLoadKind::PointLoad,
+            force_kn: [0.0, 0.0, -20.0],
+            moment_knm: [0.0, 0.0, 0.0],
+            partition_id: None,
+        });
+
+        let cat = StudioCatalog::default();
+        let base = writer.export_ifc4().unwrap();
+        let pass1 = enrich_ifc4_with_studio_semantics(&base.step_text, &writer, &cat);
+        let pass2 = enrich_ifc4_with_studio_semantics(&pass1, &writer, &cat);
+
+        let count = |s: &str, pat: &str| s.lines().filter(|l| l.contains(pat)).count();
+        for pat in [
+            "=IFCRELSPACEBOUNDARY(",
+            "'Pset_SpaceThermalDesign'",
+            "'Pset_SpaceOccupancyRequirements'",
+            "=IFCASSET(",
+            "'Pset_ManufacturerTypeInformation'",
+            "'Pset_Warranty'",
+            "=IFCDOCUMENTINFORMATION(",
+            "=IFCDOCUMENTREFERENCE(",
+            "=IFCRELASSOCIATESDOCUMENT(",
+            "=IFCSTRUCTURALANALYSISMODEL(",
+            "=IFCSTRUCTURALPOINTCONNECTION(",
+            "=IFCSTRUCTURALCURVEMEMBER(",
+            "=IFCSTRUCTURALLOADCASE(",
+            "=IFCSTRUCTURALPOINTACTION(",
+            "=IFCRELDECLARES(",
+        ] {
+            let c1 = count(&pass1, pat);
+            let c2 = count(&pass2, pat);
+            assert!(c1 >= 1, "pass1 missing {pat}");
+            assert_eq!(c1, c2, "double enrichment drifted count for {pat}: pass1={c1} vs pass2={c2}");
+        }
+        assert_eq!(count(&pass2, "=IFCSTRUCTURALANALYSISMODEL("), 1);
+        assert_eq!(pass1, pass2, "double enrichment must be strictly byte-identical");
+        assert!(pass1.contains(".THERMODYNAMICTEMPERATUREUNIT.,$,.KELVIN."), "missing Kelvin SI unit");
+        assert!(pass1.contains(".POWERUNIT.,$,.WATT."), "missing Watt SI unit");
+        assert!(pass1.contains(".FORCEUNIT.,$,.NEWTON."), "missing Newton SI unit");
+        assert!(pass1.contains(".VOLUMETRICFLOWRATEUNIT."), "missing VolumetricFlowRate derived unit");
+        assert!(pass1.contains(".TORQUEUNIT."), "missing Torque derived unit");
+        assert!(pass1.contains(".LINEARFORCEUNIT."), "missing LinearForce derived unit");
+        assert!(pass1.contains(".LINEARMOMENTUNIT."), "missing LinearMoment derived unit");
+        assert!(pass1.contains("=IFCMONETARYUNIT('USD');"), "missing USD monetary unit");
+    }
+
+    #[test]
+    fn wave11_round2_edge_cases_and_guards() {
+        use revcraft_rvt_writer::{
+            AnalyticalMemberSpec, AnalyticalNodeSpec, BoundarySupportKind, ElementSpec, EndReleaseKind, EnergySpaceSpec, FeetBox,
+            HvacServiceKind, HvacZoneSpec, LevelSpec, LoadCaseCategory, LoadCaseSpec, RevisionNumberType, RevisionSpec, RvtWriter,
+            SpaceConditionKind, StructuralLoadKind, StructuralLoadSpec,
+        };
+        let mut writer = RvtWriter::new_project(2025, "wave11_r2_edges.rvt");
+        writer.add_level(LevelSpec::from_meters(100, "Level 1", 0.0).unwrap());
+        writer.add_element(ElementSpec {
+            id: 200,
+            category: CategoryId::Wall,
+            placed: true,
+            bbox: FeetBox { min: [0.0, 0.0, 0.0], max: [20.0, 0.8, 10.0] },
+            refs: vec![],
+        });
+        writer.add_element(ElementSpec {
+            id: 203,
+            category: CategoryId::AirTerminal,
+            placed: true,
+            bbox: FeetBox { min: [6.0, 6.0, 9.0], max: [8.0, 8.0, 9.5] },
+            refs: vec![],
+        });
+        // Negative / double-negative / NaN inputs must clamp to 0.0 (never positive or NaN/inf)
+        writer.energy_spaces.push(EnergySpaceSpec {
+            id: 300,
+            name: "Edge Space".to_string(),
+            number: "101".to_string(),
+            level_id: 100,
+            room_id: None,
+            condition: SpaceConditionKind::Unconditioned,
+            floor_area_m2: 25.0,
+            volume_m3: 75.0,
+            occupant_count: -4.0,
+            lighting_w_m2: -10.0,
+            equipment_w_m2: f64::NAN,
+            outdoor_air_l_s_person: -8.0,
+            heating_setpoint_c: 21.0,
+            cooling_setpoint_c: 24.0,
+            infiltration_ach: 0.2,
+            envelope_surfaces: vec![],
+            bbox_min_m: [0.0, 0.0, 0.0],
+            bbox_max_m: [5.0, 5.0, 3.0],
+            partition_id: None,
+        });
+        // Empty/whitespace revision_number must be skipped (no bogus "REV-")
+        writer.revisions.push(RevisionSpec {
+            id: 401,
+            sequence_number: 1,
+            revision_number: "   ".to_string(),
+            date: "2026-12-31".to_string(),
+            description: "Blank rev".to_string(),
+            issued_to: "GC".to_string(),
+            issued_by: "RevCraft".to_string(),
+            issued: false,
+            number_type: RevisionNumberType::Numeric,
+        });
+        // Degenerate structural model (all nodes non-finite) must emit 0 orphan load cases/nodes
+        writer.analytical_nodes.push(AnalyticalNodeSpec {
+            id: 500,
+            position_m: [f64::NAN, 0.0, 0.0],
+            support: BoundarySupportKind::Fixed,
+            translational_stiffness_kn_per_m: None,
+            partition_id: None,
+        });
+        writer.analytical_members.push(AnalyticalMemberSpec {
+            id: 510,
+            physical_element_id: None,
+            start_node_id: 500,
+            end_node_id: 500,
+            section_name: "W12x40".to_string(),
+            area_cm2: 76.1,
+            ix_cm4: 12900.0,
+            iy_cm4: 1840.0,
+            elastic_modulus_mpa: 200_000.0,
+            start_release: EndReleaseKind::Fixed,
+            end_release: EndReleaseKind::Fixed,
+            partition_id: None,
+        });
+        writer.load_cases.push(LoadCaseSpec { id: 520, name: "DL1".to_string(), category: LoadCaseCategory::Dead, load_factor: -0.0 });
+        writer.structural_loads.push(StructuralLoadSpec {
+            id: 530,
+            load_case_id: 520,
+            target_id: 500,
+            kind: StructuralLoadKind::PointLoad,
+            force_kn: [0.0, 0.0, -20.0],
+            moment_knm: [0.0, 0.0, 0.0],
+            partition_id: None,
+        });
+
+        let cat = StudioCatalog::default();
+        let base = writer.export_ifc4().unwrap();
+        // Add duplicate HVAC zones after base export so enrich_ifc4_with_studio_semantics itself exercises in-pass dedupe
+        writer.hvac_zones.push(HvacZoneSpec {
+            id: 310,
+            name: "North VAV Zone".to_string(),
+            service_kind: HvacServiceKind::Vav,
+            space_ids: vec![300],
+            design_supply_airflow_l_s: 100.0,
+            cooling_capacity_w: 1000.0,
+            heating_capacity_w: 1000.0,
+            partition_id: None,
+        });
+        writer.hvac_zones.push(HvacZoneSpec {
+            id: 311,
+            name: "  north vav zone  ".to_string(),
+            service_kind: HvacServiceKind::Vav,
+            space_ids: vec![300],
+            design_supply_airflow_l_s: 100.0,
+            cooling_capacity_w: 1000.0,
+            heating_capacity_w: 1000.0,
+            partition_id: None,
+        });
+        // Inject a DEGREE_CELSIUS unit into base to verify Kelvin is NOT added and temperatures emit in °C
+        let base_celsius = base.step_text.replace(
+            "ENDSEC;\nEND-ISO-10303-21;",
+            "#99990=IFCSIUNIT(*,.THERMODYNAMICTEMPERATUREUNIT.,$,.DEGREE_CELSIUS.);\nENDSEC;\nEND-ISO-10303-21;",
+        );
+        let pass1 = enrich_ifc4_with_studio_semantics(&base_celsius, &writer, &cat);
+        let pass2 = enrich_ifc4_with_studio_semantics(&pass1, &writer, &cat);
+
+        assert_eq!(pass1, pass2, "edge-case double enrichment must be byte-identical");
+        assert_eq!(pass1.lines().filter(|l| l.contains("=IFCZONE(")).count(), 1, "duplicate HVAC zone leaked");
+        assert!(!pass1.contains("'REV-'"), "empty revision_number emitted bogus REV-");
+        assert_eq!(pass1.lines().filter(|l| l.contains("=IFCSTRUCTURALANALYSISMODEL(")).count(), 0);
+        assert_eq!(pass1.lines().filter(|l| l.contains("=IFCSTRUCTURALLOADCASE(")).count(), 0, "orphan load case leaked");
+        assert!(pass1.contains("IFCTHERMODYNAMICTEMPERATUREMEASURE(24.00)"), "expected Celsius 24.00 when DEGREE_CELSIUS declared");
+        assert!(!pass1.contains(".THERMODYNAMICTEMPERATUREUNIT.,$,.KELVIN."), "must not register conflicting Kelvin unit");
+        assert!(pass1.contains("IFCPOWERMEASURE(0.00)"), "negative/NaN heat gain must clamp to 0.00");
+        assert!(pass1.contains("IFCVOLUMETRICFLOWRATEMEASURE(0.000000)"), "double-negative ventilation must clamp to 0.000000");
+        assert!(!pass1.contains("NaN") && !pass1.contains("inf"));
     }
 }
