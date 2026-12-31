@@ -1364,6 +1364,17 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
     let mut existing_rel_cls_by_ref: BTreeMap<u64, (u64, String)> = BTreeMap::new();
     let mut existing_rel_cls_pairs: BTreeSet<(u64, u64)> = BTreeSet::new();
     let mut all_classifiable_products: Vec<(u64, String)> = Vec::new();
+    // Wave 9 scanner state: Georeferencing, Structural Profiles/Constituents, Construction Phasing
+    let mut length_unit_sid: Option<u64> = None;
+    let mut existing_projected_crs: Option<(u64, String)> = None;
+    let mut existing_map_conversion_ctx_sids: BTreeSet<u64> = BTreeSet::new();
+    let mut existing_material_by_name: BTreeMap<String, u64> = BTreeMap::new();
+    let mut rich_material_def_sids: BTreeSet<u64> = BTreeSet::new();
+    let mut existing_mat_rel_rows: Vec<(Vec<u64>, u64)> = Vec::new();
+    let mut elem_name_by_sid: BTreeMap<u64, String> = BTreeMap::new();
+    let mut rvt_id_by_step_sid: BTreeMap<u64, u32> = BTreeMap::new();
+    let mut existing_work_plan_sid: Option<u64> = None;
+    let mut existing_work_schedule_sids: Vec<u64> = Vec::new();
 
     let mut in_data = false;
     for raw_line in base.lines() {
@@ -1574,6 +1585,51 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 raw_typed_occ_rhs_by_sid.insert(sid, (rhs.to_string(), predef_idx));
                 existing_mapped_typed_sids.entry((etype.to_ascii_uppercase(), predef)).or_default().push(sid);
             }
+        } else if etype.eq_ignore_ascii_case("IFCSIUNIT") {
+            if length_unit_sid.is_none()
+                && let Some(args) = split_step_top_level_args(rhs)
+                && args.get(1).map(|a| a.trim()) == Some(".LENGTHUNIT.")
+                && args.get(2).map(|a| a.trim()) == Some("$")
+                && args.get(3).map(|a| a.trim()) == Some(".METRE.")
+            {
+                length_unit_sid = Some(sid);
+            }
+        } else if etype.eq_ignore_ascii_case("IFCPROJECTEDCRS") {
+            if existing_projected_crs.is_none() {
+                existing_projected_crs = Some((sid, rhs.to_string()));
+            }
+        } else if etype.eq_ignore_ascii_case("IFCMAPCONVERSION") {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(src_ctx) = args.first().and_then(|a| parse_single_step_ref(a))
+            {
+                existing_map_conversion_ctx_sids.insert(src_ctx);
+            }
+        } else if etype.eq_ignore_ascii_case("IFCMATERIAL") {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(mname) = args.first().and_then(|a| unquote_step_str_unescaped(a))
+            {
+                existing_material_by_name.entry(mname.to_ascii_lowercase()).or_insert(sid);
+            }
+        } else if etype.eq_ignore_ascii_case("IFCMATERIALLAYERSETUSAGE")
+            || etype.eq_ignore_ascii_case("IFCMATERIALLAYERSET")
+            || etype.eq_ignore_ascii_case("IFCMATERIALPROFILESETUSAGE")
+            || etype.eq_ignore_ascii_case("IFCMATERIALPROFILESET")
+            || etype.eq_ignore_ascii_case("IFCMATERIALCONSTITUENTSET")
+        {
+            rich_material_def_sids.insert(sid);
+        } else if etype.eq_ignore_ascii_case("IFCRELASSOCIATESMATERIAL") {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(objs_arg) = args.get(4)
+                && let Some(mat_sid) = args.get(5).and_then(|a| parse_single_step_ref(a))
+            {
+                existing_mat_rel_rows.push((extract_step_refs_quote_comment_aware(objs_arg), mat_sid));
+            }
+        } else if etype.eq_ignore_ascii_case("IFCWORKPLAN") {
+            if existing_work_plan_sid.is_none() {
+                existing_work_plan_sid = Some(sid);
+            }
+        } else if etype.eq_ignore_ascii_case("IFCWORKSCHEDULE") {
+            existing_work_schedule_sids.push(sid);
         } else if etype.eq_ignore_ascii_case("IFCCLASSIFICATION") {
             if existing_classification_sid.is_none() {
                 existing_classification_sid = Some(sid);
@@ -1715,6 +1771,13 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         }
 
         if let Some(args) = split_step_top_level_args(rhs) {
+            if matches!(
+                etype.to_ascii_uppercase().as_str(),
+                "IFCCOLUMN" | "IFCBEAM" | "IFCMEMBER" | "IFCDOOR" | "IFCWINDOW" | "IFCCURTAINWALL"
+            ) && let Some(ename) = args.get(2).and_then(|a| unquote_step_str_unescaped(a))
+            {
+                elem_name_by_sid.entry(sid).or_insert(ename);
+            }
             if let Some(g) = args.first().and_then(|a| unquote_step_simple_str(a))
                 && g.len() == 22
             {
@@ -1726,6 +1789,7 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 && let Ok(eid) = num_s.parse::<u32>()
             {
                 elem_step_by_rvt_id.entry(eid).or_insert(sid);
+                rvt_id_by_step_sid.entry(sid).or_insert(eid);
             }
         }
     }
@@ -5280,6 +5344,636 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         }
     }
 
+    // ========================================================================
+    // SECTION 12 (Wave 9): IFC4 Georeferencing (IfcProjectedCRS + IfcMapConversion),
+    // Structural Profile & Material Fidelity (IfcMaterialProfileSetUsage +
+    // IfcIShapeProfileDef / IfcRectangleHollowProfileDef + IfcMaterialConstituentSet),
+    // and IFC4 Construction Phasing / Work Plans (IfcWorkPlan / IfcWorkSchedule / IfcTask / IfcRelAssignsToProcess).
+    // ========================================================================
+    let mut superseded_mat_rel_sids: BTreeSet<u64> = BTreeSet::new();
+    {
+        // ---- 12A. IFC4 Georeferencing (IfcProjectedCRS + IfcMapConversion) ----
+        // Returns (GeodeticDatum, VerticalDatum, MapProjection, MapZone).
+        // Global UTM North (32601..=32660) & South (32701..=32760) use EGM96 (not US-only NAVD88).
+        // LOCAL CRS omits global datums/projections ($) so non-georeferenced models are never fabricated.
+        let crs_geodetic_meta = |crs_name: &str| -> (Option<&'static str>, Option<&'static str>, Option<&'static str>, Option<String>) {
+            let upper = crs_name.trim().to_ascii_uppercase();
+            if let Some(code_str) = upper.strip_prefix("EPSG:")
+                && let Ok(code) = code_str.trim().parse::<u32>()
+            {
+                if (32601..=32660).contains(&code) {
+                    return (Some("WGS84"), Some("EGM96"), Some("UTM"), Some(format!("{}N", code - 32600)));
+                }
+                if (32701..=32760).contains(&code) {
+                    return (Some("WGS84"), Some("EGM96"), Some("UTM"), Some(format!("{}S", code - 32700)));
+                }
+                if code == 2263 {
+                    return (Some("NAD83"), Some("NAVD88"), Some("Lambert Conformal Conic"), Some("NY Long Island".to_string()));
+                }
+                if code == 3857 {
+                    return (Some("WGS84"), Some("EGM96"), Some("Web Mercator"), Some("Global".to_string()));
+                }
+                return (Some("WGS84"), Some("EGM96"), Some("Transverse Mercator"), None);
+            }
+            if upper == "LOCAL" {
+                return (None, None, None, None);
+            }
+            (Some("WGS84"), Some("EGM96"), Some("Transverse Mercator"), None)
+        };
+
+        // Compute finite IFC4 IfcMapConversion parameters from ProjectCoordinatesSpec.
+        // Sign convention verified against revcraft_rvt_writer::ProjectCoordinatesSpec::internal_to_shared_m:
+        //   E = dx * cos(theta) - dy * sin(theta) + E0
+        //   N = dx * sin(theta) + dy * cos(theta) + N0
+        // which matches IFC4 ADD2 TC1 IfcMapConversion identically with:
+        //   XAxisAbscissa = cos(theta), XAxisOrdinate = sin(theta).
+        let finite_map_conv = |pc: &revcraft_rvt_writer::ProjectCoordinatesSpec| -> (f64, f64, f64, f64, f64) {
+            let [me, mn, mz] = pc.internal_to_shared_m([0.0, 0.0, 0.0]);
+            let e = if me.is_finite() { me } else { 0.0 };
+            let n = if mn.is_finite() { mn } else { 0.0 };
+            let z = if mz.is_finite() { mz } else { 0.0 };
+            let (cos_a, sin_a) = if pc.angle_to_true_north_deg.is_finite() {
+                let (s, c) = pc.angle_to_true_north_deg.to_radians().sin_cos();
+                if c.is_finite() && s.is_finite() { (c, s) } else { (1.0, 0.0) }
+            } else {
+                (1.0, 0.0)
+            };
+            (e, n, z, cos_a, sin_a)
+        };
+
+        let unit_arg = length_unit_sid.map_or_else(|| "$".to_string(), |u| format!("#{u}"));
+
+        if let Some((crs_sid, ref crs_rhs)) = existing_projected_crs {
+            if let Some(args) = split_step_top_level_args(crs_rhs)
+                && args.len() >= 7
+            {
+                let crs_name_raw = unquote_step_str_unescaped(args[0]).unwrap_or_else(|| "LOCAL".to_string());
+                let (geodetic, vertical, proj, zone) = crs_geodetic_meta(&crs_name_raw);
+                let needs_enrich = (args[2].trim() == "$" && geodetic.is_some())
+                    || (args[3].trim() == "$" && vertical.is_some())
+                    || (args[4].trim() == "$" && proj.is_some())
+                    || (args[5].trim() == "$" && zone.is_some())
+                    || (args[6].trim() == "$" && length_unit_sid.is_some());
+                if needs_enrich {
+                    let a2 = if args[2].trim() == "$" {
+                        geodetic.map_or_else(|| "$".to_string(), |g| format!("'{g}'"))
+                    } else {
+                        args[2].trim().to_string()
+                    };
+                    let a3 = if args[3].trim() == "$" {
+                        vertical.map_or_else(|| "$".to_string(), |v| format!("'{v}'"))
+                    } else {
+                        args[3].trim().to_string()
+                    };
+                    let a4 = if args[4].trim() == "$" {
+                        proj.map_or_else(|| "$".to_string(), |p| format!("'{p}'"))
+                    } else {
+                        args[4].trim().to_string()
+                    };
+                    let a5 = if args[5].trim() == "$" {
+                        zone.map_or_else(|| "$".to_string(), |z| format!("'{}'", escape_step_string(&z)))
+                    } else {
+                        args[5].trim().to_string()
+                    };
+                    let a6 = if args[6].trim() == "$" { unit_arg.clone() } else { args[6].trim().to_string() };
+                    line_replacements.insert(
+                        crs_sid,
+                        format!("#{crs_sid}=IFCPROJECTEDCRS({},{},{a2},{a3},{a4},{a5},{a6});", args[0].trim(), args[1].trim()),
+                    );
+                }
+            }
+            if let Some(ctx_sid) = geom_ctx_id
+                && !existing_map_conversion_ctx_sids.contains(&ctx_sid)
+            {
+                let (e, n, z, cos_a, sin_a) = writer.project_coordinates.as_ref().map_or((0.0, 0.0, 0.0, 1.0, 0.0), finite_map_conv);
+                let mc_sid = alloc();
+                extra_lines
+                    .push(format!("#{mc_sid}=IFCMAPCONVERSION(#{ctx_sid},#{crs_sid},{e:.4},{n:.4},{z:.4},{cos_a:.6},{sin_a:.6},1.0);"));
+                existing_map_conversion_ctx_sids.insert(ctx_sid);
+            }
+        } else if let Some(ctx_sid) = geom_ctx_id
+            && !existing_map_conversion_ctx_sids.contains(&ctx_sid)
+            && let Some(ref pc) = writer.project_coordinates
+        {
+            // Only emit IfcProjectedCRS + IfcMapConversion when project coordinates are explicitly
+            // configured (never fabricate Null Island EPSG:3857 for unconfigured models).
+            let crs_name = pc.crs_epsg.map_or_else(|| "LOCAL".to_string(), |c| format!("EPSG:{c}"));
+            let (e, n, z, cos_a, sin_a) = finite_map_conv(pc);
+            let (geodetic, vertical, proj, zone) = crs_geodetic_meta(&crs_name);
+            let geo_arg = geodetic.map_or_else(|| "$".to_string(), |g| format!("'{g}'"));
+            let ver_arg = vertical.map_or_else(|| "$".to_string(), |v| format!("'{v}'"));
+            let prj_arg = proj.map_or_else(|| "$".to_string(), |p| format!("'{p}'"));
+            let zone_arg = zone.map_or_else(|| "$".to_string(), |zv| format!("'{}'", escape_step_string(&zv)));
+            let crs_sid = alloc();
+            extra_lines.push(format!(
+                "#{crs_sid}=IFCPROJECTEDCRS('{}','{}',{geo_arg},{ver_arg},{prj_arg},{zone_arg},{unit_arg});",
+                escape_step_string(&crs_name),
+                escape_step_string(&pc.site_name)
+            ));
+            let mc_sid = alloc();
+            extra_lines.push(format!("#{mc_sid}=IFCMAPCONVERSION(#{ctx_sid},#{crs_sid},{e:.4},{n:.4},{z:.4},{cos_a:.6},{sin_a:.6},1.0);"));
+            existing_map_conversion_ctx_sids.insert(ctx_sid);
+        }
+
+        // ---- 12B. Structural Profile & Material Fidelity ----
+        // Also scan extra_lines emitted by Sections 1–11 so rich material definitions and
+        // IFCRELASSOCIATESMATERIAL emitted earlier in this pass are respected & pruned cleanly.
+        let extra_lines_before_12b = extra_lines.len();
+        for line in &extra_lines[..extra_lines_before_12b] {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix('#')
+                && let Some((id_s, rhs_raw)) = rest.split_once('=')
+                && let Ok(sid) = id_s.trim().parse::<u64>()
+            {
+                let rhs = rhs_raw.trim();
+                let et = rhs.split_once('(').map_or("", |(k, _)| k.trim());
+                if et.eq_ignore_ascii_case("IFCMATERIALLAYERSETUSAGE")
+                    || et.eq_ignore_ascii_case("IFCMATERIALLAYERSET")
+                    || et.eq_ignore_ascii_case("IFCMATERIALPROFILESETUSAGE")
+                    || et.eq_ignore_ascii_case("IFCMATERIALPROFILESET")
+                    || et.eq_ignore_ascii_case("IFCMATERIALCONSTITUENTSET")
+                {
+                    rich_material_def_sids.insert(sid);
+                } else if et.eq_ignore_ascii_case("IFCMATERIAL")
+                    && let Some(args) = split_step_top_level_args(rhs)
+                    && let Some(mname) = args.first().and_then(|a| unquote_step_str_unescaped(a))
+                {
+                    existing_material_by_name.entry(mname.to_ascii_lowercase()).or_insert(sid);
+                } else if et.eq_ignore_ascii_case("IFCRELASSOCIATESMATERIAL")
+                    && let Some(args) = split_step_top_level_args(rhs)
+                    && let Some(objs_arg) = args.get(4)
+                    && let Some(mat_sid) = args.get(5).and_then(|a| parse_single_step_ref(a))
+                {
+                    existing_mat_rel_rows.push((extract_step_refs_quote_comment_aware(objs_arg), mat_sid));
+                }
+            }
+        }
+
+        let mut rich_material_assigned_sids: BTreeSet<u64> = BTreeSet::new();
+        for (objs, mat_sid) in &existing_mat_rel_rows {
+            if rich_material_def_sids.contains(mat_sid) {
+                rich_material_assigned_sids.extend(objs.iter().copied());
+            }
+        }
+
+        let mut ensure_mat = |name: &str, category: &str, alloc_fn: &mut dyn FnMut() -> u64, lines: &mut Vec<String>| -> u64 {
+            let key = name.to_ascii_lowercase();
+            if let Some(&existing) = existing_material_by_name.get(&key) {
+                return existing;
+            }
+            let mid = alloc_fn();
+            lines.push(format!("#{mid}=IFCMATERIAL('{}',$,'{}');", escape_step_string(name), escape_step_string(category)));
+            existing_material_by_name.insert(key, mid);
+            mid
+        };
+
+        // Pre-index curtain wall mullion exact section dimensions by element ID so rotated or
+        // horizontal transoms use exact authored (width_m, depth_m) rather than world AABB span.
+        let mut mullion_section_by_rvt: BTreeMap<u32, (f64, f64)> = BTreeMap::new();
+        for cw in cat.curtain_walls.values() {
+            if cw.mullion_width_m.is_finite() && cw.mullion_depth_m.is_finite() && cw.mullion_width_m > 0.01 && cw.mullion_depth_m > 0.01 {
+                for &mid in &cw.mullion_ids {
+                    mullion_section_by_rvt.insert(mid, (cw.mullion_width_m, cw.mullion_depth_m));
+                }
+            }
+        }
+
+        // Parse explicit metric cross-section `NNNxMMM` (mm) from element name if present (e.g. "HSS 150x150 Tube").
+        let parse_named_mm_pair = |name: &str| -> Option<(u32, u32)> {
+            for token in name.split(|c: char| !c.is_ascii_alphanumeric()) {
+                let lc = token.to_ascii_lowercase();
+                if let Some((a, b)) = lc.split_once('x')
+                    && !a.is_empty()
+                    && !b.is_empty()
+                    && a.chars().all(|c| c.is_ascii_digit())
+                    && b.chars().all(|c| c.is_ascii_digit())
+                    && let (Ok(va), Ok(vb)) = (a.parse::<u32>(), b.parse::<u32>())
+                    && (40..=2000).contains(&va)
+                    && (40..=2500).contains(&vb)
+                {
+                    return Some((va, vb));
+                }
+            }
+            None
+        };
+
+        // 12B.1: IfcMaterialProfileSetUsage + IfcIShapeProfileDef / IfcRectangleHollowProfileDef
+        // for Columns, Beams, and Curtain Wall Mullions (IFCMEMBER).
+        // Group key: (is_hollow, mat_name, mat_cat, w_mm, d_mm)
+        let mut profile_groups: BTreeMap<(bool, &'static str, &'static str, u32, u32), Vec<u64>> = BTreeMap::new();
+        for (sid, et) in &all_classifiable_products {
+            if rich_material_assigned_sids.contains(sid) {
+                continue;
+            }
+            if !matches!(et.as_str(), "IFCCOLUMN" | "IFCBEAM" | "IFCMEMBER") {
+                continue;
+            }
+            let ename = elem_name_by_sid.get(sid).cloned().unwrap_or_default();
+            let ename_lc = ename.to_ascii_lowercase();
+            let rvt_eid = rvt_id_by_step_sid.get(sid).copied();
+
+            let (dx_m, dy_m, dz_m) = rvt_eid
+                .and_then(|eid| elem_by_id.get(&eid))
+                .map(|e| {
+                    let dx = ft_to_m((e.bbox.max[0] - e.bbox.min[0]).abs());
+                    let dy = ft_to_m((e.bbox.max[1] - e.bbox.min[1]).abs());
+                    let dz = ft_to_m((e.bbox.max[2] - e.bbox.min[2]).abs());
+                    (dx, dy, dz)
+                })
+                .unwrap_or((0.0, 0.0, 0.0));
+
+            let key = if et == "IFCMEMBER" {
+                let (w_mm, d_mm) = if let Some((mw, md)) = rvt_eid.and_then(|eid| mullion_section_by_rvt.get(&eid).copied()) {
+                    ((mw * 1000.0).round() as u32, (md * 1000.0).round() as u32)
+                } else if let Some((na, nb)) = parse_named_mm_pair(&ename) {
+                    (na.min(nb), na.max(nb))
+                } else {
+                    // Use the two smallest AABB dimensions so horizontal transoms don't confuse span with depth.
+                    let mut dims = [dx_m, dy_m, dz_m];
+                    dims.sort_by(|a, b| a.total_cmp(b));
+                    let w = if dims[0].is_finite() && dims[0] > 0.02 && dims[0] < 0.35 { (dims[0] * 1000.0).round() as u32 } else { 60 };
+                    let d = if dims[1].is_finite() && dims[1] > 0.04 && dims[1] < 0.40 { (dims[1] * 1000.0).round() as u32 } else { 150 };
+                    (w, d)
+                };
+                (true, "Anodized Aluminum 6063-T6", "Metal", w_mm.clamp(40, 300), d_mm.clamp(60, 400))
+            } else {
+                let is_hollow = ename_lc.contains("hss") || ename_lc.contains("hollow") || ename_lc.contains("tube");
+                let (w_mm, d_mm) = if let Some((na, nb)) = parse_named_mm_pair(&ename) {
+                    (na.clamp(100, 2000), nb.clamp(120, 2500))
+                } else {
+                    let (raw_w, raw_d) = if et == "IFCBEAM" {
+                        // Guard against diagonal beams whose plan AABB projection inflates min(dx, dy) > 0.6 m.
+                        let cross_w = dx_m.min(dy_m);
+                        let cross_d = dz_m;
+                        (
+                            if cross_w.is_finite() && cross_w > 0.05 && cross_w <= 0.60 { cross_w } else { 0.20 },
+                            if cross_d.is_finite() && cross_d > 0.08 && cross_d <= 1.50 { cross_d } else { 0.40 },
+                        )
+                    } else {
+                        (
+                            if dx_m.is_finite() && dx_m > 0.05 && dx_m <= 1.50 { dx_m } else { 0.30 },
+                            if dy_m.is_finite() && dy_m > 0.05 && dy_m <= 1.50 { dy_m } else { 0.30 },
+                        )
+                    };
+                    ((raw_w.clamp(0.10, 2.0) * 1000.0).round() as u32, (raw_d.clamp(0.12, 2.5) * 1000.0).round() as u32)
+                };
+                if is_hollow {
+                    (true, "Structural Steel - ASTM A500 HSS", "Steel", w_mm, d_mm)
+                } else {
+                    (false, "Structural Steel - ASTM A992", "Steel", w_mm, d_mm)
+                }
+            };
+            profile_groups.entry(key).or_default().push(*sid);
+        }
+
+        for ((is_hollow, mat_name, mat_cat, w_mm, d_mm), mut obj_sids) in profile_groups {
+            obj_sids.sort_unstable();
+            obj_sids.dedup();
+            if obj_sids.is_empty() {
+                continue;
+            }
+            let mat_sid = ensure_mat(mat_name, mat_cat, &mut alloc, &mut extra_lines);
+            let w_m = f64::from(w_mm) / 1000.0;
+            let d_m = f64::from(d_mm) / 1000.0;
+            let prof_sid = alloc();
+            let prof_label = if is_hollow {
+                // Strictly satisfy IfcRectangleHollowProfileDef WHERE rules:
+                // ValidWallThickness: t < x/2 && t < y/2
+                // ValidInnerRadius: ri <= x/2 - t && ri <= y/2 - t
+                // ValidOuterRadius: ro <= x/2 && ro <= y/2
+                let min_dim = w_m.min(d_m);
+                let wall_t = (min_dim * 0.08).clamp(0.004, min_dim * 0.25);
+                let r_in = wall_t.min((min_dim * 0.5 - wall_t) * 0.90).max(0.001);
+                let r_out = (2.0 * wall_t).min(min_dim * 0.45).max(r_in);
+                let lbl = format!("HSS {w_mm}x{d_mm}x{:.0}", wall_t * 1000.0);
+                extra_lines.push(format!(
+                    "#{prof_sid}=IFCRECTANGLEHOLLOWPROFILEDEF(.AREA.,'{lbl}',$,{w_m:.4},{d_m:.4},{wall_t:.4},{r_in:.4},{r_out:.4});"
+                ));
+                lbl
+            } else {
+                // Strictly satisfy IfcIShapeProfileDef WHERE rules:
+                // ValidFlangeThickness: 2*tf < d
+                // ValidWebThickness: tw < w
+                // ValidFilletRadius: rf <= (w - tw)/2 && rf <= (d - 2*tf)/2
+                let tw = (w_m * 0.06).clamp(0.006, w_m * 0.30);
+                let tf = (d_m * 0.08).clamp(0.008, d_m * 0.20);
+                let rf = (tw * 1.2).min((w_m - tw) * 0.45).min((d_m - 2.0 * tf) * 0.45).max(0.002);
+                let lbl = format!("W{d_mm}x{w_mm}");
+                extra_lines
+                    .push(format!("#{prof_sid}=IFCISHAPEPROFILEDEF(.AREA.,'{lbl}',$,{w_m:.4},{d_m:.4},{tw:.4},{tf:.4},{rf:.4},$,$);"));
+                lbl
+            };
+
+            let mp_sid = alloc();
+            extra_lines.push(format!("#{mp_sid}=IFCMATERIALPROFILE('{prof_label}',$,#{mat_sid},#{prof_sid},$,'LoadBearing');"));
+            let mps_sid = alloc();
+            extra_lines.push(format!("#{mps_sid}=IFCMATERIALPROFILESET('{prof_label} Profile Set',$,(#{mp_sid}),$);"));
+            let mpsu_sid = alloc();
+            // CardinalPoint 5 = mid-depth, mid-width centroid (IfcCardinalPointReference 1..19)
+            extra_lines.push(format!("#{mpsu_sid}=IFCMATERIALPROFILESETUSAGE(#{mps_sid},5,$);"));
+
+            let rel_sid = alloc();
+            let rel_guid =
+                alloc_unique_guid(0, &format!("revcraft-w9-prof-{}-{w_mm}x{d_mm}-{}", if is_hollow { "hss" } else { "ishape" }, mat_cat));
+            let csv = obj_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+            extra_lines.push(format!(
+                "#{rel_sid}=IFCRELASSOCIATESMATERIAL('{rel_guid}',$,'{prof_label}','Structural profile material',({csv}),#{mpsu_sid});"
+            ));
+            superseded_mat_rel_sids.extend(obj_sids.iter().copied());
+            rich_material_assigned_sids.extend(obj_sids);
+        }
+
+        // 12B.2: IfcMaterialConstituentSet for Doors, Windows, and Curtain Walls
+        struct ConstituentSpec {
+            name: &'static str,
+            mat_name: &'static str,
+            mat_cat: &'static str,
+            fraction: f64,
+            category: &'static str,
+        }
+
+        let mut const_groups: BTreeMap<&'static str, Vec<u64>> = BTreeMap::new();
+        for (sid, et) in &all_classifiable_products {
+            if rich_material_assigned_sids.contains(sid) {
+                continue;
+            }
+            match et.as_str() {
+                "IFCDOOR" => const_groups.entry("IFCDOOR").or_default().push(*sid),
+                "IFCWINDOW" => const_groups.entry("IFCWINDOW").or_default().push(*sid),
+                "IFCCURTAINWALL" => const_groups.entry("IFCCURTAINWALL").or_default().push(*sid),
+                _ => {}
+            }
+        }
+
+        for (cat_key, mut obj_sids) in const_groups {
+            obj_sids.sort_unstable();
+            obj_sids.dedup();
+            if obj_sids.is_empty() {
+                continue;
+            }
+            let (set_name, specs): (&str, [ConstituentSpec; 3]) = match cat_key {
+                "IFCDOOR" => (
+                    "Door Assembly Constituents",
+                    [
+                        ConstituentSpec { name: "Frame", mat_name: "Aluminum Frame", mat_cat: "Metal", fraction: 0.20, category: "Frame" },
+                        ConstituentSpec { name: "Panel", mat_name: "Solid Core Wood", mat_cat: "Wood", fraction: 0.72, category: "Panel" },
+                        ConstituentSpec {
+                            name: "Hardware",
+                            mat_name: "Brushed Stainless Steel",
+                            mat_cat: "Metal",
+                            fraction: 0.08,
+                            category: "Hardware",
+                        },
+                    ],
+                ),
+                "IFCWINDOW" => (
+                    "Window Assembly Constituents",
+                    [
+                        ConstituentSpec {
+                            name: "Frame",
+                            mat_name: "Thermally Broken Aluminum",
+                            mat_cat: "Metal",
+                            fraction: 0.25,
+                            category: "Frame",
+                        },
+                        ConstituentSpec {
+                            name: "Glazing",
+                            mat_name: "Double Low-E Tempered Glass",
+                            mat_cat: "Glass",
+                            fraction: 0.70,
+                            category: "Glazing",
+                        },
+                        ConstituentSpec {
+                            name: "Gasket",
+                            mat_name: "EPDM Weatherseal",
+                            mat_cat: "Polymer",
+                            fraction: 0.05,
+                            category: "Gasket",
+                        },
+                    ],
+                ),
+                _ => (
+                    "Curtain Wall Assembly Constituents",
+                    [
+                        ConstituentSpec {
+                            name: "Framing",
+                            mat_name: "Anodized Aluminum 6063-T6",
+                            mat_cat: "Metal",
+                            fraction: 0.18,
+                            category: "Framing",
+                        },
+                        ConstituentSpec {
+                            name: "Glazing",
+                            mat_name: "Insulated Low-E Curtain Glass",
+                            mat_cat: "Glass",
+                            fraction: 0.78,
+                            category: "Glazing",
+                        },
+                        ConstituentSpec {
+                            name: "Sealant",
+                            mat_name: "Structural Silicone Sealant",
+                            mat_cat: "Polymer",
+                            fraction: 0.04,
+                            category: "Sealant",
+                        },
+                    ],
+                ),
+            };
+            let mut c_refs: Vec<String> = Vec::with_capacity(3);
+            for sp in specs {
+                let mat_sid = ensure_mat(sp.mat_name, sp.mat_cat, &mut alloc, &mut extra_lines);
+                let mc_sid = alloc();
+                extra_lines
+                    .push(format!("#{mc_sid}=IFCMATERIALCONSTITUENT('{}',$,#{mat_sid},{:.2},'{}');", sp.name, sp.fraction, sp.category));
+                c_refs.push(format!("#{mc_sid}"));
+            }
+            let mcs_sid = alloc();
+            extra_lines.push(format!(
+                "#{mcs_sid}=IFCMATERIALCONSTITUENTSET('{set_name}','Multi-material assembly constituents',({}));",
+                c_refs.join(",")
+            ));
+            let rel_sid = alloc();
+            let rel_guid = alloc_unique_guid(0, &format!("revcraft-w9-const-{cat_key}"));
+            let csv = obj_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+            extra_lines.push(format!(
+                "#{rel_sid}=IFCRELASSOCIATESMATERIAL('{rel_guid}',$,'{set_name}','Material constituent set',({csv}),#{mcs_sid});"
+            ));
+            superseded_mat_rel_sids.extend(obj_sids.iter().copied());
+            rich_material_assigned_sids.extend(obj_sids);
+        }
+
+        // Prune any superseded IFCRELASSOCIATESMATERIAL emitted earlier in extra_lines (Sections 1–11)
+        // so MaxOneMaterialAssociation holds across both base lines and prior extra_lines.
+        if !superseded_mat_rel_sids.is_empty() && extra_lines_before_12b > 0 {
+            let mut pruned_prefix: Vec<String> = Vec::with_capacity(extra_lines_before_12b);
+            for line in extra_lines.drain(..extra_lines_before_12b) {
+                let t = line.trim();
+                if let Some(rest) = t.strip_prefix('#')
+                    && let Some((id_s, rhs_raw)) = rest.split_once('=')
+                    && let Ok(sid) = id_s.trim().parse::<u64>()
+                    && rhs_raw.trim().split_once('(').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("IFCRELASSOCIATESMATERIAL"))
+                    && let Some(args) = split_step_top_level_args(rhs_raw.trim())
+                    && args.len() >= 6
+                {
+                    let orig_refs = extract_step_refs_quote_comment_aware(args[4]);
+                    if orig_refs.iter().any(|r| superseded_mat_rel_sids.contains(r)) {
+                        let kept: Vec<String> =
+                            orig_refs.into_iter().filter(|r| !superseded_mat_rel_sids.contains(r)).map(|r| format!("#{r}")).collect();
+                        if !kept.is_empty() {
+                            pruned_prefix.push(format!(
+                                "#{sid}=IFCRELASSOCIATESMATERIAL({},{},{},{},({}),{});",
+                                args[0].trim(),
+                                args[1].trim(),
+                                args[2].trim(),
+                                args[3].trim(),
+                                kept.join(","),
+                                args[5].trim()
+                            ));
+                        }
+                        continue;
+                    }
+                }
+                pruned_prefix.push(line);
+            }
+            pruned_prefix.append(&mut extra_lines);
+            extra_lines = pruned_prefix;
+        }
+
+        // ---- 12C. IFC4 Construction Phasing / Work Plans ----
+        // Standard 4D BIM hierarchy: IfcProject -> IfcRelDeclares -> IfcWorkPlan ->
+        // IfcRelAggregates -> IfcWorkSchedule -> IfcRelAssignsToControl -> IfcTask ->
+        // IfcRelAssignsToProcess -> IfcProduct.
+        if let Some(proj_sid) = project_sid
+            && existing_work_plan_sid.is_none()
+            && (!writer.phases.is_empty() || !existing_work_schedule_sids.is_empty() || !all_classifiable_products.is_empty())
+        {
+            let phase_list: Vec<(u32, String)> = if !writer.phases.is_empty() {
+                writer.phases.iter().map(|p| (p.id, p.name.clone())).collect()
+            } else {
+                vec![(1, "New Construction".to_string())]
+            };
+
+            let month_year_for_offset = |offset: usize| -> (u32, u32) {
+                let year = 2026u32 + (offset / 12) as u32;
+                let month = (offset % 12) as u32 + 1;
+                (year, month)
+            };
+            let total_days = phase_list.len() * 30;
+            let (end_year, end_month) = month_year_for_offset(phase_list.len());
+            let plan_finish = format!("{end_year:04}-{end_month:02}-01T00:00:00");
+            let plan_dur = format!("P{total_days}D");
+
+            let wp_sid = alloc();
+            let wp_guid = alloc_unique_guid(0, "revcraft-w9-workplan");
+            extra_lines.push(format!(
+                "#{wp_sid}=IFCWORKPLAN('{wp_guid}',$,'Construction Phasing Work Plan','RevCraft Studio IFC4 Construction Phasing Plan',$,'WP-01','2026-01-01T00:00:00',$,'Construction Phasing','{plan_dur}',$,'2026-01-01T00:00:00','{plan_finish}',.PLANNED.);"
+            ));
+            let decl_sid = alloc();
+            let decl_guid = alloc_unique_guid(0, "revcraft-w9-decl-workplan");
+            extra_lines.push(format!("#{decl_sid}=IFCRELDECLARES('{decl_guid}',$,'ProjectWorkPlan',$,#{proj_sid},(#{wp_sid}));"));
+
+            // Dedicated Construction Phasing IfcWorkSchedule aggregated under IfcWorkPlan
+            let phase_ws_sid = alloc();
+            let phase_ws_guid = alloc_unique_guid(0, "revcraft-w9-phase-workschedule");
+            extra_lines.push(format!(
+                "#{phase_ws_sid}=IFCWORKSCHEDULE('{phase_ws_guid}',$,'Construction Phasing Schedule','Phase-driven construction sequence',$,'WS-PHASE','2026-01-01T00:00:00',$,'Construction Phasing','{plan_dur}',$,'2026-01-01T00:00:00','{plan_finish}',.PLANNED.);"
+            ));
+            let mut all_ws_sids = existing_work_schedule_sids.clone();
+            all_ws_sids.push(phase_ws_sid);
+            all_ws_sids.sort_unstable();
+            all_ws_sids.dedup();
+            let ws_agg_sid = alloc();
+            let ws_agg_guid = alloc_unique_guid(0, "revcraft-w9-wp-schedules");
+            let ws_csv = all_ws_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+            extra_lines.push(format!("#{ws_agg_sid}=IFCRELAGGREGATES('{ws_agg_guid}',$,'WorkPlanSchedules',$,#{wp_sid},({ws_csv}));"));
+
+            let phase_id_set: BTreeSet<u32> = phase_list.iter().map(|(id, _)| *id).collect();
+            let default_phase_id = phase_list.last().map_or(1, |(id, _)| *id);
+
+            let elem_phase_by_rvt: BTreeMap<u32, (u32, Option<u32>)> =
+                writer.element_phases.iter().map(|ep| (ep.element_id, (ep.created_phase_id, ep.demolished_phase_id))).collect();
+
+            let mut phase_elems: BTreeMap<u32, Vec<u64>> = BTreeMap::new();
+            for (sid, et) in &all_classifiable_products {
+                if et == "IFCSPACE" {
+                    continue;
+                }
+                if let Some(eid) = rvt_id_by_step_sid.get(sid)
+                    && let Some(&(created_pid, demolished_pid)) = elem_phase_by_rvt.get(eid)
+                {
+                    let target_pid = if phase_id_set.contains(&created_pid) { created_pid } else { default_phase_id };
+                    phase_elems.entry(target_pid).or_default().push(*sid);
+                    if let Some(demo_pid) = demolished_pid
+                        && phase_id_set.contains(&demo_pid)
+                        && demo_pid != target_pid
+                    {
+                        phase_elems.entry(demo_pid).or_default().push(*sid);
+                    }
+                } else {
+                    phase_elems.entry(default_phase_id).or_default().push(*sid);
+                }
+            }
+
+            let mut phase_task_sids: Vec<u64> = Vec::with_capacity(phase_list.len());
+            for (idx, (pid, pname)) in phase_list.iter().enumerate() {
+                let (start_y, start_m) = month_year_for_offset(idx);
+                let (finish_y, finish_m) = month_year_for_offset(idx + 1);
+                let tt_sid = alloc();
+                extra_lines.push(format!(
+                    "#{tt_sid}=IFCTASKTIME($,$,$,.WORKTIME.,'P30D','{start_y:04}-{start_m:02}-01T00:00:00','{finish_y:04}-{finish_m:02}-01T00:00:00',$,$,$,$,$,$,.F.,$,$,$,$,$,$);"
+                ));
+                let pname_lc = pname.to_ascii_lowercase();
+                let (task_status, task_enum) = if pname_lc.contains("demo") {
+                    ("NOTSTARTED", ".DEMOLITION.")
+                } else if pname_lc.contains("renov") {
+                    ("NOTSTARTED", ".RENOVATION.")
+                } else if pname_lc.contains("exist") {
+                    ("COMPLETED", ".OPERATION.")
+                } else {
+                    ("NOTSTARTED", ".CONSTRUCTION.")
+                };
+                let task_sid = alloc();
+                let task_guid = alloc_unique_guid(*pid, &format!("revcraft-w9-phase-task-{idx}"));
+                let safe_pname = escape_step_string(pname);
+                let ident = format!("PHASE-{}", idx + 1);
+                extra_lines.push(format!(
+                    "#{task_sid}=IFCTASK('{task_guid}',$,'{safe_pname}','Construction phase task',$,'{ident}',$,'{task_status}',$,.F.,$,#{tt_sid},{task_enum});"
+                ));
+                phase_task_sids.push(task_sid);
+
+                if let Some(mut sids) = phase_elems.remove(pid) {
+                    sids.sort_unstable();
+                    sids.dedup();
+                    if !sids.is_empty() {
+                        let proc_sid = alloc();
+                        let proc_guid = alloc_unique_guid(*pid, &format!("revcraft-w9-phase-proc-{idx}"));
+                        let csv = sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                        extra_lines.push(format!(
+                            "#{proc_sid}=IFCRELASSIGNSTOPROCESS('{proc_guid}',$,'PhaseElements',$,({csv}),.PRODUCT.,#{task_sid},$);"
+                        ));
+                    }
+                }
+            }
+
+            if !phase_task_sids.is_empty() {
+                let ctrl_sid = alloc();
+                let ctrl_guid = alloc_unique_guid(0, "revcraft-w9-ws-ctrl");
+                let tasks_csv = phase_task_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                extra_lines.push(format!(
+                    "#{ctrl_sid}=IFCRELASSIGNSTOCONTROL('{ctrl_guid}',$,'WorkSchedulePhaseTasks',$,({tasks_csv}),.PROCESS.,#{phase_ws_sid});"
+                ));
+                for (seq_i, pair) in phase_task_sids.windows(2).enumerate() {
+                    let seq_sid = alloc();
+                    let seq_guid = alloc_unique_guid((seq_i + 1) as u32, "revcraft-w9-phase-seq");
+                    extra_lines.push(format!(
+                        "#{seq_sid}=IFCRELSEQUENCE('{seq_guid}',$,'PhaseSequence',$,#{},#{},$,.FINISH_START.,$);",
+                        pair[0], pair[1]
+                    ));
+                }
+            }
+        }
+    }
+
     // Reference-counted pruning of superseded IFCPRODUCTDEFINITIONSHAPE and their
     // IFCSHAPEREPRESENTATIONs: only drop an entity when zero remaining STEP lines reference it.
     let mut superseded_pds_ids: BTreeSet<u64> = BTreeSet::new();
@@ -5341,6 +6035,7 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         && rel_removals.is_empty()
         && line_replacements.is_empty()
         && spatial_containment_removals.is_empty()
+        && superseded_mat_rel_sids.is_empty()
     {
         return base;
     }
@@ -5372,6 +6067,29 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 out.push_str(replaced);
                 out.push('\n');
                 continue;
+            }
+            if !superseded_mat_rel_sids.is_empty()
+                && rhs.split_once('(').is_some_and(|(t, _)| t.trim().eq_ignore_ascii_case("IFCRELASSOCIATESMATERIAL"))
+                && let Some(args) = split_step_top_level_args(rhs)
+                && args.len() >= 6
+            {
+                let orig_refs = extract_step_refs_quote_comment_aware(args[4]);
+                if orig_refs.iter().any(|r| superseded_mat_rel_sids.contains(r)) {
+                    let kept: Vec<String> =
+                        orig_refs.into_iter().filter(|r| !superseded_mat_rel_sids.contains(r)).map(|r| format!("#{r}")).collect();
+                    if !kept.is_empty() {
+                        out.push_str(&format!(
+                            "#{sid}=IFCRELASSOCIATESMATERIAL({},{},{},{},({}),{});\n",
+                            args[0].trim(),
+                            args[1].trim(),
+                            args[2].trim(),
+                            args[3].trim(),
+                            kept.join(","),
+                            args[5].trim()
+                        ));
+                    }
+                    continue;
+                }
             }
             if !spatial_containment_removals.is_empty()
                 && rhs.split_once('(').is_some_and(|(t, _)| t.trim().eq_ignore_ascii_case("IFCRELCONTAINEDINSPATIALSTRUCTURE"))
@@ -5842,5 +6560,171 @@ END-ISO-10303-21;"#;
         for (tid, cnt) in rels_per_type {
             assert_eq!(cnt, 1, "IfcTypeObject.Types SET [0:1] violated in pass2 for #{tid}: {cnt}");
         }
+    }
+
+    #[test]
+    fn wave9_double_enrichment_is_strictly_idempotent() {
+        use revcraft_rvt_writer::{
+            BeamSpec, ColumnSpec, CurtainWallSpec, ElementPhaseSpec, ElementSpec, FeetBox, LevelSpec, PhaseSpec, ProjectCoordinatesSpec,
+            RvtWriter, ScheduleTask4DSpec,
+        };
+        let mut writer = RvtWriter::new_project(2025, "wave9_double_enrich.rvt");
+        writer.add_level(LevelSpec::from_meters(100, "Level 1", 0.0).unwrap());
+        let wall_id = 200u32;
+        writer.add_element(ElementSpec {
+            id: wall_id,
+            category: CategoryId::Wall,
+            placed: true,
+            bbox: FeetBox { min: [0.0, 0.0, 0.0], max: [20.0, 0.8, 10.0] },
+            refs: vec![],
+        });
+        let col_id = 201u32;
+        writer
+            .add_column(ColumnSpec {
+                id: col_id,
+                structural: true,
+                base_level_id: 100,
+                base_level_elevation_m: 0.0,
+                top_level_id: None,
+                center_m: [2.0, 2.0],
+                width_m: 0.30,
+                depth_m: 0.30,
+                height_m: 3.0,
+                base_offset_m: 0.0,
+                symbol_id: Some(9201),
+                type_name: Some("W12x40 Column".into()),
+            })
+            .unwrap();
+        let hss_id = 202u32;
+        writer
+            .add_column(ColumnSpec {
+                id: hss_id,
+                structural: true,
+                base_level_id: 100,
+                base_level_elevation_m: 0.0,
+                top_level_id: None,
+                center_m: [4.0, 2.0],
+                width_m: 0.15,
+                depth_m: 0.15,
+                height_m: 3.0,
+                base_offset_m: 0.0,
+                symbol_id: Some(9202),
+                type_name: Some("HSS 150x150 Tube".into()),
+            })
+            .unwrap();
+        writer
+            .add_beam(BeamSpec {
+                id: 203,
+                level_id: 100,
+                start_m: [2.0, 2.0],
+                end_m: [4.0, 2.0],
+                width_m: 0.20,
+                depth_m: 0.40,
+                top_z_m: 3.0,
+            })
+            .unwrap();
+        let cw_ids = writer
+            .add_curtain_wall(CurtainWallSpec {
+                id_start: 210,
+                level_id: 100,
+                level_elevation_m: 0.0,
+                start_m: [0.0, 5.0],
+                end_m: [6.0, 5.0],
+                height_m: 3.0,
+                base_offset_m: 0.0,
+                bay_count: 2,
+                transom_count: 1,
+                mullion_width_m: 0.06,
+                mullion_depth_m: 0.15,
+                panel_thickness_m: 0.024,
+                mullion_symbol_id: 9210,
+                panel_symbol_id: 9211,
+                mullion_type_name: "CW Mullion 60x150".into(),
+                panel_type_name: "CW Glazing".into(),
+            })
+            .unwrap();
+        writer.set_project_coordinates(ProjectCoordinatesSpec {
+            project_base_point_id: 900,
+            survey_point_id: 901,
+            site_name: "Wave 9 Site".into(),
+            project_base_point_m: [0.0, 0.0, 0.0],
+            survey_point_m: [10.0, 20.0, 0.0],
+            shared_origin_easting_m: 586_900.0,
+            shared_origin_northing_m: 4_505_800.0,
+            shared_origin_elevation_m: 4.0,
+            angle_to_true_north_deg: 15.0,
+            crs_epsg: Some(32618),
+        });
+        writer.phases = vec![
+            PhaseSpec { id: 1, name: "Existing".into(), description: "Base".into() },
+            PhaseSpec { id: 2, name: "Demolition".into(), description: "Demo".into() },
+            PhaseSpec { id: 3, name: "New Construction".into(), description: "New".into() },
+        ];
+        writer.element_phases = vec![
+            ElementPhaseSpec { element_id: wall_id, created_phase_id: 1, demolished_phase_id: Some(2) },
+            ElementPhaseSpec { element_id: col_id, created_phase_id: 3, demolished_phase_id: None },
+            ElementPhaseSpec { element_id: hss_id, created_phase_id: 3, demolished_phase_id: None },
+        ];
+        writer.schedule_tasks_4d = vec![ScheduleTask4DSpec {
+            id: 1,
+            name: "Steel Erection".into(),
+            wbs_code: "05.12".into(),
+            start_day: 0,
+            duration_days: 10,
+            predecessor_task_ids: vec![],
+            element_ids: vec![col_id],
+            phase_id: Some(3),
+            percent_complete: 0.0,
+        }];
+        let mut cat = StudioCatalog::default();
+        cat.curtain_walls.insert(
+            1,
+            crate::StudioCurtainWallRecord {
+                id: 1,
+                mark: "CW-1".into(),
+                name: "South Curtain Wall".into(),
+                level_id: 100,
+                level_name: "Level 1".into(),
+                start_m: [0.0, 5.0],
+                end_m: [6.0, 5.0],
+                base_offset_m: 0.0,
+                height_m: 3.0,
+                bay_count: 2,
+                transom_count: 1,
+                mullion_width_m: 0.06,
+                mullion_depth_m: 0.15,
+                panel_thickness_m: 0.024,
+                mullion_type_name: "CW Mullion 60x150".into(),
+                panel_type_name: "CW Glazing".into(),
+                mullion_ids: cw_ids.mullion_ids,
+                panel_ids: cw_ids.panel_ids,
+            },
+        );
+        let base = writer.export_ifc4().unwrap();
+        let pass1 = enrich_ifc4_with_studio_semantics(&base.step_text, &writer, &cat);
+        let pass2 = enrich_ifc4_with_studio_semantics(&pass1, &writer, &cat);
+
+        let count = |s: &str, pat: &str| s.lines().filter(|l| l.contains(pat)).count();
+        for pat in [
+            "=IFCPROJECTEDCRS(",
+            "=IFCMAPCONVERSION(",
+            "=IFCISHAPEPROFILEDEF(",
+            "=IFCRECTANGLEHOLLOWPROFILEDEF(",
+            "=IFCMATERIALPROFILESETUSAGE(",
+            "=IFCMATERIALCONSTITUENTSET(",
+            "=IFCWORKPLAN(",
+            "=IFCTASK(",
+            "=IFCRELASSIGNSTOPROCESS(",
+            "=IFCRELASSOCIATESMATERIAL(",
+        ] {
+            let c1 = count(&pass1, pat);
+            let c2 = count(&pass2, pat);
+            assert!(c1 >= 1, "pass1 missing {pat}");
+            assert_eq!(c1, c2, "double enrichment drifted count for {pat}: pass1={c1} vs pass2={c2}");
+        }
+        assert_eq!(count(&pass2, "=IFCPROJECTEDCRS("), 1);
+        assert_eq!(count(&pass2, "=IFCMAPCONVERSION("), 1);
+        assert_eq!(count(&pass2, "=IFCWORKPLAN("), 1);
+        assert!(pass2.contains("'WGS84'") && pass2.contains("'18N'"));
     }
 }
