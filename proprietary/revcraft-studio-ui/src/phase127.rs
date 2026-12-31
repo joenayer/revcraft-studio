@@ -1408,6 +1408,11 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
     let mut origin_pt3d_sids: BTreeSet<u64> = BTreeSet::new();
     let mut identity_ax3d_sids: BTreeSet<u64> = BTreeSet::new();
     let mut existing_world_identity_pl_sid: Option<u64> = None;
+    // Wave 14 scanner state: Building Pads, Revision Clouds, MEP Hydraulics, Point Clouds, Title Blocks & 2D Annotations
+    let mut existing_wave14_tags: BTreeSet<String> = BTreeSet::new();
+    let mut existing_annotation_names_lc: BTreeSet<String> = BTreeSet::new();
+    let mut existing_doc_info_sid_by_id: BTreeMap<String, u64> = BTreeMap::new();
+    let mut existing_doc_ref_sid_by_id: BTreeMap<String, u64> = BTreeMap::new();
 
     let mut in_data = false;
     for raw_line in base.lines() {
@@ -1433,6 +1438,13 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             max_step_id = sid;
         }
         let etype = rhs.split_once('(').map(|(t, _)| t.trim()).unwrap_or("");
+        if (etype.eq_ignore_ascii_case("IFCSLAB") || etype.eq_ignore_ascii_case("IFCGEOGRAPHICELEMENT"))
+            && let Some(args) = split_step_top_level_args(rhs)
+            && let Some(tag) = args.get(7).and_then(|a| unquote_step_simple_str(a))
+            && (tag.starts_with("REVCRAFT_PAD:") || tag.starts_with("REVCRAFT_PC:"))
+        {
+            existing_wave14_tags.insert(tag.to_string());
+        }
         if etype.eq_ignore_ascii_case("IFCLOCALPLACEMENT") {
             local_placement_ids.insert(sid);
         } else if project_sid.is_none() && etype.eq_ignore_ascii_case("IFCPROJECT") {
@@ -1620,10 +1632,14 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 8
             };
             if let Some(args) = split_step_top_level_args(rhs) {
-                let raw_predef = args.get(predef_idx).map(|a| a.trim().to_string()).unwrap_or_else(|| ".NOTDEFINED.".to_string());
-                let predef = if raw_predef == "$" { ".NOTDEFINED.".to_string() } else { raw_predef };
-                raw_typed_occ_rhs_by_sid.insert(sid, (rhs.to_string(), predef_idx));
-                existing_mapped_typed_sids.entry((etype.to_ascii_uppercase(), predef)).or_default().push(sid);
+                let is_w14_pc = etype.eq_ignore_ascii_case("IFCGEOGRAPHICELEMENT")
+                    && args.get(7).and_then(|a| unquote_step_simple_str(a)).is_some_and(|t| t.starts_with("REVCRAFT_PC:"));
+                if !is_w14_pc {
+                    let raw_predef = args.get(predef_idx).map(|a| a.trim().to_string()).unwrap_or_else(|| ".NOTDEFINED.".to_string());
+                    let predef = if raw_predef == "$" { ".NOTDEFINED.".to_string() } else { raw_predef };
+                    raw_typed_occ_rhs_by_sid.insert(sid, (rhs.to_string(), predef_idx));
+                    existing_mapped_typed_sids.entry((etype.to_ascii_uppercase(), predef)).or_default().push(sid);
+                }
             }
         } else if etype.eq_ignore_ascii_case("IFCSIUNIT") {
             if let Some(args) = split_step_top_level_args(rhs) {
@@ -1706,13 +1722,23 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
             if let Some(args) = split_step_top_level_args(rhs)
                 && let Some(doc_id) = args.get(1).and_then(|a| unquote_step_str_unescaped(a))
             {
-                existing_doc_ref_ids.insert(doc_id.trim().to_ascii_uppercase());
+                let key = doc_id.trim().to_ascii_uppercase();
+                existing_doc_ref_ids.insert(key.clone());
+                existing_doc_ref_sid_by_id.entry(key).or_insert(sid);
             }
         } else if etype.eq_ignore_ascii_case("IFCDOCUMENTINFORMATION") {
             if let Some(args) = split_step_top_level_args(rhs)
                 && let Some(doc_id) = args.first().and_then(|a| unquote_step_str_unescaped(a))
             {
-                existing_doc_ref_ids.insert(doc_id.trim().to_ascii_uppercase());
+                let key = doc_id.trim().to_ascii_uppercase();
+                existing_doc_ref_ids.insert(key.clone());
+                existing_doc_info_sid_by_id.entry(key).or_insert(sid);
+            }
+        } else if etype.eq_ignore_ascii_case("IFCANNOTATION") {
+            if let Some(args) = split_step_top_level_args(rhs)
+                && let Some(aname) = args.get(2).and_then(|a| unquote_step_str_unescaped(a))
+            {
+                existing_annotation_names_lc.insert(aname.trim().to_ascii_lowercase());
             }
         } else if etype.eq_ignore_ascii_case("IFCSTRUCTURALANALYSISMODEL") {
             has_structural_analysis_model = true;
@@ -1879,45 +1905,55 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
         }
 
         let etype_upper = etype.to_ascii_uppercase();
-        if matches!(
-            etype_upper.as_str(),
-            "IFCWALL"
-                | "IFCSLAB"
-                | "IFCROOF"
-                | "IFCCOVERING"
-                | "IFCDOOR"
-                | "IFCWINDOW"
-                | "IFCCOLUMN"
-                | "IFCBEAM"
-                | "IFCFOOTING"
-                | "IFCSTAIR"
-                | "IFCSTAIRFLIGHT"
-                | "IFCRAMP"
-                | "IFCRAMPFLIGHT"
-                | "IFCRAILING"
-                | "IFCMEMBER"
-                | "IFCPLATE"
-                | "IFCCURTAINWALL"
-                | "IFCDUCTSEGMENT"
-                | "IFCDUCTFITTING"
-                | "IFCAIRTERMINAL"
-                | "IFCUNITARYEQUIPMENT"
-                | "IFCPIPESEGMENT"
-                | "IFCPIPEFITTING"
-                | "IFCSANITARYTERMINAL"
-                | "IFCFIRESUPPRESSIONTERMINAL"
-                | "IFCCABLECARRIERSEGMENT"
-                | "IFCCABLECARRIERFITTING"
-                | "IFCLIGHTFIXTURE"
-                | "IFCELECTRICDISTRIBUTIONBOARD"
-                | "IFCDISTRIBUTIONCONTROLELEMENT"
-                | "IFCFURNITURE"
-                | "IFCREINFORCINGBAR"
-                | "IFCMECHANICALFASTENER"
-                | "IFCELEMENTASSEMBLY"
-                | "IFCGEOGRAPHICELEMENT"
-                | "IFCSPACE"
-        ) {
+        let is_wave14_synthetic_elem = matches!(etype_upper.as_str(), "IFCSLAB" | "IFCGEOGRAPHICELEMENT")
+            && split_step_top_level_args(rhs)
+                .and_then(|a| {
+                    a.get(7)
+                        .and_then(|t| unquote_step_simple_str(t))
+                        .map(|s| s.starts_with("REVCRAFT_PAD:") || s.starts_with("REVCRAFT_PC:"))
+                })
+                .unwrap_or(false);
+        if !is_wave14_synthetic_elem
+            && matches!(
+                etype_upper.as_str(),
+                "IFCWALL"
+                    | "IFCSLAB"
+                    | "IFCROOF"
+                    | "IFCCOVERING"
+                    | "IFCDOOR"
+                    | "IFCWINDOW"
+                    | "IFCCOLUMN"
+                    | "IFCBEAM"
+                    | "IFCFOOTING"
+                    | "IFCSTAIR"
+                    | "IFCSTAIRFLIGHT"
+                    | "IFCRAMP"
+                    | "IFCRAMPFLIGHT"
+                    | "IFCRAILING"
+                    | "IFCMEMBER"
+                    | "IFCPLATE"
+                    | "IFCCURTAINWALL"
+                    | "IFCDUCTSEGMENT"
+                    | "IFCDUCTFITTING"
+                    | "IFCAIRTERMINAL"
+                    | "IFCUNITARYEQUIPMENT"
+                    | "IFCPIPESEGMENT"
+                    | "IFCPIPEFITTING"
+                    | "IFCSANITARYTERMINAL"
+                    | "IFCFIRESUPPRESSIONTERMINAL"
+                    | "IFCCABLECARRIERSEGMENT"
+                    | "IFCCABLECARRIERFITTING"
+                    | "IFCLIGHTFIXTURE"
+                    | "IFCELECTRICDISTRIBUTIONBOARD"
+                    | "IFCDISTRIBUTIONCONTROLELEMENT"
+                    | "IFCFURNITURE"
+                    | "IFCREINFORCINGBAR"
+                    | "IFCMECHANICALFASTENER"
+                    | "IFCELEMENTASSEMBLY"
+                    | "IFCGEOGRAPHICELEMENT"
+                    | "IFCSPACE"
+            )
+        {
             all_classifiable_products.push((sid, etype_upper));
         }
 
@@ -7308,7 +7344,8 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                 let rel_guid = alloc_unique_guid(rev.id, "revcraft-w11-rev-doc");
                 extra_lines
                     .push(format!("#{rel_sid}=IFCRELASSOCIATESDOCUMENT('{rel_guid}',$,'RevisionDocument',$,(#{doc_target_sid}),#{dref});"));
-                existing_doc_ref_ids.insert(doc_key);
+                existing_doc_ref_ids.insert(doc_key.clone());
+                existing_doc_info_sid_by_id.entry(doc_key).or_insert(dinfo);
             }
         }
 
@@ -8835,7 +8872,8 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                             "#{p_fw}=IFCPROPERTYSINGLEVALUE('FieldWeldCount',$,IFCCOUNTMEASURE({}),$);",
                             spool.field_weld_count
                         ));
-                        extra_lines.push(format!("#{p_uw}=IFCPROPERTYSINGLEVALUE('UnitWeightKgPerM',$,IFCREAL({unit_wt:.4}),$);"));
+                        let safe_unit_wt = if unit_wt.is_finite() { unit_wt } else { 0.0 };
+                        extra_lines.push(format!("#{p_uw}=IFCPROPERTYSINGLEVALUE('UnitWeightKgPerM',$,IFCREAL({safe_unit_wt:.4}),$);"));
                         extra_lines.push(format!("#{p_em}=IFCPROPERTYSINGLEVALUE('EstimatedMass',$,IFCMASSMEASURE({est_mass_val:.4}),$);"));
                         extra_lines
                             .push(format!("#{p_mc}=IFCPROPERTYSINGLEVALUE('MemberCount',$,IFCCOUNTMEASURE({}),$);", member_sids.len()));
@@ -8869,6 +8907,772 @@ pub(crate) fn enrich_ifc4_with_studio_semantics(step_text: &str, writer: &revcra
                             &mut existing_si_unit_by_type,
                         );
                     }
+                }
+            }
+
+            // 22. Wave 14: Building Pads (3D IfcSlab .BASESLAB.), Revision Clouds (IfcAnnotation + Curve2D),
+            //     MEP Fitting Hydraulics (RevCraft_MepFittingHydraulics + Pressure/Velocity units),
+            //     Scan-to-BIM Point Clouds (3D IfcGeographicElement + IfcDocumentInformation/Reference),
+            //     and Title Blocks + 2D Annotation Tags & Dimensions.
+            if !writer.building_pads.is_empty()
+                || !writer.revision_clouds.is_empty()
+                || !writer.mep_fitting_hydraulics.is_empty()
+                || !writer.point_clouds.is_empty()
+                || !writer.title_blocks.is_empty()
+                || !writer.annotation_tags.is_empty()
+                || !writer.dimensions.is_empty()
+            {
+                let pressure_scale_from_pa = match existing_si_unit_by_type.get(".PRESSUREUNIT.") {
+                    Some((_, pre, nm)) if nm.eq_ignore_ascii_case(".PASCAL.") => 1.0 / si_prefix_factor(pre),
+                    _ => 1.0,
+                };
+                let len_scale_from_m = match existing_si_unit_by_type.get(".LENGTHUNIT.") {
+                    Some((_, pre, nm)) if nm.eq_ignore_ascii_case(".METRE.") => 1.0 / si_prefix_factor(pre),
+                    _ => 1.0,
+                };
+                let time_scale_from_s = match existing_si_unit_by_type.get(".TIMEUNIT.") {
+                    Some((_, pre, nm)) if nm.eq_ignore_ascii_case(".SECOND.") => 1.0 / si_prefix_factor(pre),
+                    _ => 1.0,
+                };
+                let vel_scale_from_mps = {
+                    let s = len_scale_from_m / time_scale_from_s;
+                    if s.is_finite() && s > 0.0 { s } else { 1.0 }
+                };
+                let dedup_2d_pts = |pts: &[[f64; 2]]| -> Vec<[f64; 2]> {
+                    let mut out: Vec<[f64; 2]> = Vec::new();
+                    for &p in pts {
+                        if !p[0].is_finite() || !p[1].is_finite() {
+                            continue;
+                        }
+                        if out.last().is_some_and(|prev| (prev[0] - p[0]).abs() <= 1e-9 && (prev[1] - p[1]).abs() <= 1e-9) {
+                            continue;
+                        }
+                        out.push(p);
+                    }
+                    if out.len() >= 2
+                        && let (Some(f), Some(l)) = (out.first(), out.last())
+                        && (f[0] - l[0]).abs() <= 1e-9
+                        && (f[1] - l[1]).abs() <= 1e-9
+                    {
+                        out.pop();
+                    }
+                    out
+                };
+                let mut w14_dir_z_sid: Option<u64> = None;
+                let mut w14_origin_ax_sid: Option<u64> = None;
+                let mut w14_world_pl_sid: Option<u64> = existing_world_identity_pl_sid;
+                let level_elev_by_id: BTreeMap<u32, f64> = writer
+                    .levels
+                    .iter()
+                    .map(|l| {
+                        let e = l.elevation_feet * 0.3048;
+                        (l.id, if e.is_finite() { e } else { 0.0 })
+                    })
+                    .collect();
+
+                // 22a. Building Pads (enrich existing RVT-<id> IfcSlab .BASESLAB. or emit new 3D IfcSlab + Qto_SlabBaseQuantities + RevCraft_BuildingPad)
+                let pad_container_sid = site_sid.or(default_storey_sid).or(bldg_sid);
+                let mut new_pad_sids: Vec<u64> = Vec::new();
+                for pad in &writer.building_pads {
+                    let tag = format!("REVCRAFT_PAD:{}", pad.id);
+                    let existing_pad_sid = elem_step_by_rvt_id.get(&pad.id).copied();
+                    if existing_pad_sid.is_none() && existing_wave14_tags.contains(&tag) {
+                        continue;
+                    }
+                    let clean_pts = dedup_2d_pts(&pad.boundary_xy_m);
+
+                    let mut area2 = 0.0_f64;
+                    let mut perim = 0.0_f64;
+                    if clean_pts.len() >= 3 {
+                        for i in 0..clean_pts.len() {
+                            let a = clean_pts[i];
+                            let b = clean_pts[(i + 1) % clean_pts.len()];
+                            area2 += a[0] * b[1] - b[0] * a[1];
+                            perim += ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+                        }
+                    }
+                    let footprint_area = if (area2 * 0.5).abs().is_finite() { (area2 * 0.5).abs() } else { 0.0 };
+                    let perim = if perim.is_finite() { perim } else { 0.0 };
+                    let thickness_m =
+                        if pad.thickness_m.is_finite() && pad.thickness_m > 1e-6 { pad.thickness_m.clamp(0.01, 100.0) } else { 0.30 };
+                    let elev_offset_m = if pad.elevation_offset_m.is_finite() { pad.elevation_offset_m } else { 0.0 };
+                    let lvl_elev = level_elev_by_id.get(&pad.level_id).copied().unwrap_or(0.0);
+                    let base_z = lvl_elev + elev_offset_m - thickness_m;
+                    let base_z = if base_z.is_finite() { base_z } else { 0.0 };
+                    let vol_m3 = footprint_area * thickness_m;
+                    let vol_m3 = if vol_m3.is_finite() { vol_m3 } else { 0.0 };
+
+                    let slab_sid = if let Some(sid) = existing_pad_sid {
+                        sid
+                    } else {
+                        let (pl_arg, pds_arg) = if clean_pts.len() >= 3
+                            && footprint_area > 1e-6
+                            && let Some(ctx_id) = geom_ctx_id
+                        {
+                            let dir_z = *w14_dir_z_sid.get_or_insert_with(|| {
+                                let d = alloc();
+                                extra_lines.push(format!("#{d}=IFCDIRECTION((0.,0.,1.));"));
+                                d
+                            });
+                            let origin_ax = *w14_origin_ax_sid.get_or_insert_with(|| {
+                                let pt0 = alloc();
+                                let ax0 = alloc();
+                                extra_lines.push(format!("#{pt0}=IFCCARTESIANPOINT((0.,0.,0.));"));
+                                extra_lines.push(format!("#{ax0}=IFCAXIS2PLACEMENT3D(#{pt0},$,$);"));
+                                ax0
+                            });
+                            let z_pt = alloc();
+                            let z_ax = alloc();
+                            let pl_sid = alloc();
+                            let rel_pl = bldg_pl_candidate.map(|id| format!("#{id}")).unwrap_or_else(|| "$".to_string());
+                            extra_lines.push(format!("#{z_pt}=IFCCARTESIANPOINT((0.,0.,{base_z:.4}));"));
+                            extra_lines.push(format!("#{z_ax}=IFCAXIS2PLACEMENT3D(#{z_pt},$,$);"));
+                            extra_lines.push(format!("#{pl_sid}=IFCLOCALPLACEMENT({rel_pl},#{z_ax});"));
+
+                            let mut pt_ids: Vec<u64> = Vec::with_capacity(clean_pts.len() + 1);
+                            for p in &clean_pts {
+                                let pid = alloc();
+                                extra_lines.push(format!("#{pid}=IFCCARTESIANPOINT(({:.4},{:.4}));", p[0], p[1]));
+                                pt_ids.push(pid);
+                            }
+                            if let Some(&first_id) = pt_ids.first() {
+                                pt_ids.push(first_id);
+                            }
+                            let pt_csv = pt_ids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                            let pline = alloc();
+                            let prof = alloc();
+                            let solid = alloc();
+                            let srep = alloc();
+                            let pds = alloc();
+                            let safe_prof = escape_step_string(if pad.name.trim().is_empty() { "BuildingPad" } else { pad.name.trim() });
+                            extra_lines.push(format!("#{pline}=IFCPOLYLINE(({pt_csv}));"));
+                            extra_lines.push(format!("#{prof}=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,'{safe_prof}',#{pline});"));
+                            extra_lines.push(format!("#{solid}=IFCEXTRUDEDAREASOLID(#{prof},#{origin_ax},#{dir_z},{thickness_m:.4});"));
+                            extra_lines.push(format!("#{srep}=IFCSHAPEREPRESENTATION(#{ctx_id},'Body','SweptSolid',(#{solid}));"));
+                            extra_lines.push(format!("#{pds}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{srep}));"));
+                            (format!("#{pl_sid}"), format!("#{pds}"))
+                        } else {
+                            ("$".to_string(), "$".to_string())
+                        };
+
+                        let pad_name =
+                            if pad.name.trim().is_empty() { format!("Building Pad {}", pad.id) } else { pad.name.trim().to_string() };
+                        let safe_name = escape_step_string(&pad_name);
+                        let safe_tag = escape_step_string(&tag);
+                        let sid = alloc();
+                        let slab_guid = alloc_unique_guid(pad.id, "revcraft-w14-bldg-pad");
+                        extra_lines.push(format!(
+                            "#{sid}=IFCSLAB('{slab_guid}',$,'{safe_name}','Site Building Pad','BuildingPad',{pl_arg},{pds_arg},'{safe_tag}',.BASESLAB.);"
+                        ));
+                        existing_wave14_tags.insert(tag);
+                        new_pad_sids.push(sid);
+                        sid
+                    };
+
+                    // Qto_SlabBaseQuantities (idempotent)
+                    if !existing_elem_qtos.get(&slab_sid).is_some_and(|s| s.contains("Qto_SlabBaseQuantities")) {
+                        let q_area = alloc();
+                        let q_vol = alloc();
+                        let q_perim = alloc();
+                        let q_w = alloc();
+                        let qto_sid = alloc();
+                        let qto_guid = alloc_unique_guid(pad.id, "revcraft-w14-pad-qto");
+                        let qrel = alloc();
+                        let qrel_guid = alloc_unique_guid(pad.id, "revcraft-w14-pad-relqto");
+                        extra_lines.push(format!("#{q_area}=IFCQUANTITYAREA('GrossArea',$,$,{footprint_area:.4},$);"));
+                        extra_lines.push(format!("#{q_vol}=IFCQUANTITYVOLUME('GrossVolume',$,$,{vol_m3:.4},$);"));
+                        extra_lines.push(format!("#{q_perim}=IFCQUANTITYLENGTH('Perimeter',$,$,{perim:.4},$);"));
+                        extra_lines.push(format!("#{q_w}=IFCQUANTITYLENGTH('Width',$,$,{thickness_m:.4},$);"));
+                        extra_lines.push(format!(
+                            "#{qto_sid}=IFCELEMENTQUANTITY('{qto_guid}',$,'Qto_SlabBaseQuantities',$,'RevCraft',(#{q_area},#{q_vol},#{q_perim},#{q_w}));"
+                        ));
+                        extra_lines.push(format!("#{qrel}=IFCRELDEFINESBYPROPERTIES('{qrel_guid}',$,$,$,(#{slab_sid}),#{qto_sid});"));
+                        existing_elem_qtos.entry(slab_sid).or_default().insert("Qto_SlabBaseQuantities".to_string());
+                    }
+
+                    // RevCraft_BuildingPad Pset (idempotent)
+                    if !existing_elem_psets.get(&slab_sid).is_some_and(|s| s.contains("RevCraft_BuildingPad")) {
+                        let p1 = alloc();
+                        let p2 = alloc();
+                        let p3 = alloc();
+                        let p4 = alloc();
+                        let p5 = alloc();
+                        let psid = alloc();
+                        let pguid = alloc_unique_guid(pad.id, "revcraft-w14-pad-pset");
+                        let prel = alloc();
+                        let prguid = alloc_unique_guid(pad.id, "revcraft-w14-pad-relpset");
+                        extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('PadId',$,IFCINTEGER({}),$);", pad.id));
+                        extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('ToposurfaceId',$,IFCINTEGER({}),$);", pad.toposurface_id));
+                        extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('LevelId',$,IFCINTEGER({}),$);", pad.level_id));
+                        extra_lines
+                            .push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('ElevationOffsetM',$,IFCLENGTHMEASURE({elev_offset_m:.4}),$);"));
+                        extra_lines.push(format!("#{p5}=IFCPROPERTYSINGLEVALUE('ThicknessM',$,IFCLENGTHMEASURE({thickness_m:.4}),$);"));
+                        extra_lines
+                            .push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_BuildingPad',$,(#{p1},#{p2},#{p3},#{p4},#{p5}));"));
+                        extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{slab_sid}),#{psid});"));
+                        existing_elem_psets.entry(slab_sid).or_default().insert("RevCraft_BuildingPad".to_string());
+                    }
+                }
+                if !new_pad_sids.is_empty()
+                    && let Some(c_sid) = pad_container_sid
+                {
+                    let csv = new_pad_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                    let rel = alloc();
+                    let rguid = alloc_unique_guid(new_pad_sids[0] as u32, "revcraft-w14-pad-contain");
+                    extra_lines.push(format!("#{rel}=IFCRELCONTAINEDINSPATIALSTRUCTURE('{rguid}',$,'BuildingPads',$,({csv}),#{c_sid});"));
+                }
+
+                // 22b. Revision Clouds (IfcAnnotation + Curve2D boundary + RevCraft_RevisionCloud + Revision Doc link)
+                let rev_by_id: BTreeMap<u32, &revcraft_rvt_writer::RevisionSpec> = writer.revisions.iter().map(|r| (r.id, r)).collect();
+                let annot_container_sid = default_storey_sid.or(bldg_sid).or(site_sid);
+                let mut new_annot_sids: Vec<u64> = Vec::new();
+                for cloud in &writer.revision_clouds {
+                    let cname = format!("Revision Cloud {}", cloud.id);
+                    let cname_lc = cname.to_ascii_lowercase();
+                    if existing_annotation_names_lc.contains(&cname_lc) {
+                        continue;
+                    }
+                    let finite_pts = dedup_2d_pts(&cloud.boundary_xy_m);
+                    let mut perim = 0.0_f64;
+                    let mut area2 = 0.0_f64;
+                    if finite_pts.len() >= 2 {
+                        for i in 0..finite_pts.len() {
+                            let a = finite_pts[i];
+                            let b = finite_pts[(i + 1) % finite_pts.len()];
+                            perim += ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+                            area2 += a[0] * b[1] - b[0] * a[1];
+                        }
+                    }
+                    let perim = if perim.is_finite() { perim } else { 0.0 };
+                    let area = if finite_pts.len() >= 3 && (area2 * 0.5).abs().is_finite() { (area2 * 0.5).abs() } else { 0.0 };
+
+                    let (pl_arg, pds_arg) = if finite_pts.len() >= 2
+                        && let Some(ctx_id) = geom_ctx_id
+                    {
+                        let pl_sid = *w14_world_pl_sid.get_or_insert_with(|| {
+                            let ax = *w14_origin_ax_sid.get_or_insert_with(|| {
+                                let pt0 = alloc();
+                                let ax0 = alloc();
+                                extra_lines.push(format!("#{pt0}=IFCCARTESIANPOINT((0.,0.,0.));"));
+                                extra_lines.push(format!("#{ax0}=IFCAXIS2PLACEMENT3D(#{pt0},$,$);"));
+                                ax0
+                            });
+                            let pl = alloc();
+                            let rel_pl = bldg_pl_candidate.map(|id| format!("#{id}")).unwrap_or_else(|| "$".to_string());
+                            extra_lines.push(format!("#{pl}=IFCLOCALPLACEMENT({rel_pl},#{ax});"));
+                            pl
+                        });
+                        let mut pt_ids: Vec<u64> = Vec::with_capacity(finite_pts.len() + 1);
+                        for p in &finite_pts {
+                            let pid = alloc();
+                            extra_lines.push(format!("#{pid}=IFCCARTESIANPOINT(({:.4},{:.4}));", p[0], p[1]));
+                            pt_ids.push(pid);
+                        }
+                        if finite_pts.len() >= 3
+                            && let (Some(&first_id), Some(f), Some(l)) = (pt_ids.first(), finite_pts.first(), finite_pts.last())
+                            && ((f[0] - l[0]).abs() > 1e-9 || (f[1] - l[1]).abs() > 1e-9)
+                        {
+                            pt_ids.push(first_id);
+                        }
+                        let pt_csv = pt_ids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                        let pline = alloc();
+                        let srep = alloc();
+                        let pds = alloc();
+                        extra_lines.push(format!("#{pline}=IFCPOLYLINE(({pt_csv}));"));
+                        extra_lines.push(format!("#{srep}=IFCSHAPEREPRESENTATION(#{ctx_id},'Annotation','Curve2D',(#{pline}));"));
+                        extra_lines.push(format!("#{pds}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{srep}));"));
+                        (format!("#{pl_sid}"), format!("#{pds}"))
+                    } else {
+                        ("$".to_string(), "$".to_string())
+                    };
+
+                    let rev_num = rev_by_id
+                        .get(&cloud.revision_id)
+                        .map(|r| r.revision_number.trim())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("UNASSIGNED");
+                    let mark_str = cloud.mark.as_deref().map(str::trim).unwrap_or("");
+                    let comments_str = cloud.comments.as_deref().map(str::trim).unwrap_or("");
+                    let safe_cname = escape_step_string(&cname);
+                    let safe_desc = escape_step_string(if comments_str.is_empty() { "Revision Cloud" } else { comments_str });
+                    let safe_rev = escape_step_string(rev_num);
+                    let safe_mark = escape_step_string(mark_str);
+                    let safe_comments = escape_step_string(comments_str);
+
+                    let asid = alloc();
+                    let aguid = alloc_unique_guid(cloud.id, "revcraft-w14-rev-cloud");
+                    extra_lines.push(format!(
+                        "#{asid}=IFCANNOTATION('{aguid}',$,'{safe_cname}','{safe_desc}','RevisionCloud',{pl_arg},{pds_arg});"
+                    ));
+                    existing_annotation_names_lc.insert(cname_lc);
+                    new_annot_sids.push(asid);
+
+                    let p1 = alloc();
+                    let p2 = alloc();
+                    let p3 = alloc();
+                    let p4 = alloc();
+                    let p5 = alloc();
+                    let p6 = alloc();
+                    let p7 = alloc();
+                    let p8 = alloc();
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(cloud.id, "revcraft-w14-rev-cloud-pset");
+                    let prel = alloc();
+                    let prguid = alloc_unique_guid(cloud.id, "revcraft-w14-rev-cloud-relpset");
+                    extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('CloudId',$,IFCINTEGER({}),$);", cloud.id));
+                    extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('RevisionId',$,IFCINTEGER({}),$);", cloud.revision_id));
+                    extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('RevisionNumber',$,IFCIDENTIFIER('{safe_rev}'),$);"));
+                    extra_lines.push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('ViewOrSheetId',$,IFCINTEGER({}),$);", cloud.view_or_sheet_id));
+                    extra_lines.push(format!("#{p5}=IFCPROPERTYSINGLEVALUE('Mark',$,IFCLABEL('{safe_mark}'),$);"));
+                    extra_lines.push(format!("#{p6}=IFCPROPERTYSINGLEVALUE('Comments',$,IFCTEXT('{safe_comments}'),$);"));
+                    extra_lines.push(format!("#{p7}=IFCPROPERTYSINGLEVALUE('PerimeterM',$,IFCLENGTHMEASURE({perim:.4}),$);"));
+                    extra_lines.push(format!("#{p8}=IFCPROPERTYSINGLEVALUE('AreaM2',$,IFCAREAMEASURE({area:.4}),$);"));
+                    extra_lines.push(format!(
+                        "#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_RevisionCloud',$,(#{p1},#{p2},#{p3},#{p4},#{p5},#{p6},#{p7},#{p8}));"
+                    ));
+                    extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{asid}),#{psid});"));
+
+                    // Link Revision Cloud to parent Revision IfcDocumentInformation if present
+                    let rev_doc_key = format!("REV-{rev_num}").to_ascii_uppercase();
+                    if let Some(&dinfo_sid) = existing_doc_info_sid_by_id.get(&rev_doc_key) {
+                        let drel = alloc();
+                        let dguid = alloc_unique_guid(cloud.id, "revcraft-w14-rev-cloud-doc");
+                        extra_lines.push(format!(
+                            "#{drel}=IFCRELASSOCIATESDOCUMENT('{dguid}',$,'RevisionCloudDocument',$,(#{asid}),#{dinfo_sid});"
+                        ));
+                    }
+                }
+
+                // 22c. MEP Fitting Hydraulics (RevCraft_MepFittingHydraulics + Pressure/Velocity units)
+                let mut need_pressure_unit_w14 = false;
+                let mut need_velocity_unit_w14 = false;
+                for hyd in &writer.mep_fitting_hydraulics {
+                    let Some(&fit_sid) = elem_step_by_rvt_id.get(&hyd.fitting_id) else {
+                        continue;
+                    };
+                    if existing_elem_psets.get(&fit_sid).is_some_and(|s| s.contains("RevCraft_MepFittingHydraulics")) {
+                        continue;
+                    }
+                    let kind_str = format!("{:?}", hyd.kind);
+                    let k_val = if hyd.loss_coefficient_k.is_finite() { hyd.loss_coefficient_k } else { 0.0 };
+                    let eq_scaled = hyd.equivalent_length_m * len_scale_from_m;
+                    let eq_len = if eq_scaled.is_finite() { eq_scaled } else { 0.0 };
+                    let flow_lps = if hyd.design_flow_lps.is_finite() { hyd.design_flow_lps } else { 0.0 };
+                    let vel_scaled = hyd.velocity_mps * vel_scale_from_mps;
+                    let vel_mps = if vel_scaled.is_finite() { vel_scaled } else { 0.0 };
+                    let dp_scaled = hyd.pressure_drop_pa * pressure_scale_from_pa;
+                    let dp_val = if dp_scaled.is_finite() { dp_scaled } else { 0.0 };
+                    let ins_mm = if hyd.insulation_thickness_mm.is_finite() { hyd.insulation_thickness_mm } else { 0.0 };
+                    let lin_mm = if hyd.lining_thickness_mm.is_finite() { hyd.lining_thickness_mm } else { 0.0 };
+
+                    let p1 = alloc();
+                    let p2 = alloc();
+                    let p3 = alloc();
+                    let p4 = alloc();
+                    let p5 = alloc();
+                    let p6 = alloc();
+                    let p7 = alloc();
+                    let p8 = alloc();
+                    let p9 = alloc();
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(hyd.fitting_id, "revcraft-w14-mep-hyd-pset");
+                    let prel = alloc();
+                    let prguid = alloc_unique_guid(hyd.fitting_id, "revcraft-w14-mep-hyd-rel");
+                    extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('HydraulicKind',$,IFCLABEL('{kind_str}'),$);"));
+                    extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('SystemId',$,IFCINTEGER({}),$);", hyd.system_id));
+                    extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('LossCoefficientK',$,IFCREAL({k_val:.4}),$);"));
+                    extra_lines.push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('EquivalentLength',$,IFCLENGTHMEASURE({eq_len:.4}),$);"));
+                    extra_lines.push(format!("#{p5}=IFCPROPERTYSINGLEVALUE('DesignFlowLps',$,IFCREAL({flow_lps:.4}),$);"));
+                    extra_lines.push(format!("#{p6}=IFCPROPERTYSINGLEVALUE('Velocity',$,IFCLINEARVELOCITYMEASURE({vel_mps:.4}),$);"));
+                    extra_lines.push(format!("#{p7}=IFCPROPERTYSINGLEVALUE('PressureDrop',$,IFCPRESSUREMEASURE({dp_val:.4}),$);"));
+                    extra_lines.push(format!("#{p8}=IFCPROPERTYSINGLEVALUE('InsulationThicknessMm',$,IFCREAL({ins_mm:.4}),$);"));
+                    extra_lines.push(format!("#{p9}=IFCPROPERTYSINGLEVALUE('LiningThicknessMm',$,IFCREAL({lin_mm:.4}),$);"));
+                    extra_lines.push(format!(
+                        "#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_MepFittingHydraulics',$,(#{p1},#{p2},#{p3},#{p4},#{p5},#{p6},#{p7},#{p8},#{p9}));"
+                    ));
+                    extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{fit_sid}),#{psid});"));
+                    existing_elem_psets.entry(fit_sid).or_default().insert("RevCraft_MepFittingHydraulics".to_string());
+                    need_pressure_unit_w14 = true;
+                    need_velocity_unit_w14 = true;
+                }
+                if need_pressure_unit_w14 {
+                    ensure_si_unit_prefixed(
+                        ".PRESSUREUNIT.",
+                        "$",
+                        ".PASCAL.",
+                        &mut alloc,
+                        &mut extra_lines,
+                        &mut line_replacements,
+                        &mut existing_si_unit_by_type,
+                    );
+                }
+                if need_velocity_unit_w14 && !existing_derived_unit_types.contains(".LINEARVELOCITYUNIT.") {
+                    let len_sid = ensure_si_unit_prefixed(
+                        ".LENGTHUNIT.",
+                        "$",
+                        ".METRE.",
+                        &mut alloc,
+                        &mut extra_lines,
+                        &mut line_replacements,
+                        &mut existing_si_unit_by_type,
+                    );
+                    let time_sid = ensure_si_unit_prefixed(
+                        ".TIMEUNIT.",
+                        "$",
+                        ".SECOND.",
+                        &mut alloc,
+                        &mut extra_lines,
+                        &mut line_replacements,
+                        &mut existing_si_unit_by_type,
+                    );
+                    let e_len = alloc();
+                    let e_time = alloc();
+                    let du_sid = alloc();
+                    extra_lines.push(format!("#{e_len}=IFCDERIVEDUNITELEMENT(#{len_sid},1);"));
+                    extra_lines.push(format!("#{e_time}=IFCDERIVEDUNITELEMENT(#{time_sid},-1);"));
+                    extra_lines.push(format!("#{du_sid}=IFCDERIVEDUNIT((#{e_len},#{e_time}),.LINEARVELOCITYUNIT.,$);"));
+                    existing_derived_unit_types.insert(".LINEARVELOCITYUNIT.".to_string());
+                    append_unit_to_assignment(du_sid, &mut line_replacements);
+                }
+
+                // 22d. Scan-to-BIM Point Clouds (IfcDocumentInformation/Reference + 3D IfcBuildingElementProxy)
+                let pc_doc_owner = site_sid.or(bldg_sid).or(project_sid);
+                let mut new_pc_sids: Vec<u64> = Vec::new();
+                for scan in &writer.point_clouds {
+                    let scan_name =
+                        if scan.name.trim().is_empty() { format!("Point Cloud {}", scan.id) } else { scan.name.trim().to_string() };
+                    let fmt_label = match scan.format {
+                        revcraft_rvt_writer::PointCloudFormat::E57 => "ASTM E2807 E57",
+                        revcraft_rvt_writer::PointCloudFormat::Las14 => "ASPRS LAS 1.4",
+                    };
+                    let doc_id = format!("PC-{}", scan.id);
+                    let doc_key = doc_id.to_ascii_uppercase();
+                    let safe_name = escape_step_string(&scan_name);
+                    let safe_path = escape_step_string(scan.source_path.trim());
+                    let safe_id = escape_step_string(&doc_id);
+
+                    let mut pc_dref_sid: Option<u64> = existing_doc_ref_sid_by_id.get(&doc_key).copied();
+                    if !existing_doc_ref_ids.contains(&doc_key) {
+                        let dinfo = alloc();
+                        let dref = alloc();
+                        extra_lines.push(format!(
+                            "#{dinfo}=IFCDOCUMENTINFORMATION('{safe_id}','{safe_name}','Scan-to-BIM Point Cloud ({fmt_label})','{safe_path}','As-Built Scan','Coordination','Site',$,$,$,$,$,'{fmt_label}',$,$,.PUBLIC.,.FINAL.);"
+                        ));
+                        extra_lines.push(format!("#{dref}=IFCDOCUMENTREFERENCE('{safe_path}','{safe_id}',$,'{safe_name}',#{dinfo});"));
+                        existing_doc_ref_ids.insert(doc_key.clone());
+                        existing_doc_info_sid_by_id.entry(doc_key.clone()).or_insert(dinfo);
+                        existing_doc_ref_sid_by_id.entry(doc_key).or_insert(dref);
+                        pc_dref_sid = Some(dref);
+                        if let Some(owner_sid) = pc_doc_owner {
+                            let rel = alloc();
+                            let rguid = alloc_unique_guid(scan.id, "revcraft-w14-pc-doc");
+                            extra_lines.push(format!(
+                                "#{rel}=IFCRELASSOCIATESDOCUMENT('{rguid}',$,'PointCloudReference',$,(#{owner_sid}),#{dref});"
+                            ));
+                        }
+                    }
+
+                    let tag = format!("REVCRAFT_PC:{}", scan.id);
+                    if existing_wave14_tags.contains(&tag) {
+                        continue;
+                    }
+                    let ax = scan.registration.axes;
+                    let org = scan.registration.origin_m;
+                    let mut min_p = [f64::INFINITY; 3];
+                    let mut max_p = [f64::NEG_INFINITY; 3];
+                    let mut valid_samples: usize = 0;
+                    let mut ground_samples: usize = 0;
+                    let mut building_samples: usize = 0;
+                    for s in &scan.samples {
+                        if !s.position_m.iter().all(|v| v.is_finite()) {
+                            continue;
+                        }
+                        let wx = org[0] + s.position_m[0] * ax[0][0] + s.position_m[1] * ax[1][0] + s.position_m[2] * ax[2][0];
+                        let wy = org[1] + s.position_m[0] * ax[0][1] + s.position_m[1] * ax[1][1] + s.position_m[2] * ax[2][1];
+                        let wz = org[2] + s.position_m[0] * ax[0][2] + s.position_m[1] * ax[1][2] + s.position_m[2] * ax[2][2];
+                        if !wx.is_finite() || !wy.is_finite() || !wz.is_finite() {
+                            continue;
+                        }
+                        valid_samples += 1;
+                        if s.classification == 2 {
+                            ground_samples += 1;
+                        } else if s.classification == 6 {
+                            building_samples += 1;
+                        }
+                        let w = [wx, wy, wz];
+                        for k in 0..3 {
+                            if w[k] < min_p[k] {
+                                min_p[k] = w[k];
+                            }
+                            if w[k] > max_p[k] {
+                                max_p[k] = w[k];
+                            }
+                        }
+                    }
+                    let (cx, cy, min_z, dx, dy, dz) = if valid_samples > 0 {
+                        let rx = (max_p[0] - min_p[0]).max(0.05);
+                        let ry = (max_p[1] - min_p[1]).max(0.05);
+                        let rz = (max_p[2] - min_p[2]).max(0.05);
+                        (
+                            (min_p[0] + max_p[0]) * 0.5,
+                            (min_p[1] + max_p[1]) * 0.5,
+                            min_p[2],
+                            if rx.is_finite() { rx.min(1e5) } else { 1.0 },
+                            if ry.is_finite() { ry.min(1e5) } else { 1.0 },
+                            if rz.is_finite() { rz.min(1e5) } else { 1.0 },
+                        )
+                    } else {
+                        let ox = if org[0].is_finite() { org[0] } else { 0.0 };
+                        let oy = if org[1].is_finite() { org[1] } else { 0.0 };
+                        let oz = if org[2].is_finite() { org[2] } else { 0.0 };
+                        (ox, oy, oz, 1.0, 1.0, 1.0)
+                    };
+                    let (cx, cy, min_z) = (
+                        if cx.is_finite() { cx } else { 0.0 },
+                        if cy.is_finite() { cy } else { 0.0 },
+                        if min_z.is_finite() { min_z } else { 0.0 },
+                    );
+
+                    let (pl_arg, pds_arg) = if let Some(ctx_id) = geom_ctx_id {
+                        let dir_z = *w14_dir_z_sid.get_or_insert_with(|| {
+                            let d = alloc();
+                            extra_lines.push(format!("#{d}=IFCDIRECTION((0.,0.,1.));"));
+                            d
+                        });
+                        let origin_ax = *w14_origin_ax_sid.get_or_insert_with(|| {
+                            let pt0 = alloc();
+                            let ax0 = alloc();
+                            extra_lines.push(format!("#{pt0}=IFCCARTESIANPOINT((0.,0.,0.));"));
+                            extra_lines.push(format!("#{ax0}=IFCAXIS2PLACEMENT3D(#{pt0},$,$);"));
+                            ax0
+                        });
+                        let pt_sid = alloc();
+                        let ax_sid = alloc();
+                        let pl_sid = alloc();
+                        let rel_pl = bldg_pl_candidate.map(|id| format!("#{id}")).unwrap_or_else(|| "$".to_string());
+                        extra_lines.push(format!("#{pt_sid}=IFCCARTESIANPOINT(({cx:.4},{cy:.4},{min_z:.4}));"));
+                        extra_lines.push(format!("#{ax_sid}=IFCAXIS2PLACEMENT3D(#{pt_sid},$,$);"));
+                        extra_lines.push(format!("#{pl_sid}=IFCLOCALPLACEMENT({rel_pl},#{ax_sid});"));
+                        let prof = alloc();
+                        let solid = alloc();
+                        let srep = alloc();
+                        let pds = alloc();
+                        extra_lines.push(format!("#{prof}=IFCRECTANGLEPROFILEDEF(.AREA.,'{safe_id}',$,{dx:.4},{dy:.4});"));
+                        extra_lines.push(format!("#{solid}=IFCEXTRUDEDAREASOLID(#{prof},#{origin_ax},#{dir_z},{dz:.4});"));
+                        extra_lines.push(format!("#{srep}=IFCSHAPEREPRESENTATION(#{ctx_id},'Body','SweptSolid',(#{solid}));"));
+                        extra_lines.push(format!("#{pds}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{srep}));"));
+                        (format!("#{pl_sid}"), format!("#{pds}"))
+                    } else {
+                        ("$".to_string(), "$".to_string())
+                    };
+
+                    let safe_tag = escape_step_string(&tag);
+                    let proxy_sid = alloc();
+                    let proxy_guid = alloc_unique_guid(scan.id, "revcraft-w14-pc-proxy");
+                    extra_lines.push(format!(
+                        "#{proxy_sid}=IFCGEOGRAPHICELEMENT('{proxy_guid}',$,'{safe_name}','{fmt_label} Point Cloud Bounds','PointCloudScan',{pl_arg},{pds_arg},'{safe_tag}',.USERDEFINED.);"
+                    ));
+                    existing_wave14_tags.insert(tag);
+                    new_pc_sids.push(proxy_sid);
+
+                    let vox = if scan.voxel_size_m.is_finite() { scan.voxel_size_m } else { 0.05 };
+                    let p1 = alloc();
+                    let p2 = alloc();
+                    let p3 = alloc();
+                    let p4 = alloc();
+                    let p5 = alloc();
+                    let p6 = alloc();
+                    let p7 = alloc();
+                    let p8 = alloc();
+                    let p9 = alloc();
+                    let p10 = alloc();
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(scan.id, "revcraft-w14-pc-pset");
+                    let prel = alloc();
+                    let prguid = alloc_unique_guid(scan.id, "revcraft-w14-pc-relpset");
+                    extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('ScanId',$,IFCINTEGER({}),$);", scan.id));
+                    extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('ScanFormat',$,IFCLABEL('{fmt_label}'),$);"));
+                    extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('SourcePath',$,IFCTEXT('{safe_path}'),$);"));
+                    extra_lines.push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('VoxelSizeM',$,IFCLENGTHMEASURE({vox:.4}),$);"));
+                    extra_lines.push(format!("#{p5}=IFCPROPERTYSINGLEVALUE('SampleCount',$,IFCCOUNTMEASURE({valid_samples}),$);"));
+                    extra_lines.push(format!("#{p6}=IFCPROPERTYSINGLEVALUE('GroundSampleCount',$,IFCCOUNTMEASURE({ground_samples}),$);"));
+                    extra_lines
+                        .push(format!("#{p7}=IFCPROPERTYSINGLEVALUE('BuildingSampleCount',$,IFCCOUNTMEASURE({building_samples}),$);"));
+                    extra_lines.push(format!("#{p8}=IFCPROPERTYSINGLEVALUE('BboxSizeXM',$,IFCLENGTHMEASURE({dx:.4}),$);"));
+                    extra_lines.push(format!("#{p9}=IFCPROPERTYSINGLEVALUE('BboxSizeYM',$,IFCLENGTHMEASURE({dy:.4}),$);"));
+                    extra_lines.push(format!("#{p10}=IFCPROPERTYSINGLEVALUE('BboxSizeZM',$,IFCLENGTHMEASURE({dz:.4}),$);"));
+                    extra_lines.push(format!(
+                        "#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_PointCloudScan',$,(#{p1},#{p2},#{p3},#{p4},#{p5},#{p6},#{p7},#{p8},#{p9},#{p10}));"
+                    ));
+                    extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{proxy_sid}),#{psid});"));
+
+                    if let Some(dref_sid) = pc_dref_sid {
+                        let drel = alloc();
+                        let dguid = alloc_unique_guid(scan.id, "revcraft-w14-pc-proxy-doc");
+                        extra_lines.push(format!(
+                            "#{drel}=IFCRELASSOCIATESDOCUMENT('{dguid}',$,'PointCloudBoundsDocument',$,(#{proxy_sid}),#{dref_sid});"
+                        ));
+                    }
+                }
+                if !new_pc_sids.is_empty()
+                    && let Some(c_sid) = pad_container_sid
+                {
+                    let csv = new_pc_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                    let rel = alloc();
+                    let rguid = alloc_unique_guid(new_pc_sids[0] as u32, "revcraft-w14-pc-contain");
+                    extra_lines
+                        .push(format!("#{rel}=IFCRELCONTAINEDINSPATIALSTRUCTURE('{rguid}',$,'PointCloudScans',$,({csv}),#{c_sid});"));
+                }
+
+                // 22e. Title Blocks (IfcGroup + RevCraft_TitleBlock), Annotation Tags & Dimensions (IfcAnnotation)
+                for tb in &writer.title_blocks {
+                    let gname = format!("TitleBlock:{}:{}", tb.sheet_id, tb.id);
+                    let gname_lc = gname.to_ascii_lowercase();
+                    if existing_group_names_lc.contains(&gname_lc) {
+                        continue;
+                    }
+                    let safe_gname = escape_step_string(&gname);
+                    let safe_fam = escape_step_string(tb.family_name.trim());
+                    let safe_type = escape_step_string(tb.type_name.trim());
+                    let paper_str = format!("{:?}", tb.paper_size);
+                    let w_mm = if tb.width_mm.is_finite() { tb.width_mm } else { 0.0 };
+                    let h_mm = if tb.height_mm.is_finite() { tb.height_mm } else { 0.0 };
+                    let safe_drawn = escape_step_string(tb.drawn_by.trim());
+                    let safe_chk = escape_step_string(tb.checked_by.trim());
+                    let safe_des = escape_step_string(tb.designed_by.trim());
+                    let safe_app = escape_step_string(tb.approved_by.trim());
+                    let safe_date = escape_step_string(tb.issue_date.trim());
+                    let safe_pnum = escape_step_string(tb.project_number.trim());
+                    let safe_scale = escape_step_string(tb.scale_label.trim());
+
+                    let gsid = alloc();
+                    let gguid = alloc_unique_guid(tb.id, "revcraft-w14-titleblock");
+                    extra_lines.push(format!("#{gsid}=IFCGROUP('{gguid}',$,'{safe_gname}','{safe_fam} - {safe_type}','TitleBlock');"));
+                    existing_group_names_lc.insert(gname_lc);
+
+                    let p1 = alloc();
+                    let p2 = alloc();
+                    let p3 = alloc();
+                    let p4 = alloc();
+                    let p5 = alloc();
+                    let p6 = alloc();
+                    let p7 = alloc();
+                    let p8 = alloc();
+                    let p9 = alloc();
+                    let p10 = alloc();
+                    let p11 = alloc();
+                    let p12 = alloc();
+                    let p13 = alloc();
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(tb.id, "revcraft-w14-titleblock-pset");
+                    let prel = alloc();
+                    let prguid = alloc_unique_guid(tb.id, "revcraft-w14-titleblock-rel");
+                    extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('SheetId',$,IFCINTEGER({}),$);", tb.sheet_id));
+                    extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('FamilyName',$,IFCLABEL('{safe_fam}'),$);"));
+                    extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('TypeName',$,IFCLABEL('{safe_type}'),$);"));
+                    extra_lines.push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('PaperSize',$,IFCLABEL('{paper_str}'),$);"));
+                    extra_lines.push(format!("#{p5}=IFCPROPERTYSINGLEVALUE('WidthMm',$,IFCREAL({w_mm:.2}),$);"));
+                    extra_lines.push(format!("#{p6}=IFCPROPERTYSINGLEVALUE('HeightMm',$,IFCREAL({h_mm:.2}),$);"));
+                    extra_lines.push(format!("#{p7}=IFCPROPERTYSINGLEVALUE('DrawnBy',$,IFCLABEL('{safe_drawn}'),$);"));
+                    extra_lines.push(format!("#{p8}=IFCPROPERTYSINGLEVALUE('CheckedBy',$,IFCLABEL('{safe_chk}'),$);"));
+                    extra_lines.push(format!("#{p9}=IFCPROPERTYSINGLEVALUE('DesignedBy',$,IFCLABEL('{safe_des}'),$);"));
+                    extra_lines.push(format!("#{p10}=IFCPROPERTYSINGLEVALUE('ApprovedBy',$,IFCLABEL('{safe_app}'),$);"));
+                    extra_lines.push(format!("#{p11}=IFCPROPERTYSINGLEVALUE('IssueDate',$,IFCLABEL('{safe_date}'),$);"));
+                    extra_lines.push(format!("#{p12}=IFCPROPERTYSINGLEVALUE('ProjectNumber',$,IFCIDENTIFIER('{safe_pnum}'),$);"));
+                    extra_lines.push(format!("#{p13}=IFCPROPERTYSINGLEVALUE('ScaleLabel',$,IFCLABEL('{safe_scale}'),$);"));
+                    extra_lines.push(format!(
+                        "#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_TitleBlock',$,(#{p1},#{p2},#{p3},#{p4},#{p5},#{p6},#{p7},#{p8},#{p9},#{p10},#{p11},#{p12},#{p13}));"
+                    ));
+                    extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{gsid}),#{psid});"));
+                }
+
+                for tag_spec in &writer.annotation_tags {
+                    let aname = format!("Annotation Tag {}", tag_spec.id);
+                    let aname_lc = aname.to_ascii_lowercase();
+                    if existing_annotation_names_lc.contains(&aname_lc) {
+                        continue;
+                    }
+                    let safe_aname = escape_step_string(&aname);
+                    let safe_lbl = escape_step_string(tag_spec.label_text.trim());
+                    let orient_str = format!("{:?}", tag_spec.orientation);
+                    let leader_bool = if tag_spec.has_leader { ".T." } else { ".F." };
+                    let asid = alloc();
+                    let aguid = alloc_unique_guid(tag_spec.id, "revcraft-w14-annot-tag");
+                    extra_lines.push(format!("#{asid}=IFCANNOTATION('{aguid}',$,'{safe_aname}','{safe_lbl}','AnnotationTag',$,$);"));
+                    existing_annotation_names_lc.insert(aname_lc);
+                    new_annot_sids.push(asid);
+
+                    let p1 = alloc();
+                    let p2 = alloc();
+                    let p3 = alloc();
+                    let p4 = alloc();
+                    let p5 = alloc();
+                    let p6 = alloc();
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(tag_spec.id, "revcraft-w14-annot-tag-pset");
+                    let prel = alloc();
+                    let prguid = alloc_unique_guid(tag_spec.id, "revcraft-w14-annot-tag-rel");
+                    extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('TagId',$,IFCINTEGER({}),$);", tag_spec.id));
+                    extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('ViewId',$,IFCINTEGER({}),$);", tag_spec.view_id));
+                    extra_lines
+                        .push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('HostElementId',$,IFCINTEGER({}),$);", tag_spec.host_element_id));
+                    extra_lines.push(format!("#{p4}=IFCPROPERTYSINGLEVALUE('LabelText',$,IFCLABEL('{safe_lbl}'),$);"));
+                    extra_lines.push(format!("#{p5}=IFCPROPERTYSINGLEVALUE('HasLeader',$,IFCBOOLEAN({leader_bool}),$);"));
+                    extra_lines.push(format!("#{p6}=IFCPROPERTYSINGLEVALUE('Orientation',$,IFCLABEL('{orient_str}'),$);"));
+                    extra_lines.push(format!(
+                        "#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_AnnotationTag',$,(#{p1},#{p2},#{p3},#{p4},#{p5},#{p6}));"
+                    ));
+                    extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{asid}),#{psid});"));
+                }
+
+                for dim in &writer.dimensions {
+                    let aname = format!("Dimension {}", dim.id);
+                    let aname_lc = aname.to_ascii_lowercase();
+                    if existing_annotation_names_lc.contains(&aname_lc) {
+                        continue;
+                    }
+                    let safe_aname = escape_step_string(&aname);
+                    let kind_str = format!("{:?}", dim.kind);
+                    let locked_bool = if dim.locked { ".T." } else { ".F." };
+                    let total_val: f64 = dim.measured_values.iter().copied().filter(|v| v.is_finite()).sum();
+                    let total_val = if total_val.is_finite() { total_val } else { 0.0 };
+                    let asid = alloc();
+                    let aguid = alloc_unique_guid(dim.id, "revcraft-w14-dim");
+                    extra_lines.push(format!("#{asid}=IFCANNOTATION('{aguid}',$,'{safe_aname}','{kind_str} Dimension','Dimension',$,$);"));
+                    existing_annotation_names_lc.insert(aname_lc);
+                    new_annot_sids.push(asid);
+
+                    let p1 = alloc();
+                    let p2 = alloc();
+                    let p3 = alloc();
+                    let p4 = alloc();
+                    let p5 = alloc();
+                    let p6 = alloc();
+                    let psid = alloc();
+                    let pguid = alloc_unique_guid(dim.id, "revcraft-w14-dim-pset");
+                    let prel = alloc();
+                    let prguid = alloc_unique_guid(dim.id, "revcraft-w14-dim-rel");
+                    extra_lines.push(format!("#{p1}=IFCPROPERTYSINGLEVALUE('DimensionId',$,IFCINTEGER({}),$);", dim.id));
+                    extra_lines.push(format!("#{p2}=IFCPROPERTYSINGLEVALUE('ViewId',$,IFCINTEGER({}),$);", dim.view_id));
+                    extra_lines.push(format!("#{p3}=IFCPROPERTYSINGLEVALUE('DimensionKind',$,IFCLABEL('{kind_str}'),$);"));
+                    extra_lines.push(format!(
+                        "#{p4}=IFCPROPERTYSINGLEVALUE('SegmentCount',$,IFCCOUNTMEASURE({}),$);",
+                        dim.measured_values.len().max(dim.segments.len())
+                    ));
+                    extra_lines.push(format!("#{p5}=IFCPROPERTYSINGLEVALUE('TotalMeasuredValue',$,IFCREAL({total_val:.4}),$);"));
+                    extra_lines.push(format!("#{p6}=IFCPROPERTYSINGLEVALUE('Locked',$,IFCBOOLEAN({locked_bool}),$);"));
+                    extra_lines
+                        .push(format!("#{psid}=IFCPROPERTYSET('{pguid}',$,'RevCraft_Dimension',$,(#{p1},#{p2},#{p3},#{p4},#{p5},#{p6}));"));
+                    extra_lines.push(format!("#{prel}=IFCRELDEFINESBYPROPERTIES('{prguid}',$,$,$,(#{asid}),#{psid});"));
+                }
+
+                if !new_annot_sids.is_empty()
+                    && let Some(c_sid) = annot_container_sid
+                {
+                    let csv = new_annot_sids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(",");
+                    let rel = alloc();
+                    let rguid = alloc_unique_guid(new_annot_sids[0] as u32, "revcraft-w14-annot-contain");
+                    extra_lines.push(format!("#{rel}=IFCRELCONTAINEDINSPATIALSTRUCTURE('{rguid}',$,'Annotations',$,({csv}),#{c_sid});"));
                 }
             }
         }
@@ -10584,5 +11388,269 @@ END-ISO-10303-21;"#;
             "no NaN/inf/u64::MAX overflow allowed in STEP"
         );
         assert!(nb1.contains("'Degenerate Zone'") && nb1.contains("IFCMASSMEASURE(0.0000)"), "overflow mass must clamp safely to 0.0000");
+    }
+
+    #[test]
+    fn wave14_pads_clouds_hydraulics_scans_docs_ifc4_and_idempotent() {
+        use revcraft_rvt_writer::{
+            AnnotationTagSpec, BuildingPadSpec, CategoryId, DimensionKind, DimensionSpec, ElementSpec, FeetBox, LevelSpec,
+            MepFittingHydraulicKind, MepFittingHydraulicSpec, PaperSizeSpec, PointCloudFormat, PointCloudSample, PointCloudScanSpec,
+            RevisionCloudSpec, RevisionNumberType, RevisionSpec, RvtWriter, TagLeaderStyle, TagOrientation, TitleBlockSpec, Transform3D,
+        };
+
+        let mut writer = RvtWriter::new_project(2025, "w14.rvt");
+        writer.levels.push(LevelSpec { id: 100, name: "Level 1".to_string(), elevation_feet: 0.0, building_story: true });
+        writer.elements.push(ElementSpec {
+            id: 201,
+            category: CategoryId::DuctFitting,
+            placed: true,
+            bbox: FeetBox { min: [3.0, 3.0, 9.0], max: [4.5, 4.5, 10.2] },
+            refs: vec![],
+        });
+        writer.building_pads.push(BuildingPadSpec {
+            id: 301,
+            name: "Main Tower Pad".to_string(),
+            toposurface_id: 90,
+            level_id: 100,
+            elevation_offset_m: -0.5,
+            thickness_m: 0.45,
+            boundary_xy_m: vec![[0.0, 0.0], [20.0, 0.0], [20.0, 12.0], [0.0, 12.0]],
+            material_id: None,
+            partition_id: None,
+        });
+        writer.revisions.push(RevisionSpec {
+            id: 401,
+            sequence_number: 1,
+            revision_number: "R1".to_string(),
+            date: "2026-12-31".to_string(),
+            description: "Issued for Permit".to_string(),
+            issued_to: "DOB".to_string(),
+            issued_by: "RevCraft Arch".to_string(),
+            issued: true,
+            number_type: RevisionNumberType::Numeric,
+        });
+        writer.revision_clouds.push(RevisionCloudSpec {
+            id: 402,
+            revision_id: 401,
+            view_or_sheet_id: 700,
+            boundary_xy_m: vec![[2.0, 2.0], [6.0, 2.0], [6.0, 5.0], [2.0, 5.0]],
+            mark: Some("RC-01".to_string()),
+            comments: Some("Revised mechanical shaft opening".to_string()),
+            tag_id: None,
+            partition_id: None,
+        });
+        writer.mep_fitting_hydraulics.push(MepFittingHydraulicSpec {
+            fitting_id: 201,
+            system_id: 50,
+            kind: MepFittingHydraulicKind::Elbow90,
+            loss_coefficient_k: 0.35,
+            equivalent_length_m: 2.4,
+            design_flow_lps: 450.0,
+            velocity_mps: 6.2,
+            pressure_drop_pa: 18.5,
+            insulation_thickness_mm: 25.0,
+            lining_thickness_mm: 12.0,
+        });
+        writer.point_clouds.push(PointCloudScanSpec {
+            id: 501,
+            name: "Lobby Lidar Scan".to_string(),
+            format: PointCloudFormat::Las14,
+            source_path: "scans/lobby_2026.las".to_string(),
+            registration: Transform3D::translate_m([1.0, 2.0, 0.0]),
+            voxel_size_m: 0.05,
+            samples: vec![
+                PointCloudSample { position_m: [0.0, 0.0, 0.0], intensity: 1200, classification: 2 },
+                PointCloudSample { position_m: [10.0, 8.0, 3.5], intensity: 2400, classification: 6 },
+            ],
+        });
+        writer.title_blocks.push(TitleBlockSpec {
+            id: 601,
+            sheet_id: 700,
+            family_name: "Arch D TitleBlock".to_string(),
+            type_name: "24x36".to_string(),
+            paper_size: PaperSizeSpec::ArchD,
+            width_mm: 914.4,
+            height_mm: 609.6,
+            drawn_by: "JM".to_string(),
+            checked_by: "AR".to_string(),
+            designed_by: "RS".to_string(),
+            approved_by: "PE".to_string(),
+            issue_date: "2026-12-31".to_string(),
+            project_number: "RC-2026-01".to_string(),
+            project_name: "Wave 14 Complete BIM".to_string(),
+            client_name: "RevCraft Studio".to_string(),
+            scale_label: "1:100".to_string(),
+            custom_parameters: vec![],
+            partition_id: None,
+        });
+        writer.annotation_tags.push(AnnotationTagSpec {
+            id: 602,
+            view_id: 701,
+            host_element_id: 201,
+            tag_category: CategoryId::DuctFitting,
+            head_position_m: [1.25, 1.25, 3.0],
+            orientation: TagOrientation::Horizontal,
+            has_leader: true,
+            leader_style: TagLeaderStyle::AttachedEnd,
+            leader_elbow_m: None,
+            leader_end_m: None,
+            label_text: "SA-ELB-01".to_string(),
+            partition_id: None,
+        });
+        writer.dimensions.push(DimensionSpec {
+            id: 603,
+            view_id: 701,
+            kind: DimensionKind::Linear,
+            dimension_line_origin_m: [0.0, 0.0, 0.0],
+            dimension_line_dir: [1.0, 0.0, 0.0],
+            references: vec![],
+            segments: vec![],
+            measured_values: vec![4.5, 5.5],
+            locked: true,
+            partition_id: None,
+        });
+
+        let base_ifc = writer.export_ifc4().expect("ifc4").step_text;
+        let cat = StudioCatalog::default();
+        let pass1 = enrich_ifc4_with_studio_semantics(&base_ifc, &writer, &cat);
+        let pass2 = enrich_ifc4_with_studio_semantics(&pass1, &writer, &cat);
+        assert_eq!(pass1, pass2, "Wave 14 double enrichment must be strictly byte-identical");
+
+        // 22a. Building Pad (enriches existing RVT-301 IfcSlab .BASESLAB. without duplicating it)
+        assert!(pass1.contains("'RVT-301',.BASESLAB.)"), "missing Building Pad IfcSlab .BASESLAB.");
+        assert_eq!(pass1.matches(".BASESLAB.)").count(), 1, "must enrich existing pad slab without duplicating");
+        assert!(pass1.contains("'RevCraft_BuildingPad'"), "missing RevCraft_BuildingPad Pset");
+        assert!(pass1.contains("IFCQUANTITYAREA('GrossArea',$,$,240.0000,$)"), "expected 20x12=240.0000 GrossArea");
+        assert!(pass1.contains("IFCQUANTITYVOLUME('GrossVolume',$,$,108.0000,$)"), "expected 240*0.45=108.0000 GrossVolume");
+        // 22b. Revision Cloud + Curve2D + Revision Document link
+        assert!(pass1.contains("'Revision Cloud 402'"), "missing Revision Cloud IfcAnnotation");
+        assert!(pass1.contains("'Annotation','Curve2D'"), "missing Curve2D representation on Revision Cloud");
+        assert!(pass1.contains("'RevCraft_RevisionCloud'"), "missing RevCraft_RevisionCloud Pset");
+        assert!(pass1.contains("'RevisionCloudDocument'"), "missing RevisionCloud -> Revision IfcDocumentInformation link");
+        // 22c. MEP Fitting Hydraulics + Pressure/Velocity units
+        assert!(pass1.contains("'RevCraft_MepFittingHydraulics'"), "missing RevCraft_MepFittingHydraulics Pset");
+        assert!(pass1.contains("IFCPRESSUREMEASURE(18.5000)"), "expected 18.5 Pa PressureDrop");
+        assert!(pass1.contains("IFCLINEARVELOCITYMEASURE(6.2000)"), "expected 6.2 m/s Velocity");
+        assert!(pass1.contains(".PRESSUREUNIT.,$,.PASCAL."), "missing PRESSUREUNIT SI unit");
+        assert!(pass1.contains(".LINEARVELOCITYUNIT."), "missing LINEARVELOCITYUNIT derived unit");
+        // 22d. Point Cloud 3D GeographicElement + DocumentReference
+        assert!(pass1.contains("IFCDOCUMENTINFORMATION('PC-501','Lobby Lidar Scan'"), "missing PC-501 IfcDocumentInformation");
+        assert!(pass1.contains("'REVCRAFT_PC:501',.USERDEFINED.)"), "missing Point Cloud 3D IfcGeographicElement");
+        assert!(!pass1.contains("=IFCBUILDINGELEMENTPROXY("), "must not fall back to IFCBUILDINGELEMENTPROXY");
+        assert!(pass1.contains("'RevCraft_PointCloudScan'"), "missing RevCraft_PointCloudScan Pset");
+        assert!(pass1.contains("IFCRECTANGLEPROFILEDEF(.AREA.,'PC-501',$,10.0000,8.0000)"), "expected 10x8 point cloud bbox");
+        // 22e. Title Block + Annotation Tag + Dimension
+        assert!(pass1.contains("'TitleBlock:700:601'"), "missing TitleBlock IfcGroup");
+        assert!(pass1.contains("'RevCraft_TitleBlock'"), "missing RevCraft_TitleBlock Pset");
+        assert!(pass1.contains("'Annotation Tag 602'"), "missing Annotation Tag IfcAnnotation");
+        assert!(pass1.contains("'RevCraft_AnnotationTag'"), "missing RevCraft_AnnotationTag Pset");
+        assert!(pass1.contains("'Dimension 603'"), "missing Dimension IfcAnnotation");
+        assert!(pass1.contains("'TotalMeasuredValue',$,IFCREAL(10.0000)"), "expected 4.5+5.5=10.0000 TotalMeasuredValue");
+    }
+
+    #[test]
+    fn wave14_pressure_kpa_scaling_and_degenerate_edge_cases() {
+        use revcraft_rvt_writer::{
+            BuildingPadSpec, CategoryId, ElementSpec, FeetBox, LevelSpec, MepFittingHydraulicKind, MepFittingHydraulicSpec,
+            PointCloudFormat, PointCloudScanSpec, RevisionCloudSpec, RvtWriter, Transform3D,
+        };
+
+        let mut writer = RvtWriter::new_project(2025, "w14_edge.rvt");
+        writer.levels.push(LevelSpec { id: 100, name: "L1".to_string(), elevation_feet: 0.0, building_story: true });
+        writer.elements.push(ElementSpec {
+            id: 201,
+            category: CategoryId::PipeFitting,
+            placed: true,
+            bbox: FeetBox { min: [0.0, 0.0, 3.0], max: [0.8, 0.8, 3.8] },
+            refs: vec![],
+        });
+        writer.elements.push(ElementSpec {
+            id: 202,
+            category: CategoryId::PipeFitting,
+            placed: true,
+            bbox: FeetBox { min: [2.0, 0.0, 3.0], max: [2.8, 0.8, 3.8] },
+            refs: vec![],
+        });
+        writer.mep_fitting_hydraulics.push(MepFittingHydraulicSpec {
+            fitting_id: 201,
+            system_id: 1,
+            kind: MepFittingHydraulicKind::Elbow90,
+            loss_coefficient_k: f64::NAN,
+            equivalent_length_m: f64::INFINITY,
+            design_flow_lps: 10.0,
+            velocity_mps: 2.0,
+            pressure_drop_pa: 2500.0,
+            insulation_thickness_mm: 0.0,
+            lining_thickness_mm: 0.0,
+        });
+        writer.mep_fitting_hydraulics.push(MepFittingHydraulicSpec {
+            fitting_id: 202,
+            system_id: 1,
+            kind: MepFittingHydraulicKind::Elbow90,
+            loss_coefficient_k: 0.5,
+            equivalent_length_m: 1.5,
+            design_flow_lps: 10.0,
+            velocity_mps: 3.0,
+            pressure_drop_pa: 500.0,
+            insulation_thickness_mm: 0.0,
+            lining_thickness_mm: 0.0,
+        });
+        let base_ifc = writer.export_ifc4().expect("ifc4").step_text;
+        // Inject degenerate/non-finite pad, duplicate-point revision cloud & empty point cloud after base export
+        writer.building_pads.push(BuildingPadSpec {
+            id: 302,
+            name: "Degenerate Pad".to_string(),
+            toposurface_id: 1,
+            level_id: 100,
+            elevation_offset_m: f64::NAN,
+            thickness_m: -1.0,
+            boundary_xy_m: vec![[0.0, 0.0], [1.0, 0.0]],
+            material_id: None,
+            partition_id: None,
+        });
+        writer.revision_clouds.push(RevisionCloudSpec {
+            id: 409,
+            revision_id: 999,
+            view_or_sheet_id: 700,
+            boundary_xy_m: vec![[1.0, 1.0], [1.0, 1.0]],
+            mark: Some("DUP".to_string()),
+            comments: None,
+            tag_id: None,
+            partition_id: None,
+        });
+        writer.point_clouds.push(PointCloudScanSpec {
+            id: 502,
+            name: "Empty Scan".to_string(),
+            format: PointCloudFormat::E57,
+            source_path: "scans/empty.e57".to_string(),
+            registration: Transform3D::translate_m([5.0, 6.0, 0.0]),
+            voxel_size_m: 0.1,
+            samples: vec![],
+        });
+        // Use .MILLI. .METRE. + .KILO. .PASCAL. + pre-existing PC-502 IfcDocumentReference to test all R2 fixes
+        let with_mm_kpa = base_ifc.replace(
+            "IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);",
+            "IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);\n#99901=IFCSIUNIT(*,.PRESSUREUNIT.,.KILO.,.PASCAL.);\n#99902=IFCDOCUMENTINFORMATION('PC-502','Pre Scan',$,'scans/empty.e57',$,$,$,$,$,$,$,$,$,$,$,$,$);\n#99903=IFCDOCUMENTREFERENCE('scans/empty.e57','PC-502',$,'Pre Scan',#99902);",
+        );
+        let cat = StudioCatalog::default();
+        let p1 = enrich_ifc4_with_studio_semantics(&with_mm_kpa, &writer, &cat);
+        let p2 = enrich_ifc4_with_studio_semantics(&p1, &writer, &cat);
+        assert_eq!(p1, p2, "Wave 14 mm/kPa/edge-case double enrichment must be byte-identical");
+        assert!(p1.contains("IFCPRESSUREMEASURE(2.5000)"), "2500 Pa must scale to 2.5000 kPa");
+        assert!(p1.contains("IFCLINEARVELOCITYMEASURE(2000.0000)"), "2.0 m/s must scale to 2000.0000 mm/s on .MILLI. .METRE.");
+        assert!(p1.contains("'EquivalentLength',$,IFCLENGTHMEASURE(1500.0000)"), "1.5 m must scale to 1500.0000 mm on .MILLI. .METRE.");
+        assert!(!p1.contains("NaN") && !p1.contains("(inf)") && !p1.contains(",inf,"), "no NaN/inf allowed in STEP");
+        assert!(!p1.contains("=IFCPOLYLINE("), "2-identical-point revision cloud must NOT emit degenerate IFCPOLYLINE");
+        assert!(
+            p1.contains("'Revision Cloud 409','Revision Cloud','RevisionCloud',$,$)"),
+            "degenerate cloud emits valid non-geometric IfcAnnotation"
+        );
+        assert!(p1.contains("'REVCRAFT_PAD:302',.BASESLAB.)"), "degenerate pad still emits valid non-geometric slab");
+        assert!(p1.contains("IFCRECTANGLEPROFILEDEF(.AREA.,'PC-502',$,1.0000,1.0000)"), "empty scan falls back to 1x1x1 cube");
+        assert!(
+            p1.contains("'PointCloudBoundsDocument',$,(") && p1.contains(",#99903);"),
+            "pre-existing PC-502 doc ref must link to 3D scan element"
+        );
+        assert!(!p1.contains("=IFCBUILDINGELEMENTPROXY("), "zero IFCBUILDINGELEMENTPROXY fallback");
     }
 }
