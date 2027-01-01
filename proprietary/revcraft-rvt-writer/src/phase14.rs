@@ -1201,10 +1201,35 @@ impl RvtWriter {
                 CategoryId::Stair
                     | CategoryId::StairRun
                     | CategoryId::StairLanding
+                    | CategoryId::StairSupport
                     | CategoryId::Railing
                     | CategoryId::Room
                     | CategoryId::Column
                     | CategoryId::StructuralColumn
+                    | CategoryId::StructuralFoundation
+                    | CategoryId::CurtainPanel
+                    | CategoryId::CurtainWallMullion
+                    | CategoryId::Duct
+                    | CategoryId::Pipe
+                    | CategoryId::CableTray
+                    | CategoryId::DuctFitting
+                    | CategoryId::PipeFitting
+                    | CategoryId::CableTrayFitting
+                    | CategoryId::AirTerminal
+                    | CategoryId::PlumbingFixture
+                    | CategoryId::LightingFixture
+                    | CategoryId::Sprinkler
+                    | CategoryId::MechanicalEquipment
+                    | CategoryId::ElectricalEquipment
+                    | CategoryId::Furniture
+                    | CategoryId::Casework
+                    | CategoryId::Rebar
+                    | CategoryId::StructuralConnection
+                    | CategoryId::Assembly
+                    | CategoryId::Topography
+                    | CategoryId::BuildingPad
+                    | CategoryId::FabricationDuctwork
+                    | CategoryId::FabricationPipework
             );
             if !needs_roundtrip_meta
                 && rec.yaw_rad.abs() <= 1e-6

@@ -753,13 +753,32 @@ fn is_ifc_building_element(etype_upper: &str) -> bool {
             | "IFCSTAIR"
             | "IFCSTAIRFLIGHT"
             | "IFCRAILING"
+            | "IFCRAMP"
+            | "IFCRAMPFLIGHT"
             | "IFCFURNISHINGELEMENT"
+            | "IFCFURNITURE"
             | "IFCCURTAINWALL"
             | "IFCBUILDINGELEMENTPROXY"
             | "IFCMEMBER"
             | "IFCPLATE"
             | "IFCFOOTING"
             | "IFCSPACE"
+            | "IFCDUCTSEGMENT"
+            | "IFCPIPESEGMENT"
+            | "IFCCABLECARRIERSEGMENT"
+            | "IFCDUCTFITTING"
+            | "IFCPIPEFITTING"
+            | "IFCCABLECARRIERFITTING"
+            | "IFCAIRTERMINAL"
+            | "IFCSANITARYTERMINAL"
+            | "IFCLIGHTFIXTURE"
+            | "IFCFIRESUPPRESSIONTERMINAL"
+            | "IFCUNITARYEQUIPMENT"
+            | "IFCELECTRICDISTRIBUTIONBOARD"
+            | "IFCREINFORCINGBAR"
+            | "IFCMECHANICALFASTENER"
+            | "IFCGEOGRAPHICELEMENT"
+            | "IFCELEMENTASSEMBLY"
     )
 }
 
@@ -1030,6 +1049,15 @@ pub fn extract_ifc4_revcraft_metadata(step_text: &str) -> Result<Vec<Ifc4RevCraf
     let mut geom_psets: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let mut rel_props: Vec<(Vec<usize>, usize)> = Vec::new();
     let mut materials: BTreeMap<usize, String> = BTreeMap::new();
+    let mut mat_layers: BTreeMap<usize, (Option<usize>, bool)> = BTreeMap::new();
+    let mut mat_layer_sets: BTreeMap<usize, (Vec<usize>, String)> = BTreeMap::new();
+    let mut mat_layer_set_usages: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut mat_profiles: BTreeMap<usize, Option<usize>> = BTreeMap::new();
+    let mut mat_profile_sets: BTreeMap<usize, (Vec<usize>, String)> = BTreeMap::new();
+    let mut mat_profile_set_usages: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut mat_constituents: BTreeMap<usize, Option<usize>> = BTreeMap::new();
+    let mut mat_constituent_sets: BTreeMap<usize, (Vec<usize>, String)> = BTreeMap::new();
+    let mut mat_lists: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let mut rel_mats: Vec<(Vec<usize>, usize)> = Vec::new();
     let mut entity_info: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
     let mut entity_count = 0usize;
@@ -1086,6 +1114,71 @@ pub fn extract_ifc4_revcraft_metadata(step_text: &str) -> Result<Vec<Ifc4RevCraf
                     materials.insert(step_id, mat_name);
                 }
             }
+            "IFCMATERIALLAYER" => {
+                let args = split_step_args(args_str)?;
+                let mat_ref = args.first().and_then(|a| parse_step_ref(a));
+                let is_structure = match args.get(5) {
+                    Some(a) if *a != "$" => unescape_step_string(a)?.eq_ignore_ascii_case("Structure"),
+                    _ => false,
+                };
+                mat_layers.insert(step_id, (mat_ref, is_structure));
+            }
+            "IFCMATERIALLAYERSET" => {
+                let args = split_step_args(args_str)?;
+                if !args.is_empty() {
+                    let layer_ids = parse_step_ref_list(args[0], MAX_IFC4_PROPS_PER_PSET, "ifc4.IFCMATERIALLAYERSET")?;
+                    let set_name = match args.get(1) {
+                        Some(a) if *a != "$" => unescape_step_string(a)?,
+                        _ => String::new(),
+                    };
+                    mat_layer_sets.insert(step_id, (layer_ids, set_name));
+                }
+            }
+            "IFCMATERIALLAYERSETUSAGE" => {
+                let args = split_step_args(args_str)?;
+                if let Some(set_id) = args.first().and_then(|a| parse_step_ref(a)) {
+                    mat_layer_set_usages.insert(step_id, set_id);
+                }
+            }
+            "IFCMATERIALPROFILE" => {
+                let args = split_step_args(args_str)?;
+                let mat_ref = args.get(2).and_then(|a| parse_step_ref(a));
+                mat_profiles.insert(step_id, mat_ref);
+            }
+            "IFCMATERIALPROFILESET" => {
+                let args = split_step_args(args_str)?;
+                if args.len() >= 3 {
+                    let set_name = if args[0] == "$" { String::new() } else { unescape_step_string(args[0])? };
+                    let prof_ids = parse_step_ref_list(args[2], MAX_IFC4_PROPS_PER_PSET, "ifc4.IFCMATERIALPROFILESET")?;
+                    mat_profile_sets.insert(step_id, (prof_ids, set_name));
+                }
+            }
+            "IFCMATERIALPROFILESETUSAGE" => {
+                let args = split_step_args(args_str)?;
+                if let Some(set_id) = args.first().and_then(|a| parse_step_ref(a)) {
+                    mat_profile_set_usages.insert(step_id, set_id);
+                }
+            }
+            "IFCMATERIALCONSTITUENT" => {
+                let args = split_step_args(args_str)?;
+                let mat_ref = args.get(2).and_then(|a| parse_step_ref(a));
+                mat_constituents.insert(step_id, mat_ref);
+            }
+            "IFCMATERIALCONSTITUENTSET" => {
+                let args = split_step_args(args_str)?;
+                if args.len() >= 3 {
+                    let set_name = if args[0] == "$" { String::new() } else { unescape_step_string(args[0])? };
+                    let c_ids = parse_step_ref_list(args[2], MAX_IFC4_PROPS_PER_PSET, "ifc4.IFCMATERIALCONSTITUENTSET")?;
+                    mat_constituent_sets.insert(step_id, (c_ids, set_name));
+                }
+            }
+            "IFCMATERIALLIST" => {
+                let args = split_step_args(args_str)?;
+                if !args.is_empty() {
+                    let mids = parse_step_ref_list(args[0], MAX_IFC4_PROPS_PER_PSET, "ifc4.IFCMATERIALLIST")?;
+                    mat_lists.insert(step_id, mids);
+                }
+            }
             "IFCRELASSOCIATESMATERIAL" => {
                 let args = split_step_args(args_str)?;
                 if args.len() >= 6
@@ -1132,8 +1225,73 @@ pub fn extract_ifc4_revcraft_metadata(step_text: &str) -> Result<Vec<Ifc4RevCraf
         }
     };
 
+    let resolve_layer_set_name = |set_id: usize| -> Option<&str> {
+        let (layer_ids, set_name) = mat_layer_sets.get(&set_id)?;
+        // Prefer primary structural layer (Category == "Structure") matching compound assembly core convention
+        for lid in layer_ids {
+            if let Some((Some(mid), true)) = mat_layers.get(lid)
+                && let Some(mname) = materials.get(mid)
+                && !mname.is_empty()
+            {
+                return Some(mname.as_str());
+            }
+        }
+        for lid in layer_ids {
+            if let Some((Some(mid), _)) = mat_layers.get(lid)
+                && let Some(mname) = materials.get(mid)
+                && !mname.is_empty()
+            {
+                return Some(mname.as_str());
+            }
+        }
+        if !set_name.is_empty() { Some(set_name.as_str()) } else { None }
+    };
+
+    let resolve_profile_set_name = |set_id: usize| -> Option<&str> {
+        let (prof_ids, set_name) = mat_profile_sets.get(&set_id)?;
+        for pid in prof_ids {
+            if let Some(Some(mid)) = mat_profiles.get(pid)
+                && let Some(mname) = materials.get(mid)
+                && !mname.is_empty()
+            {
+                return Some(mname.as_str());
+            }
+        }
+        if !set_name.is_empty() { Some(set_name.as_str()) } else { None }
+    };
+
+    let resolve_constituent_set_name = |set_id: usize| -> Option<&str> {
+        let (c_ids, set_name) = mat_constituent_sets.get(&set_id)?;
+        for cid in c_ids {
+            if let Some(Some(mid)) = mat_constituents.get(cid)
+                && let Some(mname) = materials.get(mid)
+                && !mname.is_empty()
+            {
+                return Some(mname.as_str());
+            }
+        }
+        if !set_name.is_empty() { Some(set_name.as_str()) } else { None }
+    };
+
     for (targets, mat_id) in rel_mats {
-        let Some(mat_name) = materials.get(&mat_id) else {
+        let mat_name_opt: Option<&str> = if let Some(mname) = materials.get(&mat_id) {
+            Some(mname.as_str())
+        } else if let Some(&set_id) = mat_layer_set_usages.get(&mat_id) {
+            resolve_layer_set_name(set_id)
+        } else if mat_layer_sets.contains_key(&mat_id) {
+            resolve_layer_set_name(mat_id)
+        } else if let Some(&set_id) = mat_profile_set_usages.get(&mat_id) {
+            resolve_profile_set_name(set_id)
+        } else if mat_profile_sets.contains_key(&mat_id) {
+            resolve_profile_set_name(mat_id)
+        } else if mat_constituent_sets.contains_key(&mat_id) {
+            resolve_constituent_set_name(mat_id)
+        } else if let Some(mids) = mat_lists.get(&mat_id) {
+            mids.iter().find_map(|mid| materials.get(mid).filter(|s| !s.is_empty()).map(String::as_str))
+        } else {
+            None
+        };
+        let Some(mat_name) = mat_name_opt else {
             continue;
         };
         if mat_name.len() > 128 || mat_name.chars().any(char::is_control) {
@@ -1151,7 +1309,7 @@ pub fn extract_ifc4_revcraft_metadata(step_text: &str) -> Result<Vec<Ifc4RevCraf
                 ));
             }
             let entry = by_target.entry(target).or_insert_with(|| make_default_meta(target));
-            entry.material_name.clone_from(mat_name);
+            entry.material_name = mat_name.to_string();
         }
     }
 
