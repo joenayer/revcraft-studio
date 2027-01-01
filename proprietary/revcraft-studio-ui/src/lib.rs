@@ -39,6 +39,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
+mod dob_cd;
 mod phase10;
 mod phase100;
 mod phase101;
@@ -2821,11 +2822,18 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/export/ifc4", get(export_studio_ifc4))
         .route("/api/studio/export/dxf", get(export_studio_dxf))
         .route("/api/studio/export/svg", get(export_studio_svg))
+        .route("/api/studio/export/elevation", get(dob_cd::export_studio_elevation_svg))
+        .route("/api/studio/export/section", get(dob_cd::export_studio_section_svg))
         .route("/api/studio/export/cobie", get(export_studio_cobie))
         .route("/api/studio/analytics/summary", get(get_studio_analytics))
         .route("/api/studio/engineering/summary", get(get_studio_engineering_summary))
         .route("/api/studio/sheets/pdf", get(phase9::export_studio_sheet_pdf))
+        .route("/api/studio/sheets/dob-set/pdf", get(dob_cd::export_dob_sheet_set_pdf_get).post(dob_cd::export_dob_sheet_set_pdf_post))
         .route("/api/studio/sheets/hlr-svg", get(phase9::export_studio_hlr_svg))
+        .route("/api/studio/life-safety/nyc-bc", get(dob_cd::get_nyc_life_safety).post(dob_cd::post_nyc_life_safety))
+        .route("/api/studio/life-safety/svg", get(dob_cd::export_nyc_life_safety_svg))
+        .route("/api/studio/zoning/zd1", get(dob_cd::get_zoning_zd1).post(dob_cd::post_zoning_zd1))
+        .route("/api/studio/zoning/zd1/svg", get(dob_cd::export_zoning_zd1_svg))
         .route("/api/studio/constraints/solve", post(phase9::solve_studio_constraints))
         .route("/api/studio/datums", get(phase10::list_studio_datums))
         .route("/api/studio/levels", post(phase10::create_studio_level))

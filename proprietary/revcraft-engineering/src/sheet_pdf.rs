@@ -15,6 +15,7 @@ use std::io::Write as _;
 pub enum SheetSize {
     AnsiD,
     ArchD,
+    Letter,
     A1,
     A3,
 }
@@ -23,6 +24,7 @@ impl SheetSize {
     pub fn parse(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "ansi-d" | "ansid" | "ansi d" => Self::AnsiD,
+            "letter" | "us-letter" | "ansi-a" => Self::Letter,
             "a1" | "iso-a1" => Self::A1,
             "a3" | "iso-a3" => Self::A3,
             _ => Self::ArchD,
@@ -34,6 +36,7 @@ impl SheetSize {
         match self {
             Self::AnsiD => (2448.0, 1584.0),
             Self::ArchD => (2592.0, 1728.0),
+            Self::Letter => (792.0, 612.0),
             Self::A1 => (841.0 * 72.0 / 25.4, 594.0 * 72.0 / 25.4),
             Self::A3 => (420.0 * 72.0 / 25.4, 297.0 * 72.0 / 25.4),
         }
@@ -43,6 +46,7 @@ impl SheetSize {
         match self {
             Self::AnsiD => "ANSI D (34\"x22\")",
             Self::ArchD => "ARCH D (36\"x24\")",
+            Self::Letter => "US Letter (11\"x8.5\")",
             Self::A1 => "ISO A1 (841x594mm)",
             Self::A3 => "ISO A3 (420x297mm)",
         }

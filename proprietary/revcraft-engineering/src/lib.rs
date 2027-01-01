@@ -38,4 +38,4 @@ pub use constraints::{
     ElementConstraintDelta, ParametricConstraint, solve_parametric_constraints,
 };
 pub use sheet_pdf::{SheetSize, ViewPreset, export_hlr_section_pdf, export_sheet_pdf};
-pub use sheet_svg::{draw_floor_plan_svg, draw_hlr_section_svg};
+pub use sheet_svg::{draw_floor_plan_svg, draw_hlr_custom_section_svg, draw_hlr_section_svg};

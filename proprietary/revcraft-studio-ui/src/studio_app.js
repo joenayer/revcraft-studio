@@ -16051,7 +16051,8 @@ function drawMarqueeOverlay(ctx) {
 async function downloadExport(kind, filename) {
   try {
     setStatus('Generating ' + filename + '...');
-    const res = await fetch('/api/studio/export/' + kind, { headers: authHeaders() });
+    const url = (kind.startsWith('/api/studio/') && !kind.startsWith('//')) ? kind : ('/api/studio/export/' + kind);
+    const res = await fetch(url, { headers: authHeaders() });
     if (res.status === 401) {
       openAuthModal();
       return;

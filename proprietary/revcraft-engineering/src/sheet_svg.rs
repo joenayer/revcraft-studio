@@ -366,8 +366,19 @@ pub fn draw_floor_plan_svg(model: &BimModel, level_filter: Option<&str>) -> Stri
     out
 }
 
-/// Renders an analytic Hidden-Line-Removed (HLR) orthographic section or elevation SVG.
+/// Renders an analytic Hidden-Line-Removed (HLR) orthographic section or elevation SVG
+/// from a standard [`ViewPreset`].
 pub fn draw_hlr_section_svg(model: &BimModel, preset: ViewPreset, show_hidden: bool) -> String {
+    let bbox =
+        model.model_bbox().unwrap_or_else(|| crate::geom::Aabb3::new(crate::geom::Vec3::ZERO, crate::geom::Vec3::new(10.0, 10.0, 3.0)));
+    let plane = preset.section_plane(bbox);
+    let clip_front = matches!(preset, ViewPreset::SectionAA);
+    draw_hlr_custom_section_svg(model, &plane, clip_front, show_hidden)
+}
+
+/// Renders an analytic Hidden-Line-Removed (HLR) orthographic section or elevation SVG
+/// for an arbitrary [`crate::geom::SectionPlane`] with level datum markers and floor-to-floor heights.
+pub fn draw_hlr_custom_section_svg(model: &BimModel, plane: &crate::geom::SectionPlane, clip_front: bool, show_hidden: bool) -> String {
     let width_px = 1200.0_f64;
     let height_px = 820.0_f64;
     let pad = 80.0_f64;
@@ -375,15 +386,12 @@ pub fn draw_hlr_section_svg(model: &BimModel, preset: ViewPreset, show_hidden: b
 
     let built = model.build_meshes();
     let mesh_refs: Vec<(String, &crate::geom::PolyMesh)> = built.iter().map(|(name, _, _, mesh)| (name.clone(), mesh)).collect();
-    let bbox =
-        model.model_bbox().unwrap_or_else(|| crate::geom::Aabb3::new(crate::geom::Vec3::ZERO, crate::geom::Vec3::new(10.0, 10.0, 3.0)));
-    let plane = preset.section_plane(bbox);
     let cfg = HlrConfig {
         visibility: if show_hidden { VisibilityMode::KeepHiddenDashed } else { VisibilityMode::CullHidden },
-        clip_front: matches!(preset, ViewPreset::SectionAA),
+        clip_front,
         ..HlrConfig::default()
     };
-    let hlr = compute_hlr(&mesh_refs, &plane, &cfg);
+    let hlr = compute_hlr(&mesh_refs, plane, &cfg);
 
     let span_u = (hlr.max_uv.x - hlr.min_uv.x).max(1.0);
     let span_v = (hlr.max_uv.y - hlr.min_uv.y).max(1.0);
@@ -395,10 +403,12 @@ pub fn draw_hlr_section_svg(model: &BimModel, preset: ViewPreset, show_hidden: b
     let sx = |u: f64| ox + u * scale;
     let sy = |v: f64| oy - v * scale;
 
+    let view_kind = if clip_front { "section" } else { "elevation" };
     let mut out = String::with_capacity(8192);
     let _ = writeln!(
         out,
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width_px} {height_px}\" width=\"{width_px}\" height=\"{height_px}\">"
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width_px} {height_px}\" width=\"{width_px}\" height=\"{height_px}\" data-view-kind=\"{view_kind}\" data-section-label=\"{}\">",
+        escape_xml(&plane.name)
     );
     let _ = writeln!(
         out,
@@ -419,24 +429,38 @@ pub fn draw_hlr_section_svg(model: &BimModel, preset: ViewPreset, show_hidden: b
         }
     }
 
-    // 2. Level datum lines
-    for lvl in model.levels.values() {
+    // 2. Level datum lines + floor-to-floor height callouts
+    let mut sorted_levels: Vec<&crate::bim::Level> = model.levels.values().collect();
+    sorted_levels.sort_by(|a, b| a.elevation_m.total_cmp(&b.elevation_m).then_with(|| a.name.cmp(&b.name)));
+    let mut prev_y_elev: Option<(f64, f64)> = None;
+    for lvl in sorted_levels {
         let (_, v_lvl, _) = plane.project(crate::geom::Vec3::new(plane.origin.x, plane.origin.y, lvl.elevation_m));
         let y = sy(v_lvl);
         if y >= 28.0 && y <= height_px - tb_h - 24.0 {
             let _ = writeln!(
                 out,
                 "<line x1=\"32\" y1=\"{y:.1}\" x2=\"{:.1}\" y2=\"{y:.1}\" stroke=\"#64748B\" stroke-width=\"1\" stroke-dasharray=\"10,4,2,4\"/>",
-                width_px - 140.0
+                width_px - 160.0
             );
             let _ = writeln!(
                 out,
                 "<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"monospace\" font-size=\"11\" fill=\"#334155\">{} {:+.2}m</text>",
-                width_px - 132.0,
+                width_px - 152.0,
                 y + 4.0,
                 escape_xml(&lvl.name),
                 lvl.elevation_m
             );
+            if let Some((py, pe)) = prev_y_elev {
+                let dh = (lvl.elevation_m - pe).abs();
+                if dh > 0.01 && (py - y).abs() >= 14.0 {
+                    let mid_y = 0.5 * (py + y);
+                    let _ = writeln!(
+                        out,
+                        "<text x=\"36\" y=\"{mid_y:.1}\" font-family=\"monospace\" font-size=\"10\" fill=\"#475569\">dH={dh:.2}m</text>"
+                    );
+                }
+            }
+            prev_y_elev = Some((y, lvl.elevation_m));
         }
     }
 
@@ -471,7 +495,7 @@ pub fn draw_hlr_section_svg(model: &BimModel, preset: ViewPreset, show_hidden: b
         "<text x=\"32\" y=\"{}\" font-family=\"monospace\" font-size=\"15\" font-weight=\"bold\" fill=\"#1E242B\">{} — {} (ANALYTIC HLR)</text>",
         tb_y + 24.0,
         escape_xml(&model.project_name),
-        escape_xml(preset.label())
+        escape_xml(&plane.name)
     );
     let _ = writeln!(
         out,
