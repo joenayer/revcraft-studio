@@ -12251,7 +12251,7 @@ mod tests {
             assert!(ifc.step_text.contains("2HR ''Rated'' \\X2\\2014\\X0\\ Caf\\X2\\00E9\\X0\\"));
             assert_eq!(ifc.storey_count, 2);
             assert_eq!(ifc.element_count, 6);
-            assert_eq!(ifc.property_set_count, 4);
+            assert_eq!(ifc.property_set_count, 5);
             assert!(ifc.step_text.contains("'Pset_SpaceThermalRequirements'"));
             assert!(ifc.step_text.contains("'Pset_RevCraftAssembly'"));
             // Verify IFC4 WR31: IFCSPACE step ID must appear in StoreyToSpaces IFCRELAGGREGATES,

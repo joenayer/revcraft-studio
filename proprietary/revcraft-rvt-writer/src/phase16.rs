@@ -718,6 +718,7 @@ pub const MAX_IFC4_METADATA_BYTES: usize = 256 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ifc4RevCraftElementMeta {
     pub element_id: Option<u32>,
+    pub category_name: Option<String>,
     pub global_id: String,
     pub ifc_type: String,
     pub tag: String,
@@ -1117,6 +1118,7 @@ pub fn extract_ifc4_revcraft_metadata(step_text: &str) -> Result<Vec<Ifc4RevCraf
         let element_id = tag.strip_prefix("RVT-").and_then(|n| n.parse::<u32>().ok());
         Ifc4RevCraftElementMeta {
             element_id,
+            category_name: None,
             global_id: gid,
             ifc_type: itype,
             tag,
@@ -1180,7 +1182,7 @@ pub fn extract_ifc4_revcraft_metadata(step_text: &str) -> Result<Vec<Ifc4RevCraf
                         format!("dangling property reference #{pid} in Pset_RevCraftGeometry"),
                     ));
                 };
-                let Some((_vtype, vinner)) = parse_step_typed_inner(raw_val) else {
+                let Some((vtype, vinner)) = parse_step_typed_inner(raw_val) else {
                     return Err(WriteError::InvalidField(
                         "ifc4.Pset_RevCraftGeometry",
                         format!("malformed typed value '{raw_val}' for property '{pname}'"),
@@ -1192,6 +1194,28 @@ pub fn extract_ifc4_revcraft_metadata(step_text: &str) -> Result<Vec<Ifc4RevCraf
                             .parse::<u32>()
                             .map_err(|_| WriteError::InvalidField("ifc4.RevCraftElementId", format!("invalid integer '{vinner}'")))?;
                         entry.element_id = Some(id);
+                    }
+                    "RevCraftCategory" => {
+                        if !vtype.eq_ignore_ascii_case("IFCTEXT") {
+                            return Err(WriteError::InvalidField(
+                                "ifc4.RevCraftCategory",
+                                format!("RevCraftCategory must be IFCTEXT, got '{vtype}'"),
+                            ));
+                        }
+                        if entry.category_name.is_some() {
+                            return Err(WriteError::InvalidField(
+                                "ifc4.RevCraftCategory",
+                                "duplicate RevCraftCategory in Pset_RevCraftGeometry".to_string(),
+                            ));
+                        }
+                        let cat_s = unescape_step_string(vinner)?;
+                        if cat_s.is_empty() || cat_s.trim() != cat_s || cat_s.len() > 64 || cat_s.chars().any(char::is_control) {
+                            return Err(WriteError::InvalidField(
+                                "ifc4.RevCraftCategory",
+                                "RevCraftCategory must be 1..=64 trimmed bytes with no control chars".to_string(),
+                            ));
+                        }
+                        entry.category_name = Some(cat_s);
                     }
                     "YawRad" => {
                         let v = vinner

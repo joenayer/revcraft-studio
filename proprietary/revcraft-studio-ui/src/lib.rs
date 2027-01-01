@@ -12005,7 +12005,125 @@ fn extract_elements_from_bimcraft_model(
                     })
                 }
             }
-            Element::Level(_) | Element::Grid(_) | Element::Room(_) | Element::Tag(_) | Element::Dimension(_) => continue,
+            Element::Stair(st) => {
+                if !st.start.0.is_finite()
+                    || !st.start.1.is_finite()
+                    || !st.base_offset.is_finite()
+                    || !st.width.is_finite()
+                    || !st.angle.is_finite()
+                    || (st.top_level.is_none() && !st.height.is_finite())
+                {
+                    None
+                } else {
+                    let z0 = level_elev_m.get(&st.level).copied().unwrap_or(0.0) + st.base_offset / 1000.0;
+                    let h_m = if let Some(tl) = st.top_level {
+                        if !st.top_offset.is_finite() {
+                            None
+                        } else {
+                            finite_pos_or_min(level_elev_m.get(&tl).copied().unwrap_or(z0 + 3.0) + st.top_offset / 1000.0 - z0, 0.3)
+                        }
+                    } else {
+                        finite_pos_or_min(st.height / 1000.0, 0.3)
+                    };
+                    let w_m = finite_pos_or_min(st.width / 1000.0, 0.6);
+                    let lvl_name = level_names.get(&st.level).cloned();
+                    match (h_m, w_m) {
+                        (Some(h_m), Some(w_m)) => {
+                            let riser_m = if st.riser.is_finite() && st.riser > 50.0 { st.riser / 1000.0 } else { 0.18 };
+                            let tread_m = if st.tread.is_finite() && st.tread > 100.0 { st.tread / 1000.0 } else { 0.28 };
+                            let n_risers = (h_m / riser_m).ceil().max(2.0);
+                            let run_len_m = (n_risers * tread_m).clamp(1.0, 40.0);
+                            let sx = st.start.0 / 1000.0;
+                            let sy = st.start.1 / 1000.0;
+                            let ang = st.angle.to_radians();
+                            let dx = ang.cos() * run_len_m;
+                            let dy = ang.sin() * run_len_m;
+                            let nx = -ang.sin() * (0.5 * w_m);
+                            let ny = ang.cos() * (0.5 * w_m);
+                            let pts = [(sx + nx, sy + ny), (sx - nx, sy - ny), (sx + dx + nx, sy + dy + ny), (sx + dx - nx, sy + dy - ny)];
+                            let min_x = pts.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+                            let max_x = pts.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+                            let min_y = pts.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+                            let max_y = pts.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+                            let z1 = z0 + h_m;
+                            if [min_x, min_y, z0, max_x, max_y, z1].iter().all(|v| v.is_finite()) {
+                                Some((CategoryId::Stair, [min_x, min_y, z0], [max_x, max_y, z1], 0.0, 0.0, lvl_name, None))
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    }
+                }
+            }
+            Element::Railing(rl) => {
+                if rl.path.is_empty() && rl.host.is_some() {
+                    continue;
+                }
+                if !rl.base_offset.is_finite() || rl.path.len() < 2 {
+                    None
+                } else {
+                    let lvl_name = level_names.get(&rl.level).cloned();
+                    let z0 = level_elev_m.get(&rl.level).copied().unwrap_or(0.0) + rl.base_offset / 1000.0;
+                    let pad = 0.04;
+                    let mut min_x = f64::INFINITY;
+                    let mut max_x = f64::NEG_INFINITY;
+                    let mut min_y = f64::INFINITY;
+                    let mut max_y = f64::NEG_INFINITY;
+                    let mut all_finite = true;
+                    for p in &rl.path {
+                        if !p.0.is_finite() || !p.1.is_finite() {
+                            all_finite = false;
+                            break;
+                        }
+                        let x = p.0 / 1000.0;
+                        let y = p.1 / 1000.0;
+                        min_x = min_x.min(x);
+                        max_x = max_x.max(x);
+                        min_y = min_y.min(y);
+                        max_y = max_y.max(y);
+                    }
+                    if all_finite {
+                        let (x0, x1) = if (max_x - min_x) < 0.08 { (min_x - pad, max_x + pad) } else { (min_x, max_x) };
+                        let (y0, y1) = if (max_y - min_y) < 0.08 { (min_y - pad, max_y + pad) } else { (min_y, max_y) };
+                        let z1 = z0 + 1.05;
+                        if [x0, y0, z0, x1, y1, z1].iter().all(|v| v.is_finite()) {
+                            Some((CategoryId::Railing, [x0, y0, z0], [x1, y1, z1], 0.0, 0.0, lvl_name, None))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+            }
+            Element::Room(rm) => {
+                if !rm.point.0.is_finite() || !rm.point.1.is_finite() || !rm.base_offset.is_finite() || !rm.limit_offset.is_finite() {
+                    None
+                } else {
+                    let lvl_name = level_names.get(&rm.level).cloned();
+                    let lvl_z = level_elev_m.get(&rm.level).copied().unwrap_or(0.0);
+                    let z0 = lvl_z + rm.base_offset / 1000.0;
+                    let top_base = rm.top_level.and_then(|tl| level_elev_m.get(&tl).copied()).unwrap_or(lvl_z);
+                    let z1 = (top_base + rm.limit_offset / 1000.0).max(z0 + 2.4);
+                    let (min_x, max_x, min_y, max_y) = rm
+                        .kept
+                        .as_ref()
+                        .and_then(|k| k.finish.as_ref().or(k.centre.as_ref()).or(k.each_wall.as_ref()))
+                        .and_then(|r| polygon_bounds_m(&r.outer))
+                        .unwrap_or_else(|| {
+                            let cx = rm.point.0 / 1000.0;
+                            let cy = rm.point.1 / 1000.0;
+                            (cx - 0.5, cx + 0.5, cy - 0.5, cy + 0.5)
+                        });
+                    if [min_x, min_y, z0, max_x, max_y, z1].iter().all(|v| v.is_finite()) {
+                        Some((CategoryId::Room, [min_x, min_y, z0], [max_x, max_y, z1], 0.0, 0.0, lvl_name, None))
+                    } else {
+                        None
+                    }
+                }
+            }
+            Element::Level(_) | Element::Grid(_) | Element::Tag(_) | Element::Dimension(_) => continue,
             _ => {
                 skipped.push(format!("Element {id}: category not mapped to studio 3D box"));
                 continue;
@@ -12043,6 +12161,68 @@ fn extract_elements_from_bimcraft_model(
     (out, levels, skipped)
 }
 
+fn ifc_global_id_to_uuid_string(ifc_gid: &str) -> Option<String> {
+    let bytes = ifc_gid.as_bytes();
+    if bytes.len() != 22 {
+        return None;
+    }
+    let mut acc: u128 = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let d: u128 = match b {
+            b'0'..=b'9' => u128::from(b - b'0'),
+            b'A'..=b'Z' => u128::from(b - b'A' + 10),
+            b'a'..=b'z' => u128::from(b - b'a' + 36),
+            b'_' => 62,
+            b'$' => 63,
+            _ => return None,
+        };
+        if i == 0 && d > 3 {
+            return None;
+        }
+        acc = (acc << 6) | d;
+    }
+    let h = format!("{acc:032x}");
+    Some(format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]))
+}
+
+fn ifc_global_id_matches(ifc_gid: &str, source_guid: &str) -> bool {
+    if ifc_gid.is_empty() || source_guid.is_empty() {
+        return false;
+    }
+    if ifc_gid == source_guid {
+        return true;
+    }
+    ifc_global_id_to_uuid_string(ifc_gid).is_some_and(|u| u.eq_ignore_ascii_case(source_guid))
+}
+
+fn revcraft_category_from_name(name: &str) -> Option<CategoryId> {
+    match name {
+        "Wall" => Some(CategoryId::Wall),
+        "Floor" => Some(CategoryId::Floor),
+        "Roof" => Some(CategoryId::Roof),
+        "Ceiling" => Some(CategoryId::Ceiling),
+        "Door" => Some(CategoryId::Door),
+        "Window" => Some(CategoryId::Window),
+        "Column" => Some(CategoryId::Column),
+        "StructuralColumn" => Some(CategoryId::StructuralColumn),
+        "Beam" => Some(CategoryId::Beam),
+        "StructuralFoundation" => Some(CategoryId::StructuralFoundation),
+        "Stair" => Some(CategoryId::Stair),
+        "StairRun" => Some(CategoryId::StairRun),
+        "StairLanding" => Some(CategoryId::StairLanding),
+        "Railing" => Some(CategoryId::Railing),
+        "Room" => Some(CategoryId::Room),
+        "Furniture" => Some(CategoryId::Furniture),
+        "CurtainPanel" => Some(CategoryId::CurtainPanel),
+        "CurtainWallMullion" => Some(CategoryId::CurtainWallMullion),
+        "Duct" => Some(CategoryId::Duct),
+        "Pipe" => Some(CategoryId::Pipe),
+        "CableTray" => Some(CategoryId::CableTray),
+        "GenericModel" => Some(CategoryId::GenericModel),
+        _ => None,
+    }
+}
+
 fn ifc_type_to_category(ifc_type: &str) -> Option<CategoryId> {
     match ifc_type {
         "IFCWALL" | "IFCWALLSTANDARDCASE" => Some(CategoryId::Wall),
@@ -12054,7 +12234,8 @@ fn ifc_type_to_category(ifc_type: &str) -> Option<CategoryId> {
         "IFCCOLUMN" => Some(CategoryId::Column),
         "IFCBEAM" | "IFCMEMBER" => Some(CategoryId::Beam),
         "IFCFOOTING" => Some(CategoryId::StructuralFoundation),
-        "IFCSTAIR" | "IFCSTAIRFLIGHT" => Some(CategoryId::Stair),
+        "IFCSTAIR" => Some(CategoryId::Stair),
+        "IFCSTAIRFLIGHT" => Some(CategoryId::StairRun),
         "IFCRAILING" => Some(CategoryId::Railing),
         "IFCFURNISHINGELEMENT" => Some(CategoryId::Furniture),
         "IFCCURTAINWALL" | "IFCPLATE" => Some(CategoryId::CurtainPanel),
@@ -12067,15 +12248,16 @@ fn ifc_type_to_category(ifc_type: &str) -> Option<CategoryId> {
 fn ifc_type_matches_category(ifc_type: &str, cat: CategoryId) -> bool {
     match ifc_type {
         "IFCWALL" | "IFCWALLSTANDARDCASE" => cat == CategoryId::Wall,
-        "IFCSLAB" => cat == CategoryId::Floor,
+        "IFCSLAB" => matches!(cat, CategoryId::Floor | CategoryId::StairLanding),
         "IFCROOF" => cat == CategoryId::Roof,
         "IFCCOVERING" => cat == CategoryId::Ceiling,
         "IFCDOOR" => cat == CategoryId::Door,
         "IFCWINDOW" => cat == CategoryId::Window,
         "IFCCOLUMN" => matches!(cat, CategoryId::Column | CategoryId::StructuralColumn),
-        "IFCBEAM" | "IFCMEMBER" => cat == CategoryId::Beam,
+        "IFCBEAM" | "IFCMEMBER" => matches!(cat, CategoryId::Beam | CategoryId::CurtainWallMullion),
         "IFCFOOTING" => cat == CategoryId::StructuralFoundation,
-        "IFCSTAIR" | "IFCSTAIRFLIGHT" => cat == CategoryId::Stair,
+        "IFCSTAIR" => cat == CategoryId::Stair,
+        "IFCSTAIRFLIGHT" => matches!(cat, CategoryId::Stair | CategoryId::StairRun),
         "IFCRAILING" => cat == CategoryId::Railing,
         "IFCFURNISHINGELEMENT" => cat == CategoryId::Furniture,
         "IFCCURTAINWALL" => cat == CategoryId::CurtainPanel,
@@ -12118,12 +12300,29 @@ pub(crate) fn parse_ifc_for_studio(bytes: &[u8], filename: &str) -> Result<Parse
         })
         .collect();
 
+    // Pass 0 (Exact GlobalId): match by unique IFC GlobalId first (supporting both raw 22-char
+    // IFC base64 and bimcraft_core's hyphenated UUID representation) so Rooms, Stairs, Railings,
+    // and Columns bind deterministically to their exact Pset_RevCraftGeometry.
+    for (r_idx, raw_el) in raw_elements.iter().enumerate() {
+        if let Some(src_guid) = raw_el.source_guid.as_deref().filter(|g| !g.is_empty())
+            && let Some(m_idx) = meta_entries.iter().enumerate().position(|(m_idx, m)| {
+                !used_meta[m_idx] && ifc_global_id_matches(&m.global_id, src_guid) && ifc_type_matches_category(&m.ifc_type, raw_el.cat)
+            })
+        {
+            matched_meta[r_idx] = Some(m_idx);
+            used_meta[m_idx] = true;
+        }
+    }
+
     // Pass 1 (Global): closest-distance exact bbox match (<= 2 cm per axis) across all elements.
     let mut exact_pairs: Vec<(f64, usize, usize)> = Vec::new();
     for (r_idx, raw_el) in raw_elements.iter().enumerate() {
+        if matched_meta[r_idx].is_some() {
+            continue;
+        }
         let (min_m, max_m, _) = raw_bounds[r_idx];
         for (m_idx, m) in meta_entries.iter().enumerate() {
-            if !ifc_type_matches_category(&m.ifc_type, raw_el.cat) {
+            if used_meta[m_idx] || !ifc_type_matches_category(&m.ifc_type, raw_el.cat) {
                 continue;
             }
             if let (Some(bmin), Some(bmax)) = (m.bbox_min_m, m.bbox_max_m) {
@@ -12188,7 +12387,7 @@ pub(crate) fn parse_ifc_for_studio(bytes: &[u8], filename: &str) -> Result<Parse
                     && m.bbox_min_m.is_none()
                     && m.bbox_max_m.is_none()
                     && !m.material_name.is_empty()
-                    && m.global_id == src_guid
+                    && ifc_global_id_matches(&m.global_id, src_guid)
             })
         {
             matched_meta[r_idx] = Some(m_idx);
@@ -12215,13 +12414,18 @@ pub(crate) fn parse_ifc_for_studio(bytes: &[u8], filename: &str) -> Result<Parse
     let mut next_fallback_id: u32 = 1;
     let mut elements = Vec::with_capacity(raw_elements.len());
     for (r_idx, raw_el) in raw_elements.into_iter().enumerate() {
-        let cat = raw_el.cat;
+        let mut cat = raw_el.cat;
         let mut bbox = raw_el.bbox;
         let (mut min_m, mut max_m, _) = raw_bounds[r_idx];
         let matched_idx = matched_meta[r_idx];
         let opt_tf = matched_idx
             .map(|m_idx| {
                 let m = &mut meta_entries[m_idx];
+                if let Some(cat_override) =
+                    m.category_name.as_deref().and_then(revcraft_category_from_name).filter(|c| ifc_type_matches_category(&m.ifc_type, *c))
+                {
+                    cat = cat_override;
+                }
                 if let (Some(bmin), Some(bmax)) = (m.bbox_min_m, m.bbox_max_m)
                     && let Some(exact_box) = sanitize_box_m(bmin, bmax)
                 {
@@ -12267,12 +12471,19 @@ pub(crate) fn parse_ifc_for_studio(bytes: &[u8], filename: &str) -> Result<Parse
             host_wall_guid: raw_el.host_wall_guid,
         });
     }
-    // Restore any remaining Pset_RevCraftGeometry elements that bimcraft_core skipped (e.g. tessellated sloped roofs).
+    // Restore any remaining Pset_RevCraftGeometry elements that bimcraft_core skipped or folded
+    // (e.g. tessellated sloped roofs, decomposed StairRun flights, StairLanding slabs).
     for (m_idx, m) in meta_entries.iter_mut().enumerate() {
         if used_meta[m_idx] {
             continue;
         }
-        if let (Some(cat), Some(bmin), Some(bmax)) = (ifc_type_to_category(&m.ifc_type), m.bbox_min_m, m.bbox_max_m)
+        let resolved_cat = m
+            .category_name
+            .as_deref()
+            .and_then(revcraft_category_from_name)
+            .filter(|c| ifc_type_matches_category(&m.ifc_type, *c))
+            .or_else(|| ifc_type_to_category(&m.ifc_type));
+        if let (Some(cat), Some(bmin), Some(bmax)) = (resolved_cat, m.bbox_min_m, m.bbox_max_m)
             && let Some(exact_box) = sanitize_box_m(bmin, bmax)
         {
             used_meta[m_idx] = true;

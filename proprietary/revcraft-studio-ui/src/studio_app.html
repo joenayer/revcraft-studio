@@ -25,8 +25,9 @@
   .header-primary { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; min-height: 34px; }
   .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; letter-spacing: 0.2px; flex-shrink: 0; }
   .badge { font-size: 11px; padding: 2px 6px; border-radius: 4px; background: #1e3a5f; color: #93c5fd; font-weight: 500; white-space: nowrap; }
-  .toolbar-core { display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; }
+  .toolbar-core { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; }
   .toolbar-core > * { flex-shrink: 0; }
+  .toolbar-core button, .toolbar-core select { padding: 4px 7px; font-size: 12px; min-height: 24px; }
   .ribbon-bar { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; overflow-x: auto; border-top: 1px solid rgba(42,52,68,0.65); padding-top: 4px; }
   .ribbon-tab { background: transparent; border: 1px solid transparent; color: var(--muted); padding: 3px 9px; font-size: 12px; font-weight: 500; border-radius: 4px; white-space: nowrap; flex-shrink: 0; }
   .ribbon-tab:hover { color: var(--text); border-color: var(--border); }
@@ -169,20 +170,17 @@
         <div class="presence-bar" id="collab-presence-bar" role="group" aria-label="Online Collaborators"></div>
       </div>
       <div class="toolbar-core">
-        <select id="import-mode" title="Import Mode">
-          <option value="merge">Import: Merge</option>
-          <option value="replace">Import: Replace</option>
+        <select id="import-mode" title="Import Mode" aria-label="Import Mode">
+          <option value="merge">Merge</option>
+          <option value="replace">Replace</option>
         </select>
-        <button type="button" id="btn-import-file" title="Open local .ifc or .rvt file">Open .IFC / .RVT</button>
+        <button type="button" id="btn-import-file" title="Open local .ifc or .rvt file" aria-label="Open local .ifc or .rvt file">Open</button>
         <input type="file" id="import-file-input" accept=".ifc,.rvt" style="display:none" />
-        <button type="button" id="btn-new-project" title="Reset scene to a clean empty project">New Project</button>
-        <button type="button" id="btn-authoring-core" title="Create Levels, Structural Grids, Hosted Openings, and Detect Rooms">Levels / Grids / Openings / Rooms</button>
+        <button type="button" id="btn-new-project" title="Reset scene to a clean empty project" aria-label="New Project">New</button>
+        <button type="button" id="btn-authoring-core" title="Create Levels, Structural Grids, Hosted Openings, and Detect Rooms" aria-label="Authoring: Levels, Structural Grids, Hosted Openings, and Rooms">Authoring</button>
         <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" disabled>Undo (0)</button>
         <button type="button" id="btn-redo" title="Redo (Ctrl+Y)" disabled>Redo (0)</button>
         <button type="button" id="btn-delete-selected" title="Delete selected element(s) (Delete)" disabled>Delete</button>
-        <button type="button" id="btn-p119-open" title="Interactive 3D Direct Manipulation: Multi-Select Gizmo Translate/Rotate, 3D Raycast/Marquee Pick &amp; 6-Face Section Box">3D Direct Manip</button>
-        <button type="button" id="btn-p120-open" title="Interactive 2D Construction Document Sheets: Viewport Layout/Crop, Parametric EQ Dimension Chains &amp; ISO 128 Callouts">2D CD Sheets</button>
-        <button type="button" id="btn-toggle-section-box" title="Toggle 3D Section Box clipping" aria-pressed="false">Section Box: Off</button>
         <button type="button" data-export-kind="rvt" data-export-filename="revcraft-studio.rvt">Export .RVT</button>
         <button type="button" data-export-kind="ifc4" data-export-filename="revcraft-studio.ifc">IFC4</button>
         <button type="button" class="primary" id="btn-sync-cloud">Sync to Cloud</button>
@@ -198,6 +196,8 @@
       <button type="button" class="ribbon-tab" data-ribbon-tab="export" role="tab" aria-expanded="false">More Exports &amp; Interop</button>
     </div>
     <div class="ribbon-drawer" id="ribbon-drawer-modify" data-ribbon-panel="modify">
+      <button type="button" id="btn-p119-open" title="Interactive 3D Direct Manipulation: Multi-Select Gizmo Translate/Rotate, 3D Raycast/Marquee Pick &amp; 6-Face Section Box">3D Direct Manip</button>
+      <button type="button" id="btn-toggle-section-box" title="Toggle 3D Section Box clipping" aria-pressed="false">Section Box: Off</button>
       <button type="button" id="btn-duplicate-selected" title="Duplicate or linear array selected element(s)" disabled>Duplicate / Array</button>
       <button type="button" id="btn-mirror-selected" title="Mirror selected element(s) across X/Y plane or 2D line" disabled>Mirror</button>
       <button type="button" id="btn-transform-selected" title="Batch move and/or rotate selected element(s)" disabled>Move / Rotate</button>
@@ -228,6 +228,7 @@
       <button type="button" id="btn-measure-di" title="Measure distance between selected elements (DI)" disabled>Measure (DI)</button>
     </div>
     <div class="ribbon-drawer" id="ribbon-drawer-arch" data-ribbon-panel="arch">
+      <button type="button" id="btn-p120-open" title="Interactive 2D Construction Document Sheets: Viewport Layout/Crop, Parametric EQ Dimension Chains &amp; ISO 128 Callouts">2D CD Sheets</button>
       <button type="button" id="btn-doc-tools" title="Spot Elevation/Slope (EL/SL), Revision Clouds, and Callout Views">Docs (EL/Rev/Callout)</button>
       <button type="button" id="btn-datum-notes" title="Reference Planes (RP), Text Notes (TX), and Matchlines (ML)">Datum/Notes (RP/TX/ML)</button>
       <button type="button" id="btn-detail-tools" title="Filled Regions (FR/MR), Detail/Model Lines (DL/LI), and Keynotes (KN)">Detail/Keynotes (FR/DL/KN)</button>

@@ -1189,12 +1189,25 @@ impl RvtWriter {
             params_by_elem.entry(p.element_id).or_default().push(p);
         }
         let mut property_set_count = 0usize;
-        // Emit Pset_RevCraftGeometry for elements with non-default transform/shape or material
+        // Emit Pset_RevCraftGeometry for elements with non-default transform/shape/material
+        // OR categories requiring exact Studio category/bbox round-trip fidelity across IFC4 import
+        // (Stair/StairRun/StairLanding/Railing/Room/Column/StructuralColumn).
         for rec in &effective_transforms {
             let Some(&target_step) = elem_id_to_step.get(&rec.element_id) else {
                 continue;
             };
-            if rec.yaw_rad.abs() <= 1e-6
+            let needs_roundtrip_meta = matches!(
+                rec.category,
+                CategoryId::Stair
+                    | CategoryId::StairRun
+                    | CategoryId::StairLanding
+                    | CategoryId::Railing
+                    | CategoryId::Room
+                    | CategoryId::Column
+                    | CategoryId::StructuralColumn
+            );
+            if !needs_roundtrip_meta
+                && rec.yaw_rad.abs() <= 1e-6
                 && rec.slope_deg.abs() <= 1e-6
                 && rec.arc_sagitta_m.abs() <= 1e-6
                 && rec.cantilever_m.abs() <= 1e-6
@@ -1206,6 +1219,12 @@ impl RvtWriter {
             let p_id = alloc();
             lines.push(format!("#{p_id}=IFCPROPERTYSINGLEVALUE('RevCraftElementId',$,IFCINTEGER({}),$);", rec.element_id));
             g_props.push(format!("#{p_id}"));
+            let p_cat = alloc();
+            lines.push(format!(
+                "#{p_cat}=IFCPROPERTYSINGLEVALUE('RevCraftCategory',$,IFCTEXT('{}'),$);",
+                escape_step_str(&format!("{:?}", rec.category))
+            ));
+            g_props.push(format!("#{p_cat}"));
             let p_yaw = alloc();
             lines.push(format!("#{p_yaw}=IFCPROPERTYSINGLEVALUE('YawRad',$,IFCREAL({:.6}),$);", rec.yaw_rad));
             g_props.push(format!("#{p_yaw}"));
