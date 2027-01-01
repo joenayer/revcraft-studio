@@ -1752,49 +1752,132 @@ impl RvtWriter {
     }
 
     /// Clean-room gbXML 6.01 export of all [`EnergySpaceSpec`]s, [`HvacZoneSpec`]s, and envelope surfaces.
+    /// When no explicit `energy_spaces` are authored, automatically synthesizes `<Space>` entries from
+    /// committed `Room` elements and `<Surface>` entries from placed `Wall`/`Roof`/`Floor` envelope elements.
     pub fn export_gbxml(&self) -> Result<String, WriteError> {
+        self.export_gbxml_with_room_meta(&BTreeMap::new())
+    }
+
+    /// Clean-room gbXML 6.01 export with optional `(name, number)` overrides for `CategoryId::Room` elements.
+    pub fn export_gbxml_with_room_meta(&self, room_meta: &BTreeMap<u32, (String, String)>) -> Result<String, WriteError> {
         if let Some(cat) = self.building_performance_catalog() {
             validate_building_performance_catalog(&cat)?;
         }
         let mut out = String::from(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<gbXML version=\"6.01\" temperatureUnit=\"C\" lengthUnit=\"Meters\" areaUnit=\"SquareMeters\" volumeUnit=\"CubicMeters\">\n  <Campus id=\"campus-1\">\n    <Building id=\"building-1\">\n",
         );
-        for sp in &self.energy_spaces {
-            let zone_attr = self
-                .hvac_zones
-                .iter()
-                .find(|z| z.space_ids.contains(&sp.id))
-                .map(|z| format!(" zoneIdRef=\"zone-{}\"", z.id))
-                .unwrap_or_default();
-            out.push_str(&format!(
-                "      <Space id=\"space-{}\" conditionType=\"{}\"{}>\n        <Name>{}</Name>\n        <CADObjectId>{}</CADObjectId>\n        <Area>{:.4}</Area>\n        <Volume>{:.4}</Volume>\n        <PeopleNumber>{:.2}</PeopleNumber>\n        <LightPowerPerArea>{:.3}</LightPowerPerArea>\n        <EquipPowerPerArea>{:.3}</EquipPowerPerArea>\n      </Space>\n",
-                sp.id,
-                sp.condition.gbxml_label(),
-                zone_attr,
-                escape_xml(&sp.name),
-                escape_xml(&sp.number),
-                sp.floor_area_m2,
-                sp.volume_m3,
-                sp.occupant_count,
-                sp.lighting_w_m2,
-                sp.equipment_w_m2,
-            ));
+        let mut synthesized_space_ids: Vec<(u32, Option<u64>)> = Vec::new();
+        if !self.energy_spaces.is_empty() {
+            for sp in &self.energy_spaces {
+                let zone_attr = self
+                    .hvac_zones
+                    .iter()
+                    .find(|z| z.space_ids.contains(&sp.id))
+                    .map(|z| format!(" zoneIdRef=\"zone-{}\"", z.id))
+                    .unwrap_or_default();
+                out.push_str(&format!(
+                    "      <Space id=\"space-{}\" conditionType=\"{}\"{}>\n        <Name>{}</Name>\n        <CADObjectId>{}</CADObjectId>\n        <Area>{:.4}</Area>\n        <Volume>{:.4}</Volume>\n        <PeopleNumber>{:.2}</PeopleNumber>\n        <LightPowerPerArea>{:.3}</LightPowerPerArea>\n        <EquipPowerPerArea>{:.3}</EquipPowerPerArea>\n      </Space>\n",
+                    sp.id,
+                    sp.condition.gbxml_label(),
+                    zone_attr,
+                    escape_xml(&sp.name),
+                    escape_xml(&sp.number),
+                    sp.floor_area_m2,
+                    sp.volume_m3,
+                    sp.occupant_count,
+                    sp.lighting_w_m2,
+                    sp.equipment_w_m2,
+                ));
+            }
+        } else {
+            // Synthesize <Space> entries from committed CategoryId::Room elements.
+            let known_level_ids: std::collections::BTreeSet<u64> = self.levels.iter().map(|l| u64::from(l.id)).collect();
+            for el in &self.elements {
+                if !el.placed || el.category != CategoryId::Room {
+                    continue;
+                }
+                let raw_dx = (el.bbox.max[0] - el.bbox.min[0]) * METERS_PER_FOOT;
+                let raw_dy = (el.bbox.max[1] - el.bbox.min[1]) * METERS_PER_FOOT;
+                let raw_dz = (el.bbox.max[2] - el.bbox.min[2]) * METERS_PER_FOOT;
+                if !raw_dx.is_finite() || !raw_dy.is_finite() || !raw_dz.is_finite() {
+                    continue;
+                }
+                let dx = raw_dx.max(0.1);
+                let dy = raw_dy.max(0.1);
+                let dz = raw_dz.max(2.4);
+                let area_m2 = dx * dy;
+                let volume_m3 = area_m2 * dz;
+                if !area_m2.is_finite() || !volume_m3.is_finite() {
+                    continue;
+                }
+                let (name, number) = room_meta.get(&el.id).cloned().unwrap_or_else(|| {
+                    let tag_label = self
+                        .annotation_tags
+                        .iter()
+                        .find(|t| t.host_element_id == el.id && !t.label_text.trim().is_empty())
+                        .map(|t| t.label_text.trim().to_string());
+                    let n = tag_label.unwrap_or_else(|| format!("Room {}", el.id));
+                    (n, format!("RM-{}", el.id))
+                });
+                let people = (area_m2 / 18.6).ceil().max(1.0);
+                let lvl_ref = el.refs.iter().copied().find(|r| known_level_ids.contains(r)).or_else(|| el.refs.first().copied());
+                synthesized_space_ids.push((el.id, lvl_ref));
+                out.push_str(&format!(
+                    "      <Space id=\"space-{}\" conditionType=\"HeatedAndCooled\">\n        <Name>{}</Name>\n        <CADObjectId>{}</CADObjectId>\n        <Area>{:.4}</Area>\n        <Volume>{:.4}</Volume>\n        <PeopleNumber>{:.2}</PeopleNumber>\n        <LightPowerPerArea>10.000</LightPowerPerArea>\n        <EquipPowerPerArea>8.000</EquipPowerPerArea>\n      </Space>\n",
+                    el.id,
+                    escape_xml(&name),
+                    escape_xml(&number),
+                    area_m2,
+                    volume_m3,
+                    people,
+                ));
+            }
         }
         out.push_str("    </Building>\n");
-        for sp in &self.energy_spaces {
-            for (idx, surf) in sp.envelope_surfaces.iter().enumerate() {
-                let shgc_xml =
-                    surf.shgc.map(|s| format!("      <SolarHeatGain unit=\"Fraction\">{s:.3}</SolarHeatGain>\n")).unwrap_or_default();
+        if !self.energy_spaces.is_empty() {
+            for sp in &self.energy_spaces {
+                for (idx, surf) in sp.envelope_surfaces.iter().enumerate() {
+                    let shgc_xml =
+                        surf.shgc.map(|s| format!("      <SolarHeatGain unit=\"Fraction\">{s:.3}</SolarHeatGain>\n")).unwrap_or_default();
+                    out.push_str(&format!(
+                        "    <Surface id=\"surf-{}-{idx}\" surfaceType=\"{}\">\n      <AdjacentSpaceId spaceIdRef=\"space-{}\"/>\n      <U-value unit=\"WPerSquareMeterK\">{:.4}</U-value>\n      <RectangularGeometry>\n        <Azimuth>{:.2}</Azimuth>\n        <Tilt>{:.2}</Tilt>\n        <Area>{:.4}</Area>\n      </RectangularGeometry>\n{}    </Surface>\n",
+                        sp.id,
+                        surf.kind.gbxml_type(),
+                        sp.id,
+                        surf.u_value_w_m2k,
+                        surf.azimuth_deg,
+                        surf.tilt_deg,
+                        surf.area_m2,
+                        shgc_xml,
+                    ));
+                }
+            }
+        } else if !synthesized_space_ids.is_empty() {
+            // Synthesize exterior envelope <Surface> elements from placed Wall, Roof, and Floor elements.
+            for (idx, el) in self.elements.iter().enumerate() {
+                if !el.placed {
+                    continue;
+                }
+                let dx = ((el.bbox.max[0] - el.bbox.min[0]) * METERS_PER_FOOT).max(0.05);
+                let dy = ((el.bbox.max[1] - el.bbox.min[1]) * METERS_PER_FOOT).max(0.05);
+                let dz = ((el.bbox.max[2] - el.bbox.min[2]) * METERS_PER_FOOT).max(0.05);
+                let (surf_type, u_val, azimuth, tilt, area_m2) = match el.category {
+                    CategoryId::Wall => {
+                        let (len, az) = if dx >= dy { (dx, 180.0) } else { (dy, 90.0) };
+                        ("ExteriorWall", 0.35, az, 90.0, (len * dz).max(0.1))
+                    }
+                    CategoryId::Roof => ("Roof", 0.20, 0.0, 0.0, (dx * dy).max(0.1)),
+                    CategoryId::Floor => ("SlabOnGrade", 0.40, 0.0, 180.0, (dx * dy).max(0.1)),
+                    _ => continue,
+                };
+                let adj_space_id = el
+                    .refs
+                    .first()
+                    .and_then(|lvl| synthesized_space_ids.iter().find(|(_, sl)| *sl == Some(*lvl)).map(|(sid, _)| *sid))
+                    .unwrap_or(synthesized_space_ids[0].0);
                 out.push_str(&format!(
-                    "    <Surface id=\"surf-{}-{idx}\" surfaceType=\"{}\">\n      <AdjacentSpaceId spaceIdRef=\"space-{}\"/>\n      <U-value unit=\"WPerSquareMeterK\">{:.4}</U-value>\n      <RectangularGeometry>\n        <Azimuth>{:.2}</Azimuth>\n        <Tilt>{:.2}</Tilt>\n        <Area>{:.4}</Area>\n      </RectangularGeometry>\n{}    </Surface>\n",
-                    sp.id,
-                    surf.kind.gbxml_type(),
-                    sp.id,
-                    surf.u_value_w_m2k,
-                    surf.azimuth_deg,
-                    surf.tilt_deg,
-                    surf.area_m2,
-                    shgc_xml,
+                    "    <Surface id=\"surf-{}-{idx}\" surfaceType=\"{surf_type}\">\n      <AdjacentSpaceId spaceIdRef=\"space-{adj_space_id}\"/>\n      <U-value unit=\"WPerSquareMeterK\">{u_val:.4}</U-value>\n      <RectangularGeometry>\n        <Azimuth>{azimuth:.2}</Azimuth>\n        <Tilt>{tilt:.2}</Tilt>\n        <Area>{area_m2:.4}</Area>\n      </RectangularGeometry>\n    </Surface>\n",
+                    el.id,
                 ));
             }
         }

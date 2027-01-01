@@ -3,6 +3,7 @@
 //! bubbles, room area tags, structural columns, MEP overlays, and titleblock.
 
 use crate::bim::BimModel;
+use crate::geom::WallCurve;
 use crate::geom::hlr::{EdgeKind, HlrConfig, VisibilityMode, compute_hlr};
 use crate::sheet_pdf::ViewPreset;
 use std::fmt::Write as _;
@@ -13,29 +14,66 @@ pub fn draw_floor_plan_svg(model: &BimModel, level_filter: Option<&str>) -> Stri
     let height_px = 860.0_f64;
     let pad = 90.0_f64;
 
-    // Determine 2D extents
+    // Determine 2D extents (scoped to level_filter when set, with unfiltered fallback)
     let mut min_x = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_y = f64::NEG_INFINITY;
-    let mut extend = |x: f64, y: f64| {
-        min_x = min_x.min(x);
-        max_x = max_x.max(x);
-        min_y = min_y.min(y);
-        max_y = max_y.max(y);
-    };
-    for w in model.walls.values() {
-        extend(w.start.x, w.start.y);
-        extend(w.end.x, w.end.y);
+    let mut has_bounds = false;
+    {
+        let mut extend = |x: f64, y: f64| {
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+            has_bounds = true;
+        };
+        let matches_level = |lvl: &str| level_filter.is_none_or(|lf| lvl == lf);
+        for w in model.walls.values().filter(|w| matches_level(&w.level)) {
+            extend(w.start.x, w.start.y);
+            extend(w.end.x, w.end.y);
+            match w.curve {
+                WallCurve::Arc { mid } => extend(mid.x, mid.y),
+                WallCurve::CubicBezier { c1, c2 } => {
+                    extend(c1.x, c1.y);
+                    extend(c2.x, c2.y);
+                }
+                WallCurve::Line => {}
+            }
+        }
+        for r in model.rooms.values().filter(|r| matches_level(&r.level)) {
+            for p in &r.boundary {
+                extend(p.x, p.y);
+            }
+        }
+        for fl in model.floors.values().filter(|fl| matches_level(&fl.level)) {
+            for p in &fl.boundary {
+                extend(p.x, p.y);
+            }
+        }
+    }
+    if !has_bounds {
+        let mut extend = |x: f64, y: f64| {
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        };
+        for w in model.walls.values() {
+            extend(w.start.x, w.start.y);
+            extend(w.end.x, w.end.y);
+        }
+        for fl in model.floors.values() {
+            for p in &fl.boundary {
+                extend(p.x, p.y);
+            }
+        }
     }
     for g in model.grids.values() {
-        extend(g.start.x, g.start.y);
-        extend(g.end.x, g.end.y);
-    }
-    for fl in model.floors.values() {
-        for p in &fl.boundary {
-            extend(p.x, p.y);
-        }
+        min_x = min_x.min(g.start.x).min(g.end.x);
+        max_x = max_x.max(g.start.x).max(g.end.x);
+        min_y = min_y.min(g.start.y).min(g.end.y);
+        max_y = max_y.max(g.start.y).max(g.end.y);
     }
     if !min_x.is_finite() {
         min_x = 0.0;
@@ -118,11 +156,63 @@ pub fn draw_floor_plan_svg(model: &BimModel, level_filter: Option<&str>) -> Stri
         {
             continue;
         }
-        let pts = w.curve.footprint_polygon(w.start, w.end, w.thickness_m, 0.005);
-        if pts.len() >= 3 {
-            let pstr: Vec<String> = pts.iter().map(|p| format!("{:.1},{:.1}", sx(p.x), sy(p.y))).collect();
-            let fill = if w.is_curtain { "#BCE3FA" } else { "url(#wallHatch)" };
-            let _ = writeln!(out, "<polygon points=\"{}\" fill=\"{fill}\" stroke=\"#1E242B\" stroke-width=\"2\"/>", pstr.join(" "));
+        let fill = if w.is_curtain { "#BCE3FA" } else { "url(#wallHatch)" };
+        match w.curve {
+            WallCurve::Arc { mid } => {
+                // Quadratic Bezier passing through `mid` at t=0.5 has control point Q = 2*mid - 0.5*(start + end).
+                let ctrl = mid.scale(2.0).minus(w.start.plus(w.end).scale(0.5));
+                let half_t = (0.5 * w.thickness_m).max(0.02);
+                let chord = w.end.minus(w.start);
+                let n0 = ctrl
+                    .minus(w.start)
+                    .normalize()
+                    .or_else(|| chord.normalize())
+                    .map_or(crate::geom::Vec2::new(0.0, 1.0), |t| t.perp_left());
+                let n1 =
+                    w.end.minus(ctrl).normalize().or_else(|| chord.normalize()).map_or(crate::geom::Vec2::new(0.0, 1.0), |t| t.perp_left());
+                let nm = chord.normalize().map_or(n0, |t| t.perp_left());
+                let os = w.start.plus(n0.scale(half_t));
+                let oe = w.end.plus(n1.scale(half_t));
+                let oc = ctrl.plus(nm.scale(half_t));
+                let is_ = w.start.minus(n0.scale(half_t));
+                let ie = w.end.minus(n1.scale(half_t));
+                let ic = ctrl.minus(nm.scale(half_t));
+                let _ = writeln!(
+                    out,
+                    "<path data-wall-curve=\"arc\" d=\"M {:.1} {:.1} Q {:.1} {:.1} {:.1} {:.1} L {:.1} {:.1} Q {:.1} {:.1} {:.1} {:.1} Z\" fill=\"{fill}\" stroke=\"#1E242B\" stroke-width=\"2\"/>",
+                    sx(os.x),
+                    sy(os.y),
+                    sx(oc.x),
+                    sy(oc.y),
+                    sx(oe.x),
+                    sy(oe.y),
+                    sx(ie.x),
+                    sy(ie.y),
+                    sx(ic.x),
+                    sy(ic.y),
+                    sx(is_.x),
+                    sy(is_.y),
+                );
+            }
+            WallCurve::CubicBezier { .. } => {
+                let pts = w.curve.footprint_polygon(w.start, w.end, w.thickness_m, 0.005);
+                if pts.len() >= 3 {
+                    let mut d = format!("M {:.1} {:.1}", sx(pts[0].x), sy(pts[0].y));
+                    for p in &pts[1..] {
+                        let _ = write!(d, " L {:.1} {:.1}", sx(p.x), sy(p.y));
+                    }
+                    d.push_str(" Z");
+                    let _ =
+                        writeln!(out, "<path data-wall-curve=\"bezier\" d=\"{d}\" fill=\"{fill}\" stroke=\"#1E242B\" stroke-width=\"2\"/>");
+                }
+            }
+            WallCurve::Line => {
+                let pts = w.curve.footprint_polygon(w.start, w.end, w.thickness_m, 0.005);
+                if pts.len() >= 3 {
+                    let pstr: Vec<String> = pts.iter().map(|p| format!("{:.1},{:.1}", sx(p.x), sy(p.y))).collect();
+                    let _ = writeln!(out, "<polygon points=\"{}\" fill=\"{fill}\" stroke=\"#1E242B\" stroke-width=\"2\"/>", pstr.join(" "));
+                }
+            }
         }
     }
 
@@ -220,6 +310,11 @@ pub fn draw_floor_plan_svg(model: &BimModel, level_filter: Option<&str>) -> Stri
 
     // MEP Ducts (cyan) & Pipes (green)
     for d in model.ducts.values() {
+        if let Some(lf) = level_filter
+            && d.level != lf
+        {
+            continue;
+        }
         let _ = writeln!(
             out,
             "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#00A3C4\" stroke-width=\"4\" stroke-opacity=\"0.75\"/>",
@@ -230,6 +325,11 @@ pub fn draw_floor_plan_svg(model: &BimModel, level_filter: Option<&str>) -> Stri
         );
     }
     for p in model.pipes.values() {
+        if let Some(lf) = level_filter
+            && p.level != lf
+        {
+            continue;
+        }
         let _ = writeln!(
             out,
             "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#2F855A\" stroke-width=\"2.5\" stroke-dasharray=\"5,3\"/>",

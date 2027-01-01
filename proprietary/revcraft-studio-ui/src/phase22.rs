@@ -951,7 +951,20 @@ pub(crate) async fn export_studio_gbxml(State(state): State<StudioState>, header
     let _ = require_studio_role(&state, &headers, Role::Viewer)?;
     let xml = {
         let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
-        w.export_gbxml().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("gbXML export failed: {e}")))?
+        let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+        let mut room_meta: BTreeMap<u32, (String, String)> = BTreeMap::new();
+        for (&eid, meta) in &cat.element_meta {
+            let name = if !meta.comments.trim().is_empty() {
+                meta.comments.trim().to_string()
+            } else if !meta.mark.trim().is_empty() {
+                meta.mark.trim().to_string()
+            } else {
+                format!("Room {eid}")
+            };
+            let number = if !meta.mark.trim().is_empty() { meta.mark.trim().to_string() } else { format!("RM-{eid}") };
+            room_meta.insert(eid, (name, number));
+        }
+        w.export_gbxml_with_room_meta(&room_meta).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("gbXML export failed: {e}")))?
     };
     Ok((
         StatusCode::OK,

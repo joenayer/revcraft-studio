@@ -788,12 +788,21 @@ pub(crate) fn get_studio_revision_schedule_inner(
 pub(crate) fn get_studio_model_health_audit_inner(state: &StudioState) -> Result<(ModelHealthAuditResponse, String), (StatusCode, String)> {
     let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
 
+    // Collect element IDs referenced by placed elements (e.g. shared Stair/Railing/CurtainWall family symbols).
+    let referenced_by_placed: BTreeSet<u32> =
+        w.elements.iter().filter(|e| e.placed).flat_map(|e| e.refs.iter().filter_map(|&r| u32::try_from(r).ok())).collect();
+    let registered_symbols: BTreeSet<u32> = w.symbol_names.iter().map(|s| s.symbol_id).collect();
+
     let mut by_category: BTreeMap<String, usize> = BTreeMap::new();
     let mut unplaced_ids: Vec<u32> = Vec::new();
     for el in &w.elements {
         *by_category.entry(format!("{:?}", el.category)).or_insert(0) += 1;
         if !el.placed {
-            unplaced_ids.push(el.id);
+            let is_active_shared_symbol = registered_symbols.contains(&el.id)
+                && (referenced_by_placed.contains(&el.id) || matches!(el.category, CategoryId::Stair | CategoryId::Railing));
+            if !is_active_shared_symbol {
+                unplaced_ids.push(el.id);
+            }
         }
     }
 

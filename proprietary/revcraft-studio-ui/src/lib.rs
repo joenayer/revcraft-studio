@@ -11114,10 +11114,49 @@ async fn export_studio_ifc4(State(state): State<StudioState>, headers: HeaderMap
     Ok(res)
 }
 
-async fn export_studio_dxf(State(state): State<StudioState>, headers: HeaderMap) -> Result<Response, (StatusCode, String)> {
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StudioPlanExportQuery {
+    #[serde(default)]
+    level_id: Option<u32>,
+    #[serde(default)]
+    level: Option<String>,
+}
+
+async fn export_studio_dxf(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    Query(q): Query<StudioPlanExportQuery>,
+) -> Result<Response, (StatusCode, String)> {
     let _ = require_studio_role(&state, &headers, Role::Viewer)?;
-    let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
-    let dxf = w.export_plan_dxf(DEFAULT_VIEW_ID).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("dxf export failed: {e}")))?;
+    let dxf = {
+        let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+        let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+        let resolved_level_id = if let Some(lid) = q.level_id {
+            Some(lid)
+        } else if let Some(ref name) = q.level.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let found = w
+                .levels
+                .iter()
+                .find(|l| l.name.eq_ignore_ascii_case(name))
+                .map(|l| l.id)
+                .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("unknown level '{name}'")))?;
+            Some(found)
+        } else {
+            None
+        };
+        let mut room_labels: BTreeMap<u32, String> = BTreeMap::new();
+        for (&eid, meta) in &cat.element_meta {
+            let label = match (meta.mark.trim().is_empty(), meta.comments.trim().is_empty()) {
+                (false, false) => format!("{} {}", meta.mark.trim(), meta.comments.trim()),
+                (false, true) => meta.mark.trim().to_string(),
+                (true, false) => meta.comments.trim().to_string(),
+                (true, true) => continue,
+            };
+            room_labels.insert(eid, label);
+        }
+        w.export_dxf_filtered(resolved_level_id, &room_labels).map_err(|e| (StatusCode::BAD_REQUEST, format!("dxf export failed: {e}")))?
+    };
     let mut res = (StatusCode::OK, dxf).into_response();
     res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
     res.headers_mut().insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("attachment; filename=\"revcraft-plan.dxf\""));
@@ -11125,10 +11164,37 @@ async fn export_studio_dxf(State(state): State<StudioState>, headers: HeaderMap)
     Ok(res)
 }
 
-async fn export_studio_svg(State(state): State<StudioState>, headers: HeaderMap) -> Result<Response, (StatusCode, String)> {
+async fn export_studio_svg(
+    State(state): State<StudioState>,
+    headers: HeaderMap,
+    Query(q): Query<StudioPlanExportQuery>,
+) -> Result<Response, (StatusCode, String)> {
     let _ = require_studio_role(&state, &headers, Role::Viewer)?;
-    let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
-    let svg = w.export_sheet_svg(DEFAULT_SHEET_ID).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("svg export failed: {e}")))?;
+    let has_level_filter = q.level_id.is_some() || q.level.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let svg = if has_level_filter {
+        let level_name = {
+            let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+            if let Some(lid) = q.level_id {
+                w.levels
+                    .iter()
+                    .find(|l| l.id == lid)
+                    .map(|l| l.name.clone())
+                    .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("unknown level_id {lid}")))?
+            } else {
+                let raw = q.level.as_deref().unwrap_or("").trim();
+                w.levels
+                    .iter()
+                    .find(|l| l.name.eq_ignore_ascii_case(raw))
+                    .map(|l| l.name.clone())
+                    .ok_or_else(|| (StatusCode::BAD_REQUEST, format!("unknown level '{raw}'")))?
+            }
+        };
+        let model = phase9::build_studio_bim_model(&state)?;
+        revcraft_engineering::draw_floor_plan_svg(&model, Some(&level_name))
+    } else {
+        let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+        w.export_sheet_svg(DEFAULT_SHEET_ID).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("svg export failed: {e}")))?
+    };
     let mut res = (StatusCode::OK, svg).into_response();
     res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("image/svg+xml; charset=utf-8"));
     res.headers_mut().insert(HeaderName::from_static("x-content-type-options"), HeaderValue::from_static("nosniff"));

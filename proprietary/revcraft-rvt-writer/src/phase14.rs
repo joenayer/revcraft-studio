@@ -2337,6 +2337,236 @@ impl RvtWriter {
         Ok(dxf)
     }
 
+    /// Clean-room AutoCAD DXF R12 (`AC1009`) full-model or per-level 2D vector CAD export in metric units.
+    ///
+    /// - When `level_id` is `None`, exports **all** levels using level-prefixed AIA layers
+    ///   (`L01-A-WALL`, `L01-A-GLAZ`, `L01-A-DOOR`, `L01-S-COLS`, `L01-A-FLOR`, `L01-A-ROOF`,
+    ///   `L01-A-FLOR-STRS`, `L01-M-DUCT`, `L01-P-PIPE`, `L01-E-CTRY`, `L01-A-AREA-IDEN`, etc.)
+    ///   while keeping all 6 base AIA layers (`S-GRID`, `A-WALL`, `A-DOOR`, `S-COLS`, `A-DETL`, `A-REVN`) declared.
+    /// - When `level_id` is `Some(lid)`, filters geometry and rooms strictly to that level.
+    /// - Emits multi-segment curved wall polylines (`arc_sagitta_m`), rotated elements (`yaw_rad`),
+    ///   and room `TEXT` labels.
+    pub fn export_dxf_filtered(&self, level_id: Option<u32>, room_labels: &BTreeMap<u32, String>) -> Result<String, WriteError> {
+        if let Some(lid) = level_id
+            && !self.levels.iter().any(|l| l.id == lid)
+        {
+            return Err(WriteError::InvalidField("level_id", format!("unknown level_id {lid}")));
+        }
+
+        // Order levels by elevation so L01, L02, ... prefixes are deterministic.
+        let mut sorted_levels: Vec<&crate::LevelSpec> = self.levels.iter().collect();
+        sorted_levels.sort_by(|a, b| {
+            a.elevation_feet.partial_cmp(&b.elevation_feet).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.id.cmp(&b.id))
+        });
+        let level_prefix_by_id: BTreeMap<u32, String> =
+            sorted_levels.iter().enumerate().map(|(i, l)| (l.id, format!("L{:02}", i + 1))).collect();
+
+        let trf_by_id: BTreeMap<u32, &crate::ElementTransformRecord> = self.element_transforms.iter().map(|r| (r.element_id, r)).collect();
+
+        let resolve_el_level = |el: &crate::ElementSpec| -> Option<u32> {
+            if let Some(lid) = el.refs.iter().find_map(|&r| u32::try_from(r).ok().filter(|id| level_prefix_by_id.contains_key(id))) {
+                return Some(lid);
+            }
+            sorted_levels
+                .iter()
+                .min_by(|a, b| {
+                    let da = (el.bbox.min[2] - a.elevation_feet).abs();
+                    let db = (el.bbox.min[2] - b.elevation_feet).abs();
+                    da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map(|l| l.id)
+        };
+
+        let aia_suffix_and_color = |cat: CategoryId| -> (&'static str, u16) {
+            match cat {
+                CategoryId::Wall => ("A-WALL", 7),
+                CategoryId::Door => ("A-DOOR", 5),
+                CategoryId::Window | CategoryId::CurtainPanel | CategoryId::CurtainWallMullion => ("A-GLAZ", 4),
+                CategoryId::Column | CategoryId::StructuralColumn | CategoryId::Beam | CategoryId::StructuralFoundation => ("S-COLS", 6),
+                CategoryId::Floor => ("A-FLOR", 8),
+                CategoryId::Roof => ("A-ROOF", 9),
+                CategoryId::Stair | CategoryId::StairRun | CategoryId::StairLanding | CategoryId::Railing => ("A-FLOR-STRS", 2),
+                CategoryId::Duct => ("M-DUCT", 4),
+                CategoryId::Pipe => ("P-PIPE", 3),
+                CategoryId::CableTray => ("E-CTRY", 1),
+                CategoryId::Room => ("A-AREA-IDEN", 3),
+                _ => ("A-DETL", 3),
+            }
+        };
+
+        // Pre-collect all layers (6 base AIA layers + emitted level-prefixed layers).
+        let mut layers: BTreeMap<String, u16> = BTreeMap::from([
+            ("S-GRID".to_string(), 1),
+            ("A-WALL".to_string(), 7),
+            ("A-DOOR".to_string(), 5),
+            ("S-COLS".to_string(), 6),
+            ("A-DETL".to_string(), 3),
+            ("A-REVN".to_string(), 1),
+        ]);
+
+        let mut entities = String::with_capacity(4096);
+
+        // Structural grids
+        for g in &self.grids {
+            match g.curve {
+                GridCurve::Straight { start_m, end_m } => {
+                    entities.push_str(&format!(
+                        "0\nLINE\n8\nS-GRID\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n11\n{:.4}\n21\n{:.4}\n31\n0.0\n",
+                        start_m[0], start_m[1], end_m[0], end_m[1]
+                    ));
+                    entities.push_str(&format!(
+                        "0\nTEXT\n8\nS-GRID\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n40\n0.35\n1\n{}\n",
+                        end_m[0],
+                        end_m[1],
+                        sanitize_dxf_text(&g.label)
+                    ));
+                }
+                GridCurve::Arc { center_m, radius_m, .. } => {
+                    entities.push_str(&format!(
+                        "0\nCIRCLE\n8\nS-GRID\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n40\n{:.4}\n",
+                        center_m[0], center_m[1], radius_m
+                    ));
+                }
+            }
+        }
+
+        let emit_closed_poly = |buf: &mut String, layer: &str, pts: &[[f64; 2]]| {
+            if pts.len() < 3 {
+                return;
+            }
+            buf.push_str(&format!("0\nPOLYLINE\n8\n{layer}\n66\n1\n70\n1\n"));
+            for p in pts {
+                buf.push_str(&format!("0\nVERTEX\n8\n{layer}\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n", p[0], p[1]));
+            }
+            buf.push_str(&format!("0\nSEQEND\n8\n{layer}\n"));
+        };
+
+        for el in &self.elements {
+            if !el.placed {
+                continue;
+            }
+            if matches!(el.category, CategoryId::View | CategoryId::Sheet | CategoryId::Viewport | CategoryId::Level | CategoryId::Grid) {
+                continue;
+            }
+            let el_lid = resolve_el_level(el);
+            if let Some(target_lid) = level_id
+                && el_lid != Some(target_lid)
+            {
+                continue;
+            }
+            let (suffix, color) = aia_suffix_and_color(el.category);
+            let layer = if let Some(prefix) = el_lid.and_then(|id| level_prefix_by_id.get(&id)) {
+                format!("{prefix}-{suffix}")
+            } else {
+                suffix.to_string()
+            };
+            layers.entry(layer.clone()).or_insert(color);
+
+            let x0 = el.bbox.min[0] * METERS_PER_FOOT;
+            let y0 = el.bbox.min[1] * METERS_PER_FOOT;
+            let x1 = el.bbox.max[0] * METERS_PER_FOOT;
+            let y1 = el.bbox.max[1] * METERS_PER_FOOT;
+            let cx = 0.5 * (x0 + x1);
+            let cy = 0.5 * (y0 + y1);
+
+            let trf = trf_by_id.get(&el.id).copied();
+            let yaw = trf.map_or(0.0, |r| if r.yaw_rad.is_finite() { r.yaw_rad } else { 0.0 });
+            let sag = trf.map_or(0.0, |r| if r.arc_sagitta_m.is_finite() { r.arc_sagitta_m } else { 0.0 });
+            let rot2 = |px: f64, py: f64| -> [f64; 2] {
+                if yaw.abs() <= 1e-9 {
+                    [px, py]
+                } else {
+                    let (s, c) = yaw.sin_cos();
+                    let rx = px - cx;
+                    let ry = py - cy;
+                    [cx + rx * c - ry * s, cy + rx * s + ry * c]
+                }
+            };
+
+            if el.category == CategoryId::Wall && sag.abs() > 1e-4 {
+                let len = (x1 - x0).max(0.05);
+                let half_t = (0.5 * (y1 - y0)).max(0.02);
+                let segs: usize = 16;
+                let mut outer = Vec::with_capacity(segs + 1);
+                let mut inner = Vec::with_capacity(segs + 1);
+                for i in 0..=segs {
+                    let t = (i as f64) / (segs as f64);
+                    let x = x0 + t * len;
+                    let y_mid = cy + 4.0 * sag * t * (1.0 - t);
+                    let dy_dx = (4.0 * sag * (1.0 - 2.0 * t)) / len;
+                    let inv_n = 1.0 / (1.0 + dy_dx * dy_dx).sqrt();
+                    let nx = -dy_dx * inv_n;
+                    let ny = inv_n;
+                    outer.push(rot2(x + nx * half_t, y_mid + ny * half_t));
+                    inner.push(rot2(x - nx * half_t, y_mid - ny * half_t));
+                }
+                let mut loop_pts = Vec::with_capacity((segs + 1) * 2);
+                loop_pts.extend(outer);
+                loop_pts.extend(inner.into_iter().rev());
+                emit_closed_poly(&mut entities, &layer, &loop_pts);
+            } else {
+                let pts = [rot2(x0, y0), rot2(x1, y0), rot2(x1, y1), rot2(x0, y1)];
+                emit_closed_poly(&mut entities, &layer, &pts);
+            }
+
+            if el.category == CategoryId::Room {
+                let label = room_labels
+                    .get(&el.id)
+                    .cloned()
+                    .or_else(|| {
+                        self.annotation_tags
+                            .iter()
+                            .find(|t| t.host_element_id == el.id && !t.label_text.trim().is_empty())
+                            .map(|t| t.label_text.trim().to_string())
+                    })
+                    .unwrap_or_else(|| format!("Room {}", el.id));
+                entities.push_str(&format!(
+                    "0\nTEXT\n8\n{layer}\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n40\n0.30\n1\n{}\n",
+                    cx,
+                    cy,
+                    sanitize_dxf_text(&label)
+                ));
+            }
+        }
+
+        // Detail lines, filled regions, detail components & revision clouds
+        let matching_view_ids: Vec<u32> =
+            self.views.iter().filter(|v| level_id.is_none() || v.level_id == level_id).map(|v| v.id).collect();
+        for dl in self.detail_lines.iter().filter(|d| matching_view_ids.contains(&d.view_id)) {
+            entities.push_str(&format!(
+                "0\nLINE\n8\nA-DETL\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n11\n{:.4}\n21\n{:.4}\n31\n0.0\n",
+                dl.start_xy_m[0], dl.start_xy_m[1], dl.end_xy_m[0], dl.end_xy_m[1]
+            ));
+        }
+        for fr in self.filled_regions.iter().filter(|f| matching_view_ids.contains(&f.view_id)) {
+            emit_closed_poly(&mut entities, "A-DETL", &fr.outer_loop_xy_m);
+        }
+        for dc in self.detail_components.iter().filter(|d| matching_view_ids.contains(&d.view_id)) {
+            let hx = 0.5 * dc.width_m;
+            let hy = 0.5 * dc.height_m;
+            let ox = dc.origin_m[0];
+            let oy = dc.origin_m[1];
+            emit_closed_poly(&mut entities, "A-DETL", &[[ox - hx, oy - hy], [ox + hx, oy - hy], [ox + hx, oy + hy], [ox - hx, oy + hy]]);
+        }
+        for rc in self.revision_clouds.iter().filter(|c| matching_view_ids.contains(&c.view_or_sheet_id)) {
+            emit_closed_poly(&mut entities, "A-REVN", &rc.boundary_xy_m);
+        }
+
+        let mut dxf = String::with_capacity(entities.len() + 1024);
+        dxf.push_str("0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n9\n$MEASUREMENT\n70\n1\n0\nENDSEC\n");
+        dxf.push_str(&format!(
+            "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLTYPE\n70\n1\n0\nLTYPE\n2\nCONTINUOUS\n70\n0\n3\nSolid line\n72\n65\n73\n0\n40\n0.0\n0\nENDTAB\n0\nTABLE\n2\nLAYER\n70\n{}\n",
+            layers.len()
+        ));
+        for (layer, color) in &layers {
+            dxf.push_str(&format!("0\nLAYER\n2\n{layer}\n70\n0\n62\n{color}\n6\nCONTINUOUS\n"));
+        }
+        dxf.push_str("0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n");
+        dxf.push_str(&entities);
+        dxf.push_str("0\nENDSEC\n0\nEOF\n");
+        Ok(dxf)
+    }
+
     /// Live 4D Critical Path Method (CPM) forward/backward scheduling + 5D QTO cost takeoff.
     pub fn evaluate_4d_5d_qto(&self) -> Result<Project4D5DReport, WriteError> {
         if let Some(cat) = self.interchange_qto_catalog() {

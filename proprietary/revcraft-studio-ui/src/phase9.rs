@@ -112,6 +112,36 @@ fn parse_level_filter(raw: Option<&str>) -> Result<Option<String>, (StatusCode, 
     Ok(Some(trimmed.to_string()))
 }
 
+/// Bridges the live Studio `RvtWriter` into a `revcraft_engineering::BimModel` and enriches
+/// `model.rooms` with Studio's catalog room names, marks, and exact detected room polygons.
+pub(crate) fn build_studio_bim_model(state: &StudioState) -> Result<revcraft_engineering::bim::BimModel, (StatusCode, String)> {
+    let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+    let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+    let mut model = rvt_writer_to_bim_model(&w);
+    for room in model.rooms.values_mut() {
+        let Ok(eid) = u32::try_from(room.id) else {
+            continue;
+        };
+        if let Some(meta) = cat.element_meta.get(&eid) {
+            if !meta.comments.trim().is_empty() {
+                room.name = meta.comments.trim().to_string();
+            }
+            if !meta.mark.trim().is_empty() {
+                room.number = meta.mark.trim().to_string();
+            }
+        }
+        if let Some(geom) = cat.room_geometry.get(&eid) {
+            if geom.polygon_m.len() >= 3 {
+                room.boundary = geom.polygon_m.iter().map(|p| revcraft_engineering::geom::Vec2::new(p[0], p[1])).collect();
+            }
+            if geom.height_m.is_finite() && geom.height_m > 0.1 {
+                room.height_m = geom.height_m;
+            }
+        }
+    }
+    Ok(model)
+}
+
 /// Renders a pure-Rust Vector PDF 1.7 architectural drawing sheet (`application/pdf`)
 /// in memory inside `tokio::task::spawn_blocking` after dropping the `writer` read lock.
 pub(crate) async fn render_studio_sheet_pdf_async(
@@ -123,10 +153,7 @@ pub(crate) async fn render_studio_sheet_pdf_async(
     let level = parse_level_filter(query.level.as_deref())?;
     let show_hidden = query.show_hidden.unwrap_or(false);
 
-    let model = {
-        let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
-        rvt_writer_to_bim_model(&w)
-    };
+    let model = build_studio_bim_model(state)?;
 
     let level_for_worker = level.clone();
     let pdf_bytes = tokio::task::spawn_blocking(move || match view {
@@ -158,10 +185,7 @@ pub(crate) async fn render_studio_hlr_svg_async(
     let level = parse_level_filter(query.level.as_deref())?;
     let show_hidden = query.show_hidden.unwrap_or(false);
 
-    let model = {
-        let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
-        rvt_writer_to_bim_model(&w)
-    };
+    let model = build_studio_bim_model(state)?;
 
     let level_for_worker = level.clone();
     let svg = tokio::task::spawn_blocking(move || match view {

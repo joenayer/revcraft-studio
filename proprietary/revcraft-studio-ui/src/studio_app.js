@@ -409,7 +409,12 @@ async function refreshAll() {
       syncSectionBoxInputs();
     }
     updateUndoRedoButtons();
-    document.getElementById('project-badge').textContent = scene.project_name + ' · Revit ' + scene.revit_release;
+    const projectBadgeText = scene.project_name + ' · Revit ' + scene.revit_release;
+    const projectBadgeEl = document.getElementById('project-badge');
+    if (projectBadgeEl) {
+      projectBadgeEl.textContent = projectBadgeText;
+      projectBadgeEl.title = projectBadgeText;
+    }
     document.getElementById('cloud-rev').textContent =
       'Cloud Rev #' + cloud.revision + ' · ' + cloud.workset_count + ' worksets · ' +
       collab.presence.length + ' online · ' + cloud.open_issue_count + ' BCF issues';

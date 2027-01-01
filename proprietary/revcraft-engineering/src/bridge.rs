@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use revcraft_rvt_writer::{CategoryId, ElementSpec, METERS_PER_FOOT, RvtWriter};
+use revcraft_rvt_writer::{CategoryId, ElementSpec, ElementTransformRecord, METERS_PER_FOOT, RvtWriter};
 use serde::{Deserialize, Serialize};
 
 use crate::bim::analysis::compute_qto;
@@ -13,7 +13,7 @@ use crate::bim::bbs::{RoundingMode, generate_bbs_for_model};
 use crate::bim::bem::{EnvelopePreset, analyze_model_bem};
 use crate::bim::mep_network::{extract_duct_tree_from_model, extract_pipe_network_from_model};
 use crate::bim::structural_code::{DesignCode, check_model_structural_codes};
-use crate::bim::{BimModel, Duct, Floor, Foundation, Level, MepSystem, Pipe, Roof, StructuralBeam, StructuralColumn, Wall};
+use crate::bim::{BimModel, Duct, Floor, Foundation, Level, MepSystem, Pipe, Roof, Room, StructuralBeam, StructuralColumn, Wall};
 use crate::fea::{FeaLoadOptions, solve_saf_fea};
 use crate::geom::{Vec2, Vec3, WallCurve};
 use crate::saf::extract_saf_model;
@@ -153,6 +153,7 @@ pub fn rvt_writer_to_bim_model_with_options(writer: &RvtWriter, opts: &Engineeri
     model.levels.clear();
 
     let mut level_table: Vec<(String, f64)> = Vec::new();
+    let mut level_by_id: BTreeMap<u32, (String, f64)> = BTreeMap::new();
     for lvl in &writer.levels {
         let elev_m = lvl.elevation_feet * METERS_PER_FOOT;
         if !elev_m.is_finite() {
@@ -160,11 +161,21 @@ pub fn rvt_writer_to_bim_model_with_options(writer: &RvtWriter, opts: &Engineeri
         }
         let name = if lvl.name.trim().is_empty() { format!("Level_{}", lvl.id) } else { lvl.name.clone() };
         model.levels.insert(name.clone(), Level { id: u64::from(lvl.id), name: name.clone(), elevation_m: elev_m });
-        level_table.push((name, elev_m));
+        level_table.push((name.clone(), elev_m));
+        level_by_id.insert(lvl.id, (name, elev_m));
     }
     if level_table.is_empty() {
         model.levels.insert("Level 1".to_string(), Level { id: 1, name: "Level 1".to_string(), elevation_m: 0.0 });
         level_table.push(("Level 1".to_string(), 0.0));
+    }
+
+    let trf_by_id: BTreeMap<u32, &ElementTransformRecord> = writer.element_transforms.iter().map(|r| (r.element_id, r)).collect();
+    let mut tag_by_host: BTreeMap<u32, &str> = BTreeMap::new();
+    for t in &writer.annotation_tags {
+        let lbl = t.label_text.trim();
+        if !lbl.is_empty() {
+            tag_by_host.entry(t.host_element_id).or_insert(lbl);
+        }
     }
 
     let wall_assembly = if opts.default_wall_assembly.trim().is_empty() {
@@ -187,17 +198,39 @@ pub fn rvt_writer_to_bim_model_with_options(writer: &RvtWriter, opts: &Engineeri
         let dx = (max[0] - min[0]).max(0.01);
         let dy = (max[1] - min[1]).max(0.01);
         let dz = (max[2] - min[2]).max(0.01);
-        let (lvl_name, lvl_elev) = nearest_level(&level_table, min[2]);
+        let (lvl_name, lvl_elev) = el
+            .refs
+            .iter()
+            .find_map(|&r| u32::try_from(r).ok().and_then(|id| level_by_id.get(&id).cloned()))
+            .unwrap_or_else(|| nearest_level(&level_table, min[2]));
         let el_key = format!("el_{}", el.id);
 
         match el.category {
             CategoryId::Wall => {
-                let (start, end, thickness_m) = if dx >= dy {
-                    let cy = midpoint(min[1], max[1]);
-                    (Vec2::new(min[0], cy), Vec2::new(max[0], cy), dy.min(1.5))
+                let trf = trf_by_id.get(&el.id).copied();
+                let yaw = trf.map_or(0.0, |r| if r.yaw_rad.is_finite() { r.yaw_rad } else { 0.0 });
+                let sag = trf.map_or(0.0, |r| if r.arc_sagitta_m.is_finite() { r.arc_sagitta_m } else { 0.0 });
+                let cx = midpoint(min[0], max[0]);
+                let cy = midpoint(min[1], max[1]);
+                let rot2 = |px: f64, py: f64| -> Vec2 {
+                    if yaw.abs() <= 1e-9 {
+                        Vec2::new(px, py)
+                    } else {
+                        let (s, c) = yaw.sin_cos();
+                        let rx = px - cx;
+                        let ry = py - cy;
+                        Vec2::new(cx + rx * c - ry * s, cy + rx * s + ry * c)
+                    }
+                };
+                let (start, end, curve, thickness_m) = if sag.abs() > 1e-4 {
+                    let start = rot2(min[0], cy);
+                    let end = rot2(max[0], cy);
+                    let mid = rot2(cx, cy + sag);
+                    (start, end, WallCurve::Arc { mid }, dy.clamp(0.04, 1.5))
+                } else if dx >= dy {
+                    (rot2(min[0], cy), rot2(max[0], cy), WallCurve::Line, dy.min(1.5))
                 } else {
-                    let cx = midpoint(min[0], max[0]);
-                    (Vec2::new(cx, min[1]), Vec2::new(cx, max[1]), dx.min(1.5))
+                    (rot2(cx, min[1]), rot2(cx, max[1]), WallCurve::Line, dx.min(1.5))
                 };
                 model.walls.insert(
                     el_key.clone(),
@@ -209,7 +242,7 @@ pub fn rvt_writer_to_bim_model_with_options(writer: &RvtWriter, opts: &Engineeri
                         top_level: None,
                         start,
                         end,
-                        curve: WallCurve::Line,
+                        curve,
                         height_m: dz,
                         thickness_m,
                         assembly_type: wall_assembly.clone(),
@@ -218,6 +251,27 @@ pub fn rvt_writer_to_bim_model_with_options(writer: &RvtWriter, opts: &Engineeri
                         phase: "New Construction".to_string(),
                         workset: if opts.structural_walls { "Structure".to_string() } else { "Architecture".to_string() },
                         params: BTreeMap::new(),
+                    },
+                );
+            }
+            CategoryId::Room => {
+                let name = tag_by_host.get(&el.id).map(|s| (*s).to_string()).unwrap_or_else(|| format!("Room {}", el.id));
+                model.rooms.insert(
+                    el_key.clone(),
+                    Room {
+                        id: u64::from(el.id),
+                        name,
+                        number: format!("RM-{}", el.id),
+                        level: lvl_name,
+                        department: "General".to_string(),
+                        boundary: vec![
+                            Vec2::new(min[0], min[1]),
+                            Vec2::new(max[0], min[1]),
+                            Vec2::new(max[0], max[1]),
+                            Vec2::new(min[0], max[1]),
+                        ],
+                        height_m: dz.max(2.4),
+                        phase: "New Construction".to_string(),
                     },
                 );
             }
