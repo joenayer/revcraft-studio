@@ -693,7 +693,7 @@ async fn phase127_mcp_382_384_tools_and_strict_csp_ui() {
     let (st_l, list_res) = mcp_call(addr, &editor, 1, "tools/list", json!({})).await;
     assert_eq!(st_l, StatusCode::OK);
     let tools = list_res["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 388, "Phase 127 must expose exactly 384 MCP tools");
+    assert_eq!(tools.len(), 390, "Phase 127 must expose exactly 384 MCP tools");
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"revcraft_compound_assembly_upsert"));
     assert!(names.contains(&"revcraft_compound_assembly_assign"));

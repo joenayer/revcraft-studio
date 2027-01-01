@@ -595,7 +595,7 @@ async fn phase124_material_takeoff_layers_sheet_place_mcp_373_375_and_csp_ui() {
     let (st_list, list_res) = mcp_call(addr, &viewer, 1, "tools/list", json!({})).await;
     assert_eq!(st_list, StatusCode::OK);
     let tools = list_res["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 388, "expected 375 MCP tools after Phase 124 (372 -> 375)");
+    assert_eq!(tools.len(), 390, "expected 375 MCP tools after Phase 124 (372 -> 375)");
     for name in ["revcraft_schedule_evaluate", "revcraft_schedule_cell_edit", "revcraft_material_takeoff"] {
         assert!(tools.iter().any(|t| t["name"].as_str() == Some(name)), "missing MCP tool {name}");
     }

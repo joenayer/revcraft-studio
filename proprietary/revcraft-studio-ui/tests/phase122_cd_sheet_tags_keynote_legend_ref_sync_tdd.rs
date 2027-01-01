@@ -622,7 +622,7 @@ async fn phase122_mcp_369_tools_round2_p2_polish_and_csp_ui_guardrails() {
     let (st, list) = mcp_call(addr, &editor, 1, "tools/list", json!({})).await;
     assert_eq!(st, StatusCode::OK);
     let tools = list["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 388, "expected 369 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 390, "expected 369 MCP tools, got {}", tools.len());
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     for expected in ["revcraft_sheet_tag_all_not_tagged", "revcraft_sheet_keynote_legend", "revcraft_sheet_reference_sync"] {
         assert!(names.contains(&expected), "missing MCP tool {expected}");

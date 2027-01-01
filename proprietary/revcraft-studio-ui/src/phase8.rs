@@ -11566,6 +11566,46 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_audit_ids",
+            description: "Audit the active Studio model or a supplied IFC4 STEP payload against a buildingSMART IDS 1.0 specification or built-in preset (ifc4_design_transfer, nyc_dob_nb_submittal, mep_coordination), covering all 6 IDS facets and indirect IfcMaterialSelect resolution (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "preset": { "type": "string", "enum": ["ifc4_design_transfer", "nyc_dob_nb_submittal", "mep_coordination"] },
+                    "ids": { "type": "object" },
+                    "ifc_text": { "type": "string" },
+                    "include_xml": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_export_ids_xml",
+            description: "Author and export a standards-compliant buildingSMART IDS 1.0 XML (.ids) specification from a built-in preset or custom IDS JSON definition (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "preset": { "type": "string", "enum": ["ifc4_design_transfer", "nyc_dob_nb_submittal", "mep_coordination"] },
+                    "ids": { "type": "object" }
+                }
+            }),
+        },
     ]
 }
 
@@ -22599,6 +22639,29 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 "computed NYC Zoning ZD1 & DEP SCP analysis ({})",
                 structured["report"]["zoning_district"].as_str().unwrap_or("")
             );
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_audit_ids" => (async {
+            let structured = crate::ids::mcp_audit_ids(state, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let passed = structured["passed"].as_bool().unwrap_or(false);
+            let specs = structured["total_specifications"].as_u64().unwrap_or(0);
+            let rate = structured["pass_rate_pct"].as_f64().unwrap_or(0.0);
+            let summary = format!(
+                "buildingSMART IDS 1.0 audit {}: {specs} specs, {rate:.1}% entity pass rate",
+                if passed { "PASS" } else { "FAIL" }
+            );
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_export_ids_xml" => (async {
+            let structured = crate::ids::mcp_export_ids_xml(Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let specs = structured["specification_count"].as_u64().unwrap_or(0);
+            let summary = format!("exported buildingSMART IDS 1.0 XML ({specs} specifications)");
             Ok((structured, summary, None))
         })
         .await,
