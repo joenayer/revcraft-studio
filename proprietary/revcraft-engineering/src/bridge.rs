@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use revcraft_rvt_writer::{CategoryId, ElementSpec, ElementTransformRecord, METERS_PER_FOOT, RvtWriter};
+use revcraft_rvt_writer::{CategoryId, ElementSpec, ElementTransformRecord, GridCurve, METERS_PER_FOOT, RvtWriter};
 use serde::{Deserialize, Serialize};
 
 use crate::bim::analysis::compute_qto;
@@ -14,7 +14,8 @@ use crate::bim::bem::{EnvelopePreset, analyze_model_bem};
 use crate::bim::mep_network::{extract_duct_tree_from_model, extract_pipe_network_from_model};
 use crate::bim::structural_code::{DesignCode, check_model_structural_codes};
 use crate::bim::{
-    BimModel, Door, Duct, Floor, Foundation, Level, MepSystem, Pipe, Roof, Room, Stair, StructuralBeam, StructuralColumn, Wall, Window,
+    BimModel, Door, Duct, Floor, Foundation, GridLine, Level, MepSystem, Pipe, Roof, Room, Stair, StructuralBeam, StructuralColumn, Wall,
+    Window,
 };
 use crate::fea::{FeaLoadOptions, solve_saf_fea};
 use crate::geom::{StairTopology, Vec2, Vec3, WallCurve};
@@ -169,6 +170,35 @@ pub fn rvt_writer_to_bim_model_with_options(writer: &RvtWriter, opts: &Engineeri
     if level_table.is_empty() {
         model.levels.insert("Level 1".to_string(), Level { id: 1, name: "Level 1".to_string(), elevation_m: 0.0 });
         level_table.push(("Level 1".to_string(), 0.0));
+    }
+
+    // Bridge committed structural grids (`writer.grids`) into `model.grids`.
+    for g in &writer.grids {
+        let (sx, sy, ex, ey) = match g.curve {
+            GridCurve::Straight { start_m, end_m } => (start_m[0], start_m[1], end_m[0], end_m[1]),
+            GridCurve::Arc { center_m, radius_m, start_angle_rad, end_angle_rad } => {
+                if !radius_m.is_finite() || radius_m <= 1e-4 {
+                    continue;
+                }
+                (
+                    center_m[0] + radius_m * start_angle_rad.cos(),
+                    center_m[1] + radius_m * start_angle_rad.sin(),
+                    center_m[0] + radius_m * end_angle_rad.cos(),
+                    center_m[1] + radius_m * end_angle_rad.sin(),
+                )
+            }
+        };
+        if !sx.is_finite() || !sy.is_finite() || !ex.is_finite() || !ey.is_finite() {
+            continue;
+        }
+        if (ex - sx).hypot(ey - sy) <= 1e-4 {
+            continue;
+        }
+        let label = if g.label.trim().is_empty() { format!("G{}", g.id) } else { g.label.trim().to_string() };
+        model.grids.insert(
+            format!("grid_{}", g.id),
+            GridLine { id: u64::from(g.id), name: label, start: Vec2::new(sx, sy), end: Vec2::new(ex, ey) },
+        );
     }
 
     let trf_by_id: BTreeMap<u32, &ElementTransformRecord> = writer.element_transforms.iter().map(|r| (r.element_id, r)).collect();
@@ -1060,5 +1090,49 @@ mod tests {
         assert_eq!(run.top_level, "Level 2");
         assert!((run.start.y - 2.0).abs() < 0.05 && (run.end.y - 5.6).abs() < 0.05);
         assert!((run.width_m - 1.2).abs() < 0.05);
+    }
+
+    #[test]
+    fn rvt_writer_bridge_imports_structural_grids() {
+        use revcraft_rvt_writer::GridSpec;
+        let mut writer = RvtWriter::new_project(2024, "BridgeGrids.rvt");
+        writer.add_level(LevelSpec::from_meters(10, "Level 1", 0.0).unwrap());
+        writer
+            .add_grid(GridSpec {
+                id: 501,
+                label: "A".to_string(),
+                curve: GridCurve::Straight { start_m: [0.0, -1.0], end_m: [0.0, 10.0] },
+                bottom_m: -1.0,
+                top_m: 6.0,
+                start_bubble: true,
+                end_bubble: true,
+                partition_id: None,
+            })
+            .unwrap();
+        writer
+            .add_grid(GridSpec {
+                id: 502,
+                label: "1".to_string(),
+                curve: GridCurve::Arc {
+                    center_m: [0.0, 0.0],
+                    radius_m: 5.0,
+                    start_angle_rad: 0.0,
+                    end_angle_rad: std::f64::consts::FRAC_PI_2,
+                },
+                bottom_m: -1.0,
+                top_m: 6.0,
+                start_bubble: true,
+                end_bubble: true,
+                partition_id: None,
+            })
+            .unwrap();
+        let (model, _) = rvt_writer_to_bim_model_with_options(&writer, &EngineeringSuiteOptions::default());
+        assert_eq!(model.grids.len(), 2);
+        let ga = model.grids.get("grid_501").expect("grid A bridged");
+        assert_eq!(ga.name, "A");
+        assert!((ga.end.y - 10.0).abs() < 1e-6);
+        let g1 = model.grids.get("grid_502").expect("arc grid 1 bridged");
+        assert_eq!(g1.name, "1");
+        assert!((g1.start.x - 5.0).abs() < 1e-6 && (g1.end.y - 5.0).abs() < 1e-6);
     }
 }
