@@ -13,9 +13,11 @@ use crate::bim::bbs::{RoundingMode, generate_bbs_for_model};
 use crate::bim::bem::{EnvelopePreset, analyze_model_bem};
 use crate::bim::mep_network::{extract_duct_tree_from_model, extract_pipe_network_from_model};
 use crate::bim::structural_code::{DesignCode, check_model_structural_codes};
-use crate::bim::{BimModel, Duct, Floor, Foundation, Level, MepSystem, Pipe, Roof, Room, StructuralBeam, StructuralColumn, Wall};
+use crate::bim::{
+    BimModel, Door, Duct, Floor, Foundation, Level, MepSystem, Pipe, Roof, Room, Stair, StructuralBeam, StructuralColumn, Wall, Window,
+};
 use crate::fea::{FeaLoadOptions, solve_saf_fea};
-use crate::geom::{Vec2, Vec3, WallCurve};
+use crate::geom::{StairTopology, Vec2, Vec3, WallCurve};
 use crate::saf::extract_saf_model;
 use crate::saf_xlsx::export_saf_xlsx;
 
@@ -184,7 +186,11 @@ pub fn rvt_writer_to_bim_model_with_options(writer: &RvtWriter, opts: &Engineeri
         opts.default_wall_assembly.trim().to_string()
     };
 
+    type PendingHosted<'a> = (&'a ElementSpec, [f64; 3], [f64; 3], String, f64);
     let mut skipped_elements: usize = 0;
+    let mut pending_doors: Vec<PendingHosted<'_>> = Vec::new();
+    let mut pending_windows: Vec<PendingHosted<'_>> = Vec::new();
+    let mut pending_stairs: Vec<PendingHosted<'_>> = Vec::new();
 
     for el in &writer.elements {
         if !el.placed {
@@ -437,10 +443,167 @@ pub fn rvt_writer_to_bim_model_with_options(writer: &RvtWriter, opts: &Engineeri
                     },
                 );
             }
+            CategoryId::Door => {
+                pending_doors.push((el, min, max, lvl_name, lvl_elev));
+            }
+            CategoryId::Window => {
+                pending_windows.push((el, min, max, lvl_name, lvl_elev));
+            }
+            CategoryId::Stair | CategoryId::StairRun => {
+                pending_stairs.push((el, min, max, lvl_name, lvl_elev));
+            }
             _ => {
                 skipped_elements += 1;
             }
         }
+    }
+
+    // Second pass: resolve hosted Doors, Windows, and Stairs now that `model.walls` and `level_table` are populated.
+    let find_host_wall = |el: &ElementSpec, cx: f64, cy: f64, lvl_name: &str, width_m: f64| -> Option<(String, f64)> {
+        if !cx.is_finite() || !cy.is_finite() || !width_m.is_finite() {
+            return None;
+        }
+        let project_on_wall = |w: &Wall| -> Option<(f64, f64)> {
+            let v = w.end.minus(w.start);
+            let len = v.length();
+            if !len.is_finite() || len <= 1e-4 {
+                return None;
+            }
+            let dir = v.scale(1.0 / len);
+            let rel = Vec2::new(cx - w.start.x, cy - w.start.y);
+            let t = rel.dot(dir).clamp(0.0, len);
+            let closest = w.start.plus(dir.scale(t));
+            let dist = Vec2::new(cx - closest.x, cy - closest.y).length();
+            if !dist.is_finite() {
+                return None;
+            }
+            let offset = (t - width_m * 0.5).clamp(0.0, (len - width_m).max(0.0));
+            Some((dist, offset))
+        };
+
+        // 1. Explicit wall reference in `el.refs`
+        for &r in &el.refs {
+            let key = format!("el_{r}");
+            if let Some(w) = model.walls.get(&key)
+                && let Some((_, offset)) = project_on_wall(w)
+            {
+                return Some((key, offset));
+            }
+        }
+
+        // 2. Nearest wall on the same level within 2.5m (deterministic tie-break on wall key)
+        let mut best: Option<(f64, String, f64)> = None;
+        for (key, w) in &model.walls {
+            if w.level != lvl_name {
+                continue;
+            }
+            if let Some((dist, offset)) = project_on_wall(w)
+                && dist <= 2.5
+                && best.as_ref().is_none_or(|(bd, bk, _)| dist < *bd || ((dist - *bd).abs() <= 1e-9 && key.as_str() < bk.as_str()))
+            {
+                best = Some((dist, key.clone(), offset));
+            }
+        }
+        best.map(|(_, k, off)| (k, off))
+    };
+
+    for (el, min, max, lvl_name, lvl_elev) in pending_doors {
+        let dx = (max[0] - min[0]).max(0.01);
+        let dy = (max[1] - min[1]).max(0.01);
+        let dz = (max[2] - min[2]).max(0.01);
+        let cx = midpoint(min[0], max[0]);
+        let cy = midpoint(min[1], max[1]);
+        let width_m = dx.max(dy).clamp(0.6, 4.0);
+        if let Some((host_wall, offset_along_wall_m)) = find_host_wall(el, cx, cy, &lvl_name, width_m) {
+            let el_key = format!("el_{}", el.id);
+            model.doors.insert(
+                el_key.clone(),
+                Door {
+                    id: u64::from(el.id),
+                    name: tag_by_host.get(&el.id).map(|s| (*s).to_string()).unwrap_or_else(|| el_key.clone()),
+                    mark: format!("D-{}", el.id),
+                    host_wall,
+                    offset_along_wall_m,
+                    width_m,
+                    height_m: dz.clamp(1.8, 3.6),
+                    sill_m: (min[2] - lvl_elev).clamp(0.0, 0.5),
+                    swing_left: (el.id % 2) == 0,
+                    fire_rating: String::new(),
+                    family_type: "Single-Flush".to_string(),
+                    phase: "New Construction".to_string(),
+                    params: BTreeMap::new(),
+                },
+            );
+        } else {
+            skipped_elements += 1;
+        }
+    }
+
+    for (el, min, max, lvl_name, lvl_elev) in pending_windows {
+        let dx = (max[0] - min[0]).max(0.01);
+        let dy = (max[1] - min[1]).max(0.01);
+        let dz = (max[2] - min[2]).max(0.01);
+        let cx = midpoint(min[0], max[0]);
+        let cy = midpoint(min[1], max[1]);
+        let width_m = dx.max(dy).clamp(0.4, 8.0);
+        if let Some((host_wall, offset_along_wall_m)) = find_host_wall(el, cx, cy, &lvl_name, width_m) {
+            let el_key = format!("el_{}", el.id);
+            model.windows.insert(
+                el_key.clone(),
+                Window {
+                    id: u64::from(el.id),
+                    name: tag_by_host.get(&el.id).map(|s| (*s).to_string()).unwrap_or_else(|| el_key.clone()),
+                    mark: format!("WN-{}", el.id),
+                    host_wall,
+                    offset_along_wall_m,
+                    width_m,
+                    height_m: dz.clamp(0.4, 5.0),
+                    sill_m: (min[2] - lvl_elev).clamp(0.0, 3.0),
+                    u_value: 1.6,
+                    family_type: "Fixed-Glazed".to_string(),
+                    phase: "New Construction".to_string(),
+                    params: BTreeMap::new(),
+                },
+            );
+        } else {
+            skipped_elements += 1;
+        }
+    }
+
+    let mut sorted_lvls = level_table.clone();
+    sorted_lvls.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    for (el, min, max, lvl_name, lvl_elev) in pending_stairs {
+        let dx = (max[0] - min[0]).max(0.01);
+        let dy = (max[1] - min[1]).max(0.01);
+        let dz = (max[2] - min[2]).max(0.01);
+        let cx = midpoint(min[0], max[0]);
+        let cy = midpoint(min[1], max[1]);
+        let (start, end, width_m) = if dx >= dy {
+            (Vec2::new(min[0], cy), Vec2::new(max[0], cy), dy.clamp(0.8, 6.0))
+        } else {
+            (Vec2::new(cx, min[1]), Vec2::new(cx, max[1]), dx.clamp(0.8, 6.0))
+        };
+        let top_level =
+            sorted_lvls.iter().find(|(_, elev)| *elev > lvl_elev + 0.25).map(|(n, _)| n.clone()).unwrap_or_else(|| lvl_name.clone());
+        let risers = ((dz / 0.175).round() as usize).clamp(4, 40);
+        let el_key = format!("el_{}", el.id);
+        model.stairs.insert(
+            el_key.clone(),
+            Stair {
+                id: u64::from(el.id),
+                name: tag_by_host.get(&el.id).map(|s| (*s).to_string()).unwrap_or_else(|| el_key.clone()),
+                base_level: lvl_name,
+                top_level,
+                start,
+                end,
+                width_m,
+                risers,
+                phase: "New Construction".to_string(),
+                topology: StairTopology::Straight,
+                stories: 1,
+                include_railings: true,
+            },
+        );
     }
 
     (model, skipped_elements)
@@ -816,5 +979,86 @@ mod tests {
         // Structural walls must appear as SAF surface members alongside the floor slab.
         let report = run_studio_engineering_suite(&writer, &opts);
         assert!(report.saf_surface_members >= 3, "expected 1 floor + 2 structural walls in SAF, got {}", report.saf_surface_members);
+    }
+
+    #[test]
+    fn rvt_writer_bridge_resolves_doors_windows_and_stairs() {
+        let mut writer = RvtWriter::new_project(2024, "BridgeHosted.rvt");
+        writer.add_level(LevelSpec::from_meters(10, "Level 1", 0.0).unwrap());
+        writer.add_level(LevelSpec::from_meters(11, "Level 2", 3.5).unwrap());
+        // Host wall on Level 1 along X from (0,0) to (10,0)
+        writer.add_element(ElementSpec {
+            id: 100,
+            category: CategoryId::Wall,
+            placed: true,
+            bbox: FeetBox::from_meters([0.0, 0.0, 0.0], [10.0, 0.25, 3.5]).unwrap(),
+            refs: vec![10],
+        });
+        // (a) Door with explicit `el.refs` pointing to wall 100
+        writer.add_element(ElementSpec {
+            id: 201,
+            category: CategoryId::Door,
+            placed: true,
+            bbox: FeetBox::from_meters([2.0, 0.0, 0.0], [3.0, 0.25, 2.2]).unwrap(),
+            refs: vec![10, 100],
+        });
+        // (b) Window without wall ref, within 2.5m on Level 1 -> nearest-wall fallback
+        writer.add_element(ElementSpec {
+            id: 202,
+            category: CategoryId::Window,
+            placed: true,
+            bbox: FeetBox::from_meters([5.0, 0.8, 0.9], [6.6, 1.0, 2.3]).unwrap(),
+            refs: vec![10],
+        });
+        // (c) Orphan Door > 2.5m from any wall -> skipped_elements += 1
+        writer.add_element(ElementSpec {
+            id: 203,
+            category: CategoryId::Door,
+            placed: true,
+            bbox: FeetBox::from_meters([5.0, 8.0, 0.0], [6.0, 8.2, 2.2]).unwrap(),
+            refs: vec![10],
+        });
+        // (d) Stair + StairRun on Level 1 rising to Level 2
+        writer.add_element(ElementSpec {
+            id: 301,
+            category: CategoryId::Stair,
+            placed: true,
+            bbox: FeetBox::from_meters([1.0, 2.0, 0.0], [5.0, 3.4, 3.5]).unwrap(),
+            refs: vec![10],
+        });
+        writer.add_element(ElementSpec {
+            id: 302,
+            category: CategoryId::StairRun,
+            placed: true,
+            bbox: FeetBox::from_meters([6.0, 2.0, 0.0], [7.2, 5.6, 3.5]).unwrap(),
+            refs: vec![10],
+        });
+
+        let (model, skipped) = rvt_writer_to_bim_model_with_options(&writer, &EngineeringSuiteOptions::default());
+        assert_eq!(skipped, 1, "orphan door > 2.5m from wall must increment skipped_elements");
+
+        let door = model.doors.get("el_201").expect("door 201 bridged via explicit ref");
+        assert_eq!(door.host_wall, "el_100");
+        assert!((door.offset_along_wall_m - 2.0).abs() < 0.05);
+        assert!((door.width_m - 1.0).abs() < 0.05);
+
+        let win = model.windows.get("el_202").expect("window 202 bridged via <= 2.5m fallback");
+        assert_eq!(win.host_wall, "el_100");
+        assert!((win.offset_along_wall_m - 5.0).abs() < 0.05);
+        assert!((win.width_m - 1.6).abs() < 0.05);
+
+        assert!(!model.doors.contains_key("el_203"), "orphan door must not be inserted");
+
+        let stair = model.stairs.get("el_301").expect("Stair 301 bridged");
+        assert_eq!(stair.base_level, "Level 1");
+        assert_eq!(stair.top_level, "Level 2");
+        assert!((stair.start.x - 1.0).abs() < 0.05 && (stair.end.x - 5.0).abs() < 0.05);
+        assert!((stair.width_m - 1.4).abs() < 0.05);
+        assert!(stair.risers >= 10, "expected >= 10 risers for 3.5m rise, got {}", stair.risers);
+
+        let run = model.stairs.get("el_302").expect("StairRun 302 bridged");
+        assert_eq!(run.top_level, "Level 2");
+        assert!((run.start.y - 2.0).abs() < 0.05 && (run.end.y - 5.6).abs() < 0.05);
+        assert!((run.width_m - 1.2).abs() < 0.05);
     }
 }

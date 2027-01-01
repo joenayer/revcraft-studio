@@ -1193,81 +1193,217 @@ struct ResolvedDobMeta {
     revisions: Vec<(String, String, String)>,
 }
 
+/// AIA / ISO 128 Architectural PDF Lineweights (in PDF points; 1 mm = 72/25.4 pt).
+const AIA_CUT_PT: f64 = 1.42; // 0.50 mm heavy cut
+const AIA_PROJ_PT: f64 = 0.71; // 0.25 mm medium projection
+const AIA_THIN_PT: f64 = 0.37; // 0.13 mm thin hatch / grid / annotation
+
+/// Fits a single line of text within `max_width_pt` at `font_size_pt` (UTF-8 safe, ellipsizing with `...`).
+fn fit_pdf_cell(text: &str, font_size_pt: f64, max_width_pt: f64) -> String {
+    let char_w = (font_size_pt * 0.58).max(1.0);
+    let max_chars = ((max_width_pt / char_w).floor() as usize).max(3);
+    let clean: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let trimmed = clean.trim();
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        return trimmed.to_string();
+    }
+    let keep = max_chars.saturating_sub(3);
+    let mut out: String = trimmed.chars().take(keep).collect();
+    out.push_str("...");
+    out
+}
+
+/// Wraps text into at most `max_lines` lines each fitting within `max_width_pt` (UTF-8 safe).
+fn wrap_pdf_lines(text: &str, font_size_pt: f64, max_width_pt: f64, max_lines: usize) -> Vec<String> {
+    let max_lines = max_lines.max(1);
+    let char_w = (font_size_pt * 0.58).max(1.0);
+    let max_chars = ((max_width_pt / char_w).floor() as usize).max(4);
+    let clean: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return vec![String::new()];
+    }
+    if trimmed.chars().count() <= max_chars {
+        return vec![trimmed.to_string()];
+    }
+
+    // Tokenize on spaces, underscores, or hyphens while keeping separators readable
+    let mut tokens: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for ch in trimmed.chars() {
+        if ch == ' ' {
+            if !cur.is_empty() {
+                tokens.push(std::mem::take(&mut cur));
+            }
+        } else if ch == '_' || ch == '-' || ch == '/' {
+            cur.push(ch);
+            tokens.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    let mut idx = 0;
+    while idx < tokens.len() {
+        let tok = &tokens[idx];
+        let sep = if line.is_empty() || line.ends_with('_') || line.ends_with('-') || line.ends_with('/') { "" } else { " " };
+        let cand_len = line.chars().count() + sep.len() + tok.chars().count();
+        if cand_len <= max_chars {
+            line.push_str(sep);
+            line.push_str(tok);
+            idx += 1;
+        } else if line.is_empty() {
+            // Single token longer than max_chars: hard-split at char boundary
+            let head: String = tok.chars().take(max_chars).collect();
+            let rest: String = tok.chars().skip(max_chars).collect();
+            lines.push(head);
+            if lines.len() == max_lines {
+                if (!rest.is_empty() || idx + 1 < tokens.len())
+                    && let Some(last) = lines.last_mut()
+                {
+                    *last = fit_pdf_cell(&format!("{last}..."), font_size_pt, max_width_pt);
+                }
+                return lines;
+            }
+            if !rest.is_empty() {
+                tokens[idx] = rest;
+            } else {
+                idx += 1;
+            }
+        } else {
+            lines.push(std::mem::take(&mut line));
+            if lines.len() == max_lines {
+                if let Some(last) = lines.last_mut() {
+                    let keep = max_chars.saturating_sub(3);
+                    let mut truncated: String = last.chars().take(keep).collect();
+                    truncated.push_str("...");
+                    *last = truncated;
+                }
+                return lines;
+            }
+        }
+    }
+    if !line.is_empty() && lines.len() < max_lines {
+        lines.push(line);
+    }
+    lines
+}
+
 fn draw_dob_title_block(s: &mut String, w: f64, h: f64, project: &str, sheet_no: &str, sheet_title: &str, meta: &ResolvedDobMeta) {
     let margin = (w.min(h) * 0.025).clamp(14.0, 36.0);
     let tb_w = (w * 0.14).clamp(120.0, 260.0);
     let tb_x = w - margin - tb_w;
     let inner_w = w - 2.0 * margin;
     let inner_h = h - 2.0 * margin;
-    let fs_lg = (tb_w * 0.068).clamp(8.0, 14.0);
-    let fs_md = (tb_w * 0.048).clamp(6.5, 10.5);
-    let fs_sm = (tb_w * 0.038).clamp(5.5, 8.5);
+    let fs_lg = (tb_w * 0.064).clamp(7.5, 13.0);
+    let fs_md = (tb_w * 0.046).clamp(6.2, 10.0);
+    let fs_sm = (tb_w * 0.036).clamp(5.2, 8.2);
+    let cell_w = (tb_w - 16.0).max(40.0);
 
     // Outer sheet border + titleblock divider
     let _ = writeln!(s, "2.00 w 0 G {margin:.2} {margin:.2} {inner_w:.2} {inner_h:.2} re S");
     let _ = writeln!(s, "1.20 w 0 G {tb_x:.2} {margin:.2} {tb_w:.2} {inner_h:.2} re S");
 
+    // Enforce strict PDF clip rectangle on title block so text never overflows past right border
+    let _ = writeln!(s, "q {tb_x:.2} {margin:.2} {tb_w:.2} {inner_h:.2} re W n");
+
     let x_pad = tb_x + 8.0;
     let top_y = h - margin;
 
-    // 1. Project & Filing Header
-    let y1 = top_y - inner_h * 0.16;
-    let _ = writeln!(s, "0.80 w {tb_x:.2} {y1:.2} m {:.2} {y1:.2} l S", tb_x + tb_w);
-    let _ = writeln!(s, "BT /F2 {fs_lg:.1} Tf {x_pad:.2} {:.2} Td ({}) Tj ET", top_y - 20.0, pdf_escape(project));
-    let _ = writeln!(s, "BT /F1 {fs_sm:.1} Tf {x_pad:.2} {:.2} Td ({}) Tj ET", top_y - 34.0, pdf_escape(&meta.address));
-    let _ = writeln!(
-        s,
-        "BT /F1 {fs_sm:.1} Tf {x_pad:.2} {:.2} Td (BOROUGH: {} | BLK: {} | LOT: {}) Tj ET",
-        top_y - 46.0,
-        pdf_escape(&meta.borough),
-        pdf_escape(&meta.block),
-        pdf_escape(&meta.lot)
-    );
-    let _ = writeln!(s, "BT /F2 {fs_md:.1} Tf {x_pad:.2} {:.2} Td (FILING: {}) Tj ET", top_y - 60.0, pdf_escape(&meta.filing_type));
+    // 1. Project & Filing Header (wrapped cleanly inside cell_w)
+    let y1 = top_y - inner_h * 0.18;
+    let _ = writeln!(s, "{AIA_PROJ_PT:.2} w 0 G {tb_x:.2} {y1:.2} m {:.2} {y1:.2} l S", tb_x + tb_w);
+    let mut cy = top_y - 16.0;
+    for line in wrap_pdf_lines(project, fs_lg, cell_w, 2) {
+        if cy < y1 + 28.0 {
+            break;
+        }
+        let _ = writeln!(s, "BT /F2 {fs_lg:.1} Tf {x_pad:.2} {cy:.2} Td ({}) Tj ET", pdf_escape(&line));
+        cy -= fs_lg + 2.5;
+    }
+    for line in wrap_pdf_lines(&meta.address, fs_sm, cell_w, 2) {
+        if cy < y1 + 20.0 {
+            break;
+        }
+        let _ = writeln!(s, "BT /F1 {fs_sm:.1} Tf {x_pad:.2} {cy:.2} Td ({}) Tj ET", pdf_escape(&line));
+        cy -= fs_sm + 2.5;
+    }
+    let bbl = fit_pdf_cell(&format!("BOROUGH: {} | BLK: {} | LOT: {}", meta.borough, meta.block, meta.lot), fs_sm, cell_w);
+    if cy >= y1 + 12.0 {
+        let _ = writeln!(s, "BT /F1 {fs_sm:.1} Tf {x_pad:.2} {cy:.2} Td ({}) Tj ET", pdf_escape(&bbl));
+        cy -= fs_sm + 3.0;
+    }
+    let filing = fit_pdf_cell(&format!("FILING: {}", meta.filing_type), fs_md, cell_w);
+    if cy >= y1 + 4.0 {
+        let _ = writeln!(s, "BT /F2 {fs_md:.1} Tf {x_pad:.2} {cy:.2} Td ({}) Tj ET", pdf_escape(&filing));
+    }
 
     // 2. NYC DOB Job Number Box
-    let y2 = y1 - inner_h * 0.11;
-    let _ = writeln!(s, "0.80 w {tb_x:.2} {y2:.2} m {:.2} {y2:.2} l S", tb_x + tb_w);
-    let _ = writeln!(s, "BT /F1 {fs_sm:.1} Tf {x_pad:.2} {:.2} Td (NYC DOB JOB NUMBER) Tj ET", y1 - 14.0);
-    let _ = writeln!(s, "BT /F2 {fs_lg:.1} Tf {x_pad:.2} {:.2} Td ({}) Tj ET", y1 - 32.0, pdf_escape(&meta.job_number));
+    let y2 = y1 - inner_h * 0.10;
+    let _ = writeln!(s, "{AIA_PROJ_PT:.2} w 0 G {tb_x:.2} {y2:.2} m {:.2} {y2:.2} l S", tb_x + tb_w);
+    let _ = writeln!(s, "BT /F1 {fs_sm:.1} Tf {x_pad:.2} {:.2} Td (NYC DOB JOB NUMBER) Tj ET", y1 - 12.0);
+    let job_fit = fit_pdf_cell(&meta.job_number, fs_lg, cell_w);
+    let _ = writeln!(s, "BT /F2 {fs_lg:.1} Tf {x_pad:.2} {:.2} Td ({}) Tj ET", y1 - 28.0, pdf_escape(&job_fit));
 
     // 3. RDP Seal & Signature Box
-    let y3 = y2 - inner_h * 0.18;
-    let _ = writeln!(s, "0.80 w {tb_x:.2} {y3:.2} m {:.2} {y3:.2} l S", tb_x + tb_w);
+    let y3 = y2 - inner_h * 0.17;
+    let _ = writeln!(s, "{AIA_PROJ_PT:.2} w 0 G {tb_x:.2} {y3:.2} m {:.2} {y3:.2} l S", tb_x + tb_w);
     let _ = writeln!(s, "BT /F2 {fs_md:.1} Tf {x_pad:.2} {:.2} Td (RDP SEAL & SIGNATURE) Tj ET", y2 - 14.0);
-    let _ = writeln!(s, "BT /F1 {fs_sm:.1} Tf {x_pad:.2} {:.2} Td ({}) Tj ET", y2 - 28.0, pdf_escape(&meta.applicant_name));
-    let _ = writeln!(s, "BT /F1 {fs_sm:.1} Tf {x_pad:.2} {:.2} Td (LIC: {}) Tj ET", y2 - 40.0, pdf_escape(&meta.license_number));
+    let mut sy = y2 - 26.0;
+    for line in wrap_pdf_lines(&meta.applicant_name, fs_sm, cell_w, 2) {
+        if sy < y3 + 16.0 {
+            break;
+        }
+        let _ = writeln!(s, "BT /F1 {fs_sm:.1} Tf {x_pad:.2} {sy:.2} Td ({}) Tj ET", pdf_escape(&line));
+        sy -= fs_sm + 2.5;
+    }
+    let lic_fit = fit_pdf_cell(&format!("LIC: {}", meta.license_number), fs_sm, cell_w);
+    if sy >= y3 + 6.0 {
+        let _ = writeln!(s, "BT /F1 {fs_sm:.1} Tf {x_pad:.2} {sy:.2} Td ({}) Tj ET", pdf_escape(&lic_fit));
+    }
 
     // 4. NYC DOB Approval Stamp Box
-    let y4 = y3 - inner_h * 0.17;
-    let _ = writeln!(s, "0.80 w {tb_x:.2} {y4:.2} m {:.2} {y4:.2} l S", tb_x + tb_w);
+    let y4 = y3 - inner_h * 0.16;
+    let _ = writeln!(s, "{AIA_PROJ_PT:.2} w 0 G {tb_x:.2} {y4:.2} m {:.2} {y4:.2} l S", tb_x + tb_w);
     let _ = writeln!(s, "BT /F2 {fs_md:.1} Tf {x_pad:.2} {:.2} Td (NYC DOB APPROVAL STAMP) Tj ET", y3 - 14.0);
-    let _ = writeln!(s, "BT /F1 {fs_sm:.1} Tf {x_pad:.2} {:.2} Td (RESERVED FOR DEPARTMENT OF BUILDINGS) Tj ET", y3 - 28.0);
+    let stamp_fit = fit_pdf_cell("RESERVED FOR DEPARTMENT OF BUILDINGS", fs_sm, cell_w);
+    let _ = writeln!(s, "BT /F1 {fs_sm:.1} Tf {x_pad:.2} {:.2} Td ({}) Tj ET", y3 - 26.0, pdf_escape(&stamp_fit));
 
     // 5. Revision Block
     let y5 = y4 - inner_h * 0.20;
-    let _ = writeln!(s, "0.80 w {tb_x:.2} {y5:.2} m {:.2} {y5:.2} l S", tb_x + tb_w);
+    let _ = writeln!(s, "{AIA_PROJ_PT:.2} w 0 G {tb_x:.2} {y5:.2} m {:.2} {y5:.2} l S", tb_x + tb_w);
     let _ = writeln!(s, "BT /F2 {fs_md:.1} Tf {x_pad:.2} {:.2} Td (REVISION BLOCK) Tj ET", y4 - 14.0);
-    let mut ry = y4 - 28.0;
+    let mut ry = y4 - 26.0;
     for (num, dt, desc) in meta.revisions.iter().take(5) {
         if ry < y5 + 8.0 {
             break;
         }
-        let _ = writeln!(
-            s,
-            "BT /F1 {fs_sm:.1} Tf {x_pad:.2} {ry:.2} Td (REV {} | {} | {}) Tj ET",
-            pdf_escape(num),
-            pdf_escape(dt),
-            pdf_escape(desc)
-        );
-        ry -= fs_sm + 5.0;
+        let rev_fit = fit_pdf_cell(&format!("REV {num} | {dt} | {desc}"), fs_sm, cell_w);
+        let _ = writeln!(s, "BT /F1 {fs_sm:.1} Tf {x_pad:.2} {ry:.2} Td ({}) Tj ET", pdf_escape(&rev_fit));
+        ry -= fs_sm + 4.5;
     }
 
     // 6. Drawing Title, Scale & Sheet Number
-    let _ = writeln!(s, "BT /F1 {fs_sm:.1} Tf {x_pad:.2} {:.2} Td (SCALE: {}) Tj ET", y5 - 14.0, pdf_escape(&meta.scale));
-    let _ = writeln!(s, "BT /F2 {fs_md:.1} Tf {x_pad:.2} {:.2} Td ({}) Tj ET", y5 - 28.0, pdf_escape(sheet_title));
+    let scale_fit = fit_pdf_cell(&format!("SCALE: {}", meta.scale), fs_sm, cell_w);
+    let _ = writeln!(s, "BT /F1 {fs_sm:.1} Tf {x_pad:.2} {:.2} Td ({}) Tj ET", y5 - 14.0, pdf_escape(&scale_fit));
+    let mut ty = y5 - 26.0;
+    for line in wrap_pdf_lines(sheet_title, fs_md, cell_w, 2) {
+        if ty < margin + 38.0 {
+            break;
+        }
+        let _ = writeln!(s, "BT /F2 {fs_md:.1} Tf {x_pad:.2} {ty:.2} Td ({}) Tj ET", pdf_escape(&line));
+        ty -= fs_md + 2.5;
+    }
     let _ = writeln!(s, "BT /F1 {fs_sm:.1} Tf {x_pad:.2} {:.2} Td (SHEET NO.) Tj ET", margin + 26.0);
-    let _ = writeln!(s, "BT /F2 {:.1} Tf {x_pad:.2} {:.2} Td ({}) Tj ET", fs_lg * 1.25, margin + 10.0, pdf_escape(sheet_no));
+    let sheet_fit = fit_pdf_cell(sheet_no, fs_lg * 1.25, cell_w);
+    let _ = writeln!(s, "BT /F2 {:.1} Tf {x_pad:.2} {:.2} Td ({}) Tj ET", fs_lg * 1.25, margin + 10.0, pdf_escape(&sheet_fit));
+    let _ = writeln!(s, "Q");
 }
 
 fn draw_plan_in_rect(s: &mut String, model: &BimModel, level: &str, rx: f64, ry: f64, rw: f64, rh: f64) {
@@ -1280,6 +1416,20 @@ fn draw_plan_in_rect(s: &mut String, model: &BimModel, level: &str, rx: f64, ry:
         min_y = min_y.min(w.start.y).min(w.end.y);
         max_x = max_x.max(w.start.x).max(w.end.x);
         max_y = max_y.max(w.start.y).max(w.end.y);
+    }
+    for r in model.rooms.values().filter(|r| r.level == level) {
+        for p in &r.boundary {
+            min_x = min_x.min(p.x);
+            min_y = min_y.min(p.y);
+            max_x = max_x.max(p.x);
+            max_y = max_y.max(p.y);
+        }
+    }
+    for st in model.stairs.values().filter(|st| st.base_level == level) {
+        min_x = min_x.min(st.start.x).min(st.end.x);
+        min_y = min_y.min(st.start.y).min(st.end.y);
+        max_x = max_x.max(st.start.x).max(st.end.x);
+        max_y = max_y.max(st.start.y).max(st.end.y);
     }
     if !min_x.is_finite() {
         min_x = 0.0;
@@ -1296,21 +1446,265 @@ fn draw_plan_in_rect(s: &mut String, model: &BimModel, level: &str, rx: f64, ry:
     let px = |x: f64| ox + x * scale;
     let py = |y: f64| oy + y * scale;
 
-    let _ = writeln!(s, "1.60 w 0 G");
+    // Strict PDF viewport clip box (P0 #19)
+    let _ = writeln!(s, "q {rx:.2} {ry:.2} {rw:.2} {rh:.2} re W n");
+
+    // 1. Structural Grids (AIA thin 0.13mm dash-dot)
+    if !model.grids.is_empty() {
+        let _ = writeln!(s, "q [8 3 1.5 3] 0 d {AIA_THIN_PT:.2} w 0.45 G");
+        for g in model.grids.values() {
+            let _ = writeln!(s, "{:.2} {:.2} m {:.2} {:.2} l S", px(g.start.x), py(g.start.y), px(g.end.x), py(g.end.y));
+        }
+        let _ = writeln!(s, "Q");
+    }
+
+    // 2. Cut Walls with double-line thickness + architectural poché fill + AIA heavy cut outline (0.50mm)
     for w in model.walls.values().filter(|w| w.level == level) {
-        let _ = writeln!(s, "{:.2} {:.2} m {:.2} {:.2} l S", px(w.start.x), py(w.start.y), px(w.end.x), py(w.end.y));
+        let v = w.end.minus(w.start);
+        let len = v.length();
+        if len <= 1e-4 {
+            continue;
+        }
+        let half_t = (0.5 * w.thickness_m.max(0.10) * scale).max(1.8);
+        let ax = px(w.start.x);
+        let ay = py(w.start.y);
+        let bx = px(w.end.x);
+        let by = py(w.end.y);
+        let dx_pt = bx - ax;
+        let dy_pt = by - ay;
+        let len_pt = (dx_pt * dx_pt + dy_pt * dy_pt).sqrt().max(1e-4);
+        let nx = -dy_pt / len_pt * half_t;
+        let ny = dx_pt / len_pt * half_t;
+
+        if (ay - by).abs() < 0.05 {
+            // Horizontal axis-aligned wall -> explicit `re f` + heavy cut `re S`
+            let x0 = ax.min(bx);
+            let rw_w = (bx - ax).abs().max(1.0);
+            let y0 = ay - half_t;
+            let rh_w = 2.0 * half_t;
+            let _ = writeln!(s, "q 0.80 g {x0:.2} {y0:.2} {rw_w:.2} {rh_w:.2} re f Q");
+            let _ = writeln!(s, "{AIA_CUT_PT:.2} w 0 G {x0:.2} {y0:.2} {rw_w:.2} {rh_w:.2} re S");
+        } else if (ax - bx).abs() < 0.05 {
+            // Vertical axis-aligned wall -> explicit `re f` + heavy cut `re S`
+            let x0 = ax - half_t;
+            let rw_w = 2.0 * half_t;
+            let y0 = ay.min(by);
+            let rh_w = (by - ay).abs().max(1.0);
+            let _ = writeln!(s, "q 0.80 g {x0:.2} {y0:.2} {rw_w:.2} {rh_w:.2} re f Q");
+            let _ = writeln!(s, "{AIA_CUT_PT:.2} w 0 G {x0:.2} {y0:.2} {rw_w:.2} {rh_w:.2} re S");
+        } else {
+            // Angled wall -> filled quad poché + heavy cut outline
+            let _ = writeln!(
+                s,
+                "q 0.80 g 0 G {AIA_CUT_PT:.2} w {:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h B Q",
+                ax + nx,
+                ay + ny,
+                bx + nx,
+                by + ny,
+                bx - nx,
+                by - ny,
+                ax - nx,
+                ay - ny
+            );
+        }
+        // Subtle thin 45-degree hatch ticks inside wall poché (AIA thin 0.13mm)
+        let steps = ((len_pt / 12.0).floor() as usize).clamp(1, 32);
+        let _ = writeln!(s, "{AIA_THIN_PT:.2} w 0.45 G");
+        for si in 1..steps {
+            let f = si as f64 / steps as f64;
+            let mx = ax + dx_pt * f;
+            let my = ay + dy_pt * f;
+            let _ = writeln!(s, "{:.2} {:.2} m {:.2} {:.2} l S", mx - nx, my - ny, mx + nx, my + ny);
+        }
     }
-    let _ = writeln!(s, "0.80 w 0.25 G");
+
+    // 3. Doors (wall poché break + jamb caps + 0.25mm door leaf + 90-deg cubic-Bézier swing arc)
+    for d in model.doors.values() {
+        let Some(w) = model.walls.get(&d.host_wall) else {
+            continue;
+        };
+        if w.level != level {
+            continue;
+        }
+        let Some(dir) = w.end.minus(w.start).normalize() else {
+            continue;
+        };
+        let p0 = w.start.plus(dir.scale(d.offset_along_wall_m));
+        let p1 = w.start.plus(dir.scale(d.offset_along_wall_m + d.width_m));
+        let perp = dir.perp_left();
+        let half_t_pt = (0.5 * w.thickness_m.max(0.10) * scale).max(1.8) + 0.8;
+        let (x0, y0) = (px(p0.x), py(p0.y));
+        let (x1, y1) = (px(p1.x), py(p1.y));
+        let (nx, ny) = (perp.x * half_t_pt, perp.y * half_t_pt);
+
+        // White break masking wall poché
+        let _ = writeln!(
+            s,
+            "q 1 g {:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h f Q",
+            x0 + nx,
+            y0 + ny,
+            x1 + nx,
+            y1 + ny,
+            x1 - nx,
+            y1 - ny,
+            x0 - nx,
+            y0 - ny
+        );
+        // Jamb caps
+        let _ = writeln!(s, "{AIA_PROJ_PT:.2} w 0 G");
+        let _ = writeln!(s, "{:.2} {:.2} m {:.2} {:.2} l S", x0 + nx, y0 + ny, x0 - nx, y0 - ny);
+        let _ = writeln!(s, "{:.2} {:.2} m {:.2} {:.2} l S", x1 + nx, y1 + ny, x1 - nx, y1 - ny);
+
+        // Door leaf (90 deg from wall direction)
+        let r_pt = (d.width_m * scale).max(4.0);
+        let swing_sign = if d.swing_left { 1.0 } else { -1.0 };
+        let (tx, ty) = (x0 + perp.x * swing_sign * r_pt, y0 + perp.y * swing_sign * r_pt);
+        let _ = writeln!(s, "{AIA_PROJ_PT:.2} w 0 G {x0:.2} {y0:.2} m {tx:.2} {ty:.2} l S");
+
+        // True 90-degree cubic-Bézier quarter-circle swing arc from leaf tip (tx, ty) to strike jamb (x1, y1)
+        const KAPPA: f64 = 0.552_284_749_8;
+        let (ux, uy) = (dir.x * r_pt, dir.y * r_pt);
+        let (vx, vy) = (perp.x * swing_sign * r_pt, perp.y * swing_sign * r_pt);
+        let c1x = tx + KAPPA * ux;
+        let c1y = ty + KAPPA * uy;
+        let c2x = x1 + KAPPA * vx;
+        let c2y = y1 + KAPPA * vy;
+        let _ = writeln!(
+            s,
+            "q [3 2] 0 d {AIA_THIN_PT:.2} w 0.25 G {tx:.2} {ty:.2} m {c1x:.2} {c1y:.2} {c2x:.2} {c2y:.2} {x1:.2} {y1:.2} c S Q"
+        );
+    }
+
+    // 4. Windows (wall break + outer/inner sills + jambs + glazing + mullions)
+    for win in model.windows.values() {
+        let Some(w) = model.walls.get(&win.host_wall) else {
+            continue;
+        };
+        if w.level != level {
+            continue;
+        }
+        let Some(dir) = w.end.minus(w.start).normalize() else {
+            continue;
+        };
+        let p0 = w.start.plus(dir.scale(win.offset_along_wall_m));
+        let p1 = w.start.plus(dir.scale(win.offset_along_wall_m + win.width_m));
+        let perp = dir.perp_left();
+        let half_t_pt = (0.5 * w.thickness_m.max(0.10) * scale).max(1.8);
+        let (x0, y0) = (px(p0.x), py(p0.y));
+        let (x1, y1) = (px(p1.x), py(p1.y));
+        let (nx, ny) = (perp.x * half_t_pt, perp.y * half_t_pt);
+
+        // White break
+        let _ = writeln!(
+            s,
+            "q 1 g {:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h f Q",
+            x0 + nx,
+            y0 + ny,
+            x1 + nx,
+            y1 + ny,
+            x1 - nx,
+            y1 - ny,
+            x0 - nx,
+            y0 - ny
+        );
+        // Sill lines + center glazing (AIA medium projection 0.25mm)
+        let _ = writeln!(s, "{AIA_PROJ_PT:.2} w 0 G");
+        let _ = writeln!(s, "{:.2} {:.2} m {:.2} {:.2} l S", x0 + nx, y0 + ny, x1 + nx, y1 + ny);
+        let _ = writeln!(s, "{:.2} {:.2} m {:.2} {:.2} l S", x0 - nx, y0 - ny, x1 - nx, y1 - ny);
+        let _ = writeln!(s, "{x0:.2} {y0:.2} m {x1:.2} {y1:.2} l S");
+        // Jambs + mullions
+        let divisions = if win.width_m >= 2.4 {
+            3
+        } else if win.width_m >= 1.2 {
+            2
+        } else {
+            1
+        };
+        for idx in 0..=divisions {
+            let f = idx as f64 / divisions as f64;
+            let mx = x0 + (x1 - x0) * f;
+            let my = y0 + (y1 - y0) * f;
+            let _ = writeln!(s, "{:.2} {:.2} m {:.2} {:.2} l S", mx + nx, my + ny, mx - nx, my - ny);
+        }
+    }
+
+    // 5. Stairs (outline + treads + diagonal cut line + UP directional arrow & label)
+    for st in model.stairs.values().filter(|st| st.base_level == level) {
+        let run = st.end.minus(st.start);
+        let run_len = run.length();
+        if run_len <= 1e-4 {
+            continue;
+        }
+        let dir = run.scale(1.0 / run_len);
+        let perp = dir.perp_left();
+        let half_w = (0.5 * st.width_m).max(0.4);
+        let c0 = st.start.plus(perp.scale(half_w));
+        let c1 = st.end.plus(perp.scale(half_w));
+        let c2 = st.end.minus(perp.scale(half_w));
+        let c3 = st.start.minus(perp.scale(half_w));
+        let _ = writeln!(
+            s,
+            "q 0.96 g 0 G {AIA_PROJ_PT:.2} w {:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h B Q",
+            px(c0.x),
+            py(c0.y),
+            px(c1.x),
+            py(c1.y),
+            px(c2.x),
+            py(c2.y),
+            px(c3.x),
+            py(c3.y)
+        );
+        let treads = st.risers.clamp(4, 24);
+        let _ = writeln!(s, "{AIA_THIN_PT:.2} w 0.25 G");
+        for ti in 1..treads {
+            let f = ti as f64 / treads as f64;
+            let tp = st.start.plus(dir.scale(run_len * f));
+            let ta = tp.plus(perp.scale(half_w));
+            let tb = tp.minus(perp.scale(half_w));
+            let _ = writeln!(s, "{:.2} {:.2} m {:.2} {:.2} l S", px(ta.x), py(ta.y), px(tb.x), py(tb.y));
+        }
+        // Diagonal cut break + UP arrow
+        let mid = st.start.plus(dir.scale(run_len * 0.5));
+        let ca = mid.plus(perp.scale(half_w * 1.1)).minus(dir.scale(run_len * 0.08));
+        let cb = mid.minus(perp.scale(half_w * 1.1)).plus(dir.scale(run_len * 0.08));
+        let a0 = st.start.plus(dir.scale(run_len * 0.15));
+        let a1 = st.start.plus(dir.scale(run_len * 0.82));
+        let tip_l = a1.minus(dir.scale((run_len * 0.10).min(0.35))).plus(perp.scale((half_w * 0.35).min(0.22)));
+        let tip_r = a1.minus(dir.scale((run_len * 0.10).min(0.35))).minus(perp.scale((half_w * 0.35).min(0.22)));
+        let _ = writeln!(s, "{AIA_PROJ_PT:.2} w 0 G {:.2} {:.2} m {:.2} {:.2} l S", px(ca.x), py(ca.y), px(cb.x), py(cb.y));
+        let _ = writeln!(s, "{:.2} {:.2} m {:.2} {:.2} l S", px(a0.x), py(a0.y), px(a1.x), py(a1.y));
+        let _ = writeln!(
+            s,
+            "q 0 g {:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l h f Q",
+            px(a1.x),
+            py(a1.y),
+            px(tip_l.x),
+            py(tip_l.y),
+            px(tip_r.x),
+            py(tip_r.y)
+        );
+        let lbl = st.start.plus(dir.scale(run_len * 0.32));
+        let _ = writeln!(s, "BT /F2 7.5 Tf {:.2} {:.2} Td (UP) Tj ET", px(lbl.x) - 5.0, py(lbl.y) + 3.0);
+    }
+
+    // 6. Structural Columns (solid dark poché + heavy cut border)
     for col in model.columns.values().filter(|c| c.base_level == level) {
-        let cw = (col.width_m * scale).max(3.0);
-        let cd = (col.depth_m * scale).max(3.0);
-        let _ = writeln!(s, "{:.2} {:.2} {cw:.2} {cd:.2} re B", px(col.position.x) - cw * 0.5, py(col.position.y) - cd * 0.5);
+        let cw = (col.width_m * scale).max(3.5);
+        let cd = (col.depth_m * scale).max(3.5);
+        let cx0 = px(col.position.x) - cw * 0.5;
+        let cy0 = py(col.position.y) - cd * 0.5;
+        let _ = writeln!(s, "q 0.25 g {cx0:.2} {cy0:.2} {cw:.2} {cd:.2} re f Q");
+        let _ = writeln!(s, "{AIA_CUT_PT:.2} w 0 G {cx0:.2} {cy0:.2} {cw:.2} {cd:.2} re S");
     }
+
+    // 7. Room Labels
     for r in model.rooms.values().filter(|r| r.level == level) {
         let c = polygon_centroid(&r.boundary);
-        let _ =
-            writeln!(s, "BT /F1 8.0 Tf {:.2} {:.2} Td ({} {}) Tj ET", px(c.x) - 18.0, py(c.y), pdf_escape(&r.number), pdf_escape(&r.name));
+        let lbl = fit_pdf_cell(&format!("{} {}", r.number, r.name), 7.5, 96.0);
+        let _ = writeln!(s, "BT /F1 7.5 Tf {:.2} {:.2} Td ({}) Tj ET", px(c.x) - 18.0, py(c.y), pdf_escape(&lbl));
     }
+
+    let _ = writeln!(s, "Q");
 }
 
 fn draw_hlr_in_rect(s: &mut String, model: &BimModel, preset: ViewPreset, rx: f64, ry: f64, rw: f64, rh: f64) {
@@ -1319,8 +1713,8 @@ fn draw_hlr_in_rect(s: &mut String, model: &BimModel, preset: ViewPreset, rx: f6
         built.iter().map(|(name, _, _, mesh)| (name.clone(), mesh)).collect();
     let bbox = model.model_bbox().unwrap_or_else(|| Aabb3::new(Vec3::ZERO, Vec3::new(10.0, 10.0, 3.0)));
     let plane = preset.section_plane(bbox);
-    let cfg =
-        HlrConfig { visibility: VisibilityMode::CullHidden, clip_front: matches!(preset, ViewPreset::SectionAA), ..HlrConfig::default() };
+    let is_section = matches!(preset, ViewPreset::SectionAA);
+    let cfg = HlrConfig { visibility: VisibilityMode::CullHidden, clip_front: is_section, ..HlrConfig::default() };
     let hlr = compute_hlr(&mesh_refs, &plane, &cfg);
     let pad = 26.0;
     let span_u = (hlr.max_uv.x - hlr.min_uv.x).max(1.0);
@@ -1331,20 +1725,105 @@ fn draw_hlr_in_rect(s: &mut String, model: &BimModel, preset: ViewPreset, rx: f6
     let pu = |u: f64| ox + u * scale;
     let pv = |v: f64| oy + v * scale;
 
-    let _ = writeln!(s, "0.60 w 0.4 G {rx:.2} {ry:.2} {rw:.2} {rh:.2} re S");
+    // Viewport border outside clip, then strict PDF clip box `re W n`
+    let _ = writeln!(s, "{AIA_PROJ_PT:.2} w 0.4 G {rx:.2} {ry:.2} {rw:.2} {rh:.2} re S");
+    let _ = writeln!(s, "q {rx:.2} {ry:.2} {rw:.2} {rh:.2} re W n");
     let _ = writeln!(s, "BT /F2 9.5 Tf {:.2} {:.2} Td ({}) Tj ET", rx + 10.0, ry + rh - 16.0, pdf_escape(preset.label()));
 
+    // 1. Cut-loop poché fills (AIA heavy cut 0.50mm)
+    for cl in &hlr.cut_loops {
+        if cl.points.len() >= 3 {
+            let mut path = format!("q 0.80 g 0 G {AIA_CUT_PT:.2} w {:.2} {:.2} m", pu(cl.points[0].x), pv(cl.points[0].y));
+            for p in &cl.points[1..] {
+                let _ = write!(path, " {:.2} {:.2} l", pu(p.x), pv(p.y));
+            }
+            path.push_str(" h B Q");
+            let _ = writeln!(s, "{path}");
+        }
+    }
+
+    // 2. Section cut floor slabs & roof assemblies poché (`re f` + heavy cut outline)
+    if is_section {
+        let level_elev = |name: &str| model.levels.get(name).map_or(0.0, |l| l.elevation_m);
+        for fl in model.floors.values() {
+            if fl.boundary.is_empty() {
+                continue;
+            }
+            let z_top = level_elev(&fl.level);
+            let z_bot = z_top - fl.thickness_m.max(0.15);
+            let (mut u_min, mut u_max) = (f64::INFINITY, f64::NEG_INFINITY);
+            for p in &fl.boundary {
+                let (u, _, _) = plane.project(Vec3::new(p.x, p.y, z_top));
+                u_min = u_min.min(u);
+                u_max = u_max.max(u);
+            }
+            if u_min.is_finite() && u_max > u_min {
+                let (_, v_top, _) = plane.project(Vec3::new(plane.origin.x, plane.origin.y, z_top));
+                let (_, v_bot, _) = plane.project(Vec3::new(plane.origin.x, plane.origin.y, z_bot));
+                let sx0 = pu(u_min);
+                let sw = (pu(u_max) - sx0).max(2.0);
+                let sy0 = pv(v_bot);
+                let sh = (pv(v_top) - sy0).abs().max(2.5);
+                let _ = writeln!(s, "q 0.78 g {sx0:.2} {sy0:.2} {sw:.2} {sh:.2} re f Q");
+                let _ = writeln!(s, "{AIA_CUT_PT:.2} w 0 G {sx0:.2} {sy0:.2} {sw:.2} {sh:.2} re S");
+            }
+        }
+        for rf in model.roofs.values() {
+            if rf.boundary.is_empty() {
+                continue;
+            }
+            let z_bot = level_elev(&rf.level) + 3.0;
+            let z_top = z_bot + rf.thickness_m.max(0.20);
+            let (mut u_min, mut u_max) = (f64::INFINITY, f64::NEG_INFINITY);
+            for p in &rf.boundary {
+                let (u, _, _) = plane.project(Vec3::new(p.x, p.y, z_top));
+                u_min = u_min.min(u);
+                u_max = u_max.max(u);
+            }
+            if u_min.is_finite() && u_max > u_min {
+                let (_, v_top, _) = plane.project(Vec3::new(plane.origin.x, plane.origin.y, z_top));
+                let (_, v_bot, _) = plane.project(Vec3::new(plane.origin.x, plane.origin.y, z_bot));
+                let sx0 = pu(u_min);
+                let sw = (pu(u_max) - sx0).max(2.0);
+                let sy0 = pv(v_bot);
+                let sh = (pv(v_top) - sy0).abs().max(2.5);
+                let _ = writeln!(s, "q 0.72 g {sx0:.2} {sy0:.2} {sw:.2} {sh:.2} re f Q");
+                let _ = writeln!(s, "{AIA_CUT_PT:.2} w 0 G {sx0:.2} {sy0:.2} {sw:.2} {sh:.2} re S");
+            }
+        }
+    }
+
+    // 3. Heavy Ground / Grade Line + diagonal earth hatch below grade
+    {
+        let grade_z = model.levels.values().map(|l| l.elevation_m).fold(f64::INFINITY, f64::min);
+        let grade_z = if grade_z.is_finite() { grade_z } else { 0.0 };
+        let (_, v_grade, _) = plane.project(Vec3::new(plane.origin.x, plane.origin.y, grade_z));
+        let gy = pv(v_grade).clamp(ry + 16.0, ry + rh - 24.0);
+        let gx0 = rx + 12.0;
+        let gx1 = rx + rw - 12.0;
+        let _ = writeln!(s, "2.10 w 0 G {gx0:.2} {gy:.2} m {gx1:.2} {gy:.2} l S");
+        let _ = writeln!(s, "{AIA_THIN_PT:.2} w 0.35 G");
+        let mut hx = gx0 + 10.0;
+        while hx + 10.0 < gx1 {
+            let _ = writeln!(s, "{hx:.2} {gy:.2} m {:.2} {:.2} l S", hx - 8.0, gy - 9.0);
+            hx += 16.0;
+        }
+    }
+
+    // 4. Projected HLR segments with AIA lineweight hierarchy
     for seg in &hlr.segments {
         if !seg.visible {
             continue;
         }
         let lw = match seg.kind {
-            EdgeKind::CutContour => 1.8,
-            EdgeKind::Boundary | EdgeKind::Silhouette => 1.0,
-            EdgeKind::Crease => 0.6,
+            EdgeKind::CutContour => AIA_CUT_PT,
+            EdgeKind::Boundary | EdgeKind::Silhouette => AIA_PROJ_PT,
+            EdgeKind::Crease => AIA_THIN_PT,
         };
         let _ = writeln!(s, "{lw:.2} w 0 G {:.2} {:.2} m {:.2} {:.2} l S", pu(seg.a.x), pv(seg.a.y), pu(seg.b.x), pv(seg.b.y));
     }
+
+    let _ = writeln!(s, "Q");
 }
 
 fn assemble_pdf_1_7(pages: &[PdfSheetPage], w: f64, h: f64) -> Vec<u8> {
@@ -1466,6 +1945,24 @@ fn build_dob_sheet_set_pdf(
     let zd1 = compute_zoning_zd1(model, &ZoningZd1Request::default())?;
     let life_safety = compute_nyc_life_safety(state, model, &LifeSafetyAnalyzeRequest::default())?;
 
+    // Pre-compute A-601.xx schedule pagination so T-001.00 Drawing Index lists every continuation sheet verbatim
+    let sched_row_h: f64 = if draw_h >= 1000.0 { 18.0 } else { 14.0 };
+    let sched_hdr_h: f64 = sched_row_h + 4.0;
+    let sched_top_reserve: f64 = 52.0;
+    let sched_bot_reserve: f64 = 32.0;
+    let sched_cols: usize = if draw_w >= 1100.0 { 2 } else { 1 };
+    let rows_per_col: usize = (((draw_h - sched_top_reserve - sched_bot_reserve - sched_hdr_h) / sched_row_h).floor() as usize).max(1);
+    // Reserve 1 slot on the final column for the TOTAL summary footer row
+    let rows_per_page: usize = (rows_per_col * sched_cols).max(1);
+    let total_schedule_rows = life_safety.rooms.len();
+    let sched_page_count: usize = if cfg.include_life_safety.unwrap_or(true) {
+        // Ensure TOTAL footer fits on the last page (if exact multiple, still fits in extra footer row below or next page)
+        let needed_slots = total_schedule_rows + 1;
+        needed_slots.div_ceil(rows_per_page).max(1)
+    } else {
+        0
+    };
+
     // Build sheet manifest first so T-001.00 Drawing Index lists every sheet verbatim
     let mut sheet_list: Vec<(String, String)> = vec![("T-001.00".to_string(), "TITLE SHEET & DRAWING INDEX".to_string())];
     if cfg.include_zoning.unwrap_or(true) {
@@ -1481,8 +1978,14 @@ fn build_dob_sheet_set_pdf(
     if cfg.include_sections.unwrap_or(true) {
         sheet_list.push(("A-301.00".to_string(), "BUILDING SECTION A-A".to_string()));
     }
-    if cfg.include_life_safety.unwrap_or(true) {
-        sheet_list.push(("A-601.00".to_string(), "LIFE-SAFETY EGRESS & ARCHITECTURAL SCHEDULES".to_string()));
+    for p_idx in 0..sched_page_count {
+        let no = format!("A-601.{p_idx:02}");
+        let title = if sched_page_count == 1 {
+            "LIFE-SAFETY EGRESS & ARCHITECTURAL SCHEDULES".to_string()
+        } else {
+            format!("LIFE-SAFETY EGRESS & SCHEDULES (CONT. {}/{})", p_idx + 1, sched_page_count)
+        };
+        sheet_list.push((no, title));
     }
 
     let mut pages: Vec<PdfSheetPage> = Vec::with_capacity(sheet_list.len());
@@ -1584,39 +2087,144 @@ fn build_dob_sheet_set_pdf(
         pages.push(PdfSheetPage { stream: s });
     }
 
-    // Life-Safety & Schedules A-601.00
-    if cfg.include_life_safety.unwrap_or(true) {
-        let mut s = String::with_capacity(2048);
-        draw_dob_title_block(&mut s, w, h, &model.project_name, "A-601.00", "LIFE-SAFETY & SCHEDULES", &meta);
-        let _ = writeln!(
-            s,
-            "BT /F2 12.0 Tf {:.2} {:.2} Td (NYC BC CH. 10 OCCUPANCY & EGRESS SCHEDULE | TOTAL OCC: {} | PA: {}) Tj ET",
-            draw_x + 12.0,
-            draw_y + draw_h - 30.0,
-            life_safety.total_occupants,
-            if life_safety.place_of_assembly_required { "REQUIRED" } else { "NO" }
-        );
-        let mut y = draw_y + draw_h - 56.0;
-        for row in life_safety.rooms.iter().take(28) {
-            if y < draw_y + 20.0 {
-                break;
-            }
-            let line = format!(
-                "{:<6} {:<24} {:<10} GRP:{:<4} AREA:{:>6.0}sf OCC:{:>4} EXITS:{} TRAVEL:{:>5.1}ft {}",
-                row.number,
-                row.name,
-                row.level,
-                row.occupancy_group,
-                row.area_sqft,
-                row.occupant_load,
-                row.min_exits_required,
-                row.egress_travel_distance_ft,
-                if row.place_of_assembly { "[PA]" } else { "" }
+    // Life-Safety & Architectural Schedules A-601.00, A-601.01+ (multi-column & multi-page bordered tables, 0 dropped rooms)
+    if sched_page_count > 0 {
+        let total_area_sqft: f64 = life_safety.rooms.iter().map(|r| r.area_sqft).sum();
+        let col_gap: f64 = 20.0;
+        let col_w: f64 = (draw_w - 24.0 - col_gap * (sched_cols.saturating_sub(1) as f64)) / (sched_cols as f64);
+        let cell_fs: f64 = if draw_h >= 1000.0 { 8.5 } else { 6.5 };
+        // Relative column fractions summing to 1.0: NO | ROOM NAME | LEVEL | GRP | AREA | OCC | EXITS | TRAVEL | PA
+        const COL_FRACS: [f64; 9] = [0.09, 0.28, 0.15, 0.08, 0.11, 0.07, 0.07, 0.10, 0.05];
+        const COL_HDRS: [&str; 9] = ["NO.", "ROOM NAME", "LEVEL", "GRP", "AREA SF", "OCC", "EXITS", "TRAVEL", "PA"];
+
+        let mut row_cursor: usize = 0;
+        let mut total_emitted = false;
+        for p_idx in 0..sched_page_count {
+            let sheet_no = format!("A-601.{p_idx:02}");
+            let sheet_title = if sched_page_count == 1 {
+                "LIFE-SAFETY & SCHEDULES".to_string()
+            } else {
+                format!("LIFE-SAFETY & SCHEDULES ({}/{})", p_idx + 1, sched_page_count)
+            };
+            let mut s = String::with_capacity(8192);
+            draw_dob_title_block(&mut s, w, h, &model.project_name, &sheet_no, &sheet_title, &meta);
+
+            // Strict PDF clip box for schedule drawing area
+            let _ = writeln!(s, "q {draw_x:.2} {draw_y:.2} {draw_w:.2} {draw_h:.2} re W n");
+            let hdr_banner = fit_pdf_cell(
+                &format!(
+                    "NYC BC CH. 10 OCCUPANCY & EGRESS SCHEDULE | ROOMS: {} | TOTAL OCC: {} | PA: {} | SHEET {}/{}",
+                    total_schedule_rows,
+                    life_safety.total_occupants,
+                    if life_safety.place_of_assembly_required { "REQUIRED" } else { "NO" },
+                    p_idx + 1,
+                    sched_page_count
+                ),
+                11.5,
+                draw_w - 24.0,
             );
-            let _ = writeln!(s, "BT /F1 8.5 Tf {:.2} {y:.2} Td ({}) Tj ET", draw_x + 12.0, pdf_escape(&line));
-            y -= 14.0;
+            let _ = writeln!(s, "BT /F2 11.5 Tf {:.2} {:.2} Td ({}) Tj ET", draw_x + 12.0, draw_y + draw_h - 26.0, pdf_escape(&hdr_banner));
+
+            let table_top = draw_y + draw_h - sched_top_reserve;
+            for c_idx in 0..sched_cols {
+                if row_cursor >= total_schedule_rows && total_emitted {
+                    break;
+                }
+                let tx = draw_x + 12.0 + (c_idx as f64) * (col_w + col_gap);
+                let remaining_rows = total_schedule_rows.saturating_sub(row_cursor);
+                let take_rows = remaining_rows.min(rows_per_col);
+                let include_total_here = !total_emitted && (row_cursor + take_rows >= total_schedule_rows) && (take_rows < rows_per_col);
+
+                // Compute column X offsets
+                let mut cx_offs = [0.0_f64; 10];
+                cx_offs[0] = tx;
+                for ci in 0..9 {
+                    cx_offs[ci + 1] = cx_offs[ci] + col_w * COL_FRACS[ci];
+                }
+
+                // Header row shaded bar (0.88 g) + bold labels
+                let hdr_y = table_top - sched_hdr_h;
+                let _ = writeln!(s, "q 0.88 g {tx:.2} {hdr_y:.2} {col_w:.2} {sched_hdr_h:.2} re f Q");
+                let _ = writeln!(s, "{AIA_PROJ_PT:.2} w 0 G {tx:.2} {hdr_y:.2} {col_w:.2} {sched_hdr_h:.2} re S");
+                for ci in 0..9 {
+                    let lbl = fit_pdf_cell(COL_HDRS[ci], cell_fs, (cx_offs[ci + 1] - cx_offs[ci] - 4.0).max(12.0));
+                    let _ = writeln!(
+                        s,
+                        "BT /F2 {cell_fs:.1} Tf {:.2} {:.2} Td ({}) Tj ET",
+                        cx_offs[ci] + 3.0,
+                        hdr_y + (sched_hdr_h - cell_fs) * 0.5 + 1.0,
+                        pdf_escape(&lbl)
+                    );
+                }
+
+                let mut cur_y = hdr_y;
+                for local_r in 0..take_rows {
+                    let row = &life_safety.rooms[row_cursor];
+                    row_cursor += 1;
+                    cur_y -= sched_row_h;
+                    // Alternating row shading (0.96 g on even rows)
+                    if local_r % 2 == 0 {
+                        let _ = writeln!(s, "q 0.96 g {tx:.2} {cur_y:.2} {col_w:.2} {sched_row_h:.2} re f Q");
+                    }
+                    let _ = writeln!(s, "{AIA_THIN_PT:.2} w 0.45 G {tx:.2} {cur_y:.2} m {:.2} {cur_y:.2} l S", tx + col_w);
+                    let cells = [
+                        row.number.clone(),
+                        row.name.clone(),
+                        row.level.clone(),
+                        row.occupancy_group.clone(),
+                        format!("{:.0}", row.area_sqft),
+                        format!("{}", row.occupant_load),
+                        format!("{}", row.min_exits_required),
+                        format!("{:.1}ft", row.egress_travel_distance_ft),
+                        if row.place_of_assembly { "PA".to_string() } else { "-".to_string() },
+                    ];
+                    let text_y = cur_y + (sched_row_h - cell_fs) * 0.5 + 1.0;
+                    for ci in 0..9 {
+                        let cell_txt = fit_pdf_cell(&cells[ci], cell_fs, (cx_offs[ci + 1] - cx_offs[ci] - 5.0).max(10.0));
+                        let _ =
+                            writeln!(s, "BT /F1 {cell_fs:.1} Tf {:.2} {text_y:.2} Td ({}) Tj ET", cx_offs[ci] + 3.0, pdf_escape(&cell_txt));
+                    }
+                }
+
+                if include_total_here {
+                    cur_y -= sched_row_h;
+                    let _ = writeln!(s, "q 0.90 g {tx:.2} {cur_y:.2} {col_w:.2} {sched_row_h:.2} re f Q");
+                    let _ = writeln!(s, "{AIA_PROJ_PT:.2} w 0 G {tx:.2} {cur_y:.2} {col_w:.2} {sched_row_h:.2} re S");
+                    let text_y = cur_y + (sched_row_h - cell_fs) * 0.5 + 1.0;
+                    let total_cells = [
+                        "TOTAL".to_string(),
+                        format!("{} / {} ROOMS (0 DROPPED)", total_schedule_rows, total_schedule_rows),
+                        String::new(),
+                        String::new(),
+                        format!("{total_area_sqft:.0}"),
+                        format!("{}", life_safety.total_occupants),
+                        String::new(),
+                        String::new(),
+                        if life_safety.place_of_assembly_required { "PA".to_string() } else { "NO".to_string() },
+                    ];
+                    for ci in 0..9 {
+                        if total_cells[ci].is_empty() {
+                            continue;
+                        }
+                        let cell_txt = fit_pdf_cell(&total_cells[ci], cell_fs, (cx_offs[ci + 1] - cx_offs[ci] - 5.0).max(10.0));
+                        let _ =
+                            writeln!(s, "BT /F2 {cell_fs:.1} Tf {:.2} {text_y:.2} Td ({}) Tj ET", cx_offs[ci] + 3.0, pdf_escape(&cell_txt));
+                    }
+                    total_emitted = true;
+                }
+
+                // Vertical column dividers + outer table border
+                let table_h = table_top - cur_y;
+                let _ = writeln!(s, "{AIA_THIN_PT:.2} w 0.35 G");
+                for &vx in &cx_offs[1..9] {
+                    let _ = writeln!(s, "{vx:.2} {cur_y:.2} m {vx:.2} {table_top:.2} l S");
+                }
+                let _ = writeln!(s, "{AIA_PROJ_PT:.2} w 0 G {tx:.2} {cur_y:.2} {col_w:.2} {table_h:.2} re S");
+            }
+
+            let _ = writeln!(s, "Q");
+            pages.push(PdfSheetPage { stream: s });
         }
-        pages.push(PdfSheetPage { stream: s });
     }
 
     let sheet_numbers: Vec<String> = sheet_list.into_iter().map(|(no, _)| no).collect();

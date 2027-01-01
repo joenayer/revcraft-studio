@@ -96,7 +96,7 @@ pub fn draw_floor_plan_svg(model: &BimModel, level_filter: Option<&str>) -> Stri
     );
     let _ = writeln!(
         out,
-        "<defs><pattern id=\"wallHatch\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"6\" stroke=\"#555\" stroke-width=\"1\"/></pattern></defs>"
+        "<defs><pattern id=\"wallHatch\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><rect width=\"6\" height=\"6\" fill=\"#CBD5E1\"/><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"6\" stroke=\"#475569\" stroke-width=\"0.6\"/></pattern></defs>"
     );
     let _ = writeln!(
         out,
@@ -179,7 +179,7 @@ pub fn draw_floor_plan_svg(model: &BimModel, level_filter: Option<&str>) -> Stri
                 let ic = ctrl.minus(nm.scale(half_t));
                 let _ = writeln!(
                     out,
-                    "<path data-wall-curve=\"arc\" d=\"M {:.1} {:.1} Q {:.1} {:.1} {:.1} {:.1} L {:.1} {:.1} Q {:.1} {:.1} {:.1} {:.1} Z\" fill=\"{fill}\" stroke=\"#1E242B\" stroke-width=\"2\"/>",
+                    "<path data-poche=\"wall\" data-wall-curve=\"arc\" d=\"M {:.1} {:.1} Q {:.1} {:.1} {:.1} {:.1} L {:.1} {:.1} Q {:.1} {:.1} {:.1} {:.1} Z\" fill=\"{fill}\" stroke=\"#0F172A\" stroke-width=\"2.2\"/>",
                     sx(os.x),
                     sy(os.y),
                     sx(oc.x),
@@ -202,21 +202,27 @@ pub fn draw_floor_plan_svg(model: &BimModel, level_filter: Option<&str>) -> Stri
                         let _ = write!(d, " L {:.1} {:.1}", sx(p.x), sy(p.y));
                     }
                     d.push_str(" Z");
-                    let _ =
-                        writeln!(out, "<path data-wall-curve=\"bezier\" d=\"{d}\" fill=\"{fill}\" stroke=\"#1E242B\" stroke-width=\"2\"/>");
+                    let _ = writeln!(
+                        out,
+                        "<path data-poche=\"wall\" data-wall-curve=\"bezier\" d=\"{d}\" fill=\"{fill}\" stroke=\"#0F172A\" stroke-width=\"2.2\"/>"
+                    );
                 }
             }
             WallCurve::Line => {
                 let pts = w.curve.footprint_polygon(w.start, w.end, w.thickness_m, 0.005);
                 if pts.len() >= 3 {
                     let pstr: Vec<String> = pts.iter().map(|p| format!("{:.1},{:.1}", sx(p.x), sy(p.y))).collect();
-                    let _ = writeln!(out, "<polygon points=\"{}\" fill=\"{fill}\" stroke=\"#1E242B\" stroke-width=\"2\"/>", pstr.join(" "));
+                    let _ = writeln!(
+                        out,
+                        "<polygon data-poche=\"wall\" points=\"{}\" fill=\"{fill}\" stroke=\"#0F172A\" stroke-width=\"2.2\"/>",
+                        pstr.join(" ")
+                    );
                 }
             }
         }
     }
 
-    // Doors (clear break + swing arc)
+    // Doors (jamb break in wall poche + jamb caps + door leaf + 90-deg swing arc)
     for d in model.doors.values() {
         if let Some(w) = model.walls.get(&d.host_wall) {
             if let Some(lf) = level_filter
@@ -227,29 +233,48 @@ pub fn draw_floor_plan_svg(model: &BimModel, level_filter: Option<&str>) -> Stri
             if let Some(dir) = w.end.minus(w.start).normalize() {
                 let p0 = w.start.plus(dir.scale(d.offset_along_wall_m));
                 let p1 = w.start.plus(dir.scale(d.offset_along_wall_m + d.width_m));
-                let swing_n = dir.perp_left().scale(if d.swing_left { d.width_m } else { -d.width_m });
+                let perp = dir.perp_left();
+                let half_t = (0.5 * w.thickness_m).max(0.05);
+                let swing_n = perp.scale(if d.swing_left { d.width_m } else { -d.width_m });
                 let tip = p0.plus(swing_n);
+                // Clear break in wall poche
                 let _ = writeln!(
                     out,
-                    "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#FAF9F6\" stroke-width=\"{:.1}\"/>",
+                    "<line data-symbol=\"door-break\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#FAF9F6\" stroke-width=\"{:.1}\"/>",
                     sx(p0.x),
                     sy(p0.y),
                     sx(p1.x),
                     sy(p1.y),
-                    (w.thickness_m * scale).max(4.0)
+                    (w.thickness_m * scale).max(5.0) + 2.0
                 );
+                // Jamb caps at p0 and p1
+                for jp in [p0, p1] {
+                    let ja = jp.plus(perp.scale(half_t));
+                    let jb = jp.minus(perp.scale(half_t));
+                    let _ = writeln!(
+                        out,
+                        "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#0F172A\" stroke-width=\"1.2\"/>",
+                        sx(ja.x),
+                        sy(ja.y),
+                        sx(jb.x),
+                        sy(jb.y)
+                    );
+                }
+                // Door leaf panel (AIA medium projection 0.25mm)
                 let _ = writeln!(
                     out,
-                    "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#8B4513\" stroke-width=\"2\"/>",
+                    "<line data-symbol=\"door-leaf\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#0F172A\" stroke-width=\"1.2\"/>",
                     sx(p0.x),
                     sy(p0.y),
                     sx(tip.x),
                     sy(tip.y)
                 );
-                let r_px = d.width_m * scale;
+                // 90-degree swing arc (AIA thin 0.13mm)
+                let r_px = (d.width_m * scale).max(2.0);
+                let sweep = if d.swing_left { 1 } else { 0 };
                 let _ = writeln!(
                     out,
-                    "<path d=\"M {:.1} {:.1} A {r_px:.1} {r_px:.1} 0 0 1 {:.1} {:.1}\" fill=\"none\" stroke=\"#8B4513\" stroke-width=\"1\" stroke-dasharray=\"3,3\"/>",
+                    "<path data-symbol=\"door-swing\" d=\"M {:.1} {:.1} A {r_px:.1} {r_px:.1} 0 0 {sweep} {:.1} {:.1}\" fill=\"none\" stroke=\"#334155\" stroke-width=\"0.6\" stroke-dasharray=\"3,2\"/>",
                     sx(tip.x),
                     sy(tip.y),
                     sx(p1.x),
@@ -259,7 +284,7 @@ pub fn draw_floor_plan_svg(model: &BimModel, level_filter: Option<&str>) -> Stri
         }
     }
 
-    // Windows (glazing triple line)
+    // Windows (wall break + outer/inner sill lines + jamb frames + center glazing + mullions)
     for win in model.windows.values() {
         if let Some(w) = model.walls.get(&win.host_wall) {
             if let Some(lf) = level_filter
@@ -270,18 +295,57 @@ pub fn draw_floor_plan_svg(model: &BimModel, level_filter: Option<&str>) -> Stri
             if let Some(dir) = w.end.minus(w.start).normalize() {
                 let p0 = w.start.plus(dir.scale(win.offset_along_wall_m));
                 let p1 = w.start.plus(dir.scale(win.offset_along_wall_m + win.width_m));
+                let perp = dir.perp_left();
+                let half_t = (0.5 * w.thickness_m).max(0.05);
+                // Clear wall poche opening
                 let _ = writeln!(
                     out,
-                    "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#EBF8FF\" stroke-width=\"{:.1}\"/>",
+                    "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#FAF9F6\" stroke-width=\"{:.1}\"/>",
                     sx(p0.x),
                     sy(p0.y),
                     sx(p1.x),
                     sy(p1.y),
-                    (w.thickness_m * scale).max(4.0)
+                    (w.thickness_m * scale).max(5.0) + 1.5
                 );
+                // Exterior & interior sill lines
+                for sign in [-1.0_f64, 1.0_f64] {
+                    let s0 = p0.plus(perp.scale(sign * half_t));
+                    let s1 = p1.plus(perp.scale(sign * half_t));
+                    let _ = writeln!(
+                        out,
+                        "<line data-symbol=\"window-sill\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#1E293B\" stroke-width=\"1.2\"/>",
+                        sx(s0.x),
+                        sy(s0.y),
+                        sx(s1.x),
+                        sy(s1.y)
+                    );
+                }
+                // Jamb frames at p0, p1 + intermediate mullions
+                let divisions = if win.width_m >= 2.4 {
+                    3
+                } else if win.width_m >= 1.2 {
+                    2
+                } else {
+                    1
+                };
+                for idx in 0..=divisions {
+                    let frac = idx as f64 / divisions as f64;
+                    let mp = p0.plus(dir.scale(win.width_m * frac));
+                    let ma = mp.plus(perp.scale(half_t));
+                    let mb = mp.minus(perp.scale(half_t));
+                    let _ = writeln!(
+                        out,
+                        "<line data-symbol=\"window-mullion\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#0F172A\" stroke-width=\"1.2\"/>",
+                        sx(ma.x),
+                        sy(ma.y),
+                        sx(mb.x),
+                        sy(mb.y)
+                    );
+                }
+                // Center glazing line
                 let _ = writeln!(
                     out,
-                    "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#2B6CB0\" stroke-width=\"2\"/>",
+                    "<line data-symbol=\"window-glazing\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#2B6CB0\" stroke-width=\"1.2\"/>",
                     sx(p0.x),
                     sy(p0.y),
                     sx(p1.x),
@@ -289,6 +353,96 @@ pub fn draw_floor_plan_svg(model: &BimModel, level_filter: Option<&str>) -> Stri
                 );
             }
         }
+    }
+
+    // Architectural Stairs (stringer outline + treads + diagonal cut break + UP arrow)
+    for st in model.stairs.values() {
+        if let Some(lf) = level_filter
+            && st.base_level != lf
+        {
+            continue;
+        }
+        let run = st.end.minus(st.start);
+        let run_len = run.length();
+        if run_len <= 1e-4 {
+            continue;
+        }
+        let dir = run.scale(1.0 / run_len);
+        let perp = dir.perp_left();
+        let half_w = (0.5 * st.width_m).max(0.4);
+        let c0 = st.start.plus(perp.scale(half_w));
+        let c1 = st.end.plus(perp.scale(half_w));
+        let c2 = st.end.minus(perp.scale(half_w));
+        let c3 = st.start.minus(perp.scale(half_w));
+        let _ = writeln!(
+            out,
+            "<polygon data-symbol=\"stair-outline\" points=\"{:.1},{:.1} {:.1},{:.1} {:.1},{:.1} {:.1},{:.1}\" fill=\"#F8FAFC\" stroke=\"#0F172A\" stroke-width=\"1.2\"/>",
+            sx(c0.x),
+            sy(c0.y),
+            sx(c1.x),
+            sy(c1.y),
+            sx(c2.x),
+            sy(c2.y),
+            sx(c3.x),
+            sy(c3.y)
+        );
+        let treads = st.risers.clamp(4, 24);
+        for ti in 1..treads {
+            let t = ti as f64 / treads as f64;
+            let tp = st.start.plus(dir.scale(run_len * t));
+            let ta = tp.plus(perp.scale(half_w));
+            let tb = tp.minus(perp.scale(half_w));
+            let _ = writeln!(
+                out,
+                "<line data-symbol=\"stair-tread\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#334155\" stroke-width=\"0.6\"/>",
+                sx(ta.x),
+                sy(ta.y),
+                sx(tb.x),
+                sy(tb.y)
+            );
+        }
+        // Diagonal cut break line across mid-flight
+        let mid = st.start.plus(dir.scale(run_len * 0.5));
+        let ca = mid.plus(perp.scale(half_w * 1.1)).minus(dir.scale(run_len * 0.08));
+        let cb = mid.minus(perp.scale(half_w * 1.1)).plus(dir.scale(run_len * 0.08));
+        let _ = writeln!(
+            out,
+            "<line data-symbol=\"stair-cut\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#0F172A\" stroke-width=\"1.2\"/>",
+            sx(ca.x),
+            sy(ca.y),
+            sx(cb.x),
+            sy(cb.y)
+        );
+        // UP directional arrow along centerline
+        let a0 = st.start.plus(dir.scale(run_len * 0.15));
+        let a1 = st.start.plus(dir.scale(run_len * 0.82));
+        let _ = writeln!(
+            out,
+            "<line data-symbol=\"stair-up\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#0F172A\" stroke-width=\"1.2\"/>",
+            sx(a0.x),
+            sy(a0.y),
+            sx(a1.x),
+            sy(a1.y)
+        );
+        let tip_l = a1.minus(dir.scale((run_len * 0.10).min(0.35))).plus(perp.scale((half_w * 0.35).min(0.22)));
+        let tip_r = a1.minus(dir.scale((run_len * 0.10).min(0.35))).minus(perp.scale((half_w * 0.35).min(0.22)));
+        let _ = writeln!(
+            out,
+            "<polygon points=\"{:.1},{:.1} {:.1},{:.1} {:.1},{:.1}\" fill=\"#0F172A\"/>",
+            sx(a1.x),
+            sy(a1.y),
+            sx(tip_l.x),
+            sy(tip_l.y),
+            sx(tip_r.x),
+            sy(tip_r.y)
+        );
+        let lbl = st.start.plus(dir.scale(run_len * 0.32));
+        let _ = writeln!(
+            out,
+            "<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"monospace\" font-size=\"10\" font-weight=\"bold\" text-anchor=\"middle\" fill=\"#0F172A\">UP</text>",
+            sx(lbl.x),
+            sy(lbl.y) - 4.0
+        );
     }
 
     // Structural Columns
@@ -423,9 +577,90 @@ pub fn draw_hlr_custom_section_svg(model: &BimModel, plane: &crate::geom::Sectio
             let pts: Vec<String> = cl.points.iter().map(|p| format!("{:.1},{:.1}", sx(p.x), sy(p.y))).collect();
             let _ = writeln!(
                 out,
-                "<polygon points=\"{}\" fill=\"#CBD5E1\" fill-rule=\"evenodd\" stroke=\"#0F172A\" stroke-width=\"2.2\"/>",
+                "<polygon data-poche=\"cut\" points=\"{}\" fill=\"#CBD5E1\" fill-rule=\"evenodd\" stroke=\"#0F172A\" stroke-width=\"2.2\"/>",
                 pts.join(" ")
             );
+        }
+    }
+
+    // 1b. Section cut floor slabs & roof assemblies poché
+    if clip_front {
+        let level_elev = |name: &str| model.levels.get(name).map_or(0.0, |l| l.elevation_m);
+        for fl in model.floors.values() {
+            if fl.boundary.is_empty() {
+                continue;
+            }
+            let z_top = level_elev(&fl.level);
+            let z_bot = z_top - fl.thickness_m.max(0.15);
+            let mut u_min = f64::INFINITY;
+            let mut u_max = f64::NEG_INFINITY;
+            for p in &fl.boundary {
+                let (u, _, _) = plane.project(crate::geom::Vec3::new(p.x, p.y, z_top));
+                u_min = u_min.min(u);
+                u_max = u_max.max(u);
+            }
+            if u_min.is_finite() && u_max > u_min {
+                let (_, v_top, _) = plane.project(crate::geom::Vec3::new(plane.origin.x, plane.origin.y, z_top));
+                let (_, v_bot, _) = plane.project(crate::geom::Vec3::new(plane.origin.x, plane.origin.y, z_bot));
+                let rx = sx(u_min);
+                let rw = (sx(u_max) - rx).max(2.0);
+                let ry = sy(v_top);
+                let rh = (sy(v_bot) - ry).abs().max(3.0);
+                let _ = writeln!(
+                    out,
+                    "<rect data-poche=\"slab\" x=\"{rx:.1}\" y=\"{ry:.1}\" width=\"{rw:.1}\" height=\"{rh:.1}\" fill=\"#CBD5E1\" stroke=\"#0F172A\" stroke-width=\"2.2\"/>"
+                );
+            }
+        }
+        for rf in model.roofs.values() {
+            if rf.boundary.is_empty() {
+                continue;
+            }
+            let z_bot = level_elev(&rf.level) + 3.0;
+            let z_top = z_bot + rf.thickness_m.max(0.2);
+            let mut u_min = f64::INFINITY;
+            let mut u_max = f64::NEG_INFINITY;
+            for p in &rf.boundary {
+                let (u, _, _) = plane.project(crate::geom::Vec3::new(p.x, p.y, z_top));
+                u_min = u_min.min(u);
+                u_max = u_max.max(u);
+            }
+            if u_min.is_finite() && u_max > u_min {
+                let (_, v_top, _) = plane.project(crate::geom::Vec3::new(plane.origin.x, plane.origin.y, z_top));
+                let (_, v_bot, _) = plane.project(crate::geom::Vec3::new(plane.origin.x, plane.origin.y, z_bot));
+                let rx = sx(u_min);
+                let rw = (sx(u_max) - rx).max(2.0);
+                let ry = sy(v_top);
+                let rh = (sy(v_bot) - ry).abs().max(3.0);
+                let _ = writeln!(
+                    out,
+                    "<rect data-poche=\"roof\" x=\"{rx:.1}\" y=\"{ry:.1}\" width=\"{rw:.1}\" height=\"{rh:.1}\" fill=\"#94A3B8\" stroke=\"#0F172A\" stroke-width=\"2.2\"/>"
+                );
+            }
+        }
+    }
+
+    // 1c. Heavy Ground / Grade Line & Earth Hatch below grade
+    {
+        let grade_z = model.levels.values().map(|l| l.elevation_m).fold(f64::INFINITY, f64::min);
+        let grade_z = if grade_z.is_finite() { grade_z } else { 0.0 };
+        let (_, v_grade, _) = plane.project(crate::geom::Vec3::new(plane.origin.x, plane.origin.y, grade_z));
+        let gy = sy(v_grade).clamp(40.0, height_px - tb_h - 32.0);
+        let gx0 = 36.0;
+        let gx1 = width_px - 164.0;
+        let _ = writeln!(
+            out,
+            "<line data-symbol=\"grade-line\" x1=\"{gx0:.1}\" y1=\"{gy:.1}\" x2=\"{gx1:.1}\" y2=\"{gy:.1}\" stroke=\"#0F172A\" stroke-width=\"2.6\"/>"
+        );
+        let mut hx = gx0 + 10.0;
+        while hx + 12.0 < gx1 {
+            let _ = writeln!(
+                out,
+                "<line data-symbol=\"earth-hatch\" x1=\"{hx:.1}\" y1=\"{gy:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#475569\" stroke-width=\"0.7\"/>",
+                hx - 10.0,
+                gy + 12.0
+            );
+            hx += 18.0;
         }
     }
 
