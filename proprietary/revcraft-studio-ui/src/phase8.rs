@@ -11459,9 +11459,13 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                         }
                     },
                     "include_zoning": { "type": "boolean" },
+                    "include_site_plan": { "type": "boolean" },
+                    "include_rcp": { "type": "boolean" },
                     "include_elevations": { "type": "boolean" },
                     "include_sections": { "type": "boolean" },
-                    "include_life_safety": { "type": "boolean" }
+                    "include_wall_sections": { "type": "boolean" },
+                    "include_life_safety": { "type": "boolean" },
+                    "include_disciplines": { "type": "boolean" }
                 }
             }),
         },
