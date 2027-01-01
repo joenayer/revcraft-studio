@@ -84,7 +84,7 @@ async fn wave19_ids_presets_xml_export_and_live_scene_audit_tdd() {
     let (st, list_body) = mcp_call(addr, &viewer_tok, "tools/list", json!({})).await;
     assert_eq!(st, StatusCode::OK);
     let tools = list_body["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 390, "Wave 19 must expose 390 MCP tools");
+    assert_eq!(tools.len(), 394, "Wave 19 must expose 390 MCP tools");
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(names.contains(&"revcraft_audit_ids"));
     assert!(names.contains(&"revcraft_export_ids_xml"));

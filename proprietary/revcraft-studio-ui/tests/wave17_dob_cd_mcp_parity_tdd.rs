@@ -96,7 +96,7 @@ async fn wave17_mcp_385_388_dob_cd_orthographic_life_safety_zoning_parity() {
     let (st_l, list_res) = mcp_call(addr, &viewer, 1, "tools/list", json!({})).await;
     assert_eq!(st_l, StatusCode::OK);
     let tools = list_res["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 390, "Wave 17 must expose exactly 388 MCP tools (384 -> 388)");
+    assert_eq!(tools.len(), 394, "Wave 17 must expose exactly 388 MCP tools (384 -> 388)");
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in [
         "revcraft_export_dob_sheet_set",

@@ -11606,6 +11606,84 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_model_health",
+            description: "Run a structured Revit model health audit (element counts by category, level inventory, views/sheets, unused family types, links, rooms, missing marks/materials, and health score) (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_parameter_fill_check",
+            description: "Measure parameter population/fill rates across specified Revit categories and parameters (mark, level_name, fire_rating, material, comments, or custom/shared parameters) with bounded missing-element IDs (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "categories": { "type": "array", "items": { "type": "string" } },
+                    "parameters": { "type": "array", "items": { "type": "string" } },
+                    "include_missing_ids": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_validate_ifc_5stage",
+            description: "Run the buildingSMART 5-stage IFC validation pipeline (STEP syntax stop-gate, schema compliance, normative rules, industry-practice warnings, Stage 5 bSDD disabled) with 15 anti-pattern checks and owning-skill routing (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "ifc_text": { "type": "string" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_export_ids_bcf",
+            description: "Run a buildingSMART IDS 1.0 audit against the active Studio scene or supplied IFC4 STEP text and export failed entities as deterministic BCF 3.0 / 2.1 coordination topics with XML-escaped Markup (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "preset": { "type": "string", "enum": ["ifc4_design_transfer", "nyc_dob_nb_submittal", "mep_coordination"] },
+                    "ids": { "type": "object" },
+                    "ifc_text": { "type": "string" },
+                    "bcf_version": { "type": "string", "enum": ["3.0", "2.1"] },
+                    "assigned_to": { "type": "string" },
+                    "include_markup_xml": { "type": "boolean" },
+                    "max_topics": { "type": "integer", "minimum": 1, "maximum": 500 }
+                }
+            }),
+        },
     ]
 }
 
@@ -22662,6 +22740,47 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             let specs = structured["specification_count"].as_u64().unwrap_or(0);
             let summary = format!("exported buildingSMART IDS 1.0 XML ({specs} specifications)");
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_model_health" => (async {
+            let structured = crate::audit_wave20::mcp_model_health(state)
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let total = structured["total_elements"].as_u64().unwrap_or(0);
+            let score = structured["health_score"].as_u64().unwrap_or(0);
+            let summary = format!("Revit model health audit: {total} elements, health score {score}/100");
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_parameter_fill_check" => (async {
+            let structured = crate::audit_wave20::mcp_parameter_fill(state, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let checked = structured["checked_elements"].as_u64().unwrap_or(0);
+            let rate = structured["overall_fill_rate_pct"].as_f64().unwrap_or(0.0);
+            let summary = format!("Parameter fill audit: {checked} elements checked, {rate:.1}% overall fill rate");
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_validate_ifc_5stage" => (async {
+            let structured = crate::audit_wave20::mcp_validate_ifc_5stage(state, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let status = structured["status"].as_str().unwrap_or("unknown");
+            let errs = structured["error_count"].as_u64().unwrap_or(0);
+            let warns = structured["warning_count"].as_u64().unwrap_or(0);
+            let summary = format!("buildingSMART 5-stage IFC validation: {status} ({errs} errors, {warns} warnings)");
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_export_ids_bcf" => (async {
+            let structured = crate::audit_wave20::mcp_export_ids_bcf(state, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let count = structured["topic_count"].as_u64().unwrap_or(0);
+            let ver = structured["bcf_version"].as_str().unwrap_or("3.0");
+            let summary = format!("Exported {count} BCF {ver} coordination topic(s) from IDS 1.0 audit");
             Ok((structured, summary, None))
         })
         .await,

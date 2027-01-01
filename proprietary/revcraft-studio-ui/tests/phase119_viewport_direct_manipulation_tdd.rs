@@ -436,7 +436,7 @@ async fn phase119_section_box_drag_bounds_and_mcp_360_tools_surface() {
     .await;
     assert_eq!(st_mcp, StatusCode::OK);
     let tools = mcp_list["result"]["tools"].as_array().expect("tools");
-    assert_eq!(tools.len(), 390, "expected 360 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 394, "expected 360 MCP tools, got {}", tools.len());
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     for expected in ["revcraft_viewport_raycast_pick", "revcraft_viewport_batch_transform", "revcraft_viewport_section_box_drag"] {
         assert!(names.contains(&expected), "missing MCP tool {expected}");
