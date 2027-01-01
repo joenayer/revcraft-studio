@@ -505,7 +505,7 @@ async fn phase90_mcp_dispatch_273_tools_rbac_and_scene_reset() {
     .await;
     assert_eq!(st, StatusCode::OK);
     let tools = list["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 384, "expected 303 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 388, "expected 303 MCP tools, got {}", tools.len());
     for name in ["revcraft_manage_stadium_sightlines", "revcraft_manage_arena_roof", "revcraft_manage_venue_broadcast_acoustics"] {
         assert!(tools.iter().any(|t| t["name"].as_str() == Some(name)), "missing MCP tool {name}");
     }

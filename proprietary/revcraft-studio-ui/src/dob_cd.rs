@@ -299,6 +299,7 @@ pub struct FireRatedWallEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NycLifeSafetyReport {
     pub code_basis: String,
+    pub travel_distance_method: String,
     pub sprinklered: bool,
     pub travel_distance_limit_ft: f64,
     pub total_occupants: u32,
@@ -560,8 +561,15 @@ pub(crate) fn compute_nyc_life_safety(
     let total_occupants: u32 = rooms_out.iter().map(|r| r.occupant_load).sum();
     let levels_out: Vec<NycLevelLifeSafetySummary> = by_level.into_values().collect();
 
+    let travel_distance_method = if model.walls.is_empty() {
+        "straight_line_euclidean_to_nearest_same_level_exit".to_string()
+    } else {
+        "straight_line_euclidean_to_nearest_same_level_exit (verify path-of-travel around interior partitions per NYC BC §1017)".to_string()
+    };
+
     Ok(NycLifeSafetyReport {
         code_basis: "NYC Building Code 2022 Ch. 10 (Table 1004.5 / Table 1017.2 / PA >= 75)".to_string(),
+        travel_distance_method,
         sprinklered,
         travel_distance_limit_ft: travel_limit_ft,
         total_occupants,
@@ -608,8 +616,13 @@ pub(crate) async fn export_nyc_life_safety_svg(
 ) -> Result<Response, (StatusCode, String)> {
     let _ = require_studio_role(&state, &headers, Role::Viewer)?;
     let model = build_studio_bim_model(&state)?;
-    let lvls = sorted_levels(&model);
-    let active_level = query.level.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&lvls[0].0).to_string();
+    let active_level = query
+        .level
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| sorted_levels(&model).into_iter().next().map(|(name, _)| name).unwrap_or_default());
     let req = LifeSafetyAnalyzeRequest {
         sprinklered: query.sprinklered,
         level: Some(active_level.clone()),
@@ -617,7 +630,18 @@ pub(crate) async fn export_nyc_life_safety_svg(
         wall_fire_ratings: Vec::new(),
     };
     let report = compute_nyc_life_safety(&state, &model, &req)?;
+    let out = render_nyc_life_safety_svg(&model, &report, &active_level);
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/svg+xml; charset=utf-8".to_string()),
+            (header::CONTENT_DISPOSITION, "inline; filename=\"revcraft-life-safety.svg\"".to_string()),
+        ],
+        out,
+    )
+        .into_response())
+}
 
+fn render_nyc_life_safety_svg(model: &BimModel, report: &NycLifeSafetyReport, active_level: &str) -> String {
     let width_px = 1200.0_f64;
     let height_px = 820.0_f64;
     let pad = 80.0_f64;
@@ -761,7 +785,7 @@ pub(crate) async fn export_nyc_life_safety_svg(
         "<text x=\"32\" y=\"{}\" font-family=\"monospace\" font-size=\"15\" font-weight=\"bold\" fill=\"#1E242B\">{} — LIFE SAFETY PLAN ({})</text>",
         tb_y + 24.0,
         escape_xml(&model.project_name),
-        escape_xml(&active_level)
+        escape_xml(active_level)
     );
     let _ = writeln!(
         out,
@@ -775,15 +799,7 @@ pub(crate) async fn export_nyc_life_safety_svg(
         report.rated_walls.len()
     );
     let _ = writeln!(out, "</svg>");
-
-    Ok((
-        [
-            (header::CONTENT_TYPE, "image/svg+xml; charset=utf-8".to_string()),
-            (header::CONTENT_DISPOSITION, "inline; filename=\"revcraft-life-safety.svg\"".to_string()),
-        ],
-        out,
-    )
-        .into_response())
+    out
 }
 
 // ============================================================================
@@ -968,7 +984,18 @@ pub(crate) async fn export_zoning_zd1_svg(
     let _ = require_studio_role(&state, &headers, Role::Viewer)?;
     let model = build_studio_bim_model(&state)?;
     let rep = compute_zoning_zd1(&model, &req)?;
+    let out = render_zoning_zd1_svg(&model, &rep);
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/svg+xml; charset=utf-8".to_string()),
+            (header::CONTENT_DISPOSITION, "inline; filename=\"revcraft-zd1-zoning.svg\"".to_string()),
+        ],
+        out,
+    )
+        .into_response())
+}
 
+fn render_zoning_zd1_svg(model: &BimModel, rep: &ZoningZd1Report) -> String {
     let width_px = 1200.0_f64;
     let height_px = 820.0_f64;
     let bbox = model.model_bbox().unwrap_or_else(|| Aabb3::new(Vec3::ZERO, Vec3::new(20.0, 14.0, 8.0)));
@@ -1112,15 +1139,7 @@ pub(crate) async fn export_zoning_zd1_svg(
         if rep.zoning_envelope_compliant { "COMPLIANT" } else { "EXCEEDS SKY EXPOSURE" }
     );
     let _ = writeln!(out, "</svg>");
-
-    Ok((
-        [
-            (header::CONTENT_TYPE, "image/svg+xml; charset=utf-8".to_string()),
-            (header::CONTENT_DISPOSITION, "inline; filename=\"revcraft-zd1-zoning.svg\"".to_string()),
-        ],
-        out,
-    )
-        .into_response())
+    out
 }
 
 // ============================================================================
@@ -1378,11 +1397,22 @@ impl std::fmt::Write for VecWriter<'_> {
     }
 }
 
+fn floor_plan_sheet_number(idx: usize) -> String {
+    if idx < 99 { format!("A-{:03}.00", 101 + idx) } else { format!("A-199.{:02}", idx - 98) }
+}
+
+struct DobSheetSetPdfOutput {
+    bytes: Vec<u8>,
+    sheet_numbers: Vec<String>,
+    job_number: String,
+    sheet_size: String,
+}
+
 fn build_dob_sheet_set_pdf(
     state: &StudioState,
     model: &BimModel,
     cfg: &DobSheetSetConfig,
-) -> Result<(Vec<u8>, usize), (StatusCode, String)> {
+) -> Result<DobSheetSetPdfOutput, (StatusCode, String)> {
     let size = match cfg.sheet_size.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         None | Some("") | Some("arch-d") | Some("arch_d") | Some("archd") => SheetSize::ArchD,
         Some("ansi-d") | Some("ansi_d") | Some("ansid") => SheetSize::AnsiD,
@@ -1442,7 +1472,7 @@ fn build_dob_sheet_set_pdf(
         sheet_list.push(("Z-001.00".to_string(), "ZONING DIAGRAM (ZD1) & DEP SCP TAKEOFF".to_string()));
     }
     for (idx, (lvl_name, _)) in lvls.iter().enumerate() {
-        sheet_list.push((format!("A-{:03}.00", 101 + idx), format!("FLOOR PLAN - {}", lvl_name.to_ascii_uppercase())));
+        sheet_list.push((floor_plan_sheet_number(idx), format!("FLOOR PLAN - {}", lvl_name.to_ascii_uppercase())));
     }
     if cfg.include_elevations.unwrap_or(true) {
         sheet_list.push(("A-201.00".to_string(), "NORTH & SOUTH EXTERIOR ELEVATIONS".to_string()));
@@ -1520,9 +1550,9 @@ fn build_dob_sheet_set_pdf(
         pages.push(PdfSheetPage { stream: s });
     }
 
-    // Floor Plan sheets A-101.00+
+    // Floor Plan sheets A-101.00+ (overflowing cleanly to A-199.01+ above 99 levels)
     for (idx, (lvl_name, elev)) in lvls.iter().enumerate() {
-        let no = format!("A-{:03}.00", 101 + idx);
+        let no = floor_plan_sheet_number(idx);
         let title = format!("FLOOR PLAN - {} ({:+.2}m)", lvl_name.to_ascii_uppercase(), elev);
         let mut s = String::with_capacity(4096);
         draw_dob_title_block(&mut s, w, h, &model.project_name, &no, &title, &meta);
@@ -1589,9 +1619,9 @@ fn build_dob_sheet_set_pdf(
         pages.push(PdfSheetPage { stream: s });
     }
 
-    let count = pages.len();
+    let sheet_numbers: Vec<String> = sheet_list.into_iter().map(|(no, _)| no).collect();
     let pdf_bytes = assemble_pdf_1_7(&pages, w, h);
-    Ok((pdf_bytes, count))
+    Ok(DobSheetSetPdfOutput { bytes: pdf_bytes, sheet_numbers, job_number: meta.job_number, sheet_size: meta.size.label().to_string() })
 }
 
 pub(crate) async fn export_dob_sheet_set_pdf_get(
@@ -1602,16 +1632,16 @@ pub(crate) async fn export_dob_sheet_set_pdf_get(
     let _ = require_studio_role(&state, &headers, Role::Viewer)?;
     let model = build_studio_bim_model(&state)?;
     let state_clone = state.clone();
-    let (bytes, count) = tokio::task::spawn_blocking(move || build_dob_sheet_set_pdf(&state_clone, &model, &cfg))
+    let out = tokio::task::spawn_blocking(move || build_dob_sheet_set_pdf(&state_clone, &model, &cfg))
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DOB PDF worker failed: {e}")))??;
     Ok((
         [
             (header::CONTENT_TYPE, "application/pdf".to_string()),
             (header::CONTENT_DISPOSITION, "attachment; filename=\"revcraft-dob-cd-set.pdf\"".to_string()),
-            (header::HeaderName::from_static("x-revcraft-sheet-count"), count.to_string()),
+            (header::HeaderName::from_static("x-revcraft-sheet-count"), out.sheet_numbers.len().to_string()),
         ],
-        bytes,
+        out.bytes,
     )
         .into_response())
 }
@@ -1624,16 +1654,275 @@ pub(crate) async fn export_dob_sheet_set_pdf_post(
     let _ = require_studio_role(&state, &headers, Role::Viewer)?;
     let model = build_studio_bim_model(&state)?;
     let state_clone = state.clone();
-    let (bytes, count) = tokio::task::spawn_blocking(move || build_dob_sheet_set_pdf(&state_clone, &model, &cfg))
+    let out = tokio::task::spawn_blocking(move || build_dob_sheet_set_pdf(&state_clone, &model, &cfg))
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DOB PDF worker failed: {e}")))??;
     Ok((
         [
             (header::CONTENT_TYPE, "application/pdf".to_string()),
             (header::CONTENT_DISPOSITION, "attachment; filename=\"revcraft-dob-cd-set.pdf\"".to_string()),
-            (header::HeaderName::from_static("x-revcraft-sheet-count"), count.to_string()),
+            (header::HeaderName::from_static("x-revcraft-sheet-count"), out.sheet_numbers.len().to_string()),
         ],
-        bytes,
+        out.bytes,
     )
         .into_response())
+}
+
+// ============================================================================
+// Wave 17: Agent-Native MCP Parity Helpers (Tools 385-388, Role::Viewer+)
+// ============================================================================
+
+const MCP_SVG_PREVIEW_MAX_CHARS: usize = 16_384;
+const MCP_PDF_BASE64_MAX_RAW_BYTES: usize = 512 * 1024;
+
+fn truncate_svg_preview(svg: &str) -> (String, bool) {
+    let mut chars = svg.chars();
+    let preview: String = chars.by_ref().take(MCP_SVG_PREVIEW_MAX_CHARS).collect();
+    let truncated = chars.next().is_some();
+    (preview, truncated)
+}
+
+fn encode_base64_std(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpOrthographicViewArgs {
+    view_type: String,
+    direction: Option<String>,
+    axis: Option<String>,
+    coord: Option<f64>,
+    angle_deg: Option<f64>,
+    label: Option<String>,
+    show_hidden: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpLifeSafetyArgs {
+    sprinklered: Option<bool>,
+    level: Option<String>,
+    #[serde(default)]
+    room_overrides: Vec<RoomOccupancyOverride>,
+    #[serde(default)]
+    wall_fire_ratings: Vec<WallFireRatingOverride>,
+    include_svg: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpZoningZd1Args {
+    zoning_district: Option<String>,
+    lot_width_m: Option<f64>,
+    lot_depth_m: Option<f64>,
+    front_yard_m: Option<f64>,
+    rear_yard_m: Option<f64>,
+    side_yard_m: Option<f64>,
+    max_far: Option<f64>,
+    max_lot_coverage_pct: Option<f64>,
+    base_height_m: Option<f64>,
+    sky_exposure_slope: Option<f64>,
+    paved_area_m2: Option<f64>,
+    include_svg: Option<bool>,
+}
+
+pub(crate) async fn mcp_export_dob_sheet_set(
+    state: &StudioState,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, (StatusCode, String)> {
+    let cfg: DobSheetSetConfig =
+        serde_json::from_value(args).map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid DOB sheet set args: {e}")))?;
+    let model = build_studio_bim_model(state)?;
+    let state_clone = state.clone();
+    let out = tokio::task::spawn_blocking(move || build_dob_sheet_set_pdf(&state_clone, &model, &cfg))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DOB PDF worker failed: {e}")))??;
+    let pdf_truncated = out.bytes.len() > MCP_PDF_BASE64_MAX_RAW_BYTES;
+    let encoded_slice = if pdf_truncated { &out.bytes[..MCP_PDF_BASE64_MAX_RAW_BYTES] } else { &out.bytes[..] };
+    Ok(serde_json::json!({
+        "pdf_version": "1.7",
+        "job_number": out.job_number,
+        "sheet_size": out.sheet_size,
+        "sheet_count": out.sheet_numbers.len(),
+        "sheet_numbers": out.sheet_numbers,
+        "byte_length": out.bytes.len(),
+        "pdf_truncated": pdf_truncated,
+        "pdf_base64": encode_base64_std(encoded_slice),
+    }))
+}
+
+pub(crate) async fn mcp_export_orthographic_view(
+    state: &StudioState,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, (StatusCode, String)> {
+    let req: McpOrthographicViewArgs =
+        serde_json::from_value(args).map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid orthographic view args: {e}")))?;
+    let view_type = req.view_type.trim().to_ascii_lowercase();
+    let show_hidden = req.show_hidden.unwrap_or(false);
+    let model = build_studio_bim_model(state)?;
+
+    let (svg, view_label) = match view_type.as_str() {
+        "elevation" => {
+            let dir_raw = req.direction.as_deref().unwrap_or("north").trim().to_ascii_lowercase();
+            let preset = match dir_raw.as_str() {
+                "north" | "n" => ViewPreset::North,
+                "south" | "s" => ViewPreset::South,
+                "east" | "e" => ViewPreset::East,
+                "west" | "w" => ViewPreset::West,
+                _ => return Err((StatusCode::BAD_REQUEST, "direction must be one of north|south|east|west".to_string())),
+            };
+            let svg = tokio::task::spawn_blocking(move || draw_hlr_section_svg(&model, preset, show_hidden))
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("elevation worker failed: {e}")))?;
+            (svg, dir_raw)
+        }
+        "section" => {
+            let axis = req.axis.as_deref().unwrap_or("y").trim().to_ascii_lowercase();
+            if axis != "x" && axis != "y" {
+                return Err((StatusCode::BAD_REQUEST, "axis must be 'x' or 'y'".to_string()));
+            }
+            if let Some(c) = req.coord
+                && (!c.is_finite() || c.abs() > 10_000.0)
+            {
+                return Err((StatusCode::BAD_REQUEST, "coord must be a finite number in [-10000, 10000]".to_string()));
+            }
+            let angle_deg = req.angle_deg.unwrap_or(0.0);
+            if !angle_deg.is_finite() || angle_deg.abs() > 360.0 {
+                return Err((StatusCode::BAD_REQUEST, "angle_deg must be a finite number in [-360, 360]".to_string()));
+            }
+            let label = sanitize_label(req.label.as_deref().unwrap_or("SECTION A-A"), 48, "SECTION A-A")?;
+            let label_for_worker = label.clone();
+            let coord_opt = req.coord;
+            let svg = tokio::task::spawn_blocking(move || {
+                let bbox = model.model_bbox().unwrap_or_else(|| Aabb3::new(Vec3::ZERO, Vec3::new(10.0, 10.0, 3.0)));
+                let c = bbox.center();
+                let sz = bbox.size();
+                let depth = sz.length().max(4.0) * 1.5;
+                let rad = angle_deg.to_radians();
+                let (base_nx, base_ny) = if axis == "x" { (-1.0, 0.0) } else { (0.0, -1.0) };
+                let nx = base_nx * rad.cos() - base_ny * rad.sin();
+                let ny = base_nx * rad.sin() + base_ny * rad.cos();
+                let origin = if axis == "x" {
+                    Vec3::new(coord_opt.unwrap_or(c.x), c.y, bbox.min.z)
+                } else {
+                    Vec3::new(c.x, coord_opt.unwrap_or(c.y), bbox.min.z)
+                };
+                let plane = SectionPlane {
+                    name: label_for_worker,
+                    origin,
+                    normal: Vec3::new(nx, ny, 0.0),
+                    up: Vec3::new(0.0, 0.0, 1.0),
+                    cut_depth: depth,
+                };
+                draw_hlr_custom_section_svg(&model, &plane, true, show_hidden)
+            })
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("section worker failed: {e}")))?;
+            (svg, label)
+        }
+        _ => return Err((StatusCode::BAD_REQUEST, "view_type must be 'elevation' or 'section'".to_string())),
+    };
+
+    let (svg_preview, svg_truncated) = truncate_svg_preview(&svg);
+    Ok(serde_json::json!({
+        "view_type": view_type,
+        "label": view_label,
+        "svg_bytes": svg.len(),
+        "svg_truncated": svg_truncated,
+        "svg_preview": svg_preview,
+    }))
+}
+
+pub(crate) async fn mcp_analyze_nyc_life_safety(
+    state: &StudioState,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, (StatusCode, String)> {
+    let parsed: McpLifeSafetyArgs =
+        serde_json::from_value(args).map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid life-safety args: {e}")))?;
+    let model = build_studio_bim_model(state)?;
+    let state_clone = state.clone();
+    tokio::task::spawn_blocking(move || {
+        let req = LifeSafetyAnalyzeRequest {
+            sprinklered: parsed.sprinklered,
+            level: parsed.level.clone(),
+            room_overrides: parsed.room_overrides,
+            wall_fire_ratings: parsed.wall_fire_ratings,
+        };
+        let report = compute_nyc_life_safety(&state_clone, &model, &req)?;
+        let mut out = serde_json::json!({ "report": report });
+        if parsed.include_svg.unwrap_or(false) {
+            let active_level = parsed
+                .level
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| sorted_levels(&model).into_iter().next().map(|(name, _)| name).unwrap_or_default());
+            let svg = render_nyc_life_safety_svg(&model, &report, &active_level);
+            let (svg_preview, svg_truncated) = truncate_svg_preview(&svg);
+            out["svg_bytes"] = serde_json::json!(svg.len());
+            out["svg_truncated"] = serde_json::json!(svg_truncated);
+            out["svg_preview"] = serde_json::json!(svg_preview);
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("life-safety worker failed: {e}")))?
+}
+
+pub(crate) async fn mcp_analyze_zoning_zd1(
+    state: &StudioState,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, (StatusCode, String)> {
+    let parsed: McpZoningZd1Args =
+        serde_json::from_value(args).map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid zoning ZD1 args: {e}")))?;
+    let model = build_studio_bim_model(state)?;
+    tokio::task::spawn_blocking(move || {
+        let req = ZoningZd1Request {
+            zoning_district: parsed.zoning_district,
+            lot_width_m: parsed.lot_width_m,
+            lot_depth_m: parsed.lot_depth_m,
+            front_yard_m: parsed.front_yard_m,
+            rear_yard_m: parsed.rear_yard_m,
+            side_yard_m: parsed.side_yard_m,
+            max_far: parsed.max_far,
+            max_lot_coverage_pct: parsed.max_lot_coverage_pct,
+            base_height_m: parsed.base_height_m,
+            sky_exposure_slope: parsed.sky_exposure_slope,
+            paved_area_m2: parsed.paved_area_m2,
+        };
+        let report = compute_zoning_zd1(&model, &req)?;
+        let mut out = serde_json::json!({ "report": report });
+        if parsed.include_svg.unwrap_or(false) {
+            let svg = render_zoning_zd1_svg(&model, &report);
+            let (svg_preview, svg_truncated) = truncate_svg_preview(&svg);
+            out["svg_bytes"] = serde_json::json!(svg.len());
+            out["svg_truncated"] = serde_json::json!(svg_truncated);
+            out["svg_preview"] = serde_json::json!(svg_preview);
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("zoning ZD1 worker failed: {e}")))?
 }

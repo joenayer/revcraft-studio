@@ -308,7 +308,7 @@ async fn test_p110_mcp_333_tools_dispatch_rbac_and_readonly_guard() {
     .await;
     assert_eq!(st, 200);
     let tools = resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 384, "expected 333 MCP tools, got {}", tools.len());
+    assert_eq!(tools.len(), 388, "expected 333 MCP tools, got {}", tools.len());
     for name in [
         "revcraft_manage_ice_rink_slab_piping",
         "revcraft_manage_ice_arena_dehumidification",

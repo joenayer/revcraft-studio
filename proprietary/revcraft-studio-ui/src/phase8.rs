@@ -11420,6 +11420,152 @@ fn list_mcp_tools_part_6() -> Vec<McpToolSpec> {
                 }
             }),
         },
+        McpToolSpec {
+            name: "revcraft_export_dob_sheet_set",
+            description: "Generate a multi-sheet NYC DOB NB vector PDF 1.7 construction document set (T-001.00 Title & Drawing Index, Z-001.00 Zoning ZD1, A-101.00+ Floor Plans, A-201.00/A-202.00 Elevations, A-301.00 Section, A-601.00 Life-Safety) with -I1 job number, RDP seal, and base64 PDF payload (check pdf_truncated before decoding base64; download full PDF via REST if > 512 KiB) (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "sheet_size": { "type": "string", "enum": ["ARCH_D", "ARCH_E1", "ARCH_C", "ANSI_D", "ISO_A1", "ISO_A2"] },
+                    "job_number": { "type": "string", "minLength": 1, "maxLength": 48 },
+                    "filing_type": { "type": "string", "minLength": 1, "maxLength": 48 },
+                    "address": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "borough": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "block": { "type": "string", "minLength": 1, "maxLength": 16 },
+                    "lot": { "type": "string", "minLength": 1, "maxLength": 16 },
+                    "applicant_name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                    "license_number": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "scale": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "revisions": {
+                        "type": "array",
+                        "maxItems": 16,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["number", "date", "description"],
+                            "properties": {
+                                "number": { "type": "string", "minLength": 1, "maxLength": 16 },
+                                "date": { "type": "string", "minLength": 1, "maxLength": 24 },
+                                "description": { "type": "string", "minLength": 1, "maxLength": 80 }
+                            }
+                        }
+                    },
+                    "include_zoning": { "type": "boolean" },
+                    "include_elevations": { "type": "boolean" },
+                    "include_sections": { "type": "boolean" },
+                    "include_life_safety": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_export_orthographic_view",
+            description: "Render a 2D orthographic HLR SVG exterior elevation (north/south/east/west) or arbitrary vertical section cut (axis, coord, angle_deg, label) of the live BIM model (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["view_type"],
+                "properties": {
+                    "view_type": { "type": "string", "enum": ["elevation", "section"] },
+                    "direction": { "type": "string", "enum": ["north", "south", "east", "west", "n", "s", "e", "w"] },
+                    "axis": { "type": "string", "enum": ["x", "y"] },
+                    "coord": { "type": "number", "minimum": -10000.0, "maximum": 10000.0 },
+                    "angle_deg": { "type": "number", "minimum": -360.0, "maximum": 360.0 },
+                    "label": { "type": "string", "minLength": 1, "maxLength": 48 },
+                    "show_hidden": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_analyze_nyc_life_safety",
+            description: "Run NYC Building Code 2022 Ch. 10 occupancy load, Place of Assembly (PA >= 75), egress travel-distance compliance, and fire-rated wall symbology analysis, with optional SVG plan export (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "sprinklered": { "type": "boolean" },
+                    "level": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "room_overrides": {
+                        "type": "array",
+                        "maxItems": 256,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["room_name", "occupancy_group"],
+                            "properties": {
+                                "room_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                                "occupancy_group": { "type": "string", "minLength": 1, "maxLength": 16 },
+                                "load_factor_sqft_per_occ": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 5000.0 }
+                            }
+                        }
+                    },
+                    "wall_fire_ratings": {
+                        "type": "array",
+                        "maxItems": 512,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["wall_id", "rating_hours"],
+                            "properties": {
+                                "wall_id": { "type": "integer", "minimum": 1 },
+                                "rating_hours": { "type": "integer", "minimum": 0, "maximum": 4 }
+                            }
+                        }
+                    },
+                    "include_svg": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_analyze_zoning_zd1",
+            description: "Compute NYC Zoning Diagram (ZD1) FAR, lot coverage, sky exposure plane envelope, and NYC DEP Site Connection Proposal (SCP) impervious/pervious runoff takeoff, with optional axonometric SVG (Viewer+).",
+            min_role: Role::Viewer,
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "zoning_district": { "type": "string", "minLength": 1, "maxLength": 24 },
+                    "lot_width_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 10000.0 },
+                    "lot_depth_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 10000.0 },
+                    "front_yard_m": { "type": "number", "minimum": 0.0, "maximum": 500.0 },
+                    "rear_yard_m": { "type": "number", "minimum": 0.0, "maximum": 500.0 },
+                    "side_yard_m": { "type": "number", "minimum": 0.0, "maximum": 500.0 },
+                    "max_far": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 100.0 },
+                    "max_lot_coverage_pct": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 100.0 },
+                    "base_height_m": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1000.0 },
+                    "sky_exposure_slope": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 20.0 },
+                    "paved_area_m2": { "type": "number", "minimum": 0.0, "maximum": 1000000.0 },
+                    "include_svg": { "type": "boolean" }
+                }
+            }),
+        },
     ]
 }
 
@@ -22415,6 +22561,45 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                 .await
                 .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
             Ok((structured, "compound multi-layer assemblies listed".to_string(), None))
+        })
+        .await,
+        "revcraft_export_dob_sheet_set" => (async {
+            let structured = crate::dob_cd::mcp_export_dob_sheet_set(state, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let count = structured["sheet_count"].as_u64().unwrap_or(0);
+            Ok((structured, format!("generated {count}-sheet NYC DOB PDF 1.7 CD package"), None))
+        })
+        .await,
+        "revcraft_export_orthographic_view" => (async {
+            let structured = crate::dob_cd::mcp_export_orthographic_view(state, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!(
+                "rendered orthographic {} SVG ({})",
+                structured["view_type"].as_str().unwrap_or("view"),
+                structured["label"].as_str().unwrap_or("")
+            );
+            Ok((structured, summary, None))
+        })
+        .await,
+        "revcraft_analyze_nyc_life_safety" => (async {
+            let structured = crate::dob_cd::mcp_analyze_nyc_life_safety(state, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let occ = structured["report"]["total_occupants"].as_u64().unwrap_or(0);
+            Ok((structured, format!("computed NYC BC Ch. 10 life-safety analysis ({occ} total occupants)"), None))
+        })
+        .await,
+        "revcraft_analyze_zoning_zd1" => (async {
+            let structured = crate::dob_cd::mcp_analyze_zoning_zd1(state, Value::Object(args_obj.clone()))
+                .await
+                .map_err(|(st, m)| map_http_err_to_mcp(tool_name, st, m))?;
+            let summary = format!(
+                "computed NYC Zoning ZD1 & DEP SCP analysis ({})",
+                structured["report"]["zoning_district"].as_str().unwrap_or("")
+            );
+            Ok((structured, summary, None))
         })
         .await,
 
