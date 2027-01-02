@@ -658,7 +658,8 @@ pub(crate) fn get_studio_framing_schedule_inner(state: &StudioState) -> Result<S
     let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
 
     let elem_map: BTreeMap<u32, &ElementSpec> = w.elements.iter().map(|e| (e.id, e)).collect();
-    let mut rows = Vec::with_capacity(cat.framing_bays.len());
+    let mut rows = Vec::with_capacity(cat.framing_bays.len() + 1);
+    let mut covered_ids = std::collections::BTreeSet::new();
     let mut total_columns = 0usize;
     let mut total_beams = 0usize;
     let mut total_slabs = 0usize;
@@ -669,6 +670,10 @@ pub(crate) fn get_studio_framing_schedule_inner(state: &StudioState) -> Result<S
     let mut total_concrete_volume_m3 = 0.0_f64;
 
     for rec in cat.framing_bays.values() {
+        covered_ids.extend(rec.column_ids.iter().copied());
+        covered_ids.extend(rec.beam_ids.iter().copied());
+        covered_ids.extend(rec.slab_ids.iter().copied());
+        covered_ids.extend(rec.foundation_ids.iter().copied());
         let row = build_framing_schedule_row(rec, &elem_map);
         total_columns += row.active_column_count;
         total_beams += row.active_beam_count;
@@ -679,6 +684,109 @@ pub(crate) fn get_studio_framing_schedule_inner(state: &StudioState) -> Result<S
         total_slab_area_m2 += row.total_slab_area_m2;
         total_concrete_volume_m3 += row.total_concrete_volume_m3;
         rows.push(row);
+    }
+
+    // Reconcile standalone active structural elements when no explicit framing bays are authored yet.
+    if cat.framing_bays.is_empty() {
+        let mut mod_cols = 0usize;
+        let mut mod_beams = 0usize;
+        let mut mod_slabs = 0usize;
+        let mut mod_fnds = 0usize;
+        let mut mod_col_len = 0.0_f64;
+        let mut mod_beam_len = 0.0_f64;
+        let mut mod_slab_area = 0.0_f64;
+        let mut mod_vol = 0.0_f64;
+        let mut max_span_m = 0.0_f64;
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+
+        for el in &w.elements {
+            if !el.placed {
+                continue;
+            }
+            let dx = ft_to_m((el.bbox.max[0] - el.bbox.min[0]).abs());
+            let dy = ft_to_m((el.bbox.max[1] - el.bbox.min[1]).abs());
+            let dz = ft_to_m((el.bbox.max[2] - el.bbox.min[2]).abs());
+            let vol = dx * dy * dz;
+            let area = dx * dy;
+            if !dx.is_finite() || !dy.is_finite() || !dz.is_finite() || !vol.is_finite() || !area.is_finite() {
+                continue;
+            }
+            match el.category {
+                CategoryId::Column | CategoryId::StructuralColumn => {
+                    mod_cols += 1;
+                    mod_col_len += dz;
+                    mod_vol += vol;
+                    min_x = min_x.min(ft_to_m(el.bbox.min[0]));
+                    min_y = min_y.min(ft_to_m(el.bbox.min[1]));
+                }
+                CategoryId::Beam => {
+                    mod_beams += 1;
+                    let span = dx.max(dy);
+                    mod_beam_len += span;
+                    max_span_m = max_span_m.max(span);
+                    mod_vol += vol;
+                    min_x = min_x.min(ft_to_m(el.bbox.min[0]));
+                    min_y = min_y.min(ft_to_m(el.bbox.min[1]));
+                }
+                CategoryId::Floor => {
+                    mod_slabs += 1;
+                    mod_slab_area += area;
+                    mod_vol += vol;
+                    min_x = min_x.min(ft_to_m(el.bbox.min[0]));
+                    min_y = min_y.min(ft_to_m(el.bbox.min[1]));
+                }
+                CategoryId::StructuralFoundation => {
+                    mod_fnds += 1;
+                    mod_vol += vol;
+                    min_x = min_x.min(ft_to_m(el.bbox.min[0]));
+                    min_y = min_y.min(ft_to_m(el.bbox.min[1]));
+                }
+                _ => {}
+            }
+        }
+
+        if mod_cols + mod_beams + mod_fnds > 0 {
+            let base_lvl = w.levels.first();
+            let level_id = base_lvl.map_or(0, |l| l.id);
+            let level_name = base_lvl.map_or_else(|| "Model".to_string(), |l| l.name.clone());
+            let origin = [if min_x.is_finite() { round4(min_x) } else { 0.0 }, if min_y.is_finite() { round4(min_y) } else { 0.0 }];
+            total_columns += mod_cols;
+            total_beams += mod_beams;
+            total_slabs += mod_slabs;
+            total_foundations += mod_fnds;
+            total_column_length_m += mod_col_len;
+            total_beam_length_m += mod_beam_len;
+            total_slab_area_m2 += mod_slab_area;
+            total_concrete_volume_m3 += mod_vol;
+            rows.push(FramingBayScheduleRowDto {
+                id: 0,
+                mark: "STR-MODEL".to_string(),
+                name: "Active Model Structural Elements".to_string(),
+                level_id,
+                level_name,
+                origin_m: origin,
+                bays_x: 0,
+                bays_y: 0,
+                bay_spacing_x_m: 0.0,
+                bay_spacing_y_m: 0.0,
+                story_count: w.levels.len().max(1),
+                story_height_m: DEFAULT_STORY_HEIGHT_M,
+                max_span_m: round4(max_span_m),
+                span_to_depth_ratio: 0.0,
+                serviceability_ok: true,
+                warnings: Vec::new(),
+                active_column_count: mod_cols,
+                active_beam_count: mod_beams,
+                active_slab_count: mod_slabs,
+                active_foundation_count: mod_fnds,
+                total_column_length_m: round4(mod_col_len),
+                total_beam_length_m: round4(mod_beam_len),
+                total_slab_area_m2: round4(mod_slab_area),
+                total_concrete_volume_m3: round4(mod_vol),
+                estimated_concrete_mass_t: round4(mod_vol * CONCRETE_DENSITY_T_PER_M3),
+            });
+        }
     }
 
     Ok(StudioFramingScheduleResponse {

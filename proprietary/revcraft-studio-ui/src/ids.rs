@@ -1937,20 +1937,54 @@ fn parse_ifc4_ids_graph(step_text: &str) -> Result<BTreeMap<usize, IfcEntityNode
 
     // Wire PartOf spatial containment & aggregation
     let parent_types: BTreeMap<usize, String> = nodes.iter().map(|(&id, n)| (id, n.entity_type.clone())).collect();
+    let mut direct_spatial_containers: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for (elems, container_id) in rel_contained {
         if let Some(ptype) = parent_types.get(&container_id) {
             for eid in elems {
                 if let Some(node) = nodes.get_mut(&eid) {
                     node.part_of.push(("IFCRELCONTAINEDINSPATIALSTRUCTURE".to_string(), ptype.clone()));
                 }
+                direct_spatial_containers.entry(eid).or_default().push(ptype.clone());
             }
         }
     }
+    let mut agg_children_by_parent: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (parent_id, children) in rel_aggregates {
         if let Some(ptype) = parent_types.get(&parent_id) {
-            for cid in children {
+            for &cid in &children {
                 if let Some(node) = nodes.get_mut(&cid) {
                     node.part_of.push(("IFCRELAGGREGATES".to_string(), ptype.clone()));
+                }
+            }
+        }
+        agg_children_by_parent.entry(parent_id).or_default().extend(children);
+    }
+
+    // Per buildingSMART IDS 1.0 + ISO 16739-1 spatial containment exclusivity:
+    // Decomposed parts aggregated via IFCRELAGGREGATES under a spatially contained assembly
+    // (e.g. StairLanding IFCSLAB(.LANDING.) under IFCSTAIR, Roof Slope IFCSLAB(.ROOF.) under
+    // IFCROOF, IFCMEMBER/IFCPLATE under IFCCURTAINWALL) inherit their parent's
+    // IFCRELCONTAINEDINSPATIALSTRUCTURE containment. Propagate via cycle-safe BFS.
+    let mut queue: std::collections::VecDeque<(usize, String)> = std::collections::VecDeque::new();
+    let mut visited: std::collections::BTreeSet<(usize, String)> = std::collections::BTreeSet::new();
+    for (eid, containers) in direct_spatial_containers {
+        for ctype in containers {
+            if visited.insert((eid, ctype.clone())) {
+                queue.push_back((eid, ctype));
+            }
+        }
+    }
+    while let Some((pid, ctype)) = queue.pop_front() {
+        if let Some(children) = agg_children_by_parent.get(&pid) {
+            for &cid in children {
+                if visited.insert((cid, ctype.clone())) {
+                    if let Some(node) = nodes.get_mut(&cid) {
+                        let rel = ("IFCRELCONTAINEDINSPATIALSTRUCTURE".to_string(), ctype.clone());
+                        if !node.part_of.contains(&rel) {
+                            node.part_of.push(rel);
+                        }
+                    }
+                    queue.push_back((cid, ctype.clone()));
                 }
             }
         }
@@ -2234,6 +2268,7 @@ pub async fn api_audit_ids(
     let (doc, preset_used) = resolve_ids_doc(req.preset.as_deref(), req.ids)?;
     let include_xml = req.include_xml.unwrap_or(false);
     let writer_arc = state.writer.clone();
+    let catalog_arc = state.catalog.clone();
     let ifc_text_opt = req.ifc_text;
     let report = tokio::task::spawn_blocking(move || {
         let ifc_text = match ifc_text_opt {
@@ -2241,7 +2276,11 @@ pub async fn api_audit_ids(
             None => {
                 let writer =
                     writer_arc.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "studio writer lock poisoned".to_string()))?;
-                writer.export_ifc4().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("IFC4 export failed: {e}")))?.step_text
+                let catalog =
+                    catalog_arc.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "studio catalog lock poisoned".to_string()))?;
+                let base =
+                    writer.export_ifc4().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("IFC4 export failed: {e}")))?.step_text;
+                crate::phase127::enrich_ifc4_with_studio_semantics(&base, &writer, &catalog)
             }
         };
         audit_ifc4_against_ids(&ifc_text, &doc, preset_used, include_xml)
@@ -2273,6 +2312,7 @@ pub async fn mcp_audit_ids(state: &StudioState, args: Value) -> Result<Value, (S
     let (doc, preset_used) = resolve_ids_doc(req.preset.as_deref(), req.ids)?;
     let include_xml = req.include_xml.unwrap_or(false);
     let writer_arc = state.writer.clone();
+    let catalog_arc = state.catalog.clone();
     let ifc_text_opt = req.ifc_text;
     let report = tokio::task::spawn_blocking(move || {
         let ifc_text = match ifc_text_opt {
@@ -2280,7 +2320,11 @@ pub async fn mcp_audit_ids(state: &StudioState, args: Value) -> Result<Value, (S
             None => {
                 let writer =
                     writer_arc.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "studio writer lock poisoned".to_string()))?;
-                writer.export_ifc4().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("IFC4 export failed: {e}")))?.step_text
+                let catalog =
+                    catalog_arc.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "studio catalog lock poisoned".to_string()))?;
+                let base =
+                    writer.export_ifc4().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("IFC4 export failed: {e}")))?.step_text;
+                crate::phase127::enrich_ifc4_with_studio_semantics(&base, &writer, &catalog)
             }
         };
         audit_ifc4_against_ids(&ifc_text, &doc, preset_used, include_xml)

@@ -876,7 +876,7 @@ pub(crate) fn get_studio_sheet_schedule_inner(state: &StudioState) -> Result<Stu
     let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
 
     let active_ids: BTreeSet<u32> = w.elements.iter().map(|e| e.id).collect();
-    let mut rows = Vec::with_capacity(cat.sheets.len());
+    let mut rows = Vec::with_capacity(cat.sheets.len() + w.sheets.len());
     let mut active_sheets = 0usize;
     let mut active_viewports = 0usize;
     for rec in cat.sheets.values() {
@@ -886,6 +886,73 @@ pub(crate) fn get_studio_sheet_schedule_inner(state: &StudioState) -> Result<Stu
             active_viewports += row.active_viewports;
         }
         rows.push(row);
+    }
+
+    // Reconcile native w.sheets when no explicit Studio catalog sheets have been authored yet.
+    if cat.sheets.is_empty() && !w.sheets.is_empty() {
+        let views_by_id: std::collections::BTreeMap<u32, &revcraft_rvt_writer::ViewSpec> = w.views.iter().map(|v| (v.id, v)).collect();
+        for s in &w.sheets {
+            let mut vps = Vec::with_capacity(s.viewports.len());
+            for (idx, vp) in s.viewports.iter().enumerate() {
+                let view_opt = views_by_id.get(&vp.view_id).copied();
+                let view_name = view_opt.map_or_else(|| format!("View {}", vp.view_id), |v| v.name.clone());
+                let kind = view_opt.map_or("floor_plan", |v| match v.kind {
+                    ViewKind::FloorPlan => "floor_plan",
+                    ViewKind::ReflectedCeilingPlan => "reflected_ceiling_plan",
+                    ViewKind::Section => "section",
+                    ViewKind::Elevation => "elevation",
+                    ViewKind::ThreeD => "three_d",
+                    ViewKind::Drafting => "drafting",
+                });
+                let scale = view_opt.map_or(100, |v| v.scale);
+                let detail_number =
+                    if vp.detail_number.trim().is_empty() { (idx + 1).to_string() } else { vp.detail_number.trim().to_string() };
+                let title_on_sheet =
+                    if vp.title_on_sheet.trim().is_empty() { view_name.clone() } else { vp.title_on_sheet.trim().to_string() };
+                vps.push(SheetViewportDto {
+                    viewport_id: vp.id,
+                    view_id: vp.view_id,
+                    detail_number,
+                    view_name,
+                    title_on_sheet,
+                    kind: kind.to_string(),
+                    scale,
+                    level_id: view_opt.and_then(|v| v.level_id),
+                    box_mm: [SHEET_MARGIN_MM, SHEET_MARGIN_MM, 700.0, 560.0],
+                    crop_active: false,
+                    crop_box_m: None,
+                    cut_plane_m: None,
+                    view_depth_m: 1.2,
+                    show_hidden_lines: true,
+                    poche_cut_fill: true,
+                    display_style: "hidden_line".to_string(),
+                    active: true,
+                });
+            }
+            let vp_count = vps.len();
+            active_sheets += 1;
+            active_viewports += vp_count;
+            rows.push(SheetScheduleRowDto {
+                id: s.id,
+                sheet_element_id: s.id,
+                sheet_number: s.sheet_number.clone(),
+                sheet_name: s.sheet_name.clone(),
+                paper_size: "iso_a1".to_string(),
+                width_mm: 841.0,
+                height_mm: 594.0,
+                title_block_name: s.title_block_name.clone(),
+                discipline: "architectural".to_string(),
+                revision: "0".to_string(),
+                drawn_by: "RevCraft Studio".to_string(),
+                viewport_count: vp_count,
+                active_viewports: vp_count,
+                dimension_chain_count: 0,
+                annotation_count: 0,
+                sheet_coverage_pct: if vp_count > 0 { 65.0 } else { 0.0 },
+                viewports: vps,
+                active: true,
+            });
+        }
     }
     Ok(StudioSheetScheduleResponse { total_sheets: rows.len(), sheets: rows, active_sheets, active_viewports })
 }

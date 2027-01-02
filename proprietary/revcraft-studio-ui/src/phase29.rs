@@ -344,6 +344,189 @@ fn build_analytical_summary(w: &RvtWriter) -> Result<StructuralLoadSummaryDto, (
 
 pub(crate) fn get_studio_analytical_model_inner(state: &StudioState) -> Result<AnalyticalModelListResponse, (StatusCode, String)> {
     let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+
+    // If no manual analytical nodes/members were authored yet, bridge placed structural
+    // Columns/Beams from the active model so /api/studio/analytical/model stays in sync with
+    // /api/studio/engineering/summary SAF synthesis.
+    if w.analytical_nodes.is_empty() && w.analytical_members.is_empty() {
+        const FT_TO_M: f64 = 0.3048;
+        let mut node_lookup: BTreeMap<(i64, i64, i64), u32> = BTreeMap::new();
+        let mut nodes_pos: Vec<(u32, [f64; 3])> = Vec::new();
+        let mut min_z = f64::INFINITY;
+        let mut members: Vec<AnalyticalMemberDto> = Vec::new();
+        let mut total_len = 0.0_f64;
+
+        let mut get_or_insert_node = |pos: [f64; 3]| -> u32 {
+            let key = ((pos[0] * 100.0).round() as i64, (pos[1] * 100.0).round() as i64, (pos[2] * 100.0).round() as i64);
+            if let Some(&id) = node_lookup.get(&key) {
+                return id;
+            }
+            let id = u32::try_from(nodes_pos.len() + 1).unwrap_or(u32::MAX);
+            node_lookup.insert(key, id);
+            nodes_pos.push((id, pos));
+            min_z = min_z.min(pos[2]);
+            id
+        };
+
+        for el in &w.elements {
+            if !el.placed {
+                continue;
+            }
+            let x0 = el.bbox.min[0] * FT_TO_M;
+            let y0 = el.bbox.min[1] * FT_TO_M;
+            let z0 = el.bbox.min[2] * FT_TO_M;
+            let x1 = el.bbox.max[0] * FT_TO_M;
+            let y1 = el.bbox.max[1] * FT_TO_M;
+            let z1 = el.bbox.max[2] * FT_TO_M;
+            if ![x0, y0, z0, x1, y1, z1].iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            let dx = (x1 - x0).abs();
+            let dy = (y1 - y0).abs();
+            let dz = (z1 - z0).abs();
+            match el.category {
+                revcraft_rvt_writer::CategoryId::Column | revcraft_rvt_writer::CategoryId::StructuralColumn => {
+                    if dz < 0.05 {
+                        continue;
+                    }
+                    let cx = 0.5 * (x0 + x1);
+                    let cy = 0.5 * (y0 + y1);
+                    let n0 = get_or_insert_node([cx, cy, z0]);
+                    let n1 = get_or_insert_node([cx, cy, z1]);
+                    if n0 == n1 {
+                        continue;
+                    }
+                    let b = dx.max(0.2);
+                    let h = dy.max(0.2);
+                    let area_cm2 = b * h * 10_000.0;
+                    let ix_cm4 = (b * h.powi(3) / 12.0) * 1e8;
+                    let iy_cm4 = (h * b.powi(3) / 12.0) * 1e8;
+                    if !area_cm2.is_finite() || !ix_cm4.is_finite() || !iy_cm4.is_finite() {
+                        continue;
+                    }
+                    total_len += dz;
+                    members.push(AnalyticalMemberDto {
+                        id: u32::try_from(members.len() + 1).unwrap_or(u32::MAX),
+                        physical_element_id: Some(el.id),
+                        start_node_id: n0,
+                        end_node_id: n1,
+                        section_name: format!("RC-COL {:.0}x{:.0}", b * 1000.0, h * 1000.0),
+                        area_cm2: (area_cm2 * 100.0).round() / 100.0,
+                        ix_cm4: (ix_cm4 * 100.0).round() / 100.0,
+                        iy_cm4: (iy_cm4 * 100.0).round() / 100.0,
+                        elastic_modulus_mpa: 30_000.0,
+                        start_release: "Fixed".to_string(),
+                        end_release: "Fixed".to_string(),
+                    });
+                }
+                revcraft_rvt_writer::CategoryId::Beam => {
+                    let span = dx.max(dy);
+                    if span < 0.05 {
+                        continue;
+                    }
+                    let zm = 0.5 * (z0 + z1);
+                    let (p0, p1, b) = if dx >= dy {
+                        let cy = 0.5 * (y0 + y1);
+                        ([x0, cy, zm], [x1, cy, zm], dy.max(0.15))
+                    } else {
+                        let cx = 0.5 * (x0 + x1);
+                        ([cx, y0, zm], [cx, y1, zm], dx.max(0.15))
+                    };
+                    let n0 = get_or_insert_node(p0);
+                    let n1 = get_or_insert_node(p1);
+                    if n0 == n1 {
+                        continue;
+                    }
+                    let h = dz.max(0.2);
+                    let area_cm2 = b * h * 10_000.0;
+                    let ix_cm4 = (b * h.powi(3) / 12.0) * 1e8;
+                    let iy_cm4 = (h * b.powi(3) / 12.0) * 1e8;
+                    if !area_cm2.is_finite() || !ix_cm4.is_finite() || !iy_cm4.is_finite() {
+                        continue;
+                    }
+                    total_len += span;
+                    members.push(AnalyticalMemberDto {
+                        id: u32::try_from(members.len() + 1).unwrap_or(u32::MAX),
+                        physical_element_id: Some(el.id),
+                        start_node_id: n0,
+                        end_node_id: n1,
+                        section_name: format!("RC-BEAM {:.0}x{:.0}", b * 1000.0, h * 1000.0),
+                        area_cm2: (area_cm2 * 100.0).round() / 100.0,
+                        ix_cm4: (ix_cm4 * 100.0).round() / 100.0,
+                        iy_cm4: (iy_cm4 * 100.0).round() / 100.0,
+                        elastic_modulus_mpa: 30_000.0,
+                        start_release: "Fixed".to_string(),
+                        end_release: "Fixed".to_string(),
+                    });
+                }
+                _ => {}
+            }
+        }
+
+        if !members.is_empty() {
+            let mut supported_node_count = 0usize;
+            let nodes: Vec<AnalyticalNodeDto> = nodes_pos
+                .into_iter()
+                .map(|(id, pos)| {
+                    let is_base = min_z.is_finite() && (pos[2] - min_z).abs() <= 0.15;
+                    if is_base {
+                        supported_node_count += 1;
+                    }
+                    AnalyticalNodeDto {
+                        id,
+                        position_m: [
+                            (pos[0] * 1000.0).round() / 1000.0,
+                            (pos[1] * 1000.0).round() / 1000.0,
+                            (pos[2] * 1000.0).round() / 1000.0,
+                        ],
+                        support: if is_base { "Fixed".to_string() } else { "Free".to_string() },
+                        translational_stiffness_kn_per_m: None,
+                    }
+                })
+                .collect();
+            let node_count = nodes.len();
+            let member_count = members.len();
+            return Ok(AnalyticalModelListResponse {
+                nodes,
+                members,
+                load_cases: w
+                    .load_cases
+                    .iter()
+                    .map(|lc| LoadCaseDto {
+                        id: lc.id,
+                        name: lc.name.clone(),
+                        category: format!("{:?}", lc.category),
+                        load_factor: lc.load_factor,
+                    })
+                    .collect(),
+                structural_loads: w
+                    .structural_loads
+                    .iter()
+                    .map(|sl| StructuralLoadDto {
+                        id: sl.id,
+                        load_case_id: sl.load_case_id,
+                        target_id: sl.target_id,
+                        load_kind: format!("{:?}", sl.kind),
+                        force_kn: sl.force_kn,
+                        moment_knm: sl.moment_knm,
+                    })
+                    .collect(),
+                summary: StructuralLoadSummaryDto {
+                    node_count,
+                    supported_node_count,
+                    member_count,
+                    total_member_length_m: (total_len * 1000.0).round() / 1000.0,
+                    has_boundary_support: supported_node_count > 0,
+                    per_case: Vec::new(),
+                    unfactored_total_force_kn: [0.0, 0.0, 0.0],
+                    factored_total_force_kn: [0.0, 0.0, 0.0],
+                    unfactored_total_moment_knm: [0.0, 0.0, 0.0],
+                    factored_total_moment_knm: [0.0, 0.0, 0.0],
+                },
+            });
+        }
+    }
+
     let summary = build_analytical_summary(&w)?;
     Ok(AnalyticalModelListResponse {
         nodes: w

@@ -534,6 +534,124 @@ pub(crate) fn compute_energy_schedule(
     lpd_limit_w_m2: f64,
     preset: EnergyCodePreset,
 ) -> Result<StudioEnergyScheduleResponse, (StatusCode, String)> {
+    // When no explicit energy_spaces have been authored, synthesize from active placed Rooms +
+    // model Walls/Windows (matching gbXML synthesis in #8) so real models report live energy metrics.
+    if w.energy_spaces.is_empty() {
+        const FT_TO_M: f64 = 0.3048;
+        let room_elems: Vec<&revcraft_rvt_writer::ElementSpec> =
+            w.elements.iter().filter(|e| e.placed && e.category == CategoryId::Room).collect();
+        if !room_elems.is_empty() {
+            let mut total_model_wall_m2 = 0.0_f64;
+            let mut total_model_win_m2 = 0.0_f64;
+            for el in &w.elements {
+                if !el.placed {
+                    continue;
+                }
+                let dx = (el.bbox.max[0] - el.bbox.min[0]).abs() * FT_TO_M;
+                let dy = (el.bbox.max[1] - el.bbox.min[1]).abs() * FT_TO_M;
+                let dz = (el.bbox.max[2] - el.bbox.min[2]).abs() * FT_TO_M;
+                if !dx.is_finite() || !dy.is_finite() || !dz.is_finite() {
+                    continue;
+                }
+                match el.category {
+                    CategoryId::Wall => total_model_wall_m2 += dx.max(dy) * dz.max(2.4),
+                    CategoryId::Window => total_model_win_m2 += dx.max(dy) * dz.max(0.6),
+                    _ => {}
+                }
+            }
+            let room_areas: Vec<(&revcraft_rvt_writer::ElementSpec, f64, f64)> = room_elems
+                .iter()
+                .filter_map(|el| {
+                    let dx = ((el.bbox.max[0] - el.bbox.min[0]).abs() * FT_TO_M).max(0.1);
+                    let dy = ((el.bbox.max[1] - el.bbox.min[1]).abs() * FT_TO_M).max(0.1);
+                    let dz = ((el.bbox.max[2] - el.bbox.min[2]).abs() * FT_TO_M).max(2.4);
+                    let area = dx * dy;
+                    let vol = area * dz;
+                    if area.is_finite() && vol.is_finite() && area > 0.0 { Some((*el, area, vol)) } else { None }
+                })
+                .collect();
+            let total_room_area: f64 = room_areas.iter().map(|(_, a, _)| *a).sum();
+            if total_room_area.is_finite() && total_room_area > 0.0 {
+                let mut synth_writer = revcraft_rvt_writer::RvtWriter::new_project(2024, "synth.rvt");
+                for lvl in &w.levels {
+                    synth_writer.levels.push(lvl.clone());
+                }
+                let default_lvl = w.levels.first().map_or(1, |l| l.id);
+                let safe_wall_m2 = if total_model_wall_m2.is_finite() { total_model_wall_m2 } else { 0.0 };
+                let safe_win_m2 = if total_model_win_m2.is_finite() { total_model_win_m2 } else { 0.0 };
+                for (idx, (el, area_m2, volume_m3)) in room_areas.iter().enumerate() {
+                    let share = area_m2 / total_room_area;
+                    let wall_a = (safe_wall_m2 * share).max((area_m2.sqrt() * 4.0) * 2.8 * 0.25);
+                    let win_a = safe_win_m2 * share;
+                    if !wall_a.is_finite() || !win_a.is_finite() {
+                        continue;
+                    }
+                    let mut surfaces = vec![ThermalEnvelopeSurfaceSpec {
+                        kind: EnvelopeSurfaceKind::ExteriorWall,
+                        area_m2: wall_a,
+                        u_value_w_m2k: preset.wall_u_max_si().min(0.36),
+                        shgc: None,
+                        azimuth_deg: 180.0,
+                        tilt_deg: 90.0,
+                    }];
+                    if win_a > 0.05 {
+                        surfaces.push(ThermalEnvelopeSurfaceSpec {
+                            kind: EnvelopeSurfaceKind::Glazing,
+                            area_m2: win_a,
+                            u_value_w_m2k: preset.fenestration_u_max_si().min(2.0),
+                            shgc: Some(preset.fenestration_shgc_max().min(0.36)),
+                            azimuth_deg: 180.0,
+                            tilt_deg: 90.0,
+                        });
+                    }
+                    let meta = cat.element_meta.get(&el.id);
+                    let name = meta
+                        .and_then(|m| if !m.comments.trim().is_empty() { Some(m.comments.trim().to_string()) } else { None })
+                        .unwrap_or_else(|| format!("Room {}", el.id));
+                    let number = meta
+                        .and_then(|m| if !m.mark.trim().is_empty() { Some(m.mark.trim().to_string()) } else { None })
+                        .unwrap_or_else(|| format!("RM-{}", idx + 1));
+                    let sp = EnergySpaceSpec {
+                        id: el.id,
+                        name,
+                        number,
+                        level_id: default_lvl,
+                        room_id: Some(el.id),
+                        condition: SpaceConditionKind::Conditioned,
+                        infiltration_ach: 0.35,
+                        floor_area_m2: *area_m2,
+                        volume_m3: *volume_m3,
+                        occupant_count: (area_m2 / 18.6).ceil().max(1.0),
+                        lighting_w_m2: lpd_limit_w_m2.min(8.5),
+                        equipment_w_m2: 8.0,
+                        outdoor_air_l_s_person: 8.5,
+                        heating_setpoint_c: 21.0,
+                        cooling_setpoint_c: 24.0,
+                        bbox_min_m: [el.bbox.min[0] * FT_TO_M, el.bbox.min[1] * FT_TO_M, el.bbox.min[2] * FT_TO_M],
+                        bbox_max_m: [el.bbox.max[0] * FT_TO_M, el.bbox.max[1] * FT_TO_M, el.bbox.max[2] * FT_TO_M],
+                        envelope_surfaces: surfaces,
+                        partition_id: None,
+                    };
+                    synth_writer.add_energy_space(sp);
+                }
+                if !synth_writer.energy_spaces.is_empty() {
+                    return compute_energy_schedule_direct(&synth_writer, cat, winter_c, summer_c, lpd_limit_w_m2, preset);
+                }
+            }
+        }
+    }
+
+    compute_energy_schedule_direct(w, cat, winter_c, summer_c, lpd_limit_w_m2, preset)
+}
+
+fn compute_energy_schedule_direct(
+    w: &revcraft_rvt_writer::RvtWriter,
+    cat: &crate::phase5::StudioCatalog,
+    winter_c: f64,
+    summer_c: f64,
+    lpd_limit_w_m2: f64,
+    preset: EnergyCodePreset,
+) -> Result<StudioEnergyScheduleResponse, (StatusCode, String)> {
     let perf = w
         .analyze_energy_performance(winter_c, summer_c, lpd_limit_w_m2)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("energy analysis failed: {e}")))?;

@@ -171,11 +171,37 @@ pub struct ModelHealthReport {
 
 pub fn compute_model_health(state: &StudioState) -> Result<ModelHealthReport, (StatusCode, String)> {
     // Snapshot needed fields under read locks, then drop locks immediately.
-    let (levels_raw, elements_raw, views_total, writer_sheets_count, writer_placed_view_ids, writer_links_count, writer_unpinned_links) = {
+    let (
+        levels_raw,
+        elements_raw,
+        referenced_by_placed,
+        registered_symbols,
+        writer_mark_ids,
+        views_total,
+        writer_sheets_count,
+        writer_placed_view_ids,
+        writer_links_count,
+        writer_unpinned_links,
+    ) = {
         let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "studio writer lock poisoned".to_string()))?;
         let levels_raw: Vec<(u32, String, f64, bool)> =
             w.levels.iter().map(|l| (l.id, l.name.clone(), l.elevation_feet, l.building_story)).collect();
         let elements_raw: Vec<(u32, CategoryId, bool)> = w.elements.iter().map(|e| (e.id, e.category, e.placed)).collect();
+        let referenced_by_placed: BTreeSet<u32> =
+            w.elements.iter().filter(|e| e.placed).flat_map(|e| e.refs.iter().filter_map(|&r| u32::try_from(r).ok())).collect();
+        let registered_symbols: BTreeSet<u32> = w.symbol_names.iter().map(|s| s.symbol_id).collect();
+        let mut writer_mark_ids = BTreeSet::new();
+        for p in &w.parameters {
+            if p.name.eq_ignore_ascii_case("Mark") {
+                let non_empty = match &p.value {
+                    revcraft_rvt_writer::ParameterValue::Text(s) => !s.trim().is_empty(),
+                    _ => true,
+                };
+                if non_empty {
+                    writer_mark_ids.insert(p.element_id);
+                }
+            }
+        }
         let views_total = w.views.len();
         let writer_sheets_count = w.sheets.len();
         let mut placed_views = BTreeSet::new();
@@ -186,7 +212,18 @@ pub fn compute_model_health(state: &StudioState) -> Result<ModelHealthReport, (S
         }
         let writer_links_count = w.rvt_links.len();
         let writer_unpinned_links = w.rvt_links.iter().filter(|l| !l.pinned).count();
-        (levels_raw, elements_raw, views_total, writer_sheets_count, placed_views, writer_links_count, writer_unpinned_links)
+        (
+            levels_raw,
+            elements_raw,
+            referenced_by_placed,
+            registered_symbols,
+            writer_mark_ids,
+            views_total,
+            writer_sheets_count,
+            placed_views,
+            writer_links_count,
+            writer_unpinned_links,
+        )
     };
 
     let (
@@ -226,7 +263,17 @@ pub fn compute_model_health(state: &StudioState) -> Result<ModelHealthReport, (S
 
     let total_elements = elements_raw.len();
     let placed_elements = elements_raw.iter().filter(|(_, _, p)| *p).count();
-    let unplaced_elements = total_elements.saturating_sub(placed_elements);
+    let unplaced_elements = elements_raw
+        .iter()
+        .filter(|&&(eid, cat, placed)| {
+            if placed {
+                return false;
+            }
+            let is_active_shared_symbol = registered_symbols.contains(&eid)
+                && (referenced_by_placed.contains(&eid) || matches!(cat, CategoryId::Stair | CategoryId::Railing));
+            !is_active_shared_symbol
+        })
+        .count();
 
     let mut counts_by_category: BTreeMap<String, usize> = BTreeMap::new();
     let mut level_elem_counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -253,7 +300,7 @@ pub fn compute_model_health(state: &StudioState) -> Result<ModelHealthReport, (S
                 | CategoryId::StructuralColumn
                 | CategoryId::Beam
         ) {
-            if !missing_mark_ids.contains(&eid) {
+            if !missing_mark_ids.contains(&eid) && !writer_mark_ids.contains(&eid) {
                 missing_mark_count += 1;
             }
             if !element_material_ids.contains(&eid) {
@@ -1728,13 +1775,17 @@ pub async fn api_validate_ifc_5stage(
 ) -> Result<Json<Ifc5StageValidationReport>, (StatusCode, String)> {
     let _ = require_studio_role(&state, &headers, Role::Viewer)?;
     let writer_arc = state.writer.clone();
+    let catalog_arc = state.catalog.clone();
     let ifc_opt = req.ifc_text;
     let report = tokio::task::spawn_blocking(move || {
         let ifc_text = match ifc_opt {
             Some(t) => t,
             None => {
                 let w = writer_arc.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "studio writer lock poisoned".to_string()))?;
-                w.export_ifc4().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("IFC4 export failed: {e}")))?.step_text
+                let cat =
+                    catalog_arc.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "studio catalog lock poisoned".to_string()))?;
+                let base = w.export_ifc4().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("IFC4 export failed: {e}")))?.step_text;
+                crate::phase127::enrich_ifc4_with_studio_semantics(&base, &w, &cat)
             }
         };
         validate_ifc_5stage(&ifc_text)
@@ -1747,13 +1798,17 @@ pub async fn api_validate_ifc_5stage(
 pub async fn mcp_validate_ifc_5stage(state: &StudioState, args: Value) -> Result<Value, (StatusCode, String)> {
     let req: Ifc5StageRequest = serde_json::from_value(args).map_err(|e| bad_req(format!("invalid 5-stage IFC arguments: {e}")))?;
     let writer_arc = state.writer.clone();
+    let catalog_arc = state.catalog.clone();
     let ifc_opt = req.ifc_text;
     let report = tokio::task::spawn_blocking(move || {
         let ifc_text = match ifc_opt {
             Some(t) => t,
             None => {
                 let w = writer_arc.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "studio writer lock poisoned".to_string()))?;
-                w.export_ifc4().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("IFC4 export failed: {e}")))?.step_text
+                let cat =
+                    catalog_arc.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "studio catalog lock poisoned".to_string()))?;
+                let base = w.export_ifc4().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("IFC4 export failed: {e}")))?.step_text;
+                crate::phase127::enrich_ifc4_with_studio_semantics(&base, &w, &cat)
             }
         };
         validate_ifc_5stage(&ifc_text)
@@ -1977,6 +2032,7 @@ async fn run_ids_bcf_export(state: &StudioState, req: IdsBcfExportRequest) -> Re
     let include_markup_xml = req.include_markup_xml.unwrap_or(true);
     let (doc, preset_used) = resolve_ids_for_bcf(req.preset.as_deref(), req.ids)?;
     let writer_arc = state.writer.clone();
+    let catalog_arc = state.catalog.clone();
     let ifc_opt = req.ifc_text;
 
     tokio::task::spawn_blocking(move || {
@@ -1984,7 +2040,10 @@ async fn run_ids_bcf_export(state: &StudioState, req: IdsBcfExportRequest) -> Re
             Some(t) => t,
             None => {
                 let w = writer_arc.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "studio writer lock poisoned".to_string()))?;
-                w.export_ifc4().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("IFC4 export failed: {e}")))?.step_text
+                let cat =
+                    catalog_arc.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "studio catalog lock poisoned".to_string()))?;
+                let base = w.export_ifc4().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("IFC4 export failed: {e}")))?.step_text;
+                crate::phase127::enrich_ifc4_with_studio_semantics(&base, &w, &cat)
             }
         };
         let audit = audit_ifc4_against_ids(&ifc_text, &doc, preset_used.clone(), false)?;

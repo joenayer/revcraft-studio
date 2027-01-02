@@ -322,7 +322,7 @@ fn collect_open_clash_bcf_map<'a>(issues: impl IntoIterator<Item = &'a Coordinat
 }
 
 #[derive(Clone)]
-struct ElementBoxSnapshot {
+pub(crate) struct ElementBoxSnapshot {
     id: u32,
     category: CategoryId,
     category_name: &'static str,
@@ -626,6 +626,19 @@ fn sweep_clashes_cpu(
         truncated,
         clashes,
     }
+}
+
+pub(crate) fn snapshot_active_model_for_clashes(
+    w: &revcraft_rvt_writer::RvtWriter,
+    cat: &crate::phase5::StudioCatalog,
+) -> (String, Vec<ElementBoxSnapshot>) {
+    snapshot_3d_elements(w, cat)
+}
+
+pub(crate) fn count_clashes_from_snapshot(project_name: String, elements: Vec<ElementBoxSnapshot>) -> (usize, usize) {
+    let checked = elements.len();
+    let report = sweep_clashes_cpu(project_name, elements, BTreeMap::new(), 0.0, None, None, false);
+    (checked, report.total_clashes)
 }
 
 pub(crate) async fn compute_clash_report_async(

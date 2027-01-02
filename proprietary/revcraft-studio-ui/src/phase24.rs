@@ -787,6 +787,7 @@ pub(crate) fn get_studio_revision_schedule_inner(
 /// Read-only Revit Model Health Audit per `.agents/skills/revit-model-audit/SKILL.md`.
 pub(crate) fn get_studio_model_health_audit_inner(state: &StudioState) -> Result<(ModelHealthAuditResponse, String), (StatusCode, String)> {
     let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+    let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
 
     // Collect element IDs referenced by placed elements (e.g. shared Stair/Railing/CurtainWall family symbols).
     let referenced_by_placed: BTreeSet<u32> =
@@ -819,6 +820,11 @@ pub(crate) fn get_studio_model_health_audit_inner(state: &StudioState) -> Result
                 elements_with_mark.insert(p.element_id);
                 mark_to_ids.entry(val).or_default().push(p.element_id);
             }
+        }
+    }
+    for (&eid, meta) in &cat.element_meta {
+        if !meta.mark.trim().is_empty() {
+            elements_with_mark.insert(eid);
         }
     }
     let mut dup_mark_ids: Vec<u32> = Vec::new();

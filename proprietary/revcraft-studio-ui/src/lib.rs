@@ -11273,43 +11273,78 @@ async fn get_studio_analytics(
 }
 
 pub(crate) fn get_studio_analytics_inner(state: &StudioState) -> Result<StudioAnalyticsSummary, (StatusCode, String)> {
-    let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+    let (
+        qto,
+        (scan_total_points, scan_occupied_voxels, scan_out_of_tolerance_points, scan_all_within_tolerance),
+        fab,
+        (renovation_phase_name, renovation_existing, renovation_new, renovation_demolished, renovation_net_volume_m3),
+        explicit_coord,
+        clash_snapshot,
+        cost_summary,
+    ) = {
+        let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+        let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
 
-    let qto = w.evaluate_4d_5d_qto().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("4d/5d qto failed: {e}")))?;
-    let (scan_total_points, scan_occupied_voxels, scan_out_of_tolerance_points, scan_all_within_tolerance) = if let Some(scan_id) =
-        w.point_clouds.iter().find(|s| s.id == DEFAULT_SCAN_ID).or_else(|| w.point_clouds.first()).map(|s| s.id)
-    {
-        let scan = w
-            .analyze_scan_deviations(scan_id, 0.02)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("scan analysis failed: {e}")))?;
-        (scan.voxel_summary.total_points, scan.voxel_summary.occupied_voxels, scan.total_out_of_tolerance_points, scan.all_within_tolerance)
-    } else {
-        (0, 0, 0, true)
-    };
-    let fab = w
-        .evaluate_all_fabrication_cut_lists()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("fabrication cut lists failed: {e}")))?;
-    let (renovation_phase_name, renovation_existing, renovation_new, renovation_demolished, renovation_net_volume_m3) =
-        if let Some(phase_id) = w.phases.iter().find(|p| p.id == DEFAULT_PHASE_ID).or_else(|| w.phases.last()).map(|p| p.id) {
-            let reno = w
-                .evaluate_phased_renovation_delta(phase_id)
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("renovation delta failed: {e}")))?;
-            (reno.target_phase_name, reno.total_existing, reno.total_new, reno.total_demolished, reno.total_net_volume_delta_m3)
+        let qto = w.evaluate_4d_5d_qto().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("4d/5d qto failed: {e}")))?;
+        let scan_stats = if let Some(scan_id) =
+            w.point_clouds.iter().find(|s| s.id == DEFAULT_SCAN_ID).or_else(|| w.point_clouds.first()).map(|s| s.id)
+        {
+            let scan = w
+                .analyze_scan_deviations(scan_id, 0.02)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("scan analysis failed: {e}")))?;
+            (
+                scan.voxel_summary.total_points,
+                scan.voxel_summary.occupied_voxels,
+                scan.total_out_of_tolerance_points,
+                scan.all_within_tolerance,
+            )
         } else {
-            ("None".to_string(), 0, 0, 0, 0.0)
+            (0, 0, 0, true)
         };
-    let (coordination_checked_elements, coordination_clash_count, coordination_clash_free) = if let Some(cv_id) =
-        w.coordination_views.iter().find(|c| c.id == DEFAULT_COORD_VIEW_ID).or_else(|| w.coordination_views.first()).map(|c| c.id)
-    {
-        let cv = w
-            .evaluate_coordination_view(cv_id)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("coordination view failed: {e}")))?;
-        (cv.checked_elements, cv.findings.len(), cv.clash_free)
+        let fab = w
+            .evaluate_all_fabrication_cut_lists()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("fabrication cut lists failed: {e}")))?;
+        let reno_stats =
+            if let Some(phase_id) = w.phases.iter().find(|p| p.id == DEFAULT_PHASE_ID).or_else(|| w.phases.last()).map(|p| p.id) {
+                let reno = w
+                    .evaluate_phased_renovation_delta(phase_id)
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("renovation delta failed: {e}")))?;
+                (reno.target_phase_name, reno.total_existing, reno.total_new, reno.total_demolished, reno.total_net_volume_delta_m3)
+            } else {
+                ("None".to_string(), 0, 0, 0, 0.0)
+            };
+        let (explicit_coord, clash_snapshot) = if let Some(cv_id) =
+            w.coordination_views.iter().find(|c| c.id == DEFAULT_COORD_VIEW_ID).or_else(|| w.coordination_views.first()).map(|c| c.id)
+        {
+            let cv = w
+                .evaluate_coordination_view(cv_id)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("coordination view failed: {e}")))?;
+            (Some((cv.checked_elements, cv.findings.len(), cv.clash_free)), None)
+        } else {
+            (None, Some(crate::phase6::snapshot_active_model_for_clashes(&w, &cat)))
+        };
+
+        let mut cost_summary = qto.totals_by_currency.iter().map(|(cur, amt)| format!("{cur} {amt:.2}")).collect::<Vec<_>>().join(", ");
+        if cost_summary.is_empty() {
+            let sched = crate::phase5::build_schedule_response(&w, &cat);
+            if sched.grand_total_cost_usd.is_finite() && sched.grand_total_cost_usd > 0.0 {
+                cost_summary = format!("USD {:.2}", sched.grand_total_cost_usd);
+            } else if sched.total_elements > 0 {
+                cost_summary = format!("USD 0.00 ({} elements, {:.2} m2)", sched.total_elements, sched.total_area_m2);
+            }
+        }
+        (qto, scan_stats, fab, reno_stats, explicit_coord, clash_snapshot, cost_summary)
+    };
+
+    // Run O(N^2) clash sweep strictly outside writer/catalog read locks.
+    let (coordination_checked_elements, coordination_clash_count, coordination_clash_free) = if let Some(c) = explicit_coord {
+        c
+    } else if let Some((project_name, elements)) = clash_snapshot {
+        let (checked, clashes) = crate::phase6::count_clashes_from_snapshot(project_name, elements);
+        (checked, clashes, clashes == 0)
     } else {
         (0, 0, true)
     };
-
-    let cost_summary = qto.totals_by_currency.iter().map(|(cur, amt)| format!("{cur} {amt:.2}")).collect::<Vec<_>>().join(", ");
 
     Ok(StudioAnalyticsSummary {
         schedule_duration_days: qto.project_duration_days,
@@ -17812,8 +17847,8 @@ mod tests {
         assert_eq!(s.state.writer.read().unwrap().required_level_refs.len(), base_lrefs);
         let (_, _, b_sc_u) = http_call(s.addr, Method::GET, "/api/studio/schedules/structural-framing", Some(&s.viewer_tok), None).await;
         let sc_u: serde_json::Value = serde_json::from_slice(&b_sc_u).unwrap();
-        assert_eq!(sc_u["total_framing_bays"], 0);
-        assert_eq!(sc_u["total_columns"], 0);
+        assert!(s.state.catalog.read().unwrap().framing_bays.is_empty());
+        assert!(sc_u["framing_bays"].as_array().unwrap().iter().all(|b| b["mark"] != "SF-001"), "SF-001 must be removed after undo");
         let (_, _, b_ifc_u) = http_call(s.addr, Method::GET, "/api/studio/export/ifc4", Some(&s.viewer_tok), None).await;
         let ifc_u = String::from_utf8(b_ifc_u).unwrap();
         assert_eq!(ifc_u.matches("=IFCCOLUMN(").count(), base_cols);
