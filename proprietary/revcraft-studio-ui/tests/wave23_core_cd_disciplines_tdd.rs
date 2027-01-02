@@ -242,11 +242,11 @@ async fn wave23_p0_21_core_cd_drawing_disciplines_full_set_and_index() {
     assert!(ct.contains("application/pdf"));
     let pdf_str = String::from_utf8_lossy(&bytes);
 
-    // 23 sheets for 2-level building:
+    // 24 sheets for 2-level building:
     // T-001.00 (1) + Z-001.00 (1) + A-001.00 (1) + A-101..102 (2) + A-111..112 (2)
     // + A-201..202 (2) + A-301 (1) + A-401 (1) + A-501 (1)
-    // + A-601..605 (5) + LS-101..102 (2) + S/M/P/E-101 (4) = 23 sheets
-    assert!(pdf_str.contains("/Count 23"), "expected 23-sheet DOB CD set with Wave 23 disciplines");
+    // + A-601..605 (5) + LS-101..102 (2) + S/M/P/E-101 (4) + EN-001.00 (1) = 24 sheets
+    assert!(pdf_str.contains("/Count 24"), "expected 24-sheet DOB CD set with Wave 23 disciplines + EN-001.00");
 
     // Verify T-001.00 Drawing Index lists every new Wave 23 sheet verbatim
     let t001 = extract_sheet_streams(&pdf_str, "T-001.00");
@@ -313,7 +313,8 @@ async fn wave23_p0_21_core_cd_drawing_disciplines_full_set_and_index() {
                 "include_site_plan": false,
                 "include_rcp": false,
                 "include_wall_sections": false,
-                "include_disciplines": false
+                "include_disciplines": false,
+                "include_energy_envelope": false
             })
             .to_string(),
         ),

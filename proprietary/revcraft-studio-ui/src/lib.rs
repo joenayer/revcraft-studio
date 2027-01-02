@@ -158,6 +158,7 @@ mod phase96;
 mod phase97;
 mod phase98;
 mod phase99;
+mod wave26_deliverables;
 
 pub use phase5::*;
 pub use phase6::*;
@@ -2827,6 +2828,12 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/export/elevation", get(dob_cd::export_studio_elevation_svg))
         .route("/api/studio/export/section", get(dob_cd::export_studio_section_svg))
         .route("/api/studio/export/cobie", get(export_studio_cobie))
+        .route(
+            "/api/studio/export/spec-manual",
+            get(wave26_deliverables::export_spec_manual_get).post(wave26_deliverables::export_spec_manual_post),
+        )
+        .route("/api/studio/export/en001", get(wave26_deliverables::export_en001_standalone))
+        .route("/api/studio/export/render", post(wave26_deliverables::export_studio_render))
         .route("/api/studio/analytics/summary", get(get_studio_analytics))
         .route("/api/studio/engineering/summary", get(get_studio_engineering_summary))
         .route("/api/studio/sheets/pdf", get(phase9::export_studio_sheet_pdf))
@@ -11610,15 +11617,21 @@ async fn sync_studio_to_cloud(
     headers: HeaderMap,
 ) -> Result<Json<StudioCloudSyncResponse>, (StatusCode, String)> {
     let principal = require_studio_role(&state, &headers, Role::Editor)?;
-    Ok(Json(sync_studio_to_cloud_inner(&state, &principal.user)?))
+    let actor = principal.user;
+    let synced = tokio::task::spawn_blocking(move || sync_studio_to_cloud_inner(&state, &actor))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("cloud sync worker failed: {e}")))??;
+    Ok(Json(synced))
 }
 
 pub(crate) fn sync_studio_to_cloud_inner(state: &StudioState, actor: &str) -> Result<StudioCloudSyncResponse, (StatusCode, String)> {
     let now = unix_now_s();
 
-    let (rvt_bytes, mut delta_ops, live_ids) = {
+    let (rvt_bytes, mut delta_ops, live_ids, clash_project_name, clash_elements) = {
         let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
+        let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
         let bytes = w.to_bytes().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("rvt serialize failed: {e}")))?;
+        let (clash_project_name, clash_elements) = crate::phase6::snapshot_active_model_for_clashes(&w, &cat);
         let mut ops = Vec::with_capacity(w.elements.len());
         let mut ids = std::collections::BTreeSet::new();
         for e in w.elements.iter().filter(|e| e.placed && is_3d_model_category(e.category)) {
@@ -11636,8 +11649,10 @@ pub(crate) fn sync_studio_to_cloud_inner(state: &StudioState, actor: &str) -> Re
             ids.insert(el_id.clone());
             ops.push(DeltaOp::Upsert { id: el_id, workset: ws.to_string(), category: format!("{:?}", e.category), properties });
         }
-        (bytes, ops, ids)
+        (bytes, ops, ids, clash_project_name, clash_elements)
     };
+
+    let (_checked, active_clash_count) = crate::phase6::count_clashes_from_snapshot(clash_project_name, clash_elements);
 
     let rvt_sha256 = sha256_hex(&rvt_bytes);
     let rvt_len = rvt_bytes.len();
@@ -11703,19 +11718,13 @@ pub(crate) fn sync_studio_to_cloud_inner(state: &StudioState, actor: &str) -> Re
             )
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("attach_artifact failed: {e}")))?;
 
-        let matrix = state
-            .workshare
-            .store
-            .compute_clash_matrix(&state.project_id, actor, 0.02)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("clash matrix failed: {e}")))?;
-
         Ok(StudioCloudSyncResponse {
             project_id: state.project_id.clone(),
             revision: new_rev,
             rvt_bytes: rvt_len,
             rvt_sha256,
             artifact_id: art.id,
-            clash_count: matrix.total_clashes,
+            clash_count: active_clash_count,
         })
     })();
 
@@ -13698,14 +13707,19 @@ mod tests {
         assert_eq!(a.coordination_clash_count, 1);
         assert!(!a.coordination_clash_free);
 
-        // 5. Live Cloud Workshare Sync #1 -> revision 1 + clash_count == 7 + leases released
+        // 5. Live Cloud Workshare Sync #1 -> revision 1 + clash_count matches GET /api/studio/clashes + leases released
+        let (st_cl, _, cl_body) = http_call(s.addr, Method::GET, "/api/studio/clashes", Some(&s.admin_tok), None).await;
+        assert_eq!(st_cl, StatusCode::OK);
+        let cl_report: serde_json::Value = serde_json::from_slice(&cl_body).unwrap();
+        let expected_clashes = cl_report["total_clashes"].as_u64().unwrap() as usize;
+
         let (st, _, s_body) = http_call(s.addr, Method::POST, "/api/studio/cloud/sync", Some(&s.admin_tok), None).await;
         assert_eq!(st, StatusCode::OK);
         let synced: StudioCloudSyncResponse = serde_json::from_slice(&s_body).unwrap();
         assert_eq!(synced.revision, 1);
         assert!(synced.rvt_bytes > 1024);
         assert!(!synced.artifact_id.is_empty());
-        assert_eq!(synced.clash_count, 7);
+        assert_eq!(synced.clash_count, expected_clashes);
 
         // Verify leases were released: another editor can borrow MEP, which then causes 409 Conflict on admin sync
         let now = unix_now_s();
@@ -13722,7 +13736,7 @@ mod tests {
         assert_eq!(st2, StatusCode::OK);
         let synced2: StudioCloudSyncResponse = serde_json::from_slice(&s_body2).unwrap();
         assert_eq!(synced2.revision, 2);
-        assert_eq!(synced2.clash_count, 7);
+        assert_eq!(synced2.clash_count, expected_clashes);
 
         let (st, _, rev_body) = http_call(s.addr, Method::GET, "/v1/projects/studio-showcase/revisions", Some(&s.admin_tok), None).await;
         assert_eq!(st, StatusCode::OK);

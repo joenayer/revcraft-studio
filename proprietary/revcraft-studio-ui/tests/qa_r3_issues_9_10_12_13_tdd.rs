@@ -224,8 +224,8 @@ async fn issue_9_multi_sheet_cd_layout_and_nyc_dob_title_block_pdf_engine() {
     let pdf_text = String::from_utf8_lossy(&bytes);
     assert!(pdf_text.contains("/Type /Pages"), "missing /Type /Pages");
     assert!(
-        pdf_text.contains("/Count 23"),
-        "expected 23-sheet DOB CD set (/Count 23 with P0 #20 schedules + LS egress + P0 #21 disciplines)"
+        pdf_text.contains("/Count 24"),
+        "expected 24-sheet DOB CD set (/Count 24 with P0 #20 schedules + LS egress + P0 #21 disciplines + P1 #22 EN-001.00)"
     );
     for needle in [
         "T-001.00",
@@ -251,6 +251,7 @@ async fn issue_9_multi_sheet_cd_layout_and_nyc_dob_title_block_pdf_engine() {
         "M-101.00",
         "P-101.00",
         "E-101.00",
+        "EN-001.00",
         "M00987654-I1",
         "DRAWING INDEX",
         "RDP SEAL",

@@ -1177,6 +1177,7 @@ pub(crate) struct DobSheetSetConfig {
     pub(crate) include_wall_sections: Option<bool>,
     pub(crate) include_life_safety: Option<bool>,
     pub(crate) include_disciplines: Option<bool>,
+    pub(crate) include_energy_envelope: Option<bool>,
 }
 
 struct PdfSheetPage {
@@ -3660,6 +3661,7 @@ fn build_dob_sheet_set_pdf(
     let include_rcp = cfg.include_rcp.unwrap_or(true);
     let include_wall_sections = cfg.include_wall_sections.unwrap_or(true);
     let include_disciplines = cfg.include_disciplines.unwrap_or(true);
+    let include_energy_envelope = cfg.include_energy_envelope.unwrap_or(true);
 
     let mut sheet_list: Vec<(String, String)> = vec![("T-001.00".to_string(), "TITLE SHEET & DRAWING INDEX".to_string())];
     if cfg.include_zoning.unwrap_or(true) {
@@ -3710,6 +3712,9 @@ fn build_dob_sheet_set_pdf(
         sheet_list.push(("M-101.00".to_string(), "MECHANICAL HVAC DUCTWORK & EQUIPMENT PLAN".to_string()));
         sheet_list.push(("P-101.00".to_string(), "PLUMBING PIPING & FIXTURE PLAN".to_string()));
         sheet_list.push(("E-101.00".to_string(), "ELECTRICAL POWER, LIGHTING & CABLE TRAY PLAN".to_string()));
+    }
+    if include_energy_envelope {
+        sheet_list.push(("EN-001.00".to_string(), "NYCECC 2020 ENERGY ENVELOPE COMPLIANCE (CLIMATE ZONE 4A)".to_string()));
     }
 
     let mut pages: Vec<PdfSheetPage> = Vec::with_capacity(sheet_list.len());
@@ -4139,6 +4144,23 @@ fn build_dob_sheet_set_pdf(
             draw_discipline_plan_in_rect(&mut s, model, base_lvl, disc, draw_x, draw_y, draw_w, draw_h);
             pages.push(PdfSheetPage { stream: s });
         }
+    }
+
+    // NYCECC 2020 Energy Envelope Compliance Sheet EN-001.00 (P1 #22)
+    if include_energy_envelope {
+        let en_summary = crate::wave26_deliverables::compute_energy_envelope_summary(state)?;
+        let mut s = String::with_capacity(4096);
+        draw_dob_title_block(
+            &mut s,
+            w,
+            h,
+            &model.project_name,
+            "EN-001.00",
+            "NYCECC 2020 ENERGY ENVELOPE COMPLIANCE (CLIMATE ZONE 4A)",
+            &meta,
+        );
+        crate::wave26_deliverables::draw_en001_sheet_in_rect(&mut s, &en_summary, draw_x, draw_y, draw_w, draw_h);
+        pages.push(PdfSheetPage { stream: s });
     }
 
     let sheet_numbers: Vec<String> = sheet_list.into_iter().map(|(no, _)| no).collect();

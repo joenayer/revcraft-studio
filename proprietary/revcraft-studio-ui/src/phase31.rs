@@ -493,7 +493,7 @@ fn default_active_material_profile(
     }
 }
 
-fn build_materials_summary(w: &RvtWriter, cat: &StudioCatalog) -> StudioMaterialsSummary {
+pub(crate) fn build_materials_summary(w: &RvtWriter, cat: &StudioCatalog) -> StudioMaterialsSummary {
     let mut gross_bbox_mass_kg_est = 0.0_f64;
     let mut gross_bbox_embodied_carbon_kgco2e_est = 0.0_f64;
     let fill_patterns: Vec<FillPatternSpec> = cat.fill_patterns.values().cloned().collect();
