@@ -331,11 +331,15 @@ pub struct BulkParameterEditRequest {
     #[serde(default)]
     pub category: Option<String>,
     #[serde(default)]
+    pub level_id: Option<u32>,
+    #[serde(default)]
     pub value: Option<String>,
     #[serde(default)]
     pub sequence_prefix: Option<String>,
     #[serde(default)]
     pub start_index: Option<u32>,
+    #[serde(default)]
+    pub step: Option<u32>,
     #[serde(default)]
     pub pad_width: Option<u8>,
     #[serde(default)]
@@ -994,15 +998,19 @@ pub(crate) fn bulk_edit_studio_parameters_inner(
 
     enum ValueRule {
         Constant(String),
-        Sequence { prefix: String, start: u32, pad_width: usize },
+        Sequence { prefix: String, start: u32, step: u32, pad_width: usize },
     }
     let rule = match (req.value.as_deref(), req.sequence_prefix.as_deref()) {
         (Some(v), None) => ValueRule::Constant(validate_clean_str("value", v, MAX_PARAM_VALUE_LEN)?),
         (None, Some(prefix)) => {
             let p = validate_clean_str("sequence_prefix", prefix, 32)?;
             let start = req.start_index.unwrap_or(1);
+            let step = req.step.unwrap_or(1);
+            if step == 0 || step > 10_000 {
+                return Err((StatusCode::BAD_REQUEST, "step must be between 1 and 10000".to_string()));
+            }
             let pad = usize::from(req.pad_width.unwrap_or(0).min(8));
-            ValueRule::Sequence { prefix: p, start, pad_width: pad }
+            ValueRule::Sequence { prefix: p, start, step, pad_width: pad }
         }
         (Some(_), Some(_)) => {
             return Err((StatusCode::BAD_REQUEST, "provide either value or sequence_prefix, not both".to_string()));
@@ -1026,7 +1034,13 @@ pub(crate) fn bulk_edit_studio_parameters_inner(
 
     // Resolve target worksets under a short read lock BEFORE checking workset leases so we
     // never acquire `state.workshare` while holding `state.writer.write()` / `state.history.write()`.
+    let level_filter = req.level_id;
     let resolve_targets = |w: &revcraft_rvt_writer::RvtWriter| -> Result<Vec<(u32, CategoryId)>, (StatusCode, String)> {
+        if let Some(lid) = level_filter
+            && !w.levels.iter().any(|l| l.id == lid)
+        {
+            return Err((StatusCode::BAD_REQUEST, format!("level_id {lid} does not exist")));
+        }
         if let Some(ref ids) = req.element_ids {
             let mut out = Vec::with_capacity(ids.len());
             for &id in ids {
@@ -1040,13 +1054,22 @@ pub(crate) fn bulk_edit_studio_parameters_inner(
                 {
                     return Err((StatusCode::BAD_REQUEST, format!("element_id {id} has category {:?}, expected {:?}", el.category, cf)));
                 }
+                if let Some(lid) = level_filter
+                    && !el.refs.contains(&u64::from(lid))
+                {
+                    return Err((StatusCode::BAD_REQUEST, format!("element_id {id} is not associated with level_id {lid}")));
+                }
                 out.push((el.id, el.category));
             }
             Ok(out)
         } else {
             let cf = category_filter.unwrap();
-            let mut out: Vec<(u32, CategoryId)> =
-                w.elements.iter().filter(|e| e.placed && e.category == cf).map(|e| (e.id, e.category)).collect();
+            let mut out: Vec<(u32, CategoryId)> = w
+                .elements
+                .iter()
+                .filter(|e| e.placed && e.category == cf && level_filter.is_none_or(|lid| e.refs.contains(&u64::from(lid))))
+                .map(|e| (e.id, e.category))
+                .collect();
             out.sort_by_key(|(id, _)| *id);
             if out.is_empty() {
                 return Err((StatusCode::NOT_FOUND, format!("no placed elements found in category {:?}", cf)));
@@ -1104,8 +1127,10 @@ pub(crate) fn bulk_edit_studio_parameters_inner(
     for (idx, &(eid, cat)) in targets.iter().enumerate() {
         let new_val = match &rule {
             ValueRule::Constant(v) => v.clone(),
-            ValueRule::Sequence { prefix, start, pad_width } => {
-                let n = start.checked_add(idx as u32).ok_or_else(|| (StatusCode::BAD_REQUEST, "sequence index overflow".to_string()))?;
+            ValueRule::Sequence { prefix, start, step, pad_width } => {
+                let idx_u32 = u32::try_from(idx).map_err(|_| (StatusCode::BAD_REQUEST, "sequence index overflow".to_string()))?;
+                let offset = idx_u32.checked_mul(*step).ok_or_else(|| (StatusCode::BAD_REQUEST, "sequence step overflow".to_string()))?;
+                let n = start.checked_add(offset).ok_or_else(|| (StatusCode::BAD_REQUEST, "sequence index overflow".to_string()))?;
                 if *pad_width > 0 { format!("{prefix}{n:0pad_width$}") } else { format!("{prefix}{n}") }
             }
         };
@@ -1114,7 +1139,7 @@ pub(crate) fn bulk_edit_studio_parameters_inner(
         }
 
         if is_mark {
-            if !proposed_marks.insert(new_val.clone()) {
+            if !proposed_marks.insert(new_val.to_ascii_lowercase()) {
                 return Err((StatusCode::CONFLICT, format!("duplicate Mark '{new_val}' in bulk batch")));
             }
             let collides_external = w.parameters.iter().any(|p| {

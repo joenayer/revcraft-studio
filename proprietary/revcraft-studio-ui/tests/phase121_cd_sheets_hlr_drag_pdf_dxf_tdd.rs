@@ -450,7 +450,7 @@ async fn phase121_mcp_366_tools_and_interactive_drag_crop_ui_tdd() {
     let (st_list, list_v) = mcp_call(addr, &editor, "tools/list", json!({})).await;
     assert_eq!(st_list, StatusCode::OK);
     let tools = list_v["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 394, "expected 366 MCP tools in Phase 121, got {}", tools.len());
+    assert_eq!(tools.len(), 396, "expected 366 MCP tools in Phase 121, got {}", tools.len());
     for name in ["revcraft_sheet_viewport_projection", "revcraft_sheet_batch_plot_pdf", "revcraft_sheet_batch_plot_dxf"] {
         let t = tools.iter().find(|t| t["name"].as_str() == Some(name)).unwrap_or_else(|| panic!("missing tool {name}"));
         assert_eq!(t["inputSchema"]["additionalProperties"].as_bool(), Some(false), "{name} must set additionalProperties: false");

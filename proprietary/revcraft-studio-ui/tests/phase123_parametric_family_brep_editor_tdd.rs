@@ -549,7 +549,7 @@ async fn phase123_mcp_370_372_tools_list_372_and_csp_ui_guardrails() {
     let (st_list, list_resp) = mcp_call(addr, &editor, 1, "tools/list", json!({})).await;
     assert_eq!(st_list, StatusCode::OK);
     let tools = list_resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 394, "expected 372 MCP tools");
+    assert_eq!(tools.len(), 396, "expected 372 MCP tools");
     for name in ["revcraft_family_brep_author", "revcraft_family_flex_types", "revcraft_family_place_instance"] {
         assert!(tools.iter().any(|t| t["name"].as_str() == Some(name)), "missing MCP tool {name}");
     }

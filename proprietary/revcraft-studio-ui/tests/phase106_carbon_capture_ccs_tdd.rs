@@ -508,7 +508,7 @@ async fn phase106_mcp_tools_list_count_321_and_crud_lifecycle() {
     let (st, list) = mcp_call(&base, Some(&viewer), "tools/list", json!({})).await;
     assert_eq!(st, 200);
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 394, "expected 321 MCP tools");
+    assert_eq!(tools.len(), 396, "expected 321 MCP tools");
     for name in ["revcraft_manage_carbon_capture_unit", "revcraft_manage_co2_pipeline_trunk", "revcraft_manage_co2_injection_well"] {
         let spec = tools.iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("missing {name}"));
         assert_eq!(spec["inputSchema"]["additionalProperties"], false, "{name} schema must set additionalProperties=false");

@@ -84,7 +84,7 @@ async fn wave20_mcp_394_tools_model_health_and_parameter_fill_tdd() {
     let (st, list_body) = mcp_call(addr, &viewer_tok, "tools/list", json!({})).await;
     assert_eq!(st, StatusCode::OK);
     let tools = list_body["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 394, "Wave 20 must expose 394 MCP tools (390 -> 394)");
+    assert_eq!(tools.len(), 396, "Wave 20 must expose 394 MCP tools (390 -> 394)");
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     for expected in ["revcraft_model_health", "revcraft_parameter_fill_check", "revcraft_validate_ifc_5stage", "revcraft_export_ids_bcf"] {
         assert!(names.contains(&expected), "missing MCP tool {expected}");

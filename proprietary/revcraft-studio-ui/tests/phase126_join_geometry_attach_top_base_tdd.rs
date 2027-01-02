@@ -681,7 +681,7 @@ async fn phase126_mcp_379_384_readonly_list_and_strict_csp_ui() {
     let (st_list, list_res) = mcp_call(addr, &viewer, 1, "tools/list", json!({})).await;
     assert_eq!(st_list, StatusCode::OK);
     let tools = list_res["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 394, "expected 384 MCP tools after Phase 126 (378 -> 384)");
+    assert_eq!(tools.len(), 396, "expected 384 MCP tools after Phase 126 (378 -> 384)");
     for name in ["revcraft_geometry_join", "revcraft_wall_attach_top_base", "revcraft_geometry_joins_list"] {
         assert!(tools.iter().any(|t| t["name"].as_str() == Some(name)), "missing MCP tool {name}");
     }

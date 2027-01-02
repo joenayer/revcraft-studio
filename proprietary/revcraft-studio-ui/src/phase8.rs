@@ -1193,9 +1193,11 @@ fn list_mcp_tools_part_2() -> Vec<McpToolSpec> {
                     "group": { "type": "string", "enum": ["identity_data", "dimensions", "materials_and_finishes", "constraints", "structural", "mechanical", "other"], "default": "identity_data" },
                     "element_ids": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1, "maxItems": 512, "uniqueItems": true },
                     "category": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "level_id": { "type": "integer", "minimum": 1 },
                     "value": { "type": "string", "minLength": 1, "maxLength": 256 },
                     "sequence_prefix": { "type": "string", "minLength": 1, "maxLength": 32 },
                     "start_index": { "type": "integer", "minimum": 0, "default": 1 },
+                    "step": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 1 },
                     "pad_width": { "type": "integer", "minimum": 0, "maximum": 8, "default": 0 },
                     "dry_run": { "type": "boolean", "default": false }
                 }
@@ -3838,6 +3840,57 @@ fn list_mcp_tools_part_3() -> Vec<McpToolSpec> {
                 "properties": {
                     "step_text": { "type": "string", "minLength": 1, "maxLength": 262144 },
                     "expected_schema": { "type": "string", "enum": ["IFC2X3", "IFC4", "IFC4X3", "IFC4X3_ADD2"] }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_validate_studio_ifc",
+            description: "Run the ordered 5-stage buildingSMART IFC Conformance Validator against the active Studio BIM model (when step_text is omitted) or a provided STEP payload, enforcing strict severity triage (errors invalidate; warnings do not) and reporting Stage 5 bSDD explicitly as 'disabled' (Viewer+, read-only).",
+            min_role: Role::Viewer,
+            annotations: ro_annotations(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "step_text": { "type": "string", "minLength": 1, "maxLength": 262144 },
+                    "expected_schema": { "type": "string", "enum": ["IFC2X3", "IFC4", "IFC4X3", "IFC4X3_ADD2"] }
+                }
+            }),
+        },
+        McpToolSpec {
+            name: "revcraft_batch_create_walls",
+            description: "Atomically creates a multi-segment wall layout in 1 Undo/Redo step with multi-unit conversion (m, mm, cm, ft, in), deterministic closed-loop corner snapping, RBAC Editor+ enforcement, and pre-lock Architecture/Structure workset 409 guard.",
+            min_role: Role::Editor,
+            annotations: mut_annotations(false, false),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["segments"],
+                "properties": {
+                    "units": { "type": "string", "enum": ["m", "mm", "cm", "ft", "in"], "default": "m" },
+                    "level_id": { "type": "integer", "minimum": 1 },
+                    "height": { "type": "number", "exclusiveMinimum": 0 },
+                    "thickness": { "type": "number", "exclusiveMinimum": 0 },
+                    "type_id": { "type": "integer", "minimum": 1 },
+                    "structural": { "type": "boolean", "default": false },
+                    "dry_run": { "type": "boolean", "default": false },
+                    "snap_corners": { "type": "boolean", "default": true },
+                    "snap_tolerance_m": { "type": "number", "minimum": 0.0, "maximum": 0.5, "default": 0.05 },
+                    "segments": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["start", "end"],
+                            "properties": {
+                                "start": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                                "end": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                                "name": { "type": "string", "maxLength": 160 }
+                            }
+                        }
+                    }
                 }
             }),
         },
@@ -16061,9 +16114,11 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
                     "group",
                     "element_ids",
                     "category",
+                    "level_id",
                     "value",
                     "sequence_prefix",
                     "start_index",
+                    "step",
                     "pad_width",
                     "dry_run",
                 ],
@@ -19338,6 +19393,79 @@ async fn execute_mcp_tool(state: &StudioState, actor: &str, role: Role, read_onl
             ))
         })
         .await,
+
+        "revcraft_validate_studio_ifc" => (async {
+            reject_unknown_keys(tool_name, &args_obj, &["step_text", "expected_schema"])?;
+            let req: crate::wave28_ifc_validator_and_batch::StudioIfcValidateRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid studio IFC validation payload: {e}"),
+                    suggestion: "Pass optional step_text and optional expected_schema (IFC2X3/IFC4/IFC4X3/IFC4X3_ADD2).".to_string(),
+                })?;
+            let resp = crate::wave28_ifc_validator_and_batch::validate_studio_ifc_inner(state, req)
+                .await
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let conf = resp.conformant;
+            let src = resp.source.clone();
+            let ec = resp.errors.len();
+            let wc = resp.warnings.len();
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize studio IFC validation response: {e}"),
+                )
+            })?;
+            Ok((
+                structured,
+                format!("5-stage Studio IFC validation ({src}): conformant={conf} ({ec} error(s), {wc} warning(s), bSDD=disabled)."),
+                None,
+            ))
+        })
+        .await,
+
+        "revcraft_batch_create_walls" => (|| {
+            reject_unknown_keys(
+                tool_name,
+                &args_obj,
+                &[
+                    "units",
+                    "level_id",
+                    "height",
+                    "thickness",
+                    "type_id",
+                    "structural",
+                    "dry_run",
+                    "snap_corners",
+                    "snap_tolerance_m",
+                    "segments",
+                ],
+            )?;
+            let req: crate::wave28_ifc_validator_and_batch::BatchWallLayoutRequest =
+                serde_json::from_value(Value::Object(args_obj.clone())).map_err(|e| McpToolError {
+                    code: "INVALID_PARAMS",
+                    tool: tool_name.to_string(),
+                    field: None,
+                    message: format!("invalid batch wall layout payload: {e}"),
+                    suggestion: "Pass segments ([{start, end}]) with optional units (m/mm/cm/ft/in), snap_corners, height, thickness, level_id.".to_string(),
+                })?;
+            let resp = crate::wave28_ifc_validator_and_batch::batch_create_studio_walls_inner(state, actor, req)
+                .map_err(|(s, m)| map_http_err_to_mcp(tool_name, s, m))?;
+            let structured = serde_json::to_value(&resp).map_err(|e| {
+                map_http_err_to_mcp(
+                    tool_name,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize batch wall layout response: {e}"),
+                )
+            })?;
+            let text = format!(
+                "Batch wall layout (units={}, dry_run={}): {} segments, {:.2} m, snapped_corners={}, closed_loop={}.",
+                resp.units, resp.dry_run, resp.segment_count, resp.total_length_m, resp.snapped_corners, resp.closed_loop
+            );
+            Ok((structured, text, None))
+        })(),
 
         "revcraft_inspect_ifc_schema" => (async {
             reject_unknown_keys(tool_name, &args_obj, &["entity_name", "schema", "target_entity"])?;
