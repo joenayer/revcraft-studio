@@ -11150,6 +11150,8 @@ struct StudioPlanExportQuery {
     level_id: Option<u32>,
     #[serde(default)]
     level: Option<String>,
+    #[serde(default)]
+    paper_space: Option<bool>,
 }
 
 async fn export_studio_dxf(
@@ -11184,7 +11186,8 @@ async fn export_studio_dxf(
             };
             room_labels.insert(eid, label);
         }
-        w.export_dxf_filtered(resolved_level_id, &room_labels).map_err(|e| (StatusCode::BAD_REQUEST, format!("dxf export failed: {e}")))?
+        w.export_dxf_filtered_with_options(resolved_level_id, &room_labels, q.paper_space.unwrap_or(false))
+            .map_err(|e| (StatusCode::BAD_REQUEST, format!("dxf export failed: {e}")))?
     };
     let mut res = (StatusCode::OK, dxf).into_response();
     res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));

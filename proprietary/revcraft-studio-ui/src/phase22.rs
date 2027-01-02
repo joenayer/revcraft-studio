@@ -1022,6 +1022,20 @@ pub(crate) fn create_studio_hvac_zone_inner(
     })
 }
 
+pub(crate) const MIN_OUTDOOR_TEMP_C: f64 = -80.0;
+pub(crate) const MAX_OUTDOOR_TEMP_C: f64 = 70.0;
+pub(crate) const MAX_LPD_LIMIT_W_M2: f64 = 500.0;
+
+fn validate_outdoor_temp_c(field: &str, value: f64) -> Result<(), (StatusCode, String)> {
+    if !value.is_finite() || !(MIN_OUTDOOR_TEMP_C..=MAX_OUTDOOR_TEMP_C).contains(&value) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("{field} must be a finite temperature between {MIN_OUTDOOR_TEMP_C} and {MAX_OUTDOOR_TEMP_C} C (got {value})"),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn get_studio_energy_schedule_inner(
     state: &StudioState,
     q: EnergyScheduleQuery,
@@ -1030,6 +1044,17 @@ pub(crate) fn get_studio_energy_schedule_inner(
     let winter_c = q.winter_c.unwrap_or(DEFAULT_WINTER_OUTDOOR_C);
     let summer_c = q.summer_c.unwrap_or(DEFAULT_SUMMER_OUTDOOR_C);
     let lpd_limit = q.lpd_limit_w_m2.unwrap_or(DEFAULT_LPD_LIMIT_W_M2);
+    validate_outdoor_temp_c("winter_c", winter_c)?;
+    validate_outdoor_temp_c("summer_c", summer_c)?;
+    if winter_c > summer_c {
+        return Err((StatusCode::BAD_REQUEST, format!("winter_c ({winter_c} C) must be less than or equal to summer_c ({summer_c} C)")));
+    }
+    if !lpd_limit.is_finite() || lpd_limit <= 0.0 || lpd_limit > MAX_LPD_LIMIT_W_M2 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("lpd_limit_w_m2 must be a finite number in (0, {MAX_LPD_LIMIT_W_M2}] (got {lpd_limit})"),
+        ));
+    }
 
     let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
     let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;

@@ -2364,19 +2364,35 @@ impl RvtWriter {
 
     /// Clean-room AutoCAD DXF R12 (`AC1009`) full-model or per-level 2D vector CAD export in metric units.
     ///
-    /// - When `level_id` is `None`, exports **all** levels using level-prefixed AIA layers
-    ///   (`L01-A-WALL`, `L01-A-GLAZ`, `L01-A-DOOR`, `L01-S-COLS`, `L01-A-FLOR`, `L01-A-ROOF`,
-    ///   `L01-A-FLOR-STRS`, `L01-M-DUCT`, `L01-P-PIPE`, `L01-E-CTRY`, `L01-A-AREA-IDEN`, etc.)
-    ///   while keeping all 6 base AIA layers (`S-GRID`, `A-WALL`, `A-DOOR`, `S-COLS`, `A-DETL`, `A-REVN`) declared.
-    /// - When `level_id` is `Some(lid)`, filters geometry and rooms strictly to that level.
-    /// - Emits multi-segment curved wall polylines (`arc_sagitta_m`), rotated elements (`yaw_rad`),
-    ///   and room `TEXT` labels.
+    /// Delegates to [`Self::export_dxf_filtered_with_options`] with `paper_space = false`.
     pub fn export_dxf_filtered(&self, level_id: Option<u32>, room_labels: &BTreeMap<u32, String>) -> Result<String, WriteError> {
+        self.export_dxf_filtered_with_options(level_id, room_labels, false)
+    }
+
+    /// Clean-room AutoCAD DXF R12 (`AC1009`) full-model or per-level 2D vector CAD export in metric units
+    /// with full Paper-Space CAD handoff parity:
+    ///
+    /// - Emits `BLOCKS` section with reusable architectural `BLOCK`/`ENDBLK` definitions
+    ///   (`RC_DOOR_SWING`, `RC_WINDOW_SYM`, `RC_GRID_BUBBLE`, `RC_NORTH_ARROW`, `RC_TITLE_BLOCK`).
+    /// - Emits true DXF `ARC` entities for door swings and curved walls (`arc_sagitta_m`),
+    ///   `HATCH` solid poché fill for cut walls and columns, `DIMENSION` entities for grid-to-grid
+    ///   and overall chains, and `INSERT` references for doors, windows, grid bubbles, and north arrow.
+    /// - When `paper_space` is `true`, additionally emits `PAPER_SPACE` (`67 = 1`) sheet layouts
+    ///   (`T-001.00`, `A-101.00+`, `A-201.00`, `A-301.00`, `A-601.00`) with `RC_TITLE_BLOCK` inserts,
+    ///   sheet metadata text, and `VIEWPORT` entities centered on the active model extents.
+    pub fn export_dxf_filtered_with_options(
+        &self,
+        level_id: Option<u32>,
+        room_labels: &BTreeMap<u32, String>,
+        paper_space: bool,
+    ) -> Result<String, WriteError> {
         if let Some(lid) = level_id
             && !self.levels.iter().any(|l| l.id == lid)
         {
             return Err(WriteError::InvalidField("level_id", format!("unknown level_id {lid}")));
         }
+
+        let norm_zero = |v: f64| -> f64 { if !v.is_finite() || v == 0.0 { 0.0 } else { v } };
 
         // Order levels by elevation so L01, L02, ... prefixes are deterministic.
         let mut sorted_levels: Vec<&crate::LevelSpec> = self.levels.iter().collect();
@@ -2419,7 +2435,7 @@ impl RvtWriter {
             }
         };
 
-        // Pre-collect all layers (6 base AIA layers + emitted level-prefixed layers).
+        // Pre-collect all layers (6 base AIA layers + CAD annotation/paper-space layers + level-prefixed layers).
         let mut layers: BTreeMap<String, u16> = BTreeMap::from([
             ("S-GRID".to_string(), 1),
             ("A-WALL".to_string(), 7),
@@ -2427,30 +2443,61 @@ impl RvtWriter {
             ("S-COLS".to_string(), 6),
             ("A-DETL".to_string(), 3),
             ("A-REVN".to_string(), 1),
+            ("A-DIMS".to_string(), 3),
+            ("A-ANNO-SYMB".to_string(), 2),
+            ("G-ANNO-TTLB".to_string(), 7),
         ]);
 
-        let mut entities = String::with_capacity(4096);
+        let mut entities = String::with_capacity(8192);
 
-        // Structural grids
+        let mut ext_min_x = f64::INFINITY;
+        let mut ext_min_y = f64::INFINITY;
+        let mut ext_max_x = f64::NEG_INFINITY;
+        let mut ext_max_y = f64::NEG_INFINITY;
+        let mut track_pt = |x: f64, y: f64| {
+            if x.is_finite() && y.is_finite() {
+                ext_min_x = ext_min_x.min(x);
+                ext_min_y = ext_min_y.min(y);
+                ext_max_x = ext_max_x.max(x);
+                ext_max_y = ext_max_y.max(y);
+            }
+        };
+
+        let mut v_grid_xs: Vec<f64> = Vec::new();
+        let mut h_grid_ys: Vec<f64> = Vec::new();
+
+        // Structural grids + RC_GRID_BUBBLE block inserts
         for g in &self.grids {
             match g.curve {
                 GridCurve::Straight { start_m, end_m } => {
+                    let sx = norm_zero(start_m[0]);
+                    let sy = norm_zero(start_m[1]);
+                    let ex = norm_zero(end_m[0]);
+                    let ey = norm_zero(end_m[1]);
+                    track_pt(sx, sy);
+                    track_pt(ex, ey);
+                    if (sx - ex).abs() <= 1e-3 {
+                        v_grid_xs.push(sx);
+                    } else if (sy - ey).abs() <= 1e-3 {
+                        h_grid_ys.push(sy);
+                    }
+                    entities
+                        .push_str(&format!("0\nLINE\n8\nS-GRID\n10\n{sx:.4}\n20\n{sy:.4}\n30\n0.0\n11\n{ex:.4}\n21\n{ey:.4}\n31\n0.0\n"));
                     entities.push_str(&format!(
-                        "0\nLINE\n8\nS-GRID\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n11\n{:.4}\n21\n{:.4}\n31\n0.0\n",
-                        start_m[0], start_m[1], end_m[0], end_m[1]
+                        "0\nINSERT\n8\nS-GRID\n2\nRC_GRID_BUBBLE\n10\n{ex:.4}\n20\n{ey:.4}\n30\n0.0\n41\n1.0\n42\n1.0\n43\n1.0\n50\n0.0\n"
                     ));
                     entities.push_str(&format!(
-                        "0\nTEXT\n8\nS-GRID\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n40\n0.35\n1\n{}\n",
-                        end_m[0],
-                        end_m[1],
+                        "0\nTEXT\n8\nS-GRID\n10\n{ex:.4}\n20\n{ey:.4}\n30\n0.0\n40\n0.35\n1\n{}\n",
                         sanitize_dxf_text(&g.label)
                     ));
                 }
                 GridCurve::Arc { center_m, radius_m, .. } => {
-                    entities.push_str(&format!(
-                        "0\nCIRCLE\n8\nS-GRID\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n40\n{:.4}\n",
-                        center_m[0], center_m[1], radius_m
-                    ));
+                    let cx = norm_zero(center_m[0]);
+                    let cy = norm_zero(center_m[1]);
+                    let r = norm_zero(radius_m).abs();
+                    track_pt(cx - r, cy - r);
+                    track_pt(cx + r, cy + r);
+                    entities.push_str(&format!("0\nCIRCLE\n8\nS-GRID\n10\n{cx:.4}\n20\n{cy:.4}\n30\n0.0\n40\n{r:.4}\n"));
                 }
             }
         }
@@ -2461,9 +2508,59 @@ impl RvtWriter {
             }
             buf.push_str(&format!("0\nPOLYLINE\n8\n{layer}\n66\n1\n70\n1\n"));
             for p in pts {
-                buf.push_str(&format!("0\nVERTEX\n8\n{layer}\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n", p[0], p[1]));
+                buf.push_str(&format!("0\nVERTEX\n8\n{layer}\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n", norm_zero(p[0]), norm_zero(p[1])));
             }
             buf.push_str(&format!("0\nSEQEND\n8\n{layer}\n"));
+        };
+
+        let emit_solid_hatch = |buf: &mut String, layer: &str, pts: &[[f64; 2]]| {
+            if pts.len() < 3 {
+                return;
+            }
+            buf.push_str(&format!(
+                "0\nHATCH\n8\n{layer}\n10\n0.0\n20\n0.0\n30\n0.0\n210\n0.0\n220\n0.0\n230\n1.0\n2\nSOLID\n70\n1\n71\n0\n91\n1\n92\n2\n72\n0\n73\n1\n93\n{}\n",
+                pts.len()
+            ));
+            for p in pts {
+                buf.push_str(&format!("10\n{:.4}\n20\n{:.4}\n", norm_zero(p[0]), norm_zero(p[1])));
+            }
+            buf.push_str("97\n0\n75\n0\n76\n1\n98\n0\n");
+        };
+
+        let emit_three_point_arc = |buf: &mut String, layer: &str, p1: [f64; 2], p2: [f64; 2], p3: [f64; 2]| {
+            let dx2 = p2[0] - p1[0];
+            let dy2 = p2[1] - p1[1];
+            let dx3 = p3[0] - p1[0];
+            let dy3 = p3[1] - p1[1];
+            let d = 2.0 * (dx2 * dy3 - dy2 * dx3);
+            if !d.is_finite() || d.abs() < 1e-6 {
+                return;
+            }
+            let s2 = dx2 * dx2 + dy2 * dy2;
+            let s3 = dx3 * dx3 + dy3 * dy3;
+            let ux_rel = (dy3 * s2 - dy2 * s3) / d;
+            let uy_rel = (dx2 * s3 - dx3 * s2) / d;
+            let ux = p1[0] + ux_rel;
+            let uy = p1[1] + uy_rel;
+            let r = ux_rel.hypot(uy_rel);
+            if !ux.is_finite() || !uy.is_finite() || !r.is_finite() || r < 1e-4 {
+                return;
+            }
+            let ang = |px: f64, py: f64| -> f64 { (py - uy).atan2(px - ux).to_degrees().rem_euclid(360.0) };
+            let a_start = ang(p1[0], p1[1]);
+            let a_mid = ang(p2[0], p2[1]);
+            let a_end = ang(p3[0], p3[1]);
+            let span_se = (a_end - a_start).rem_euclid(360.0);
+            let span_sm = (a_mid - a_start).rem_euclid(360.0);
+            let (start_deg, end_deg) = if span_sm <= span_se { (a_start, a_end) } else { (a_end, a_start) };
+            buf.push_str(&format!(
+                "0\nARC\n8\n{layer}\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n40\n{:.4}\n50\n{:.4}\n51\n{:.4}\n",
+                norm_zero(ux),
+                norm_zero(uy),
+                norm_zero(r),
+                norm_zero(start_deg),
+                norm_zero(end_deg)
+            ));
         };
 
         for el in &self.elements {
@@ -2493,9 +2590,12 @@ impl RvtWriter {
             let y1 = el.bbox.max[1] * METERS_PER_FOOT;
             let cx = 0.5 * (x0 + x1);
             let cy = 0.5 * (y0 + y1);
+            track_pt(x0, y0);
+            track_pt(x1, y1);
 
             let trf = trf_by_id.get(&el.id).copied();
             let yaw = trf.map_or(0.0, |r| if r.yaw_rad.is_finite() { r.yaw_rad } else { 0.0 });
+            let yaw_deg = norm_zero(yaw.to_degrees().rem_euclid(360.0));
             let sag = trf.map_or(0.0, |r| if r.arc_sagitta_m.is_finite() { r.arc_sagitta_m } else { 0.0 });
             let rot2 = |px: f64, py: f64| -> [f64; 2] {
                 if yaw.abs() <= 1e-9 {
@@ -2528,10 +2628,63 @@ impl RvtWriter {
                 let mut loop_pts = Vec::with_capacity((segs + 1) * 2);
                 loop_pts.extend(outer);
                 loop_pts.extend(inner.into_iter().rev());
+                for p in &loop_pts {
+                    track_pt(p[0], p[1]);
+                }
                 emit_closed_poly(&mut entities, &layer, &loop_pts);
+                emit_solid_hatch(&mut entities, &layer, &loop_pts);
+                // True circular ARC along curved wall centerline
+                emit_three_point_arc(&mut entities, &layer, rot2(x0, cy), rot2(cx, cy + sag), rot2(x1, cy));
             } else {
                 let pts = [rot2(x0, y0), rot2(x1, y0), rot2(x1, y1), rot2(x0, y1)];
+                for p in &pts {
+                    track_pt(p[0], p[1]);
+                }
                 emit_closed_poly(&mut entities, &layer, &pts);
+                if matches!(el.category, CategoryId::Wall | CategoryId::Column | CategoryId::StructuralColumn) {
+                    emit_solid_hatch(&mut entities, &layer, &pts);
+                }
+            }
+
+            if el.category == CategoryId::Door {
+                let raw_dx = (x1 - x0).abs();
+                let raw_dy = (y1 - y0).abs();
+                let y_oriented = yaw.abs() <= 1e-9 && raw_dy > raw_dx;
+                let eff_yaw_deg = if y_oriented { 90.0 } else { yaw_deg };
+                let hinge = if y_oriented { [cx, y0] } else { rot2(x0, cy) };
+                let raw_span = raw_dx.max(raw_dy);
+                let swing_r = if raw_span.is_finite() { raw_span.clamp(0.45, 2.5) } else { 0.9 };
+                let end_deg = norm_zero((eff_yaw_deg + 90.0).rem_euclid(360.0));
+                entities.push_str(&format!(
+                    "0\nARC\n8\n{layer}\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n40\n{:.4}\n50\n{eff_yaw_deg:.4}\n51\n{end_deg:.4}\n",
+                    norm_zero(hinge[0]),
+                    norm_zero(hinge[1]),
+                    norm_zero(swing_r)
+                ));
+                entities.push_str(&format!(
+                    "0\nINSERT\n8\n{layer}\n2\nRC_DOOR_SWING\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n41\n{:.4}\n42\n{:.4}\n43\n1.0\n50\n{eff_yaw_deg:.4}\n",
+                    norm_zero(hinge[0]),
+                    norm_zero(hinge[1]),
+                    norm_zero(swing_r),
+                    norm_zero(swing_r)
+                ));
+            } else if el.category == CategoryId::Window {
+                let raw_dx = (x1 - x0).abs();
+                let raw_dy = (y1 - y0).abs();
+                let y_oriented = yaw.abs() <= 1e-9 && raw_dy > raw_dx;
+                let eff_yaw_deg = if y_oriented { 90.0 } else { yaw_deg };
+                let origin = if y_oriented { [cx, y0] } else { rot2(x0, cy) };
+                let raw_w = if y_oriented { raw_dy } else { raw_dx };
+                let raw_d = if y_oriented { raw_dx } else { raw_dy };
+                let win_w = if raw_w.is_finite() { raw_w.max(0.2) } else { 1.0 };
+                let win_d = if raw_d.is_finite() { raw_d.max(0.08) } else { 0.15 };
+                entities.push_str(&format!(
+                    "0\nINSERT\n8\n{layer}\n2\nRC_WINDOW_SYM\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n41\n{:.4}\n42\n{:.4}\n43\n1.0\n50\n{eff_yaw_deg:.4}\n",
+                    norm_zero(origin[0]),
+                    norm_zero(origin[1]),
+                    norm_zero(win_w),
+                    norm_zero(win_d)
+                ));
             }
 
             if el.category == CategoryId::Room {
@@ -2547,23 +2700,31 @@ impl RvtWriter {
                     .unwrap_or_else(|| format!("Room {}", el.id));
                 entities.push_str(&format!(
                     "0\nTEXT\n8\n{layer}\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n40\n0.30\n1\n{}\n",
-                    cx,
-                    cy,
+                    norm_zero(cx),
+                    norm_zero(cy),
                     sanitize_dxf_text(&label)
                 ));
             }
         }
 
-        // Detail lines, filled regions, detail components & revision clouds
+        // Detail lines, filled regions, detail components & revision clouds (emitted before extents/dimensions)
         let matching_view_ids: Vec<u32> =
             self.views.iter().filter(|v| level_id.is_none() || v.level_id == level_id).map(|v| v.id).collect();
         for dl in self.detail_lines.iter().filter(|d| matching_view_ids.contains(&d.view_id)) {
+            track_pt(dl.start_xy_m[0], dl.start_xy_m[1]);
+            track_pt(dl.end_xy_m[0], dl.end_xy_m[1]);
             entities.push_str(&format!(
                 "0\nLINE\n8\nA-DETL\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n11\n{:.4}\n21\n{:.4}\n31\n0.0\n",
-                dl.start_xy_m[0], dl.start_xy_m[1], dl.end_xy_m[0], dl.end_xy_m[1]
+                norm_zero(dl.start_xy_m[0]),
+                norm_zero(dl.start_xy_m[1]),
+                norm_zero(dl.end_xy_m[0]),
+                norm_zero(dl.end_xy_m[1])
             ));
         }
         for fr in self.filled_regions.iter().filter(|f| matching_view_ids.contains(&f.view_id)) {
+            for p in &fr.outer_loop_xy_m {
+                track_pt(p[0], p[1]);
+            }
             emit_closed_poly(&mut entities, "A-DETL", &fr.outer_loop_xy_m);
         }
         for dc in self.detail_components.iter().filter(|d| matching_view_ids.contains(&d.view_id)) {
@@ -2571,14 +2732,151 @@ impl RvtWriter {
             let hy = 0.5 * dc.height_m;
             let ox = dc.origin_m[0];
             let oy = dc.origin_m[1];
-            emit_closed_poly(&mut entities, "A-DETL", &[[ox - hx, oy - hy], [ox + hx, oy - hy], [ox + hx, oy + hy], [ox - hx, oy + hy]]);
+            let pts = [[ox - hx, oy - hy], [ox + hx, oy - hy], [ox + hx, oy + hy], [ox - hx, oy + hy]];
+            for p in &pts {
+                track_pt(p[0], p[1]);
+            }
+            emit_closed_poly(&mut entities, "A-DETL", &pts);
         }
         for rc in self.revision_clouds.iter().filter(|c| matching_view_ids.contains(&c.view_or_sheet_id)) {
+            for p in &rc.boundary_xy_m {
+                track_pt(p[0], p[1]);
+            }
             emit_closed_poly(&mut entities, "A-REVN", &rc.boundary_xy_m);
         }
 
-        let mut dxf = String::with_capacity(entities.len() + 1024);
-        dxf.push_str("0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n9\n$MEASUREMENT\n70\n1\n0\nENDSEC\n");
+        // Normalize extents fallback when model has no geometry
+        if !ext_min_x.is_finite() || !ext_max_x.is_finite() {
+            ext_min_x = 0.0;
+            ext_max_x = 10.0;
+            ext_min_y = 0.0;
+            ext_max_y = 10.0;
+        }
+
+        // Grid-to-grid and overall DIMENSION chains on A-DIMS
+        let emit_linear_dim = |buf: &mut String, p1: [f64; 2], p2: [f64; 2], dim_pt: [f64; 2], angle_deg: f64| {
+            let dist = (p2[0] - p1[0]).hypot(p2[1] - p1[1]);
+            if !dist.is_finite() || dist < 1e-3 {
+                return;
+            }
+            let mid_x = if (angle_deg - 90.0).abs() < 1e-3 { dim_pt[0] } else { 0.5 * (p1[0] + p2[0]) };
+            let mid_y = if (angle_deg - 90.0).abs() < 1e-3 { 0.5 * (p1[1] + p2[1]) } else { dim_pt[1] };
+            let label = format!("{dist:.2} m");
+            buf.push_str(&format!(
+                "0\nDIMENSION\n8\nA-DIMS\n3\nSTANDARD\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n11\n{:.4}\n21\n{:.4}\n31\n0.0\n70\n0\n1\n{label}\n13\n{:.4}\n23\n{:.4}\n33\n0.0\n14\n{:.4}\n24\n{:.4}\n34\n0.0\n50\n{:.2}\n",
+                norm_zero(dim_pt[0]),
+                norm_zero(dim_pt[1]),
+                norm_zero(mid_x),
+                norm_zero(mid_y),
+                norm_zero(p1[0]),
+                norm_zero(p1[1]),
+                norm_zero(p2[0]),
+                norm_zero(p2[1]),
+                norm_zero(angle_deg)
+            ));
+        };
+
+        v_grid_xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        v_grid_xs.dedup_by(|a, b| (*a - *b).abs() <= 1e-3);
+        h_grid_ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        h_grid_ys.dedup_by(|a, b| (*a - *b).abs() <= 1e-3);
+
+        if v_grid_xs.len() >= 2 {
+            let y_bay = ext_min_y - 1.2;
+            for pair in v_grid_xs.windows(2) {
+                emit_linear_dim(&mut entities, [pair[0], ext_min_y], [pair[1], ext_min_y], [pair[1], y_bay], 0.0);
+            }
+            if v_grid_xs.len() >= 3 {
+                let first = v_grid_xs[0];
+                let last = *v_grid_xs.last().unwrap_or(&first);
+                emit_linear_dim(&mut entities, [first, ext_min_y], [last, ext_min_y], [last, ext_min_y - 2.4], 0.0);
+            }
+        } else if (ext_max_x - ext_min_x) > 1e-3 {
+            emit_linear_dim(&mut entities, [ext_min_x, ext_min_y], [ext_max_x, ext_min_y], [ext_max_x, ext_min_y - 1.5], 0.0);
+        }
+
+        if h_grid_ys.len() >= 2 {
+            let x_bay = ext_min_x - 1.2;
+            for pair in h_grid_ys.windows(2) {
+                emit_linear_dim(&mut entities, [ext_min_x, pair[0]], [ext_min_x, pair[1]], [x_bay, pair[1]], 90.0);
+            }
+            if h_grid_ys.len() >= 3 {
+                let first = h_grid_ys[0];
+                let last = *h_grid_ys.last().unwrap_or(&first);
+                emit_linear_dim(&mut entities, [ext_min_x, first], [ext_min_x, last], [ext_min_x - 2.4, last], 90.0);
+            }
+        } else if (ext_max_y - ext_min_y) > 1e-3 {
+            emit_linear_dim(&mut entities, [ext_min_x, ext_min_y], [ext_min_x, ext_max_y], [ext_min_x - 1.5, ext_max_y], 90.0);
+        }
+
+        // Architectural north arrow INSERT
+        entities.push_str(&format!(
+            "0\nINSERT\n8\nA-ANNO-SYMB\n2\nRC_NORTH_ARROW\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n41\n1.0\n42\n1.0\n43\n1.0\n50\n0.0\n",
+            norm_zero(ext_max_x + 2.0),
+            norm_zero(ext_max_y + 1.0)
+        ));
+
+        // Optional PAPER_SPACE (group code 67 = 1) ARCH D sheet layouts with title blocks & viewports
+        if paper_space {
+            let mut sheets: Vec<(String, String)> = vec![("T-001.00".to_string(), "COVER SHEET & DRAWING INDEX".to_string())];
+            let plan_levels: Vec<&crate::LevelSpec> = if let Some(lid) = level_id {
+                sorted_levels.iter().copied().filter(|l| l.id == lid).collect()
+            } else {
+                sorted_levels.clone()
+            };
+            if plan_levels.is_empty() {
+                sheets.push(("A-101.00".to_string(), "LEVEL 1 FLOOR PLAN".to_string()));
+            } else {
+                for (i, lvl) in plan_levels.iter().enumerate() {
+                    sheets.push((format!("A-{}.00", 101 + i), format!("{} FLOOR PLAN", lvl.name.to_uppercase())));
+                }
+            }
+            sheets.push(("A-201.00".to_string(), "EXTERIOR ELEVATIONS".to_string()));
+            sheets.push(("A-301.00".to_string(), "BUILDING SECTIONS".to_string()));
+            sheets.push(("A-601.00".to_string(), "SCHEDULES & CODE SUMMARY".to_string()));
+
+            let model_cx = norm_zero(0.5 * (ext_min_x + ext_max_x));
+            let model_cy = norm_zero(0.5 * (ext_min_y + ext_max_y));
+            let model_vh = norm_zero((ext_max_y - ext_min_y).max(ext_max_x - ext_min_x).max(10.0) * 1.25);
+
+            // ARCH D (914.4 x 609.6 mm) tiled horizontally with 100 mm gap so multi-sheet layouts never overlap.
+            let sheet_w = 914.4_f64;
+            let sheet_gap = 100.0_f64;
+            let total_strip_w = (sheets.len() as f64) * sheet_w + (sheets.len().saturating_sub(1) as f64) * sheet_gap;
+            // Overall paper-space viewport (ID 1) required by DXF R12+ paper-space layout parsers.
+            entities.push_str(&format!(
+                "0\nVIEWPORT\n67\n1\n8\nG-ANNO-TTLB\n10\n{:.4}\n20\n304.8000\n30\n0.0\n40\n{:.4}\n41\n609.6000\n68\n1\n69\n1\n",
+                norm_zero(0.5 * total_strip_w),
+                norm_zero(total_strip_w.max(sheet_w))
+            ));
+            for (idx, (sheet_no, sheet_title)) in sheets.iter().enumerate() {
+                let ox = norm_zero((idx as f64) * (sheet_w + sheet_gap));
+                let vp_id = idx + 2;
+                entities.push_str(&format!(
+                    "0\nINSERT\n67\n1\n8\nG-ANNO-TTLB\n2\nRC_TITLE_BLOCK\n10\n{ox:.4}\n20\n0.0\n30\n0.0\n41\n1.0\n42\n1.0\n43\n1.0\n50\n0.0\n"
+                ));
+                entities.push_str(&format!(
+                    "0\nTEXT\n67\n1\n8\nG-ANNO-TTLB\n10\n{:.4}\n20\n36.0000\n30\n0.0\n40\n12.0\n1\n{}\n",
+                    ox + 818.0,
+                    sanitize_dxf_text(sheet_no)
+                ));
+                entities.push_str(&format!(
+                    "0\nTEXT\n67\n1\n8\nG-ANNO-TTLB\n10\n{:.4}\n20\n84.0000\n30\n0.0\n40\n6.0\n1\n{}\n",
+                    ox + 814.0,
+                    sanitize_dxf_text(sheet_title)
+                ));
+                entities.push_str(&format!(
+                    "0\nVIEWPORT\n67\n1\n8\nG-ANNO-TTLB\n10\n{:.4}\n20\n304.8000\n30\n0.0\n40\n760.0000\n41\n540.0000\n68\n{vp_id}\n69\n{vp_id}\n12\n{model_cx:.4}\n22\n{model_cy:.4}\n45\n{model_vh:.4}\n",
+                    ox + 402.2
+                ));
+            }
+        }
+
+        let mut dxf = String::with_capacity(entities.len() + 2048);
+        let tilemode = if paper_space { 0 } else { 1 };
+        dxf.push_str(&format!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n9\n$MEASUREMENT\n70\n1\n9\n$TILEMODE\n70\n{tilemode}\n0\nENDSEC\n"
+        ));
         dxf.push_str(&format!(
             "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLTYPE\n70\n1\n0\nLTYPE\n2\nCONTINUOUS\n70\n0\n3\nSolid line\n72\n65\n73\n0\n40\n0.0\n0\nENDTAB\n0\nTABLE\n2\nLAYER\n70\n{}\n",
             layers.len()
@@ -2586,7 +2884,40 @@ impl RvtWriter {
         for (layer, color) in &layers {
             dxf.push_str(&format!("0\nLAYER\n2\n{layer}\n70\n0\n62\n{color}\n6\nCONTINUOUS\n"));
         }
-        dxf.push_str("0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n");
+        dxf.push_str("0\nENDTAB\n0\nENDSEC\n");
+
+        // Reusable architectural BLOCK definitions
+        dxf.push_str(concat!(
+            "0\nSECTION\n2\nBLOCKS\n",
+            "0\nBLOCK\n8\n0\n2\nRC_DOOR_SWING\n70\n0\n10\n0.0\n20\n0.0\n30\n0.0\n",
+            "0\nLINE\n8\nA-DOOR\n10\n0.0\n20\n0.0\n30\n0.0\n11\n0.0\n21\n1.0\n31\n0.0\n",
+            "0\nENDBLK\n8\n0\n",
+            "0\nBLOCK\n8\n0\n2\nRC_WINDOW_SYM\n70\n0\n10\n0.0\n20\n0.0\n30\n0.0\n",
+            "0\nLINE\n8\nA-WALL\n10\n0.0\n20\n-0.5\n30\n0.0\n11\n1.0\n21\n-0.5\n31\n0.0\n",
+            "0\nLINE\n8\nA-WALL\n10\n0.0\n20\n0.0\n30\n0.0\n11\n1.0\n21\n0.0\n31\n0.0\n",
+            "0\nLINE\n8\nA-WALL\n10\n0.0\n20\n0.5\n30\n0.0\n11\n1.0\n21\n0.5\n31\n0.0\n",
+            "0\nENDBLK\n8\n0\n",
+            "0\nBLOCK\n8\n0\n2\nRC_GRID_BUBBLE\n70\n0\n10\n0.0\n20\n0.0\n30\n0.0\n",
+            "0\nCIRCLE\n8\nS-GRID\n10\n0.0\n20\n0.0\n30\n0.0\n40\n0.45\n",
+            "0\nENDBLK\n8\n0\n",
+            "0\nBLOCK\n8\n0\n2\nRC_NORTH_ARROW\n70\n0\n10\n0.0\n20\n0.0\n30\n0.0\n",
+            "0\nCIRCLE\n8\nA-ANNO-SYMB\n10\n0.0\n20\n0.0\n30\n0.0\n40\n0.5\n",
+            "0\nLINE\n8\nA-ANNO-SYMB\n10\n0.0\n20\n-0.5\n30\n0.0\n11\n0.0\n21\n0.7\n31\n0.0\n",
+            "0\nLINE\n8\nA-ANNO-SYMB\n10\n-0.25\n20\n0.35\n30\n0.0\n11\n0.0\n21\n0.7\n31\n0.0\n",
+            "0\nLINE\n8\nA-ANNO-SYMB\n10\n0.25\n20\n0.35\n30\n0.0\n11\n0.0\n21\n0.7\n31\n0.0\n",
+            "0\nTEXT\n8\nA-ANNO-SYMB\n10\n-0.12\n20\n0.80\n30\n0.0\n40\n0.30\n1\nN\n",
+            "0\nENDBLK\n8\n0\n",
+            "0\nBLOCK\n8\n0\n2\nRC_TITLE_BLOCK\n70\n0\n10\n0.0\n20\n0.0\n30\n0.0\n",
+            "0\nLINE\n8\nG-ANNO-TTLB\n10\n0.0\n20\n0.0\n30\n0.0\n11\n914.4\n21\n0.0\n31\n0.0\n",
+            "0\nLINE\n8\nG-ANNO-TTLB\n10\n914.4\n20\n0.0\n30\n0.0\n11\n914.4\n21\n609.6\n31\n0.0\n",
+            "0\nLINE\n8\nG-ANNO-TTLB\n10\n914.4\n20\n609.6\n30\n0.0\n11\n0.0\n21\n609.6\n31\n0.0\n",
+            "0\nLINE\n8\nG-ANNO-TTLB\n10\n0.0\n20\n609.6\n30\n0.0\n11\n0.0\n21\n0.0\n31\n0.0\n",
+            "0\nLINE\n8\nG-ANNO-TTLB\n10\n804.4\n20\n0.0\n30\n0.0\n11\n804.4\n21\n609.6\n31\n0.0\n",
+            "0\nENDBLK\n8\n0\n",
+            "0\nENDSEC\n"
+        ));
+
+        dxf.push_str("0\nSECTION\n2\nENTITIES\n");
         dxf.push_str(&entities);
         dxf.push_str("0\nENDSEC\n0\nEOF\n");
         Ok(dxf)
