@@ -22,9 +22,9 @@ type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;
 const MAX_LABEL_LEN: usize = 64;
 const MAX_DESC_LEN: usize = 128;
 const MAX_RELATED_REFS: usize = 128;
-const MAX_STEP_BYTES: usize = 262_144;
-const MAX_PARSE_ENTITIES: usize = 2_000;
-const MAX_TOTAL_REFS: usize = 32_768;
+pub(crate) const MAX_STEP_BYTES: usize = 32 * 1024 * 1024;
+const MAX_PARSE_ENTITIES: usize = 100_000;
+const MAX_TOTAL_REFS: usize = 500_000;
 const DEFAULT_PARSE_ENTITIES: usize = 500;
 const IFC_GUID_CHARS: &[u8; 64] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
 
@@ -1723,7 +1723,16 @@ pub(crate) fn parse_ifc_entity_graph_inner(req: ParseIfcEntityGraphRequest) -> R
     // PASS 2: Resolve all references, detect dangling refs, and compute INVERSE attributes.
     let mut dangling_set: BTreeSet<u32> = BTreeSet::new();
     let mut inv_map: BTreeMap<u32, ComputedIfcInverseNode> = BTreeMap::new();
+    let mut total_inv_edges: usize = 0;
     let is_ifc2x3 = detected_schema.as_deref() == Some("IFC2X3");
+
+    let mut reserve_inv_edges = |n: usize| -> Result<(), (StatusCode, String)> {
+        total_inv_edges = total_inv_edges.saturating_add(n);
+        if total_inv_edges > MAX_TOTAL_REFS {
+            return Err(bad_request(format!("step_text exceeds maximum allowed inverse edges ({MAX_TOTAL_REFS})")));
+        }
+        Ok(())
+    };
 
     for ent in index.values() {
         for &r in &ent.outgoing_refs {
@@ -1732,19 +1741,16 @@ pub(crate) fn parse_ifc_entity_graph_inner(req: ParseIfcEntityGraphRequest) -> R
             }
         }
 
-        // Compute INVERSE edges from objectified IfcRel* entities
+        // Compute INVERSE edges from objectified IfcRel* entities (strictly O(E) push capped by MAX_TOTAL_REFS; sorted & deduped below)
         match ent.entity_type.as_str() {
             "IFCRELDEFINESBYPROPERTIES" => {
                 if ent.args.len() >= 6 {
                     let related = extract_step_refs_strict(ent.args[4])?;
                     let relating = extract_step_refs_strict(ent.args[5])?;
+                    reserve_inv_edges(related.len().saturating_mul(relating.len()))?;
                     for obj_id in related {
                         let node = ensure_inv_node(&mut inv_map, obj_id, &index);
-                        for &pset_id in &relating {
-                            if !node.is_defined_by.contains(&pset_id) {
-                                node.is_defined_by.push(pset_id);
-                            }
-                        }
+                        node.is_defined_by.extend_from_slice(&relating);
                     }
                 }
             }
@@ -1752,16 +1758,13 @@ pub(crate) fn parse_ifc_entity_graph_inner(req: ParseIfcEntityGraphRequest) -> R
                 if ent.args.len() >= 6 {
                     let related = extract_step_refs_strict(ent.args[4])?;
                     let relating = extract_step_refs_strict(ent.args[5])?;
+                    reserve_inv_edges(related.len().saturating_mul(relating.len()))?;
                     for obj_id in related {
                         let node = ensure_inv_node(&mut inv_map, obj_id, &index);
-                        for &type_id in &relating {
-                            if is_ifc2x3 {
-                                if !node.is_defined_by.contains(&type_id) {
-                                    node.is_defined_by.push(type_id);
-                                }
-                            } else if !node.is_typed_by.contains(&type_id) {
-                                node.is_typed_by.push(type_id);
-                            }
+                        if is_ifc2x3 {
+                            node.is_defined_by.extend_from_slice(&relating);
+                        } else {
+                            node.is_typed_by.extend_from_slice(&relating);
                         }
                     }
                 }
@@ -1770,13 +1773,10 @@ pub(crate) fn parse_ifc_entity_graph_inner(req: ParseIfcEntityGraphRequest) -> R
                 if ent.args.len() >= 6 {
                     let related = extract_step_refs_strict(ent.args[4])?;
                     let relating = extract_step_refs_strict(ent.args[5])?;
+                    reserve_inv_edges(related.len().saturating_mul(relating.len()))?;
                     for elem_id in related {
                         let node = ensure_inv_node(&mut inv_map, elem_id, &index);
-                        for &container_id in &relating {
-                            if !node.contained_in_structure.contains(&container_id) {
-                                node.contained_in_structure.push(container_id);
-                            }
-                        }
+                        node.contained_in_structure.extend_from_slice(&relating);
                     }
                 }
             }
@@ -1784,13 +1784,10 @@ pub(crate) fn parse_ifc_entity_graph_inner(req: ParseIfcEntityGraphRequest) -> R
                 if ent.args.len() >= 6 {
                     let related = extract_step_refs_strict(ent.args[4])?;
                     let relating = extract_step_refs_strict(ent.args[5])?;
+                    reserve_inv_edges(related.len().saturating_mul(relating.len()))?;
                     for obj_id in related {
                         let node = ensure_inv_node(&mut inv_map, obj_id, &index);
-                        for &assoc_id in &relating {
-                            if !node.has_associations.contains(&assoc_id) {
-                                node.has_associations.push(assoc_id);
-                            }
-                        }
+                        node.has_associations.extend_from_slice(&relating);
                     }
                 }
             }
@@ -1798,21 +1795,14 @@ pub(crate) fn parse_ifc_entity_graph_inner(req: ParseIfcEntityGraphRequest) -> R
                 if ent.args.len() >= 6 {
                     let relating = extract_step_refs_strict(ent.args[4])?;
                     let related = extract_step_refs_strict(ent.args[5])?;
+                    reserve_inv_edges(relating.len().saturating_mul(related.len()).saturating_mul(2))?;
                     for &whole_id in &relating {
                         let wnode = ensure_inv_node(&mut inv_map, whole_id, &index);
-                        for &part_id in &related {
-                            if !wnode.is_decomposed_by.contains(&part_id) {
-                                wnode.is_decomposed_by.push(part_id);
-                            }
-                        }
+                        wnode.is_decomposed_by.extend_from_slice(&related);
                     }
                     for &part_id in &related {
                         let pnode = ensure_inv_node(&mut inv_map, part_id, &index);
-                        for &whole_id in &relating {
-                            if !pnode.decomposes.contains(&whole_id) {
-                                pnode.decomposes.push(whole_id);
-                            }
-                        }
+                        pnode.decomposes.extend_from_slice(&relating);
                     }
                 }
             }
@@ -1820,26 +1810,20 @@ pub(crate) fn parse_ifc_entity_graph_inner(req: ParseIfcEntityGraphRequest) -> R
                 if ent.args.len() >= 6 {
                     let hosts = extract_step_refs_strict(ent.args[4])?;
                     let openings = extract_step_refs_strict(ent.args[5])?;
+                    reserve_inv_edges(hosts.len().saturating_mul(openings.len()))?;
                     for &host_id in &hosts {
                         let hnode = ensure_inv_node(&mut inv_map, host_id, &index);
-                        for &op_id in &openings {
-                            if !hnode.has_openings.contains(&op_id) {
-                                hnode.has_openings.push(op_id);
-                            }
-                        }
+                        hnode.has_openings.extend_from_slice(&openings);
                     }
                 }
             }
             "IFCRELFILLSELEMENT" if ent.args.len() >= 6 => {
                 let openings = extract_step_refs_strict(ent.args[4])?;
                 let fillings = extract_step_refs_strict(ent.args[5])?;
+                reserve_inv_edges(openings.len().saturating_mul(fillings.len()))?;
                 for &op_id in &openings {
                     let onode = ensure_inv_node(&mut inv_map, op_id, &index);
-                    for &fill_id in &fillings {
-                        if !onode.has_fillings.contains(&fill_id) {
-                            onode.has_fillings.push(fill_id);
-                        }
-                    }
+                    onode.has_fillings.extend_from_slice(&fillings);
                 }
             }
             _ => {}
@@ -1864,13 +1848,21 @@ pub(crate) fn parse_ifc_entity_graph_inner(req: ParseIfcEntityGraphRequest) -> R
     let mut inverse_graph: Vec<ComputedIfcInverseNode> = inv_map.into_values().collect();
     for node in &mut inverse_graph {
         node.is_defined_by.sort_unstable();
+        node.is_defined_by.dedup();
         node.is_typed_by.sort_unstable();
+        node.is_typed_by.dedup();
         node.contained_in_structure.sort_unstable();
+        node.contained_in_structure.dedup();
         node.has_associations.sort_unstable();
+        node.has_associations.dedup();
         node.is_decomposed_by.sort_unstable();
+        node.is_decomposed_by.dedup();
         node.decomposes.sort_unstable();
+        node.decomposes.dedup();
         node.has_openings.sort_unstable();
+        node.has_openings.dedup();
         node.has_fillings.sort_unstable();
+        node.has_fillings.dedup();
     }
 
     Ok(ParseIfcEntityGraphResponse {

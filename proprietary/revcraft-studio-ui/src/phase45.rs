@@ -19,9 +19,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;
 
-const MAX_STEP_BYTES: usize = 262_144;
-const MAX_VALIDATE_ENTITIES: usize = 2_000;
-const MAX_TOTAL_REFS: usize = 32_768;
+pub(crate) const MAX_STEP_BYTES: usize = 32 * 1024 * 1024;
+const MAX_VALIDATE_ENTITIES: usize = 100_000;
+const MAX_TOTAL_REFS: usize = 500_000;
 const MAX_NESTING_DEPTH: i32 = 128;
 const MAX_ACTIVE_PEERS: usize = 16;
 const MAX_CRDT_ENTRIES: usize = 128;

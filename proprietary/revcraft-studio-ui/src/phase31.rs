@@ -469,9 +469,110 @@ pub struct StudioMaterialMutationResponse {
     pub undo_depth: usize,
 }
 
+fn default_active_material_profile(
+    cat: revcraft_rvt_writer::CategoryId,
+) -> (&'static str, &'static str, f64, f64, f64, f64, f64, &'static str) {
+    use revcraft_rvt_writer::CategoryId;
+    // (name, material_class, thermal_conductivity_w_mk, density_kg_m3, specific_heat_j_kgk, youngs_modulus_gpa, embodied_carbon_kgco2e_per_kg, appearance_hex)
+    match cat {
+        CategoryId::Wall => ("Concrete & Gypsum Assembly", "concrete", 1.65, 2400.0, 880.0, 30.0, 0.14, "#A8A8A8"),
+        CategoryId::Floor | CategoryId::StructuralFoundation => {
+            ("Cast-in-Place Concrete", "concrete", 1.65, 2400.0, 880.0, 30.0, 0.14, "#9E9E9E")
+        }
+        CategoryId::Roof => ("Insulated Roof Deck", "concrete", 0.25, 1200.0, 920.0, 12.0, 0.18, "#6D6D6D"),
+        CategoryId::Door => ("Solid Core Timber", "timber", 0.14, 550.0, 1600.0, 11.0, 0.45, "#8D6E63"),
+        CategoryId::Window | CategoryId::CurtainPanel => ("Architectural Glass", "glass", 1.00, 2500.0, 840.0, 70.0, 1.44, "#81D4FA"),
+        CategoryId::StructuralColumn | CategoryId::Beam | CategoryId::Rebar => {
+            ("Structural Steel", "metal", 50.0, 7850.0, 490.0, 200.0, 1.55, "#607D8B")
+        }
+        CategoryId::CurtainWallMullion => ("Anodized Aluminum", "metal", 160.0, 2700.0, 900.0, 69.0, 6.67, "#B0BEC5"),
+        CategoryId::Duct => ("Galvanized Steel", "metal", 52.0, 7850.0, 480.0, 200.0, 2.03, "#90A4AE"),
+        CategoryId::Pipe => ("Copper Pipe", "metal", 385.0, 8960.0, 385.0, 110.0, 2.71, "#B87333"),
+        CategoryId::Stair | CategoryId::Railing => ("Architectural Steel", "metal", 50.0, 7850.0, 490.0, 200.0, 1.55, "#546E7A"),
+        _ => ("General Assembly", "other", 1.20, 2400.0, 880.0, 20.0, 0.14, "#BDBDBD"),
+    }
+}
+
 fn build_materials_summary(w: &RvtWriter, cat: &StudioCatalog) -> StudioMaterialsSummary {
     let mut gross_bbox_mass_kg_est = 0.0_f64;
     let mut gross_bbox_embodied_carbon_kgco2e_est = 0.0_f64;
+    let fill_patterns: Vec<FillPatternSpec> = cat.fill_patterns.values().cloned().collect();
+
+    if cat.materials.is_empty() && cat.element_materials.is_empty() {
+        let mut mat_idx_by_key: BTreeMap<String, usize> = BTreeMap::new();
+        let mut materials: Vec<MaterialSpec> = Vec::new();
+        let mut assignments: BTreeMap<u32, u32> = BTreeMap::new();
+
+        let mut physical_elements: Vec<&revcraft_rvt_writer::ElementSpec> = w
+            .elements
+            .iter()
+            .filter(|e| e.placed && e.category != revcraft_rvt_writer::CategoryId::Room && crate::is_3d_model_category(e.category))
+            .collect();
+        physical_elements.sort_by_key(|e| e.id);
+
+        for el in physical_elements {
+            let (def_name, mat_class, k_w_mk, density, specific_heat, youngs, carbon_per_kg, hex) =
+                default_active_material_profile(el.category);
+            let mat_name = cat
+                .schedule_extra_meta
+                .get(&el.id)
+                .and_then(|m| m.material_override.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(def_name);
+            let key = mat_name.to_ascii_lowercase();
+            let mat_idx = if let Some(&existing_idx) = mat_idx_by_key.get(&key) {
+                existing_idx
+            } else {
+                let idx = materials.len();
+                let next_id = u32::try_from(idx.saturating_add(1)).unwrap_or(u32::MAX);
+                mat_idx_by_key.insert(key, idx);
+                materials.push(MaterialSpec {
+                    id: next_id,
+                    name: mat_name.to_string(),
+                    material_class: mat_class.to_string(),
+                    thermal_conductivity_w_mk: k_w_mk,
+                    density_kg_m3: density,
+                    specific_heat_j_kgk: specific_heat,
+                    youngs_modulus_gpa: youngs,
+                    embodied_carbon_kgco2e_per_kg: carbon_per_kg,
+                    appearance_hex: hex.to_string(),
+                    surface_pattern_id: None,
+                    cut_pattern_id: None,
+                });
+                idx
+            };
+            let mat_spec = &materials[mat_idx];
+            assignments.insert(el.id, mat_spec.id);
+
+            let dx = (ft_to_m(el.bbox.max[0]) - ft_to_m(el.bbox.min[0])).abs();
+            let dy = (ft_to_m(el.bbox.max[1]) - ft_to_m(el.bbox.min[1])).abs();
+            let dz = (ft_to_m(el.bbox.max[2]) - ft_to_m(el.bbox.min[2])).abs();
+            let vol_m3 = dx * dy * dz;
+            if vol_m3.is_finite() && vol_m3 > 0.0 {
+                let mass_kg = vol_m3 * mat_spec.density_kg_m3;
+                if mass_kg.is_finite() && (gross_bbox_mass_kg_est + mass_kg).is_finite() {
+                    gross_bbox_mass_kg_est += mass_kg;
+                }
+                let embodied = mass_kg * mat_spec.embodied_carbon_kgco2e_per_kg;
+                if embodied.is_finite() && (gross_bbox_embodied_carbon_kgco2e_est + embodied).is_finite() {
+                    gross_bbox_embodied_carbon_kgco2e_est += embodied;
+                }
+            }
+        }
+
+        return StudioMaterialsSummary {
+            total_materials: materials.len(),
+            total_fill_patterns: fill_patterns.len(),
+            assigned_element_count: assignments.len(),
+            materials,
+            fill_patterns,
+            assignments,
+            volume_basis: "gross_aabb_estimate".to_string(),
+            gross_bbox_mass_kg_est,
+            gross_bbox_embodied_carbon_kgco2e_est,
+        };
+    }
 
     for (&el_id, &mat_id) in &cat.element_materials {
         let Some(mat) = cat.materials.get(&mat_id) else {
@@ -484,13 +585,19 @@ fn build_materials_summary(w: &RvtWriter, cat: &StudioCatalog) -> StudioMaterial
         let dy = (ft_to_m(el.bbox.max[1]) - ft_to_m(el.bbox.min[1])).abs();
         let dz = (ft_to_m(el.bbox.max[2]) - ft_to_m(el.bbox.min[2])).abs();
         let vol_m3 = dx * dy * dz;
-        let mass_kg = vol_m3 * mat.density_kg_m3;
-        gross_bbox_mass_kg_est += mass_kg;
-        gross_bbox_embodied_carbon_kgco2e_est += mass_kg * mat.embodied_carbon_kgco2e_per_kg;
+        if vol_m3.is_finite() && vol_m3 > 0.0 && mat.density_kg_m3.is_finite() && mat.density_kg_m3 > 0.0 {
+            let mass_kg = vol_m3 * mat.density_kg_m3;
+            if mass_kg.is_finite() && (gross_bbox_mass_kg_est + mass_kg).is_finite() {
+                gross_bbox_mass_kg_est += mass_kg;
+                let embodied = mass_kg * mat.embodied_carbon_kgco2e_per_kg;
+                if embodied.is_finite() && (gross_bbox_embodied_carbon_kgco2e_est + embodied).is_finite() {
+                    gross_bbox_embodied_carbon_kgco2e_est += embodied;
+                }
+            }
+        }
     }
 
     let materials: Vec<MaterialSpec> = cat.materials.values().cloned().collect();
-    let fill_patterns: Vec<FillPatternSpec> = cat.fill_patterns.values().cloned().collect();
     StudioMaterialsSummary {
         total_materials: materials.len(),
         total_fill_patterns: fill_patterns.len(),

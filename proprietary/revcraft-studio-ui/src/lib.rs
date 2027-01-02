@@ -2975,8 +2975,6 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route("/api/studio/ifc/file-skeleton", post(phase44::handle_studio_ifc_file_skeleton))
         .route("/api/studio/ifc/building-element", post(phase44::handle_studio_ifc_building_element))
         .route("/api/studio/ifc/relationship", post(phase44::handle_studio_ifc_relationship))
-        .route("/api/studio/ifc/parse-graph", post(phase44::handle_studio_ifc_parse_graph))
-        .route("/api/studio/ifc/validate-file", post(phase45::handle_studio_ifc_validate_file))
         .route("/api/studio/ifc/schema-inspector", post(phase45::handle_studio_ifc_schema_inspector))
         .route("/api/studio/workshare/crdt-merge", post(phase45::handle_studio_workshare_crdt_merge))
         .route("/api/studio/plugins/fuel-budget", post(phase45::handle_studio_plugins_fuel_budget))
@@ -3057,6 +3055,14 @@ pub fn build_studio_router(state: StudioState) -> Router {
         .route(
             "/api/studio/interop/inspect-ifc4",
             post(phase118::api_inspect_ifc4_preflight).layer(DefaultBodyLimit::max(phase118::MAX_PREFLIGHT_IFC_BYTES + 65_536)),
+        )
+        .route(
+            "/api/studio/ifc/parse-graph",
+            post(phase44::handle_studio_ifc_parse_graph).layer(DefaultBodyLimit::max(phase44::MAX_STEP_BYTES + 65_536)),
+        )
+        .route(
+            "/api/studio/ifc/validate-file",
+            post(phase45::handle_studio_ifc_validate_file).layer(DefaultBodyLimit::max(phase45::MAX_STEP_BYTES + 65_536)),
         )
         .with_state(state);
 
@@ -11217,13 +11223,69 @@ async fn export_studio_svg(
     Ok(res)
 }
 
+fn escape_cobie_csv_cell(raw: &str) -> String {
+    let trimmed = raw.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
+    let needs_prefix = raw.starts_with(['\t', '\r', '\n']) || trimmed.starts_with(['=', '+', '-', '@']);
+    let neutralized = if needs_prefix { format!("'{raw}") } else { raw.to_string() };
+    if neutralized.contains([',', '"', '\n', '\r']) { format!("\"{}\"", neutralized.replace('"', "\"\"")) } else { neutralized }
+}
+
 async fn export_studio_cobie(
     State(state): State<StudioState>,
     headers: HeaderMap,
 ) -> Result<Json<BTreeMap<String, String>>, (StatusCode, String)> {
     let _ = require_studio_role(&state, &headers, Role::Viewer)?;
     let w = state.writer.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "writer lock poisoned".to_string()))?;
-    let bundle = w.export_cobie_2_4();
+    let cat = state.catalog.read().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "catalog lock poisoned".to_string()))?;
+    let mut bundle = w.export_cobie_2_4();
+
+    let covered_ids: BTreeSet<u32> = w.room_identities.iter().map(|rm| rm.element_id).collect();
+
+    let mut room_elements: Vec<&ElementSpec> =
+        w.elements.iter().filter(|el| el.placed && el.category == CategoryId::Room && !covered_ids.contains(&el.id)).collect();
+    room_elements.sort_by_key(|el| el.id);
+
+    if !room_elements.is_empty() && !bundle.space_csv.is_empty() && !bundle.space_csv.ends_with('\n') {
+        bundle.space_csv.push('\n');
+    }
+
+    for el in room_elements {
+        let meta = cat.element_meta.get(&el.id);
+        let mark = meta.map(|m| m.mark.as_str()).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| format!("RM-{}", el.id));
+        let desc =
+            meta.map(|m| m.comments.as_str()).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| format!("Room {}", el.id));
+        let floor_name = meta
+            .map(|m| m.level_name.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| el.refs.iter().find_map(|r| w.levels.iter().find(|l| u64::from(l.id) == *r).map(|l| l.name.clone())))
+            .unwrap_or_else(|| "Level 1".to_string());
+        let (area_m2, height_m, volume_m3) = if let Some(geom) = cat.room_geometry.get(&el.id) {
+            let a = if geom.area_m2.is_finite() && geom.area_m2 > 0.0 { geom.area_m2 } else { 0.0 };
+            let h = if geom.height_m.is_finite() && geom.height_m > 0.0 { geom.height_m } else { 0.0 };
+            let v = if (a * h).is_finite() { a * h } else { 0.0 };
+            (a, h, v)
+        } else {
+            let lx = (ft_to_m(el.bbox.max[0]) - ft_to_m(el.bbox.min[0])).abs();
+            let ly = (ft_to_m(el.bbox.max[1]) - ft_to_m(el.bbox.min[1])).abs();
+            let lz = (ft_to_m(el.bbox.max[2]) - ft_to_m(el.bbox.min[2])).abs();
+            let a = if (lx * ly).is_finite() { lx * ly } else { 0.0 };
+            let h = if lz.is_finite() { lz } else { 0.0 };
+            let v = if (a * h).is_finite() { a * h } else { 0.0 };
+            (a, h, v)
+        };
+        bundle.space_csv.push_str(&format!(
+            "{},Room,{},{},{:.3},{:.3},{:.3},{}\n",
+            escape_cobie_csv_cell(&mark),
+            escape_cobie_csv_cell(&floor_name),
+            escape_cobie_csv_cell(&desc),
+            height_m,
+            area_m2,
+            volume_m3,
+            el.id,
+        ));
+    }
+
     let sheets = BTreeMap::from([
         ("Facility".to_string(), bundle.facility_csv),
         ("Floor".to_string(), bundle.floor_csv),
@@ -23562,9 +23624,12 @@ mod tests {
         let (st_mat0, _, b_mat0) = http_call(s.addr, Method::GET, "/api/studio/materials", Some(&s.viewer_tok), None).await;
         assert_eq!(st_mat0, StatusCode::OK);
         let mat0: serde_json::Value = serde_json::from_slice(&b_mat0).unwrap();
-        assert_eq!(mat0["total_materials"], 0);
         assert_eq!(mat0["total_fill_patterns"], 0);
-        assert_eq!(mat0["assigned_element_count"], 0);
+        // After undo, the manually created material is removed (active-model fallback may synthesize defaults)
+        assert!(
+            !mat0["materials"].as_array().unwrap_or(&vec![]).iter().any(|m| m["name"] == "Cast-in-Place Concrete C30/37"),
+            "undone manual material must be absent after undo"
+        );
 
         for _ in 0..7 {
             let (st_r, _, _) = http_call(s.addr, Method::POST, "/api/studio/redo", Some(&s.admin_tok), None).await;
